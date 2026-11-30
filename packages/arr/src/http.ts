@@ -138,7 +138,6 @@ export class ArrHttp {
           signal,
         });
       } catch (error) {
-        requestSignal?.throwIfAborted();
         if (controller.signal.aborted) throw new ArrTimeoutError(method, url, this.timeoutMs);
         throw error;
       }
@@ -159,7 +158,6 @@ export class ArrHttp {
           headers: response.headers,
         });
       } catch (error) {
-        requestSignal?.throwIfAborted();
         if (controller.signal.aborted) throw new ArrTimeoutError(method, url, this.timeoutMs);
         throw error; // the connection dropped mid-body: a network error (retried like one)
       }
@@ -181,7 +179,9 @@ export class ArrHttp {
       if (i > 0) await sleep(this.retryBackoffMs(i));
       options.signal?.throwIfAborted();
       try {
-        return await this.attempt(method, url, options.body, options.headers, options.signal);
+        const response = await this.attempt(method, url, options.body, options.headers, options.signal);
+        options.signal?.throwIfAborted();
+        return response;
       } catch (error) {
         options.signal?.throwIfAborted();
         lastError = error;
