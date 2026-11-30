@@ -164,6 +164,51 @@ describe('fix.create — safe wrong-file refusal for one episode (DESIGN-055 D-1
 });
 
 describe('fix.create — primary path (AC-07)', () => {
+  it('observes the acknowledged Other search after responding, even when the first read is still active', async () => {
+    const member = await createUser(tdb.db);
+    const seriesId = 65_001;
+    const episodeId = 65_002;
+    const item = await seedMediaItem(tdb.db, 'sonarr', { title: 'Command Observation Test', arrItemId: seriesId });
+    const tasks: Array<() => Promise<void>> = [];
+    let queuedAt = '';
+    let commandReads = 0;
+    const stub = stubArrBundle([
+      { path: '/api/v3/episode', body: [episodeJson(episodeId, 1, 2, { seriesId })] },
+      { path: '/api/v3/history', body: historyPage([grabHistoryJson(65_003, '2026-07-01T10:00:00Z', { episodeId, seriesId })]) },
+      { method: 'POST', path: '/api/v3/history/failed/65003', body: {} },
+      { method: 'POST', path: '/api/v3/command', status: 201, body: () => {
+        queuedAt = new Date().toISOString();
+        return { id: 65_004, name: 'EpisodeSearch' };
+      } },
+      { path: '/api/v3/command/65004', body: () => ({
+        id: 65_004,
+        name: 'EpisodeSearch',
+        body: { episodeIds: [episodeId] },
+        trigger: 'manual',
+        queued: queuedAt,
+        started: queuedAt,
+        ended: new Date().toISOString(),
+        status: ++commandReads === 1 ? 'started' : 'completed',
+        message: commandReads === 1 ? null : 'Episode search completed. 0 reports downloaded.',
+      }) },
+    ]);
+    const api = caller({
+      ...makeCtx(tdb.db, sessionUser(member), stub.bundle),
+      afterResponse: (task) => { tasks.push(task); },
+    });
+    const result = await api.fix.create({ mediaItemId: item.id, targetChildId: episodeId, reason: 'other', reasonText: 'Playback cuts out' });
+    expect(result.status).toBe('search_triggered');
+    expect(commandReads).toBe(0);
+    expect(tasks).toHaveLength(1);
+    await tasks[0]!();
+    expect(commandReads).toBe(2);
+    expect((await fixRow(result.id)).status).toBe('failed');
+    expect(await eventsFor(item.id)).toContainEqual(expect.objectContaining({
+      eventType: 'fix_failed', payload: expect.objectContaining({ reason: 'no_download' }),
+    }));
+    expect(stub.callsFor('POST', '/api/v3/command')).toHaveLength(1);
+  }, 15_000);
+
   it('blocklists the latest grab, triggers the search, and records everything', async () => {
     const member = await createUser(tdb.db);
     const item = await seedMediaItem(tdb.db, 'sonarr', { title: 'Alpha Show', arrItemId: 501 });

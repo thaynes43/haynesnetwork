@@ -47,7 +47,7 @@ import { languagePlanApplies, readLanguagePlan } from './language-replace';
 import { languageVerdict, readFileAudio } from './language-check';
 import { arrSearchesAfterMarkFailed, audioLanguageName } from './fix-guards';
 import { resolveDb } from './db-client';
-import { assertFixAllowed, captureEpisodeFixSearch, createFixRequest, recordFixAction } from './fix-requests';
+import { assertFixAllowed, createFixRequest, recordFixAction } from './fix-requests';
 import { arrApiBasePath, type ArrClientBundle } from './arr-clients';
 import type { ArrDownloadClientConfig } from '@hnet/arr';
 import { listMediaChildren } from './media-children';
@@ -94,7 +94,7 @@ export interface RunFixRequestInput {
 
 export interface RunFixRequestResult {
   id: string;
-  status: FixStatus; // 'search_triggered' on success
+  status: FixStatus;
   pathTaken: FixPath;
   targetLabel: string | null;
   /**
@@ -451,10 +451,6 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
       await fail(stepFailed('trigger_search', commandEndpoint, err), err);
     throw err;
   }
-  if (kind === 'sonarr' && input.reason === 'other') {
-    await captureEpisodeFixSearch({ db: input.db, fixRequestId, sonarr: input.arr.read.sonarr }).catch(() => undefined);
-  }
-
   return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel };
 }
 
@@ -914,9 +910,6 @@ async function runGuardedFix(
     } catch (err) {
       if (err instanceof ArrError) await fail(stepFailed('trigger_search', endpoint, err), err);
       throw err;
-    }
-    if (kind === 'sonarr' && resolved.scope === 'episode' && input.reason === 'other') {
-      await captureEpisodeFixSearch({ db: input.db, fixRequestId, sonarr: input.arr.read.sonarr }).catch(() => undefined);
     }
   };
   const leaveSearchToArr = async () =>

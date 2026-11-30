@@ -203,6 +203,39 @@ test.describe('Episode Re-map (ADR-109 C-02 / DESIGN-055 D-04, D-05, PLAN-077 P4
     expect(fileOn(after, 2)).toEqual(fileOn(before, 2));
   });
 
+  test('classic Something else offers replacement before asking about a different issue', async ({ page, browser }) => {
+    await stageRemapSeason(true);
+    runTitleCheck();
+    await asAdmin(browser, (admin) => setRemap(admin, false));
+    try {
+      await signIn(page, 'member');
+      const season = await openSeasonThree(page);
+      const reported = season.locator('.child-row').filter({ hasText: 'S03E02 · Disney Plus' });
+      const flag = reported.getByTestId('title-check-flag');
+      await expect(flag).toContainText("This file's name points to S03E01 · All You Can Fit");
+      await expect(flag.getByRole('button', { name: 'Move it' })).toHaveCount(0);
+
+      const dialog = page.getByRole('dialog', { name: 'Fix Breaking Prod' });
+      await reported.getByRole('button', { name: 'Fix' }).click();
+      await dialog.getByRole('radio', { name: 'Something else' }).check();
+      await dialog.getByRole('button', { name: 'Submit fix' }).click();
+      await expect(dialog).toContainText("Couldn't fix this episode");
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+      const unflagged = season.locator('.child-row').filter({ hasText: 'S03E10 · Spice It Up' });
+      await unflagged.getByRole('button', { name: 'Fix' }).click();
+      await dialog.getByRole('radio', { name: 'Something else' }).check();
+      await expect(dialog.getByRole('textbox')).toHaveCount(0);
+      await dialog.getByRole('button', { name: 'Replace this episode’s file' }).click();
+      await expect(dialog).toContainText("Couldn't fix this episode");
+      await dialog.getByRole('button', { name: 'Continue with a different issue' }).click();
+      await expect(dialog.getByRole('textbox', { name: 'Describe the different issue' })).toHaveValue('');
+      expect(await arrCalls()).toEqual([]);
+    } finally {
+      await asAdmin(browser, (admin) => setRemap(admin, true));
+    }
+  });
+
   test('a Title Check flag opens the one move its file name points at, and the file moves (D-05)', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await stageRemapSeason();

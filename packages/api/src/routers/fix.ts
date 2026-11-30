@@ -18,6 +18,7 @@ import {
   anyRemedyOn,
   closeFixManually,
   computeFixProgress,
+  captureEpisodeFixSearch,
   computeRepairProgress,
   computeSearchProgress,
   grabFromReleaseList,
@@ -502,9 +503,10 @@ export const fixRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       return mapDomainErrors(async () => {
+        const arr = resolveArrBundle(ctx);
         const result = await runFixRequest({
           db: ctx.db,
-          arr: resolveArrBundle(ctx),
+          arr,
           requesterId: ctx.user.id,
           requesterIsAdmin: ctx.user.role.isAdmin,
           mediaItemId: input.mediaItemId,
@@ -520,6 +522,25 @@ export const fixRouter = router({
           planDigest: input.planDigest,
           seerrIssueId: input.seerrIssueId ?? null,
         });
+        if (ctx.afterResponse && input.reason === 'other' && input.targetChildId !== undefined && input.scope !== 'album') {
+          const onReadError = (operation: string, error: unknown) => {
+            console.warn('[fix] Sonarr search observation failed', {
+              fixRequestId: result.id,
+              operation,
+              error: error instanceof Error ? error.name : 'UnknownError',
+            });
+          };
+          try {
+            ctx.afterResponse(() => captureEpisodeFixSearch({
+              db: ctx.db,
+              fixRequestId: result.id,
+              sonarr: arr.read.sonarr,
+              onReadError,
+            }).catch((error: unknown) => onReadError('save observation', error)));
+          } catch (error) {
+            onReadError('schedule observation', error);
+          }
+        }
         return result; // {id, status, pathTaken, targetLabel}
       });
     }),

@@ -13,11 +13,13 @@ import {
   NotFoundError,
   STALLED_THRESHOLD_MS,
   buildArrClientBundle,
+  captureEpisodeFixSearch,
   completeFixRequests,
   computeFixProgress,
   computeSearchProgress,
   createFixRequest,
   derivePhaseForTarget,
+  expireStaleFixRequests,
   ingestLedgerEvents,
   phaseFromQueueRecord,
   recordFixAction,
@@ -462,10 +464,66 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     const fix = await openOtherFix(91104, 579799, true);
     const arr = stubBundle([]);
     const progress = () => computeFixProgress({ db: t.db, arr, fixRequestId: fix.fixRequestId, requesterId: memberId });
-    expect(await progress()).toMatchObject({ phase: 'checking', label: 'Sonarr handles the search' });
+    expect(await progress()).toMatchObject({ phase: 'checking', label: 'Search left to Sonarr' });
     await completeFixRequests({ db: t.db, sonarr: arr.read.sonarr, asOf: new Date(Date.now() + 16 * 60_000) });
-    expect(await progress()).toMatchObject({ phase: 'failed', message: 'Sonarr handled the search through Redownload Failed. No replacement was confirmed.', retryAllowed: false });
+    expect(await progress()).toMatchObject({ phase: 'failed', message: 'The Fix left the search to Sonarr’s Redownload Failed setting. No replacement was confirmed.', retryAllowed: false });
   });
+
+  it('captures a slow successful search before Sonarr discards the explicit grab count', async () => {
+    const fix = await openOtherFix(91107, 579807);
+    const beganAt = Date.now();
+    let now = beganAt;
+    const readTimes: number[] = [];
+    const complete = { ...fix.command, ended: new Date(beganAt + 74_000).toISOString(), message: 'Episode search completed. 1 reports downloaded.' };
+    const arr = stubBundle([
+      { path: fix.commandPath, body: () => {
+        const elapsed = now - beganAt;
+        readTimes.push(elapsed);
+        return elapsed < 74_000 ? { ...fix.command, status: 'started' } : complete;
+      } },
+      { path: '/api/v3/command', body: [complete] },
+      { path: '/api/v3/history', body: queuePage([
+        fix.history(91, 'UserInvokedSearch', 'slow-replacement', { date: new Date(beganAt + 73_000).toISOString() }),
+      ]) },
+    ]);
+    await captureEpisodeFixSearch({
+      db: t.db,
+      fixRequestId: fix.fixRequestId,
+      sonarr: arr.read.sonarr,
+      onReadError: () => { throw new Error('unexpected read failure'); },
+      clock: { now: () => now, wait: async (ms) => { now += ms; } },
+    });
+    const [bound] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, fix.fixRequestId));
+    expect(bound!.actionsTaken.at(-1)).toMatchObject({ outcome: 'grabbed', downloadId: 'slow-replacement' });
+    expect(readTimes).toEqual([1000, 8000, 30_000, 75_000]);
+    await expireStaleFixRequests({ db: t.db, asOf: new Date(beganAt + 49 * 60 * 60_000) });
+  });
+
+  it.each([['replacement', 'Download failed'], ['unrelated', 'Import unconfirmed']])(
+    'settles a bound download using its own failure or the verified-import deadline (%s)',
+    async (downloadId, label) => {
+      const episodeId = downloadId === 'replacement' ? 91105 : 91106;
+      const fix = await openOtherFix(episodeId, 579800);
+      const command = { ...fix.command, message: 'Episode search completed. 1 reports downloaded.' };
+      const arr = stubBundle([
+        { path: fix.commandPath, body: command },
+        { path: '/api/v3/command', body: [command] },
+        { path: '/api/v3/history', body: queuePage([fix.history(8, 'UserInvokedSearch', 'replacement')]) },
+      ]);
+      await ingestLedgerEvents({ db: t.db, source: 'sonarr', events: [{
+        ...fix.importEvent(`failed-${episodeId}`, { rawEventType: 'downloadFailed', downloadId }),
+        eventType: 'download_failed',
+      }] });
+      expect((await completeFixRequests({ db: t.db, sonarr: arr.read.sonarr })).completed).toEqual([]);
+      if (downloadId === 'unrelated') {
+        expect(await expireStaleFixRequests({ db: t.db, asOf: new Date(Date.now() + 49 * 60 * 60_000) })).toEqual({
+          timedOut: expect.arrayContaining([{ fixRequestId: fix.fixRequestId }]),
+        });
+      }
+      const progress = await computeFixProgress({ db: t.db, arr, fixRequestId: fix.fixRequestId, requesterId: memberId });
+      expect(progress).toMatchObject({ phase: 'failed', label });
+    },
+  );
 
   it('derives downloading + pct from the live queue for an episode fix', async () => {
     const fixId = await openFix(memberId, 91001);

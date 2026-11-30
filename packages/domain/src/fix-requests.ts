@@ -560,18 +560,39 @@ async function saveEpisodeSearchObservation(db: DbClient, fix: { id: string; med
   });
 }
 
-/** Capture a quick command's result before Sonarr drops its message from the command cache. */
-export async function captureEpisodeFixSearch(input: { db?: DbClient; fixRequestId: string; sonarr: EpisodeFixSearchReader }) {
+/** Observe a submitted Fix after the web response while Sonarr still has its command message. */
+export async function captureEpisodeFixSearch(input: {
+  db?: DbClient;
+  fixRequestId: string;
+  sonarr: EpisodeFixSearchReader;
+  onReadError: (operation: string, error: unknown) => void;
+  clock?: { now: () => number; wait: (ms: number) => Promise<void> };
+}): Promise<void> {
   const db = resolveDb(input.db);
-  const [fix] = await episodeFixTargets(db, undefined, input.fixRequestId);
-  if (!fix || !isObservedEpisodeFix(fix)) return;
-  const observation = await Promise.race([
-    delay(1250).then(() => observeEpisodeFixSearch(fix, input.sonarr, new Date())),
-    delay(2500, undefined, { ref: false }),
-  ]);
-  if (!observation || observation.outcome === 'checking' || observation.outcome === 'searching' || observation.outcome === 'delegated') return;
-  const now = new Date();
-  await saveEpisodeSearchObservation(db, fix, episodeSearchObservationAction(observation, now), now);
+  const clock = input.clock ?? { now: Date.now, wait: (ms: number) => delay(ms) };
+  const beganAt = clock.now();
+  for (const offset of [1000, 8000, 30_000, 75_000, 150_000]) {
+    await clock.wait(Math.max(0, beganAt + offset - clock.now()));
+    const [fix] = await episodeFixTargets(db, undefined, input.fixRequestId);
+    if (!fix || !isObservedEpisodeFix(fix) || savedEpisodeSearchGrab(fix.actionsTaken)) return;
+    const attempt = new AbortController();
+    const observation = await Promise.race([
+      observeEpisodeFixSearch(fix, input.sonarr, new Date(clock.now()), input.onReadError, attempt.signal),
+      delay(2500, 'timeout' as const, { ref: false }).then((result) => {
+        attempt.abort();
+        return result;
+      }),
+    ]);
+    if (observation === 'timeout') {
+      input.onReadError('command observation', new DOMException('Command observation timed out', 'TimeoutError'));
+      return;
+    }
+    if (observation.outcome === 'delegated') return;
+    if (observation.outcome === 'checking' || observation.outcome === 'searching') continue;
+    const now = new Date(clock.now());
+    await saveEpisodeSearchObservation(db, fix, episodeSearchObservationAction(observation, now), now);
+    return;
+  }
 }
 
 /** Read Sonarr and the ledger outside DB locks. The final status and audit land in one transaction. */
@@ -604,7 +625,11 @@ async function reconcileEpisodeFixSearches(input: CompleteFixRequestsInput, sona
           AND ${ledgerEvents.payload}->>'episodeFileId' IS NOT NULL
           AND ${ledgerEvents.payload}->>'size' IS NOT NULL)
           OR (${ledgerEvents.eventType} = 'download_failed' AND ${ledgerEvents.payload}->>'rawEventType' = 'downloadFailed'))`,
-      )).orderBy(sql`${ledgerEvents.occurredAt} DESC`, ledgerEvents.id).limit(1);
+      )).orderBy(
+        sql`${ledgerEvents.occurredAt} DESC`,
+        sql`CASE WHEN ${ledgerEvents.eventType} = 'imported' THEN 0 ELSE 1 END`,
+        ledgerEvents.id,
+      ).limit(1);
     if (!event) continue;
     const failed = event.eventType === 'download_failed';
     const fileId = event.payload.episodeFileId;
@@ -679,7 +704,6 @@ export async function completeFixRequests(
         actionsTaken: fixRequests.actionsTaken,
         arrKind: mediaItems.arrKind,
         arrItemId: mediaItems.arrItemId,
-        arrInstanceId: mediaItems.arrInstanceId,
       })
       .from(fixRequests)
       .innerJoin(mediaItems, eq(mediaItems.id, fixRequests.mediaItemId))

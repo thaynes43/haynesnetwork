@@ -129,6 +129,8 @@ export interface TRPCContext {
   db: Database;
   /** null ⇢ no/invalid session (D-01). */
   user: SessionUser | null;
+  /** The HTTP host can run bounded follow-up work after sending a mutation's response. */
+  afterResponse?: (task: () => Promise<void>) => void;
   /**
    * DESIGN-005 D-17/D-18 — the *arr client bundle the ledger/fix/restore procedures
    * run against. Absent in production contexts (built lazily from env on first use);
@@ -472,12 +474,14 @@ function hasKnownRole(user: SessionUser): boolean {
  */
 export const createTRPCContext = async ({
   headers,
+  afterResponse,
 }: {
   headers: Headers;
+  afterResponse?: TRPCContext['afterResponse'];
 }): Promise<TRPCContext> => {
   const session = await getServerSession(headers);
   const user = session && hasKnownRole(session.user) ? session.user : null;
-  return { db, user };
+  return { db, user, afterResponse };
 };
 
 /**

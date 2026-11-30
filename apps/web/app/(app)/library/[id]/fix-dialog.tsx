@@ -318,9 +318,13 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
                 <select
                   required
                   value={targetChildId}
-                  onChange={(e) =>
-                    setTargetChildId(e.target.value === '' ? '' : Number(e.target.value))
-                  }
+                  onChange={(e) => {
+                    setTargetChildId(e.target.value === '' ? '' : Number(e.target.value));
+                    if (isEpisode) {
+                      setDescribingOther(false);
+                      setReasonText('');
+                    }
+                  }}
                 >
                   <option value="">Select a {targetNoun}…</option>
                   {(children.data ?? []).map((child) => (

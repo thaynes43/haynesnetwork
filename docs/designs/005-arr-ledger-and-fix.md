@@ -455,8 +455,9 @@ report the evidence the app has: Sonarr finished the search and no replacement d
 confirmed. A failed/cancelled command or an unconfirmed search beyond the existing 15-minute
 observation window also closes the Fix with a reason. A Fix delegated through Redownload Failed
 shows that Sonarr handles the search, then closes as delegated and unconfirmed after the same
-window. A short read on submission can capture the command result before Sonarr discards its
-message. Normal sync finishes reconciliation. No extra search or download action is issued.
+window. After a successful submission returns, the web server makes up to five short command
+observations over two and a half minutes to capture the result before Sonarr discards its message.
+Normal sync finishes reconciliation. No extra search or download action is issued.
 
 To follow a replacement, require one grab reported by the command, a unique exact-episode
 `UserInvokedSearch` grab with a download ID inside that command's execution window, and no concurrent

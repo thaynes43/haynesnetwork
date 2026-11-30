@@ -4,10 +4,9 @@
 // queue + the sync-ingested ledger milestones, it computes a user-facing Action Progress Phase.
 //
 // NOTHING here writes. No new table, no migration, no enum growth (ADR-028): the phase is a
-// projection recomputed per poll. The single live *arr read is the queue (read side of the
-// bundle — the @hnet/arr/write import guard is untouched); everything else is a cheap DB read
-// of ledger_events (the authoritative grabbed/imported/download_failed milestones the sync cron
-// already ingests, so History stays correct even when nobody is watching).
+// projection recomputed per poll. Most actions use the live queue and ledger milestones.
+// A Sonarr episode Other Fix also reads its exact command and bound download evidence until
+// sync records the outcome. All *arr calls here use the read side of the bundle.
 import {
   fixRequests,
   ledgerEvents,
@@ -567,7 +566,7 @@ export interface ComputeFixProgressInput {
 
 /**
  * ADR-028 — the live Action Progress Phase for a Fix. Reads the fix row (authority for its own
- * terminals) + ONE live queue read + the sync-ingested ledger milestones, and derives the phase.
+ * terminals), live Sonarr command evidence where needed, the queue and sync-ingested milestones.
  * Own-fix or admin only. A season fix reports per-child episode phases + the roll-up headline.
  */
 export async function computeFixProgress(input: ComputeFixProgressInput): Promise<ActionProgress> {
@@ -626,7 +625,7 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
       const observation = await observeEpisodeFixSearch(fix, input.arr.read.sonarr, now);
       if (observation.outcome === 'checking' || observation.outcome === 'searching') return { phase: observation.outcome };
       if (observation.outcome === 'delegated') {
-        return { phase: 'checking', label: 'Sonarr handles the search', message: 'Sonarr handles the search through Redownload Failed.' };
+        return { phase: 'checking', label: 'Search left to Sonarr', message: 'The Fix left the search to Sonarr’s Redownload Failed setting.' };
       }
       if (observation.outcome !== 'grabbed') return { ...episodeFixSearchEnd(observation.outcome), awaitingSync: true };
       grab = observation;
