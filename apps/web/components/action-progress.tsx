@@ -26,6 +26,8 @@ export interface ActionProgressData {
   perChild?: { childId: number; label: string; phase: string; progressPct?: number }[];
   message?: string;
   label?: string;
+  awaitingSync?: boolean;
+  retryAllowed?: boolean;
 }
 
 /** fix.searchProgress input — the same grain shape fix.forceSearch takes. */
@@ -62,7 +64,7 @@ function nextPollMs(query: PollableQueryState, slowMs: number): number | false {
   // A vanished anchor (e.g. the search event aged out) has nothing to poll.
   if (query.state.error?.data?.code === 'NOT_FOUND') return false;
   const data = query.state.data;
-  if (data && isTerminalActionPhase(data.phase)) return false;
+  if (data && isTerminalActionPhase(data.phase) && !data.awaitingSync) return false;
   const phase = data?.phase;
   return phase === 'grabbed' || phase === 'downloading' || phase === 'importing'
     ? FAST_POLL_MS
@@ -132,15 +134,16 @@ export function useActionProgress(
 
   // Fire onTerminal once per ENTRY into a terminal phase — a later non-terminal
   // observation (e.g. a retry re-opened the window) re-arms it.
-  const lastPhase = useRef<string | null>(null);
+  const wasTerminal = useRef(false);
   const onTerminal = opts?.onTerminal;
   const phase = progress?.phase ?? null;
+  const settled = phase !== null && isTerminalActionPhase(phase) && !progress?.awaitingSync;
   useEffect(() => {
     if (phase === null) return;
-    const wasTerminal = lastPhase.current !== null && isTerminalActionPhase(lastPhase.current);
-    lastPhase.current = phase;
-    if (isTerminalActionPhase(phase) && !wasTerminal) onTerminal?.(phase);
-  }, [phase, onTerminal]);
+    const enteringTerminal = settled && !wasTerminal.current;
+    wasTerminal.current = settled;
+    if (enteringTerminal) onTerminal?.(phase);
+  }, [phase, settled, onTerminal]);
 
   return {
     progress,
@@ -247,6 +250,7 @@ export function ActionProgressBlock({
   const terminal = phase !== null && isTerminalActionPhase(phase);
   const canRetry =
     onRetry !== undefined &&
+    progress?.retryAllowed !== false &&
     (phase === 'stalled' || phase === 'nothing_found' || phase === 'failed');
 
   return (

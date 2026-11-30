@@ -5,7 +5,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { and, asc, eq } from 'drizzle-orm';
 import * as schema from '@hnet/db/schema';
-import { carryTitleCheckForward, MEDIA_ACTION_BUDGET_FALLBACK, tombstoneMissingItems } from '@hnet/domain';
+import {
+  carryTitleCheckForward,
+  MEDIA_ACTION_BUDGET_FALLBACK,
+  setRepairGuideRemedies,
+  tombstoneMissingItems,
+} from '@hnet/domain';
 import {
   bootMigratedDb,
   caller,
@@ -102,8 +107,47 @@ describe('fix.create — safe wrong-file refusal for one episode (DESIGN-055 D-1
         message: "Couldn't fix this episode. Replacing it could remove the current file before the new one is in place.",
       });
     }
-    expect(stub.calls.map((call) => [call.method, call.url.pathname])).toEqual([['GET', '/api/v3/episode']]);
+    expect(stub.calls.map((call) => [call.method, call.url.pathname])).toEqual([
+      ['GET', '/api/v3/episode'],
+      ['GET', '/api/v3/episode'],
+      ['GET', '/api/v3/episode'],
+    ]);
     expect(await eventsFor(item.id)).toEqual([]);
+
+    const { before } = await setRepairGuideRemedies({
+      db: tdb.db,
+      actorId: null,
+      remedies: { replacement_preview: true },
+    });
+    try {
+      for (const reason of ['wrong_content', 'other'] as const) {
+        const error = await api.fix.preview({ ...input, reason }).catch((e: unknown) => e);
+        expect(wireShape(error, 'fix.preview')).toMatchObject({
+          data: { appCode: 'FIX_REFUSED' },
+          message: "Couldn't fix this episode. Replacing it could remove the current file before the new one is in place.",
+        });
+      }
+      expect(stub.callsFor('GET', '/api/v3/release')).toHaveLength(0);
+    } finally {
+      await setRepairGuideRemedies({ db: tdb.db, actorId: null, remedies: before });
+    }
+
+    const unknownEpisode = await api.fix.create({
+      ...input, targetChildId: reported.id + 1, reason: 'wrong_content',
+    }).catch((error: unknown) => error);
+    expect(wireShape(unknownEpisode, 'fix.create').data.code).toBe('NOT_FOUND');
+
+    const missing = stubArrBundle([{
+      path: '/api/v3/episode',
+      body: [adjacent, { ...reported, episodeFileId: 0, hasFile: false }],
+    }]);
+    const missingApi = caller(makeCtx(tdb.db, sessionUser(member), missing.bundle));
+    const missingEpisode = await missingApi.fix.create({ ...input, reason: 'wrong_content' }).catch((error: unknown) => error);
+    expect(wireShape(missingEpisode, 'fix.create')).toMatchObject({
+      data: { appCode: 'FIX_REFUSED' },
+      message: "Couldn't fix this episode. There isn't a current file to replace.",
+    });
+    expect(missing.calls.every((call) => call.method === 'GET')).toBe(true);
 
     const unavailable = stubArrBundle([{ path: '/api/v3/episode', status: 503, body: {} }]);
     const unavailableApi = caller(makeCtx(tdb.db, sessionUser(member), unavailable.bundle));

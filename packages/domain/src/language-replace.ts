@@ -16,7 +16,7 @@
 // With no such release nothing is removed (`no_language_release`): deleting would leave the person with nothing in
 // their language, the harm P1's "nothing to replace it" refusal guards against. The season scope has no Language
 // Replace: each episode whose file lacks the language is fixed on its own (P6 decision 7).
-import { mediaItems } from '@hnet/db';
+import { mediaItems, type FixReason } from '@hnet/db';
 import type { ArrRelease } from '@hnet/arr';
 import { eq } from 'drizzle-orm';
 import { resolveDb } from './db-client';
@@ -342,9 +342,12 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
  * else the guarded Fix's own plan.
  */
 export async function previewRepairPlan(
-  input: Omit<PlanFixInput, 'requesterId'> & { requesterId: string; wantedLanguage?: string },
+  input: Omit<PlanFixInput, 'requesterId'> & { requesterId: string; wantedLanguage?: string; reason?: FixReason },
 ): Promise<FixPlan | null> {
-  if (!languagePlanApplies({ wantedLanguage: input.wantedLanguage, remedies: input.remedies })) return previewFix(input);
+  if (
+    (input.reason !== undefined && input.reason !== 'wrong_language') ||
+    !languagePlanApplies({ wantedLanguage: input.wantedLanguage, remedies: input.remedies })
+  ) return previewFix(input);
   const db = resolveDb(input.db);
   const [item] = await db.select({ id: mediaItems.id, arrKind: mediaItems.arrKind }).from(mediaItems).where(eq(mediaItems.id, input.mediaItemId));
   if (!item) throw new NotFoundError(`Media item ${input.mediaItemId} not found`);

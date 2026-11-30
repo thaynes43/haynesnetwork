@@ -80,8 +80,6 @@ type PendingAction = {
   intro?: string | null;
   /** DESIGN-055 D-05 (PLAN-077 P4) — a Title Check flag's move: the guide opens at the Episode Re-map preview. */
   remap?: GuideRemapStart | null;
-  /** Title Evidence shown with the reported episode's Fix. It never supplies a second repair target. */
-  episodeTitleFlag?: string | null;
   /** PLAN-077 P7 — the Seerr report the guide was opened from; its remedies name it, so the bridge can resolve it. */
   seerrIssueId?: number | null;
 };
@@ -175,7 +173,7 @@ function ActionSlot({
   );
   let liveNode: ReactNode = null;
   if (source !== null) {
-    if (liveSearch === null && (phase === 'completed' || phase === 'failed')) {
+    if (liveSearch === null && (phase === 'completed' || (phase === 'failed' && !live.progress?.awaitingSync))) {
       // The fix reached a real terminal — the buttons re-arm (live === null ⇒ resting shows).
       liveNode = null;
     } else if (liveSearch === null && (phase === 'nothing_found' || phase === 'stalled')) {
@@ -184,7 +182,7 @@ function ActionSlot({
       liveNode = (
         <>
           <ActionLiveChip {...live} />
-          {searchButton}
+          {live.progress?.retryAllowed !== false ? searchButton : null}
         </>
       );
     } else {
@@ -319,13 +317,13 @@ export function ItemDetail({
 
   // ADR-110 C-03 / DESIGN-055 D-05 (PLAN-077 P4) — the Title Check's open flags: an episode whose file's own name says it
   // is another episode of the season. Shown on the episode row (with the row, never inserted by a click: hard rule 9)
-  // only while the `episode_remap` remedy is on; its action opens the Repair Guide at the Episode Re-map preview.
+  // The Move it action is offered only when the Episode Re-map remedy is available.
   const titleFlags = trpc.fix.titleFlags.useQuery(
     { mediaItemId },
     { enabled: arrKind === 'sonarr' && !tombstoned, staleTime: 60_000, retry: false, refetchOnWindowFocus: true },
   );
   const flagByEpisode = useMemo(
-    () => flagsByEpisode(titleFlags.data?.remapOn ? titleFlags.data.flags : []),
+    () => flagsByEpisode(titleFlags.data?.flags ?? []),
     [titleFlags.data],
   );
 
@@ -532,12 +530,10 @@ export function ItemDetail({
               size="sm"
               onFire={() => {
                 const flag = scope === 'episode' ? flagByEpisode.get(child.arrChildId) : undefined;
-                const evidence = flag ? titleFlagText(flag) : null;
                 setAction({
                   mode: 'fix',
                   target: { scope, childId: child.arrChildId, label: child.label },
-                  reason: evidence ? 'wrong_content' : null,
-                  episodeTitleFlag: evidence,
+                  reason: flag ? 'wrong_content' : null,
                 });
               }}
             />
@@ -567,7 +563,7 @@ export function ItemDetail({
     const text = titleFlagText(flag);
     const claim = titleFlagClaim(flag);
     if (text === null || claim === null || claim.kind !== 'single') return null;
-    if (!flag.movable) {
+    if (!titleFlags.data?.remapOn || !flag.movable) {
       return (
         <span className="child-row__flag" data-testid="title-check-flag">
           <span className="child-row__flag-text">{text}</span>
@@ -1032,8 +1028,8 @@ export function ItemDetail({
           <ul className="fix-list">
             {fixes.map((fix) => (
               <li key={fix.id} className="fix-list__row">
-                <span className={`badge badge--${fixStatusTone(fix.status)}`}>
-                  {FIX_STATUS_LABELS[fix.status] ?? fix.status}
+                <span className={`badge badge--${fixStatusTone(fix.status)}`} title={fix.searchOutcome?.message}>
+                  {fix.searchOutcome?.label ?? FIX_STATUS_LABELS[fix.status] ?? fix.status}
                 </span>
                 <span className="fix-list__what">
                   {fix.targetLabel ?? 'Whole item'} — {FIX_REASON_LABELS[fix.reason] ?? fix.reason}
@@ -1061,6 +1057,9 @@ export function ItemDetail({
                 </span>
                 <span className="timeline__detail">
                   {typeof event.payload.sourceTitle === 'string' ? event.payload.sourceTitle : null}
+                  {event.eventType === 'fix_failed' && typeof event.payload.message === 'string'
+                    ? event.payload.message
+                    : null}
                   {event.eventType === 'requested' ? (
                     <> by {event.requestedByDisplayName ?? 'unattributed'}</>
                   ) : null}
@@ -1098,7 +1097,6 @@ export function ItemDetail({
         initialReason={action?.mode === 'fix' ? (action.reason ?? null) : null}
         intro={action?.mode === 'fix' && action.intro ? <GuideIntro text={action.intro} /> : undefined}
         initialRemap={action?.mode === 'fix' ? (action.remap ?? null) : null}
-        episodeTitleFlag={action?.mode === 'fix' ? (action.episodeTitleFlag ?? null) : null}
         onForceSearch={(t) => setAction({ mode: 'search', target: t, seerrIssueId: action?.seerrIssueId ?? null })}
       />
       <ForceSearchDialog

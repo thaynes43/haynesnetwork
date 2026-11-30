@@ -49,7 +49,7 @@ at L2. App usage: 2 Fix requests in 90 days (one person), 1 Helpdesk ticket ever
 
   | Entry | First question | Routes to |
   |---|---|---|
-  | Fix on an episode or movie with a file | "What's wrong?" (the R-45 reasons, worded for people) | Won't play: D-09 triage, then Fix with the Replacement Preview. Wrong language: D-08. Wrong episode (TV) or wrong content: "Which episode is this really?" opens D-04; a wrong movie runs Fix with the Replacement Preview. Missing subtitles: the Bazarr path (ADR-016). Wrong version or quality: Fix, with "See every release" (D-06). Something else: Fix, or a prefilled Helpdesk ticket. |
+  | Fix on an episode or movie with a file | "What's wrong?" (the R-45 reasons, worded for people) | Won't play: D-09 triage, then Fix with the Replacement Preview. Wrong language: D-08. Wrong episode or wrong content on one TV episode opens D-15, with a move available only through the confirmed D-04 path. A wrong movie runs Fix with the Replacement Preview. Missing subtitles: the Bazarr path (ADR-016). Wrong version or quality: Fix, with "See every release" (D-06). Something else on one TV episode offers the replacement path or a separate description of a different issue (D-15). |
   | Fix on a season (`Fix · Season N`) | "Which episodes are wrong?" | D-09 season guard; "they're all shifted by one" opens D-04 |
   | Force Search on a missing episode or movie | none: it reads the queue first | D-07; when nothing is found, "See every release" opens D-06 |
   | A Seerr issue link (D-11) | preselected from the issue (D-10 routing table) | as above |
@@ -1596,13 +1596,17 @@ The target is the episode the viewer meant to watch. A Title Check flag can show
 file's name points to. That episode supplies evidence and stays outside the replacement scope. The existing
 Episode Re-map remains available when its destination is free and the viewer explicitly confirms the move.
 
-For one on-disk Sonarr episode, the wrong-file reason and the "Replace this episode's file" choice under
-"Something else" end with "Couldn't fix this episode" and an explanation while no safe import is available.
-"Something else" still allows other repairs when no current Title Check flag identifies a wrong file. The
-legacy Fix writer refuses a member or admin's explicit wrong-file episode request and refuses "Something else"
-when a Title Check flag matches the file ID currently on the requested episode. A stale flag is retired and
-doesn't block the separate reason. There is no new release search, Fix Request, blocklist, download or deletion
-on either refused path. A failure to check a known flag also refuses the legacy write.
+For one on-disk Sonarr episode, "It's a different episode of this show" offers replacement or an intentional
+move. When a current flag identifies a different file occupying the destination, it offers the same replacement
+outcome as "Replace this episode's file" under "Something else". The viewer sees "Couldn't fix this episode"
+and an explanation while no safe import is available. If a single move's destination is occupied when the
+move is planned, the guide explains that the destination keeps its file. Title Check evidence is available independently of the
+Episode Re-map switch. For generic "Something else", a separate issue is described only after the viewer chooses
+to continue with a different issue. Both the preview and the legacy Fix writer refuse an explicit wrong-file
+request and refuse "Something else" when a Title Check flag matches the file ID currently on the requested
+episode. The wrong-file path validates the target belongs to the series and has a current file. A stale flag
+is retired. The refused paths issue no new release search, Fix Request, blocklist, download or deletion. A
+failure to check a known flag also refuses the legacy write.
 
 Q-13 covers the held replacement. Sonarr's native upgrade deletes or recycles the old file and removes its
 record before copying or moving the replacement. Its import handler can report failure after that point.
@@ -1646,6 +1650,7 @@ suite on each PR.
 | D-09 | `fix-guards.test.ts`: season guard refuses a pack backing unchosen episodes; Same Release refusal; no-approved-release refusal; Playback Evidence from stored Tautulli notifications |
 | D-10 | `seerr-issues-sync.test.ts`: mirror upsert, mapping, webhook triggers a read only; `seerr-issue-writes.test.ts`: one comment per issue across a crash, `X-API-User` on every call, resolve only after completion |
 | D-12 | `seerr-issues-admin.test.ts`: the staff note and fixed-by-hand mark persist and the linked repairs come from the app's own records |
+| D-15 | `fix.test.ts` verifies repeated wrong-file requests and the flagged Other preview refuse before an *arr write, with separate adjacent files. It also covers a missing or unknown episode and failed file verification. `remap-episodes.spec.ts` selects the wrong-episode and Something else reasons from the reported row and checks both files and the absence of writes. |
 | e2e | `apps/web/e2e/support/stub-arr.ts` gains manual import (GET and command), release list and grab (with override), `RenameFiles`, staged queue states with status messages, file `mediaInfo`, Seerr issues with `X-API-User`, and Plex preferences. Journeys replay Cases A, B and C (AC-40..AC-42), the Seerr link and sign-in (AC-43), and the admin Seerr issues view (AC-44), at phone and desktop widths |
 
 ## Open questions

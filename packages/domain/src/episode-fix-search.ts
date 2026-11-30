@@ -1,7 +1,7 @@
 import type { SonarrClient } from '@hnet/arr/read';
 import type { ArrKind, FixActionEntry, FixPath, FixReason, FixTargetScope } from '@hnet/db';
 
-export type EpisodeFixSearchReader = Pick<SonarrClient, 'getCommand' | 'getEpisodeGrabHistory'>;
+export type EpisodeFixSearchReader = Pick<SonarrClient, 'getCommand' | 'listCommands' | 'getEpisodeGrabHistory'>;
 
 interface FixTarget {
   arrKind: ArrKind;
@@ -20,6 +20,7 @@ export function isObservedEpisodeFix<T extends FixTarget>(fix: T): fix is T & { 
 }
 
 const OBSERVATION_WINDOW_MS = 15 * 60 * 1000;
+const EMPTY_RESULT_GRACE_MS = 10_000;
 const SEARCH_RESULT = /^Episode search completed\. (\d+) reports downloaded\.$/i;
 const FAILED_COMMAND_STATUSES = new Set(['failed', 'aborted', 'cancelled', 'canceled', 'orphaned']);
 const OBSERVE_STEP = 'observe_episode_search';
@@ -29,8 +30,20 @@ const SEARCH_END_MESSAGES = {
   no_confirmed_download: 'Sonarr finished searching. No replacement download was confirmed.',
   search_failed: 'Sonarr could not finish this search.',
   unconfirmed: 'Sonarr did not confirm the outcome of this search.',
+  delegated_unconfirmed: 'Sonarr handled the search through Redownload Failed. No replacement was confirmed.',
+  download_failed: 'The replacement download failed.',
+  import_unconfirmed: 'Sonarr started the replacement download, but the Fix could not verify the imported file.',
 } as const;
 type SearchEnd = keyof typeof SEARCH_END_MESSAGES;
+const SEARCH_END_LABELS: Record<SearchEnd, string> = {
+  no_download: 'No download',
+  no_confirmed_download: 'No download confirmed',
+  search_failed: 'Search failed',
+  unconfirmed: 'Unconfirmed',
+  delegated_unconfirmed: 'Unconfirmed',
+  download_failed: 'Download failed',
+  import_unconfirmed: 'Import unconfirmed',
+};
 
 interface SearchGrab {
   downloadId: string;
@@ -41,25 +54,32 @@ interface SearchGrab {
 type SearchObservation =
   | { outcome: 'checking' }
   | { outcome: 'searching' }
+  | { outcome: 'delegated' }
   | ({ outcome: 'grabbed'; commandId: number } & SearchGrab)
   | { outcome: SearchEnd; commandId?: number };
 
-export function episodeFixSearchEnd(outcome: SearchEnd): { phase: 'nothing_found' | 'failed'; label: string; message: string } {
+export function episodeFixSearchEnd(outcome: SearchEnd) {
   const noDownload = outcome === 'no_download' || outcome === 'no_confirmed_download';
   return {
-    phase: noDownload ? 'nothing_found' : 'failed',
-    label: outcome === 'no_confirmed_download' ? 'No download confirmed' : noDownload ? 'No download' : outcome === 'search_failed' ? 'Search failed' : 'Unconfirmed',
+    phase: noDownload ? 'nothing_found' as const : 'failed' as const,
+    label: SEARCH_END_LABELS[outcome],
     message: SEARCH_END_MESSAGES[outcome],
+    retryAllowed: outcome === 'no_download' || outcome === 'search_failed' || outcome === 'download_failed',
   };
 }
 
 export function savedEpisodeFixSearchEnd(actions: FixActionEntry[]) {
-  const end = actions.find((action) => action.step === OBSERVE_STEP && action.ok === false);
+  const end = actions.find((action) =>
+    (action.step === OBSERVE_STEP || action.step === 'settle_episode_search' || action.step === 'timed_out') && action.ok === false,
+  );
   switch (end?.outcome) {
     case 'no_download':
     case 'no_confirmed_download':
     case 'search_failed':
     case 'unconfirmed':
+    case 'delegated_unconfirmed':
+    case 'download_failed':
+    case 'import_unconfirmed':
       return episodeFixSearchEnd(end.outcome);
     default:
       return null;
@@ -75,7 +95,7 @@ export function savedEpisodeSearchGrab(actions: FixActionEntry[]): SearchGrab | 
 }
 
 export function episodeSearchObservationAction(
-  observation: Exclude<SearchObservation, { outcome: 'checking' | 'searching' }>,
+  observation: Exclude<SearchObservation, { outcome: 'checking' | 'searching' | 'delegated' }>,
   now: Date,
 ): FixActionEntry {
   const { outcome, commandId } = observation;
@@ -96,10 +116,13 @@ export async function observeEpisodeFixSearch(
   sonarr: EpisodeFixSearchReader,
   now: Date,
 ): Promise<SearchObservation> {
-  const receipt = fix.actionsTaken.find((a) => a.step === 'trigger_search' && a.ok === true && a.commandName === 'EpisodeSearch');
-  const commandId = typeof receipt?.commandId === 'number' && Number.isInteger(receipt.commandId) && receipt.commandId > 0
-    ? receipt.commandId : undefined;
+  const receipt = fix.actionsTaken.find((a) => a.step === 'trigger_search' && a.ok === true);
   const age = now.getTime() - fix.createdAt.getTime();
+  if (receipt?.skipped === true && receipt.searchedBy === 'sonarr') {
+    return age < OBSERVATION_WINDOW_MS ? { outcome: 'delegated' } : { outcome: 'delegated_unconfirmed' };
+  }
+  const commandId = receipt?.commandName === 'EpisodeSearch' && typeof receipt.commandId === 'number' && Number.isInteger(receipt.commandId) && receipt.commandId > 0
+    ? receipt.commandId : undefined;
   const inconclusive: SearchObservation = age < OBSERVATION_WINDOW_MS
     ? { outcome: 'checking' }
     : { outcome: 'unconfirmed', commandId };
@@ -141,14 +164,39 @@ export async function observeEpisodeFixSearch(
   if (grabs.some(({ record }) => typeof record.data?.releaseSource !== 'string' || !record.data.releaseSource))
     return inconclusive;
   const matches = grabs.filter(({ record }) => record.data?.releaseSource === 'UserInvokedSearch');
-  if (matches.length === 1 && (count === undefined || count === '1')) {
+  if (matches.length === 1 && count === '1') {
     const { record, time } = matches[0]!;
-    if (record.downloadId) {
+    if (record.downloadId && await hasExclusiveSearchWindow(sonarr, fix, commandId, startedAt, endedAt)) {
       return { outcome: 'grabbed', commandId, downloadId: record.downloadId, grabbedAt: new Date(time), grabHistoryId: record.id };
     }
   }
   if (count === undefined && matches.length === 0) {
-    return { outcome: 'no_confirmed_download', commandId };
+    return now.getTime() - endedAt >= EMPTY_RESULT_GRACE_MS
+      ? { outcome: 'no_confirmed_download', commandId }
+      : inconclusive;
   }
   return inconclusive;
+}
+
+async function hasExclusiveSearchWindow(
+  sonarr: EpisodeFixSearchReader,
+  fix: FixTarget & { targetArrChildId: number },
+  commandId: number,
+  startedAt: number,
+  endedAt: number,
+): Promise<boolean> {
+  const commands = await sonarr.listCommands().catch(() => null);
+  if (!commands?.some((command) => command.id === commandId)) return false;
+  return !commands.some((command) => {
+    if (command.id === commandId || command.status === 'queued' ||
+      (command.trigger != null && command.trigger !== 'manual')) return false;
+    const mayTargetEpisode = command.name === 'EpisodeSearch'
+      ? command.body?.episodeIds?.includes(fix.targetArrChildId) ?? true
+      : ['SeasonSearch', 'SeriesSearch', 'MissingEpisodeSearch', 'CutoffUnmetEpisodeSearch'].includes(command.name) &&
+        (command.body?.seriesId == null || command.body.seriesId === fix.arrItemId);
+    if (!mayTargetEpisode) return false;
+    const otherStart = Date.parse(command.started ?? '');
+    const otherEnd = Date.parse(command.ended ?? '');
+    return !(otherStart > endedAt || otherEnd < startedAt);
+  });
 }

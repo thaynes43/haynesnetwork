@@ -63,7 +63,7 @@ import {
   type GuideRemedies,
   type GuideStep,
 } from '@/lib/repair-guide';
-import { REMAP_CHOICE_LABELS, remapKindFor } from '@/lib/remap-guide';
+import { REMAP_CHOICE_LABELS, remapKindFor, titleFlagText } from '@/lib/remap-guide';
 import { Modal } from '@/components/modal';
 import {
   ActionProgressBlock,
@@ -109,7 +109,6 @@ export interface RepairGuideProps {
   remapOn?: boolean;
   /** D-05 — opened from a Title Check flag: start at the re-map preview with this move. */
   initialRemap?: GuideRemapStart | null;
-  episodeTitleFlag?: string | null;
   /** DESIGN-055 D-06 (PLAN-077 P5): the `release_pick` remedy, offered on each episode a re-map leaves empty. */
   releasePickOn?: boolean;
   /** Closes the guide and opens Force Search for one episode (the Release Pick's way to add a download). */
@@ -208,7 +207,6 @@ export function RepairGuide({
   intro,
   remapOn = false,
   initialRemap = null,
-  episodeTitleFlag = null,
   releasePickOn = false,
   onForceSearch,
 }: RepairGuideProps) {
@@ -252,7 +250,19 @@ export function RepairGuide({
     (isTv && pickedChild !== '' ? { scope: 'episode', childId: pickedChild, label: pickedLabel } : null);
   const scopeInput = targetToInput(effectiveTarget);
   const isSeason = effectiveTarget?.scope === 'season';
+  const isEpisode = effectiveTarget?.scope === 'episode';
+  const titleFlags = trpc.fix.titleFlags.useQuery(
+    { mediaItemId: item.id },
+    { enabled: open && isEpisode, staleTime: 60_000, retry: false, refetchOnWindowFocus: true },
+  );
+  const episodeId = effectiveTarget?.scope === 'episode' ? effectiveTarget.childId : undefined;
+  const episodeFlag = episodeId === undefined
+    ? undefined
+    : titleFlags.data?.flags.find((flag) => flag.episodeIds.includes(episodeId));
+  const episodeTitleFlag = episodeFlag ? titleFlagText(episodeFlag) : null;
   const remapKind = remapKindFor({ remapOn, arrKind: item.arrKind, target: effectiveTarget });
+  const canOfferMove = remapKind === 'single' && titleFlags.isSuccess && (episodeFlag?.movable ?? true);
+  const episodeReplacement = episodeReplacementChoice(effectiveTarget?.scope, reason, episodeFlag !== undefined);
   const episodeIds = isSeason && remedies.season_guard && chosen.size > 0 ? [...chosen].sort((a, b) => a - b) : undefined;
 
   const seasonChoices = trpc.fix.seasonChoices.useQuery(
@@ -296,6 +306,7 @@ export function RepairGuide({
   const previewInput = {
     mediaItemId: item.id,
     ...scopeInput,
+    reason,
     ...(episodeIds ? { episodeIds } : {}),
     ...(packChoice === 'replace' && !isSeason ? { replaceFile: true } : {}),
     ...(languagePlan ? { wantedLanguage: wanted } : {}),
@@ -382,19 +393,24 @@ export function RepairGuide({
   }
 
   function afterReason() {
-    if (remapPicked && remapKind !== null) {
-      setRemapBack('reason');
-      go(stepAfterChoice('remap', remedies));
+    if (isEpisode && (remapPicked || reason === 'other') && titleFlags.isPending) return;
+    if (remapPicked && isEpisode) {
+      go(canOfferMove ? 'episode-repair-choice' : 'episode-replacement');
       return;
     }
+    if (episodeReplacement !== null) {
+      go(episodeReplacement === 'replace' ? 'episode-replacement' : 'episode-repair-choice');
+      return;
+    }
+    advanceReason();
+  }
+
+  function advanceReason() {
     if (reason === 'other' && reasonText.trim() === '') {
       setError('Tell us what is wrong. A few words are enough.');
       return;
     }
-    const replacement = episodeReplacementChoice(effectiveTarget?.scope, reason, episodeTitleFlag !== null);
-    if (replacement === 'replace') go('episode-replacement');
-    else if (replacement === 'choose') go('episode-repair-choice');
-    else go(stepAfterChoice(reason, remedies));
+    go(stepAfterChoice(reason, remedies));
   }
 
   function submit(extra: Record<string, unknown> = {}) {
@@ -565,7 +581,7 @@ export function RepairGuide({
                 {reasons.map((value) => (
                   <Fragment key={value}>
                     {/* DESIGN-055 D-04: the re-map choice sits just before "It's a different show or movie". */}
-                    {value === 'wrong_content' && remapKind !== null && remapChoiceOn('reason', remapKind, remedies) ? (
+                    {value === 'wrong_content' && isEpisode ? (
                       <li>
                         <label className="check-row">
                           <input
@@ -575,7 +591,7 @@ export function RepairGuide({
                             checked={remapPicked}
                             onChange={() => setRemapPicked(true)}
                           />
-                          <span>{REMAP_CHOICE_LABELS[remapKind]}</span>
+                          <span>{REMAP_CHOICE_LABELS.single}</span>
                         </label>
                       </li>
                     ) : null}
@@ -592,8 +608,8 @@ export function RepairGuide({
                           }}
                         />
                         <span>
-                          {value === 'wrong_content' && effectiveTarget?.scope === 'episode'
-                            ? "This file plays the wrong episode or show"
+                          {value === 'wrong_content' && isEpisode
+                            ? 'It plays a different show'
                             : (GUIDE_REASON_LABELS[value] ?? FIX_REASON_LABELS[value])}
                         </span>
                       </label>
@@ -602,7 +618,7 @@ export function RepairGuide({
                 ))}
               </ul>
             </fieldset>
-            {reason === 'other' && !remapPicked ? (
+            {reason === 'other' && !remapPicked && !isEpisode ? (
               <label className="field">
                 <span>Tell us more</span>
                 <textarea
@@ -615,7 +631,11 @@ export function RepairGuide({
               </label>
             ) : null}
             <div className="form-actions">
-              <button type="submit" className="btn primary">
+              <button
+                type="submit"
+                className="btn primary"
+                disabled={isEpisode && (remapPicked || reason === 'other') && titleFlags.isPending}
+              >
                 Next
               </button>
             </div>
@@ -626,16 +646,57 @@ export function RepairGuide({
         return (
           <div className="repair-guide__step">
             {targetLine}
-            <h3 className="repair-guide__question">Do you want to replace this episode&rsquo;s file?</h3>
+            <h3 className="repair-guide__question">What do you want to do?</h3>
             <div className="form-actions">
               <button type="button" className="btn primary" onClick={() => go('episode-replacement')}>
                 Replace this episode&rsquo;s file
               </button>
-              <button type="button" className="btn" onClick={() => go(stepAfterChoice('other', remedies))}>
-                Continue with a different issue
-              </button>
+              {remapPicked ? (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!canOfferMove}
+                  onClick={() => {
+                    if (!canOfferMove) return;
+                    setRemapBack('episode-repair-choice');
+                    go('remap');
+                  }}
+                >
+                  Move this file to the episode it plays
+                </button>
+              ) : (
+                <button type="button" className="btn" onClick={() => go('episode-other-description')}>
+                  Continue with a different issue
+                </button>
+              )}
             </div>
           </div>
+        );
+
+      case 'episode-other-description':
+        return (
+          <form
+            className="admin-form fix-form repair-guide__step"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (episodeReplacement === 'replace') go('episode-replacement');
+              else advanceReason();
+            }}
+          >
+            {targetLine}
+            <label className="field">
+              <span>Describe the different issue</span>
+              <textarea
+                maxLength={500}
+                rows={3}
+                value={reasonText}
+                onChange={(event) => setReasonText(event.target.value)}
+              />
+            </label>
+            <div className="form-actions">
+              <button type="submit" className="btn primary">Next</button>
+            </div>
+          </form>
         );
 
       case 'episode-replacement':

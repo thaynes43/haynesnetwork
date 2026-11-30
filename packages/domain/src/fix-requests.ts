@@ -13,6 +13,8 @@ import {
   type Transaction,
 } from '@hnet/db';
 import { and, eq, gt, gte, inArray, ne, sql } from 'drizzle-orm';
+import type { SonarrClient } from '@hnet/arr/read';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   FixAlreadyOpenError,
   FixRateLimitError,
@@ -25,6 +27,7 @@ import { seerrIssueLinkFor } from './seerr-issue-link';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
 import { resolveFixTarget, type FixScope, type SearchScope } from './action-scope';
 import {
+  episodeFixSearchEnd,
   episodeSearchObservationAction,
   isObservedEpisodeFix,
   observeEpisodeFixSearch,
@@ -499,7 +502,7 @@ export async function appendFixActions(input: {
 
 export interface CompleteFixRequestsInput {
   db?: DbClient;
-  sonarr?: EpisodeFixSearchReader;
+  sonarr?: EpisodeFixSearchReader & Pick<SonarrClient, 'listEpisodes' | 'listEpisodeFileReleases'>;
   arrInstanceId?: string;
   asOf?: Date;
 }
@@ -509,10 +512,8 @@ export interface CompletedFix {
   completedEventId: string;
 }
 
-/** Observe the command outside the DB lock, then record its first complete observation. */
-async function reconcileEpisodeFixSearches(input: CompleteFixRequestsInput, sonarr: EpisodeFixSearchReader) {
-  const db = resolveDb(input.db);
-  const targets = await db.select({
+function episodeFixTargets(db: DbClient, arrInstanceId?: string, fixRequestId?: string) {
+  return db.select({
     id: fixRequests.id,
     mediaItemId: fixRequests.mediaItemId,
     targetArrChildId: fixRequests.targetArrChildId,
@@ -523,42 +524,129 @@ async function reconcileEpisodeFixSearches(input: CompleteFixRequestsInput, sona
     actionsTaken: fixRequests.actionsTaken,
     arrKind: mediaItems.arrKind,
     arrItemId: mediaItems.arrItemId,
+    arrInstanceId: mediaItems.arrInstanceId,
   }).from(fixRequests).innerJoin(mediaItems, eq(mediaItems.id, fixRequests.mediaItemId)).where(and(
     eq(fixRequests.status, 'search_triggered'),
     eq(fixRequests.reason, 'other'),
     eq(fixRequests.targetScope, 'episode'),
     eq(mediaItems.arrKind, 'sonarr'),
-    eq(mediaItems.arrInstanceId, input.arrInstanceId ?? 'main'),
-    sql`NOT ${fixRequests.actionsTaken} @> '[{"step":"observe_episode_search"}]'::jsonb`,
+    arrInstanceId === undefined ? undefined : eq(mediaItems.arrInstanceId, arrInstanceId),
+    fixRequestId === undefined ? undefined : eq(fixRequests.id, fixRequestId),
   ));
+}
+
+async function saveEpisodeSearchObservation(db: DbClient, fix: { id: string; mediaItemId: string }, action: FixActionEntry, now: Date) {
+  const failed = action.ok === false;
+  return inTransaction(db, async (tx) => {
+    const [written] = await tx.update(fixRequests).set({
+      ...(failed ? { status: 'failed' } : {}),
+      actionsTaken: sql`${fixRequests.actionsTaken} || ${JSON.stringify([action])}::jsonb`,
+      updatedAt: sql`now()`,
+    }).where(and(
+      eq(fixRequests.id, fix.id),
+      eq(fixRequests.status, 'search_triggered'),
+      sql`NOT ${fixRequests.actionsTaken} @> '[{"step":"observe_episode_search"}]'::jsonb`,
+    )).returning({ id: fixRequests.id });
+    if (written && failed) {
+      await tx.insert(ledgerEvents).values({
+        mediaItemId: fix.mediaItemId,
+        eventType: 'fix_failed',
+        source: 'app',
+        occurredAt: now,
+        payload: { fixRequestId: fix.id, transition: 'failed', reason: action.outcome, message: action.note },
+      });
+    }
+    return written !== undefined;
+  });
+}
+
+/** Capture a quick command's result before Sonarr drops its message from the command cache. */
+export async function captureEpisodeFixSearch(input: { db?: DbClient; fixRequestId: string; sonarr: EpisodeFixSearchReader }) {
+  const db = resolveDb(input.db);
+  const [fix] = await episodeFixTargets(db, undefined, input.fixRequestId);
+  if (!fix || !isObservedEpisodeFix(fix)) return;
+  const observation = await Promise.race([
+    delay(1250).then(() => observeEpisodeFixSearch(fix, input.sonarr, new Date())),
+    delay(2500, undefined, { ref: false }),
+  ]);
+  if (!observation || observation.outcome === 'checking' || observation.outcome === 'searching' || observation.outcome === 'delegated') return;
+  const now = new Date();
+  await saveEpisodeSearchObservation(db, fix, episodeSearchObservationAction(observation, now), now);
+}
+
+/** Read Sonarr and the ledger outside DB locks. The final status and audit land in one transaction. */
+async function reconcileEpisodeFixSearches(input: CompleteFixRequestsInput, sonarr: NonNullable<CompleteFixRequestsInput['sonarr']>) {
+  const db = resolveDb(input.db);
+  const targets = await episodeFixTargets(db, input.arrInstanceId ?? 'main');
+  const completed: CompletedFix[] = [];
   for (const fix of targets) {
     if (!isObservedEpisodeFix(fix)) continue;
     const now = input.asOf ?? new Date();
-    const observation = await observeEpisodeFixSearch(fix, sonarr, now);
-    if (observation.outcome === 'checking' || observation.outcome === 'searching') continue;
-    const action = episodeSearchObservationAction(observation, now);
-    const failed = observation.outcome !== 'grabbed';
-    await inTransaction(db, async (tx) => {
+    let grab = savedEpisodeSearchGrab(fix.actionsTaken);
+    if (!grab) {
+      const observation = await observeEpisodeFixSearch(fix, sonarr, now);
+      if (observation.outcome === 'checking' || observation.outcome === 'searching' || observation.outcome === 'delegated') continue;
+      const written = await saveEpisodeSearchObservation(db, fix, episodeSearchObservationAction(observation, now), now);
+      if (!written || observation.outcome !== 'grabbed') continue;
+      grab = observation;
+    }
+    const [event] = await db.select({ id: ledgerEvents.id, eventType: ledgerEvents.eventType, payload: ledgerEvents.payload })
+      .from(ledgerEvents).where(and(
+        eq(ledgerEvents.mediaItemId, fix.mediaItemId), eq(ledgerEvents.source, 'sonarr'),
+        gt(ledgerEvents.occurredAt, grab.grabbedAt),
+        sql`${ledgerEvents.payload}->>'arrInstanceId' = ${fix.arrInstanceId}`,
+        sql`${ledgerEvents.payload}->>'episodeId' = ${String(fix.targetArrChildId)}`,
+        sql`${ledgerEvents.payload}->>'seriesId' = ${String(fix.arrItemId)}`,
+        sql`${ledgerEvents.payload}->>'downloadId' = ${grab.downloadId}`,
+        sql`((${ledgerEvents.eventType} = 'imported'
+          AND ${ledgerEvents.payload}->>'rawEventType' = 'downloadFolderImported'
+          AND nullif(btrim(${ledgerEvents.payload}->>'downloadClient'), '') IS NOT NULL
+          AND ${ledgerEvents.payload}->>'episodeFileId' IS NOT NULL
+          AND ${ledgerEvents.payload}->>'size' IS NOT NULL)
+          OR (${ledgerEvents.eventType} = 'download_failed' AND ${ledgerEvents.payload}->>'rawEventType' = 'downloadFailed'))`,
+      )).orderBy(sql`${ledgerEvents.occurredAt} DESC`, ledgerEvents.id).limit(1);
+    if (!event) continue;
+    const failed = event.eventType === 'download_failed';
+    const fileId = event.payload.episodeFileId;
+    if (!failed) {
+      const size = event.payload.size;
+      if (typeof fileId !== 'number' || !Number.isSafeInteger(fileId) || fileId <= 0 ||
+        typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0) continue;
+      const episodes = await sonarr.listEpisodes(fix.arrItemId).catch(() => []);
+      if (!episodes.some((episode) => episode.id === fix.targetArrChildId && episode.seriesId === fix.arrItemId &&
+        episode.hasFile && episode.episodeFileId === fileId)) continue;
+      const files = await sonarr.listEpisodeFileReleases(fix.arrItemId).catch(() => []);
+      if (!files.some((file) => file.id === fileId && file.seriesId === fix.arrItemId && file.size === size &&
+        Date.parse(file.dateAdded ?? '') > grab.grabbedAt.getTime())) continue;
+    }
+    const download = grab;
+    const settled = await inTransaction(db, async (tx) => {
+      const actions: FixActionEntry[] = [{
+        step: 'settle_episode_search', at: now.toISOString(), ok: !failed,
+        outcome: failed ? 'download_failed' : 'import_verified', downloadId: download.downloadId,
+        eventId: event.id, ...(failed ? {} : { episodeFileId: fileId, size: event.payload.size }),
+      }];
       const [written] = await tx.update(fixRequests).set({
-        ...(failed ? { status: 'failed' } : {}),
-        actionsTaken: sql`${fixRequests.actionsTaken} || ${JSON.stringify([action])}::jsonb`,
+        status: failed ? 'failed' : 'completed',
+        completedEventId: failed ? null : event.id,
+        actionsTaken: sql`${fixRequests.actionsTaken} || ${JSON.stringify(actions)}::jsonb`,
         updatedAt: sql`now()`,
-      }).where(and(
-        eq(fixRequests.id, fix.id),
-        eq(fixRequests.status, 'search_triggered'),
-        sql`NOT ${fixRequests.actionsTaken} @> '[{"step":"observe_episode_search"}]'::jsonb`,
-      )).returning({ id: fixRequests.id });
-      if (written && failed) {
-        await tx.insert(ledgerEvents).values({
-          mediaItemId: fix.mediaItemId,
-          eventType: 'fix_failed',
-          source: 'app',
-          occurredAt: now,
-          payload: { fixRequestId: fix.id, transition: 'failed', reason: observation.outcome, message: action.note },
-        });
-      }
+      }).where(and(eq(fixRequests.id, fix.id), eq(fixRequests.status, 'search_triggered'))).returning({ id: fixRequests.id });
+      if (!written) return false;
+      await tx.insert(ledgerEvents).values({
+        mediaItemId: fix.mediaItemId,
+        eventType: failed ? 'fix_failed' : 'fix_completed',
+        source: 'app',
+        occurredAt: now,
+        payload: { fixRequestId: fix.id, grabHistoryId: download.grabHistoryId,
+          ...(failed ? { reason: 'download_failed', downloadFailedEventId: event.id, message: episodeFixSearchEnd('download_failed').message }
+            : { completedEventId: event.id, episodeFileId: fileId }) },
+      });
+      return true;
     });
+    if (settled && !failed) completed.push({ fixRequestId: fix.id, completedEventId: event.id });
   }
+  return completed;
 }
 
 /**
@@ -577,7 +665,7 @@ async function reconcileEpisodeFixSearches(input: CompleteFixRequestsInput, sona
 export async function completeFixRequests(
   input: CompleteFixRequestsInput = {},
 ): Promise<{ completed: CompletedFix[] }> {
-  if (input.sonarr) await reconcileEpisodeFixSearches(input, input.sonarr);
+  const verified = input.sonarr ? await reconcileEpisodeFixSearches(input, input.sonarr) : [];
   return inTransaction(input.db, async (tx) => {
     const open = await tx
       .select({
@@ -603,11 +691,9 @@ export async function completeFixRequests(
       )
       .for('update', { of: fixRequests });
 
-    const completed: CompletedFix[] = [];
+    const completed = verified;
     for (const fix of open) {
-      const scopedEpisode = isObservedEpisodeFix(fix);
-      const searchGrab = scopedEpisode ? savedEpisodeSearchGrab(fix.actionsTaken) : null;
-      if (scopedEpisode && !searchGrab) continue;
+      if (isObservedEpisodeFix(fix)) continue;
       const matchedEventIds: string[] = [];
       let replacementIds: number[] | null = null;
       if (fix.reason === 'wrong_content' && fix.pathTaken === 'delete_search' &&
@@ -637,18 +723,8 @@ export async function completeFixRequests(
         }
         if (matchedEventIds.length !== replacementIds.length) continue;
       }
-      const childMatch = searchGrab
-        ? and(
-            eq(ledgerEvents.source, 'sonarr'),
-            gt(ledgerEvents.occurredAt, searchGrab.grabbedAt),
-            sql`${ledgerEvents.payload}->>'arrInstanceId' = ${fix.arrInstanceId}`,
-            sql`${ledgerEvents.payload}->>'rawEventType' = 'downloadFolderImported'`,
-            sql`${ledgerEvents.payload}->>'episodeId' = ${String(fix.targetArrChildId)}`,
-            sql`${ledgerEvents.payload}->>'seriesId' = ${String(fix.arrItemId)}`,
-            sql`${ledgerEvents.payload}->>'downloadId' = ${searchGrab.downloadId}`,
-            sql`nullif(btrim(${ledgerEvents.payload}->>'downloadClient'), '') IS NOT NULL`,
-          )
-        : fix.targetArrChildId === null
+      const childMatch =
+        fix.targetArrChildId === null
           ? sql`true`
           : sql`(${ledgerEvents.payload}->>'episodeId' = ${String(fix.targetArrChildId)}
               OR ${ledgerEvents.payload}->>'albumId' = ${String(fix.targetArrChildId)})`;
@@ -678,7 +754,6 @@ export async function completeFixRequests(
         source: 'app',
         occurredAt: new Date(),
         payload: { fixRequestId: fix.id, completedEventId: event.id,
-          ...(searchGrab ? { grabHistoryId: searchGrab.grabHistoryId } : {}),
           ...(replacementIds ? { targetEpisodeIds: replacementIds, completedEventIds: matchedEventIds } : {}) },
       });
       completed.push({ fixRequestId: fix.id, completedEventId: event.id });
@@ -703,8 +778,8 @@ export interface TimedOutFix {
 /**
  * The never-stuck safety net (runs in the sync cron path alongside completeFixRequests). Any fix
  * still in an OPEN status (pending / actioned / search_triggered) older than the horizon closes to
- * the terminal 'timed_out' with an actions_taken audit note — no ledger event type is added (the
- * row IS the BC-03 audit record, exactly as the search_triggered step writes none). This is the
+ * the terminal 'timed_out' with an actions_taken audit note. A confirmed Sonarr episode search
+ * download with no verified import also gets a reason in its History. This is the
  * ONLY lifecycle path that closes a bazarr_subtitle fix: it is fire-and-forget (completeFixRequests
  * excludes it — no 'imported' event ever lands), so without a timeout it would hold the
  * one-open-fix-per-target lock forever. 'timed_out' is NOT an OPEN status, so the block releases.
@@ -719,7 +794,7 @@ export async function expireStaleFixRequests(
   const ref = input.asOf ? sql`${input.asOf.toISOString()}::timestamptz` : sql`now()`;
   return inTransaction(input.db, async (tx) => {
     const stale = await tx
-      .select({ id: fixRequests.id })
+      .select({ id: fixRequests.id, mediaItemId: fixRequests.mediaItemId, actionsTaken: fixRequests.actionsTaken })
       .from(fixRequests)
       .where(
         and(
@@ -731,10 +806,12 @@ export async function expireStaleFixRequests(
 
     const timedOut: TimedOutFix[] = [];
     for (const fix of stale) {
+      const grab = savedEpisodeSearchGrab(fix.actionsTaken);
       const note: FixActionEntry = {
         step: 'timed_out',
         at: new Date().toISOString(),
         note: `auto-closed after ${horizonHours}h with no confirmed import`,
+        ...(grab ? { ok: false, outcome: 'import_unconfirmed', note: episodeFixSearchEnd('import_unconfirmed').message } : {}),
       };
       await tx
         .update(fixRequests)
@@ -744,6 +821,15 @@ export async function expireStaleFixRequests(
           updatedAt: sql`now()`,
         })
         .where(eq(fixRequests.id, fix.id));
+      if (grab) {
+        await tx.insert(ledgerEvents).values({
+          mediaItemId: fix.mediaItemId,
+          eventType: 'fix_failed',
+          source: 'app',
+          occurredAt: new Date(note.at),
+          payload: { fixRequestId: fix.id, reason: note.outcome, message: note.note, grabHistoryId: grab.grabHistoryId },
+        });
+      }
       timedOut.push({ fixRequestId: fix.id });
     }
     return { timedOut };

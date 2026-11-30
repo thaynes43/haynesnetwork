@@ -42,17 +42,16 @@ import {
   SubtitleFixUnsupportedError,
 } from './errors';
 import { getRepairGuideRemedies, type RepairGuideRemedies } from './repair-guide-settings';
-import { forgetReleaseLists, planApplies, planFix, type FixPlan, type PlanReplacement } from './fix-plan';
+import { assertEpisodeFixSafe, forgetReleaseLists, planApplies, planFix, type FixPlan, type PlanReplacement } from './fix-plan';
 import { languagePlanApplies, readLanguagePlan } from './language-replace';
 import { languageVerdict, readFileAudio } from './language-check';
 import { arrSearchesAfterMarkFailed, audioLanguageName } from './fix-guards';
 import { resolveDb } from './db-client';
-import { assertFixAllowed, createFixRequest, recordFixAction } from './fix-requests';
+import { assertFixAllowed, captureEpisodeFixSearch, createFixRequest, recordFixAction } from './fix-requests';
 import { arrApiBasePath, type ArrClientBundle } from './arr-clients';
 import type { ArrDownloadClientConfig } from '@hnet/arr';
 import { listMediaChildren } from './media-children';
 import { resolveFixTarget, type FixScope, type SearchScope } from './action-scope';
-import { listTitleFlags } from './title-check';
 
 export interface RunFixRequestInput {
   /** PLAN-077 P7 — the Seerr issue the guide was opened from (kept only when it is open and on this title). */
@@ -150,23 +149,6 @@ function searchLeftToArr(base: string, kind: ArrKind): FixActionEntry {
   });
 }
 
-async function hasCurrentEpisodeTitleFlag(input: RunFixRequestInput, episodeId: number): Promise<boolean> {
-  try {
-    const flags = await listTitleFlags({
-      db: input.db,
-      sonarr: input.arr.read.sonarr,
-      mediaItemId: input.mediaItemId,
-      episodeId,
-    });
-    return flags.length > 0;
-  } catch (error) {
-    if (error instanceof ArrError) {
-      throw new FixRefusedError('nothing_safe', "Couldn't fix this episode. The media manager didn't confirm which file is on it.");
-    }
-    throw error;
-  }
-}
-
 export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRequestResult> {
   const db = resolveDb(input.db);
   const [item] = await db
@@ -196,28 +178,14 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
     seasonNumber: input.seasonNumber,
   });
 
-  // DESIGN-055 D-15 — a wrong-file episode must not go through the legacy blocklist/delete paths.
-  if (
-    kind === 'sonarr' && scope === 'episode' && targetChildId !== null && input.requesterId !== null &&
-    (input.reason === 'wrong_content' || input.reason === 'other')
-  ) {
-    const wrongFile = input.reason === 'wrong_content' || await hasCurrentEpisodeTitleFlag(input, targetChildId);
-    if (wrongFile) {
-      await assertFixAllowed({
-        db: input.db,
-        requesterId: input.requesterId,
-        requesterIsAdmin: input.requesterIsAdmin,
-        mediaItemId: item.id,
-        scope,
-        targetArrChildId: targetChildId,
-        seasonNumber,
-      });
-      throw new FixRefusedError(
-        'nothing_safe',
-        "Couldn't fix this episode. Replacing it could remove the current file before the new one is in place.",
-      );
-    }
-  }
+  await assertEpisodeFixSafe({
+    ...input,
+    arrKind: kind,
+    arrItemId: item.arrItemId,
+    scope,
+    episodeId: targetChildId,
+    seasonNumber,
+  });
 
   // ADR-016 / D-19: a missing_subtitles Fix routes to Bazarr (subtitle search), never the
   // blocklist/delete paths — a subtitle gap is not a bad grab. Placed BEFORE the season
@@ -482,6 +450,9 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
     if (err instanceof ArrError)
       await fail(stepFailed('trigger_search', commandEndpoint, err), err);
     throw err;
+  }
+  if (kind === 'sonarr' && input.reason === 'other') {
+    await captureEpisodeFixSearch({ db: input.db, fixRequestId, sonarr: input.arr.read.sonarr }).catch(() => undefined);
   }
 
   return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel };
@@ -943,6 +914,9 @@ async function runGuardedFix(
     } catch (err) {
       if (err instanceof ArrError) await fail(stepFailed('trigger_search', endpoint, err), err);
       throw err;
+    }
+    if (kind === 'sonarr' && resolved.scope === 'episode' && input.reason === 'other') {
+      await captureEpisodeFixSearch({ db: input.db, fixRequestId, sonarr: input.arr.read.sonarr }).catch(() => undefined);
     }
   };
   const leaveSearchToArr = async () =>

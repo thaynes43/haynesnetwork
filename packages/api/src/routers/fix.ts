@@ -184,6 +184,7 @@ export const fixRouter = router({
           targetChildId: z.number().int().positive().optional(),
           seasonNumber: z.number().int().min(0).optional(),
           ...guideChoices,
+          reason: z.enum(FIX_REASONS).optional(),
           /** DESIGN-055 D-08 rule 4 — a Wrong language Fix: the wanted language (the Language Replace's plan). */
           wantedLanguage: languageCode.optional(),
         })
@@ -192,6 +193,7 @@ export const fixRouter = router({
     .query(async ({ ctx, input }) => {
       return mapDomainErrors(async () => {
         const plan = await previewRepairPlan({
+          reason: input.reason,
           wantedLanguage: input.wantedLanguage,
           db: ctx.db,
           arr: resolveArrBundle(ctx),

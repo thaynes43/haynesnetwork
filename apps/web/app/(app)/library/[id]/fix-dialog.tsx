@@ -32,6 +32,7 @@ import {
   type SearchProgressInput,
 } from '@/components/action-progress';
 import { RepairGuide, type GuidePlayTarget, type GuideRemapStart } from './repair-guide';
+import { titleFlagText } from '@/lib/remap-guide';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
 export interface FixDialogProps {
@@ -60,7 +61,6 @@ export interface FixDialogProps {
    * this move (the file on one episode belongs on the one its name says). Ignored while the remedy is off.
    */
   initialRemap?: GuideRemapStart | null;
-  episodeTitleFlag?: string | null;
   /**
    * DESIGN-055 D-06 (PLAN-077 P5): open Force Search for one episode in place of the guide (the Release Pick sends a
    * download that needs a hand to Force Search, whose Import Check adds it).
@@ -91,7 +91,6 @@ export function FixDialog(props: FixDialogProps) {
         intro={props.intro}
         remapOn={guide.data.remapOn}
         initialRemap={props.initialRemap ?? null}
-        episodeTitleFlag={props.episodeTitleFlag ?? null}
         releasePickOn={guide.data.releasePickOn}
         onForceSearch={props.onForceSearch}
       />
@@ -108,9 +107,7 @@ interface DoneState {
   searchInput: SearchProgressInput;
 }
 
-function ClassicFixDialog({
-  open, onClose, item, target, onSubmitted, initialReason, intro, episodeTitleFlag,
-}: FixDialogProps) {
+function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialReason, intro }: FixDialogProps) {
   const seerrLink = useSeerrIssueLink();
   const needsTarget = item.arrKind === 'sonarr' || item.arrKind === 'lidarr';
   const targetNoun = item.arrKind === 'sonarr' ? 'episode' : 'album';
@@ -127,7 +124,16 @@ function ClassicFixDialog({
   const reason: FixReasonName =
     pickedReason ?? (initialReason && reasons.includes(initialReason) ? initialReason : 'wont_play_corrupt');
   const scope = preselected?.scope ?? (item.arrKind === 'sonarr' ? 'episode' : undefined);
-  const replacement = episodeReplacementChoice(scope, reason, Boolean(episodeTitleFlag));
+  const isEpisode = scope === 'episode';
+  const episodeId = preselected?.childId ?? targetChildId;
+  const titleFlags = trpc.fix.titleFlags.useQuery(
+    { mediaItemId: item.id },
+    { enabled: open && isEpisode && episodeId !== '', staleTime: 60_000, retry: false, refetchOnWindowFocus: true },
+  );
+  const episodeFlag = isEpisode && episodeId !== '' ? titleFlags.data?.flags.find((flag) => flag.episodeIds.includes(episodeId)) : undefined;
+  const episodeTitleFlag = episodeFlag ? titleFlagText(episodeFlag) : null;
+  const replacement = episodeReplacementChoice(scope, reason, episodeFlag !== undefined);
+  const [describingOther, setDescribingOther] = useState(false);
   const replacementFailure = `${EPISODE_REPLACEMENT_FAILED}. ${EPISODE_REPLACEMENT_REASON}`;
   const [reasonText, setReasonText] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -187,6 +193,7 @@ function ClassicFixDialog({
     setTargetChildId('');
     setReason(null);
     setReasonText('');
+    setDescribingOther(false);
     setError(null);
     setDone(null);
     setRetried(false);
@@ -216,12 +223,16 @@ function ClassicFixDialog({
     } else {
       scopeInput = {}; // radarr movie (item scope)
     }
-    if (reason === 'other' && reasonText.trim() === '') {
-      setError('Tell us what is wrong — the Other reason needs a few words.');
-      return;
-    }
     if (replacement === 'replace') {
       setError(replacementFailure);
+      return;
+    }
+    if (replacement === 'choose' && !describingOther) {
+      setDescribingOther(true);
+      return;
+    }
+    if (reason === 'other' && reasonText.trim() === '') {
+      setError('Tell us what is wrong. A few words are enough.');
       return;
     }
     create.mutate({
@@ -335,12 +346,18 @@ function ClassicFixDialog({
                       name="fix-reason"
                       value={value}
                       checked={reason === value}
-                      onChange={() => setReason(value)}
+                      onChange={() => {
+                        setReason(value);
+                        if (describingOther) {
+                          setDescribingOther(false);
+                          setReasonText('');
+                        }
+                      }}
                     />
                     <span>
                       {value === 'wrong_content' && scope === 'episode'
                         ? 'This file plays the wrong episode or show'
-                        : FIX_REASON_LABELS[value]}
+                        : value === 'other' && isEpisode ? 'Something else' : FIX_REASON_LABELS[value]}
                     </span>
                   </label>
                 </li>
@@ -348,9 +365,10 @@ function ClassicFixDialog({
             </ul>
           </fieldset>
 
-          {reason === 'other' ? (
+
+          {reason === 'other' && (!isEpisode || (replacement === 'choose' && describingOther)) ? (
             <label className="field">
-              <span>Tell us more</span>
+              <span>{isEpisode ? 'Describe the different issue' : 'Tell us more'}</span>
               <textarea
                 required
                 maxLength={500}
@@ -363,7 +381,7 @@ function ClassicFixDialog({
           ) : null}
 
           <div className="form-actions">
-            {replacement === 'choose' ? (
+            {replacement === 'choose' && !describingOther ? (
               <button
                 type="button"
                 className="btn"
@@ -374,7 +392,7 @@ function ClassicFixDialog({
               </button>
             ) : null}
             <button type="submit" className="btn primary" disabled={create.isPending}>
-              {create.isPending ? 'Submitting…' : 'Submit fix'}
+              {create.isPending ? 'Submitting…' : replacement === 'choose' && !describingOther ? 'Continue with a different issue' : 'Submit fix'}
             </button>
             <button type="button" className="btn" disabled={create.isPending} onClick={close}>
               Cancel

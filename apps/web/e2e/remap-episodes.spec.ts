@@ -68,9 +68,9 @@ function fileOn(state: RemapSeasonState, n: number) {
   return state.files.find((f) => f.id === ep.episodeFileId) ?? null;
 }
 
-async function stageRemapSeason(): Promise<void> {
+async function stageRemapSeason(occupiedDestination = false): Promise<void> {
   await stubArr('/_stub/reset');
-  await stubArr('/_stub/remap', { on: true });
+  await stubArr('/_stub/remap', { on: true, occupiedDestination });
 }
 
 /** Run the real hourly Title Check once against the stub (it reads the season's import history). */
@@ -157,6 +157,50 @@ test.describe('Episode Re-map (ADR-109 C-02 / DESIGN-055 D-04, D-05, PLAN-077 P4
     await stubArr('/_stub/reset');
     // Later specs expect today's Fix.
     await asAdmin(browser, (page) => setRemap(page, false));
+  });
+
+  test('wrong title and Something else keep the reported and occupied adjacent files in place', async ({ page }) => {
+    await stageRemapSeason(true);
+    runTitleCheck();
+    const before = await remapSeason();
+    await signIn(page, 'member');
+    const season = await openSeasonThree(page);
+    const reported = season.locator('.child-row').filter({ hasText: 'S03E02 · Disney Plus' });
+    const flag = reported.getByTestId('title-check-flag');
+    await expect(flag).toContainText("This file's name points to S03E01 · All You Can Fit");
+    await expect(flag.getByRole('button', { name: 'Move it' })).toHaveCount(0);
+    await expect(flag.getByRole('link', { name: 'Ask staff' })).toHaveCount(0);
+    const dialog = page.getByRole('dialog', { name: 'Fix Breaking Prod' });
+    for (const reason of ["It's a different episode of this show", 'Something else']) {
+      await reported.getByRole('button', { name: 'Fix' }).click();
+      await dialog.getByRole('radio', { name: reason }).check();
+      await dialog.getByRole('button', { name: 'Next' }).click();
+      await expect(dialog.getByRole('heading', { name: "Couldn't fix this episode" })).toBeVisible();
+      await expect(dialog).toContainText('S03E02 · Disney Plus');
+      await expect(dialog).toContainText("This file's name points to S03E01 · All You Can Fit");
+      await expect(dialog.getByRole('button', { name: /Move this file|Search again/ })).toHaveCount(0);
+      await dialog.getByRole('button', { name: 'Done' }).click();
+    }
+
+    // An unflagged episode can also ask for replacement through Other. A separate
+    // issue gets a new description only after the member chooses that route.
+    const unflagged = season.locator('.child-row').filter({ hasText: 'S03E10 · Spice It Up' });
+    await unflagged.getByRole('button', { name: 'Fix' }).click();
+    await dialog.getByRole('radio', { name: 'Something else' }).check();
+    await dialog.getByRole('button', { name: 'Next' }).click();
+    await expect(dialog.getByRole('textbox')).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Replace this episode’s file' }).click();
+    await expect(dialog.getByRole('heading', { name: "Couldn't fix this episode" })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Done' }).click();
+    await unflagged.getByRole('button', { name: 'Fix' }).click();
+    await dialog.getByRole('radio', { name: 'Something else' }).check();
+    await dialog.getByRole('button', { name: 'Next' }).click();
+    await dialog.getByRole('button', { name: 'Continue with a different issue' }).click();
+    await expect(dialog.getByRole('textbox', { name: 'Describe the different issue' })).toHaveValue('');
+    expect(await arrCalls()).toEqual([]);
+    const after = await remapSeason();
+    expect(fileOn(after, 1)).toEqual(fileOn(before, 1));
+    expect(fileOn(after, 2)).toEqual(fileOn(before, 2));
   });
 
   test('a Title Check flag opens the one move its file name points at, and the file moves (D-05)', async ({ page }, testInfo) => {

@@ -77,6 +77,9 @@ export interface ActionProgress {
   message?: string;
   /** When a terminal search outcome has its own short label and plain-language reason. */
   label?: string;
+  /** Continue polling until sync closes the Fix and releases the per-target lock. */
+  awaitingSync?: boolean;
+  retryAllowed?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -559,6 +562,7 @@ export interface ComputeFixProgressInput {
   /** The caller — own-fix (requester) or admin may read; anyone else sees NOT_FOUND (no leak). */
   requesterId: string;
   requesterIsAdmin?: boolean;
+  asOf?: Date;
 }
 
 /**
@@ -596,6 +600,8 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
   // A fix closed to a non-open terminal the projection has no live phase for (timed_out /
   // closed_manually) reports a terminal phase so the client stops polling — no *arr read needed.
   if (fix.status === 'timed_out' || fix.status === 'closed_manually') {
+    const settled = savedEpisodeFixSearchEnd(fix.actionsTaken);
+    if (settled) return settled;
     return {
       phase: 'nothing_found',
       message:
@@ -605,7 +611,7 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
     };
   }
 
-  const now = new Date();
+  const now = input.asOf ?? new Date();
   const anchorAt = fix.createdAt;
   const kind = fix.arrKind;
   const rowTerminal =
@@ -619,7 +625,10 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
     if (!grab) {
       const observation = await observeEpisodeFixSearch(fix, input.arr.read.sonarr, now);
       if (observation.outcome === 'checking' || observation.outcome === 'searching') return { phase: observation.outcome };
-      if (observation.outcome !== 'grabbed') return episodeFixSearchEnd(observation.outcome);
+      if (observation.outcome === 'delegated') {
+        return { phase: 'checking', label: 'Sonarr handles the search', message: 'Sonarr handles the search through Redownload Failed.' };
+      }
+      if (observation.outcome !== 'grabbed') return { ...episodeFixSearchEnd(observation.outcome), awaitingSync: true };
       grab = observation;
     }
 
@@ -632,7 +641,11 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
       lastActivityAt: grab.grabbedAt,
     });
     // Queue state can say imported even when its history links an old file. Sync alone closes the Fix.
-    return progress.phase === 'completed' ? { ...progress, phase: 'importing' } : progress;
+    if (progress.phase === 'completed') return { ...progress, phase: 'importing' };
+    if (progress.phase === 'failed' || progress.phase === 'stalled') {
+      return { ...progress, awaitingSync: true, retryAllowed: false };
+    }
+    return progress;
   }
 
   const queue = await readNormalizedQueue(input.arr, kind, fix.arrItemId);

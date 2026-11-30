@@ -22,6 +22,7 @@ export type GuideStep =
   | 'episodes'
   | 'reason'
   | 'episode-repair-choice'
+  | 'episode-other-description'
   | 'episode-replacement'
   | 'playback'
   | 'language'

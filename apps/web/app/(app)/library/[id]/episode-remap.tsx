@@ -360,6 +360,7 @@ export function EpisodeRemap({
   // ---------------------------------------------------------------- the preview
   if (step === 'preview') {
     const p = plan.data;
+    const occupiedDestination = kind === 'single' && p?.refusal === 'occupied';
     const busy = plan.isLoading || plan.isFetching || (seasonNumber === null && children.isLoading);
     return (
       <div className="repair-guide__step">
@@ -383,11 +384,15 @@ export function EpisodeRemap({
           </>
         ) : !remapConfirmable(p) ? (
           <>
-            <h3 className="repair-guide__question">This can&rsquo;t be moved as it is.</h3>
+            <h3 className="repair-guide__question">
+              {occupiedDestination ? "Couldn't fix this episode" : 'This can’t be moved as it is.'}
+            </h3>
             <p>{p.remapOn ? (p.refusalText ?? 'There is nothing to move.') : 'Moving episode files is switched off right now.'}</p>
             <p className="muted">
-              Nothing was changed. If it still needs attention, open a <Link href="/bulletin">ticket</Link> and staff
-              will take a look.
+              Nothing was changed.
+              {occupiedDestination ? null : (
+                <> If it still needs attention, open a <Link href="/bulletin">ticket</Link> and staff will take a look.</>
+              )}
             </p>
             <div className="form-actions">
               <button type="button" className="btn" onClick={backToAsk}>
