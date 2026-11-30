@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.127.1](https://github.com/thaynes43/haynesnetwork/compare/v0.127.0...v0.127.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **repair:** guard occupied episode fixes and verify Sonarr outcomes (OP993) ([#1087](https://github.com/thaynes43/haynesnetwork/issues/1087)) ([79c664d](https://github.com/thaynes43/haynesnetwork/commit/79c664de0a4e877500d44a263e3c96580d6d36ee))
+
 ## [0.127.0](https://github.com/thaynes43/haynesnetwork/compare/v0.126.3...v0.127.0) (2026-11-14)
 
 
