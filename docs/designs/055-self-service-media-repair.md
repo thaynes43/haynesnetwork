@@ -49,7 +49,7 @@ at L2. App usage: 2 Fix requests in 90 days (one person), 1 Helpdesk ticket ever
 
   | Entry | First question | Routes to |
   |---|---|---|
-  | Fix on an episode or movie with a file | "What's wrong?" (the R-45 reasons, worded for people) | Won't play: D-09 triage, then Fix with the Replacement Preview. Wrong language: D-08. Wrong episode (TV) or wrong content: "Which episode is this really?" opens D-04; a wrong movie runs Fix with the Replacement Preview. Missing subtitles: the Bazarr path (ADR-016). Wrong version or quality: Fix, with "See every release" (D-06). Something else: Fix, or a prefilled Helpdesk ticket. |
+  | Fix on an episode or movie with a file | "What's wrong?" (the R-45 reasons, worded for people) | Won't play: D-09 triage, then Fix with the Replacement Preview. Wrong language: D-08. Wrong episode or wrong content on one TV episode opens D-15, with a move available only through the confirmed D-04 path. A wrong movie runs Fix with the Replacement Preview. Missing subtitles: the Bazarr path (ADR-016). Wrong version or quality: Fix, with "See every release" (D-06). Something else on one TV episode offers the replacement path or a separate description of a different issue (D-15). |
   | Fix on a season (`Fix · Season N`) | "Which episodes are wrong?" | D-09 season guard; "they're all shifted by one" opens D-04 |
   | Force Search on a missing episode or movie | none: it reads the queue first | D-07; when nothing is found, "See every release" opens D-06 |
   | A Seerr issue link (D-11) | preselected from the issue (D-10 routing table) | as above |
@@ -338,13 +338,13 @@ do not edit)", "must not contain" terms only, no tags.
     the owner rules on Q-10; removing it would drop those five blocks. **Ruled (owner, 2026-10-13): Q-10 option A**
     (ADR-113): the five become mislabelled-name terms of the Mislabel Block, then the hand profile and its tag are
     removed by hand ("Q-10 ruling decisions" above).
-15. **A flag the person cannot act on goes to staff** (v0.115.1, found in the live library-wide read: 692 files
-    disagree, and in nearly all of them the episode the name points at keeps its own file, a whole season in another
-    order). The title page's flag offers "Move it" only when that single move can run (`TitleFlag.movable`: the
-    target episodes are free or hold this same file); otherwise it says "That episode already has a file, so staff
-    need to move this one." with an "Ask staff" link to a prefilled Helpdesk ticket. And when a move is refused because
-    the file in the way names another episode itself, the refusal says the two would have to trade places and that
-    needs staff, instead of "Fix that episode first" (a Fix would delete a file that only sits in the wrong place).
+15. **A Title Check result belongs to the episode under which it appears.** The title page's flag describes which
+    episode the release name points to. It offers "Move it" when that authorized single move can run
+    (`TitleFlag.movable`: every destination is free or holds this same file). An occupied destination can already
+    have its correct file. The reported episode's Fix opens with the wrong-file reason selected. D-15 describes
+    its outcome when no safe replacement path is available. The title page revalidates cached flags when the
+    window regains focus after the one-minute freshness window. A different current file ID on the reported
+    episode retires the old flag, even when the episode named by the previous file still has its own file.
 16. **A library's own file names are no evidence** (v0.115.1, found in the first hourly census): files re-imported from
     a folder of files a Sonarr had already renamed (the 2026-10-12 hand fix of The Loud House S05 re-imported from a hold
     folder) carry that library's earlier, wrong titles (`The Loud House (2016) - S05E46 - Appetite for Destruction
@@ -1590,6 +1590,37 @@ DESIGN-046, it moves items toward observation. After haynes-ops#3834 ships, a ce
 ever returns to an acting class. The 9 episodes still missing after the earlier removals are searched again by hand.
 Shipped as DESIGN-046 D-26 (2026-10-12): the message classifies `unknown` with the reason "Archive left unpacked: …".
 
+### D-15 Replacing a file on one episode (OpenProject #993)
+
+The target is the episode the viewer meant to watch. A Title Check flag can show a different episode that the
+file's name points to. That episode supplies evidence and stays outside the replacement scope. The existing
+Episode Re-map remains available when its destination is free and the viewer explicitly confirms the move.
+Season Fix keeps its separate shift option on the season's first question.
+
+For one on-disk Sonarr episode, "It's a different episode of this show" offers replacement or an intentional
+move. When a current flag identifies a different file occupying the destination, it offers the same replacement
+outcome as "Replace this episode's file" under "Something else". The viewer sees "Couldn't fix this episode"
+and an explanation while no safe import is available. If a single move's destination is occupied when the
+move is planned, the guide explains that the destination keeps its file. Title Check evidence is available independently of the
+Episode Re-map switch. For generic "Something else", a separate issue is described only after the viewer chooses
+to continue with a different issue. Both the preview and the legacy Fix writer refuse an explicit wrong-file
+request and refuse "Something else" when a Title Check flag matches the file ID currently on the requested
+episode. The wrong-file path validates the target belongs to the series and has a current file. A stale flag
+is retired. The refused paths issue no new release search, Fix Request, blocklist, download or deletion. A
+failure to check a known flag also refuses the legacy write.
+
+Q-13 covers the held replacement. Sonarr's native upgrade deletes or recycles the old file and removes its
+record before copying or moving the replacement. Its import handler can report failure after that point.
+Both native upgrade and interactive ManualImport use this path. A plain approved release grab may therefore
+leave a slot empty after import failure. See
+[Sonarr's upgrade implementation](https://github.com/Sonarr/Sonarr/blob/v4.0.20.3012/src/NzbDrone.Core/MediaFiles/UpgradeMediaFileService.cs#L49-L73)
+and [import handling](https://github.com/Sonarr/Sonarr/blob/v4.0.20.3012/src/NzbDrone.Core/MediaFiles/EpisodeImport/ImportApprovedEpisodes.cs#L139-L185).
+
+A replacement path will need exact same-slot release and current-file evidence, the present download policy,
+a verified way to retain or recover the current bytes if import fails, and completion tied to the actual
+grab and the current on-disk file. A failed attempt must settle with the evidence that stopped it. No
+library-file or downloader write, protocol change, extra retry, or janitor change is authorized by D-15.
+
 ## Alternatives considered
 
 - ADR-109, ADR-110 and ADR-111 record the option-level alternatives.
@@ -1618,8 +1649,9 @@ suite on each PR.
 | D-07 | `import-check.test.ts`: The Paper importable, T.O.T.S. "matched by ID" importable, Penguins `title_mismatch`, archive report-only, the live Rugrats 2021 and Franklin 2025 mismatches, Aqua Teen's and Spider-Man's refusals, "Import this download onto..."; `queue-aware-search.test.ts`: Case B imports and sends no search, a failed download removed and searched once, nothing sent while a download is in progress, a changed plan refused; `manual-import-clients.test.ts` (arr): the reads and the pinned body |
 | D-08 | P1: `fix-guards.test.ts` (the language check). P6: `language-aware.test.ts` (domain): the decision and its reasons, the write on the server that needs it with its read-back and audited Repair Request, `already_set` with no row, a read-back that fails, the remedy off, a stale digest, a movie; the Language Replace's pick (never a pack, a hard refusal or the Same Release), its mark, delete and plain grab in order, the search fallback, nothing removed without a release in the language, a season refused; `audio-language.test.ts` (plex): the prefs and track reads on live-shaped bodies, the pinned `PUT`, the value check, the retry |
 | D-09 | `fix-guards.test.ts`: season guard refuses a pack backing unchosen episodes; Same Release refusal; no-approved-release refusal; Playback Evidence from stored Tautulli notifications |
-| D-10 | `seerr-issues-sync.test.ts`: mirror upsert, mapping, webhook triggers a read only; `seerr-issue-writes.test.ts`: one comment per issue across a crash, `X-API-User` on every call, resolve only after completion |
+| D-10 | `seerr-issues-sync.test.ts`: mirror upsert, mapping, webhook triggers a read only; `seerr-issue-writes.test.ts`: one comment per issue across a crash, `X-API-User` on every call, resolve only after completion. The browser fixture waits for each earlier open Fix to close before advancing the Seerr scenario. |
 | D-12 | `seerr-issues-admin.test.ts`: the staff note and fixed-by-hand mark persist and the linked repairs come from the app's own records |
+| D-15 | `fix.test.ts` verifies repeated wrong-file requests and the flagged Other preview refuse before an *arr write, with separate adjacent files. It also covers a missing or unknown episode and failed file verification. `remap-episodes.spec.ts` selects the wrong-episode and Something else reasons from the reported row and checks both files and the absence of writes, then verifies the separate season shift. Each staged re-map fixture gets fresh file identities, so the Title Check can distinguish a new scenario from an old flag that was cleared by a successful move. `library.spec.ts` checks that the classic textarea retains focus across keystrokes after a viewer chooses to describe a different issue. |
 | e2e | `apps/web/e2e/support/stub-arr.ts` gains manual import (GET and command), release list and grab (with override), `RenameFiles`, staged queue states with status messages, file `mediaInfo`, Seerr issues with `X-API-User`, and Plex preferences. Journeys replay Cases A, B and C (AC-40..AC-42), the Seerr link and sign-in (AC-43), and the admin Seerr issues view (AC-44), at phone and desktop widths |
 
 ## Open questions
@@ -1639,6 +1671,7 @@ before the next. Q-09 came up in review afterwards; the owner's clarification of
 | Q-10 | Case A's hand profile holds five blocks that are not a series and a release group (P4 decision 14). Options: **A** a new ADR adds a second Mislabel term kind, a series-anchored mislabelled name (a number with another episode's title, an alternate title, a double-episode token), written from a confirmed re-map's own file names and by the adoption, then the hand profile is deleted; **B** keep the hand profile as a hand-kept exception beside the Mislabel Block; **C** drop the five blocks (the season is complete) and delete the hand profile. Recommendation: **A**. | **Ruling (owner, 2026-10-13): A.** [ADR-113](../adrs/113-mislabelled-name-terms-in-the-mislabel-block.md): three name kinds (`pair`, `double`, `alias`) in the same profile, under the same lifetime, cap and read-back. As built, staff (the in-cluster tool) and the adoption write them; no re-map offers one, so the offer stays the group's alone. The hand profile and its tag are removed by hand once the five are adopted (PLAN-077 P4). Folded into D-05 ("Mislabelled names", "Q-10 ruling decisions") and P4 decision 14. |
 | Q-11 | The library-wide Title Check (P4, issue #916) leaves 622 open flags after staff fixed the five seasons a single claim could fix. Nearly all are whole-season reorderings (a streaming service's order against TVDB's), where the episode a file names keeps its own file, or the moves form a rotation. The re-map refuses both by design: it displaces nothing, and Sonarr's rename cannot pass two files through each other's names. Options: **A** a staff season re-map that follows the names. It parks one file on a free episode to break a rotation and renames as it goes; staff place the files whose names are silent; seasons are worked one at a time after an evidence and watch-state check. **B** staff fix the seasons by hand as they are reported. **C** leave them; fix only what people report. Recommendation: **A** (548 of the 692 showed viewers one title and played another; the Plex watch marks on those seasons stay with the episode numbers). | **Resolved (owner ruling, 2026-10-13): A.** P4 decisions 18 to 24 (the Season Re-map); the run and its leftovers are recorded in PLAN-077 and issue #916. |
 | Q-12 | Seerr delivers a comment to its reporter only through its notification agents, and only the webhook to this app is on (email and web push are off, read 2026-10-13), so a reporter sees the bridge's comment only by opening the issue in Seerr (P7 decision 10). Options: **A** leave it: the reporter checks the issue, as with the hand replies so far; **B** turn on Seerr's web push (each person allows it once in their browser; no new service); **C** turn on Seerr's email (needs a mail relay and sender address for Seerr); **D** the app tells the reporter itself (a Pushover or email channel it does not have for members today). Recommendation: **B**. | Open; asked through the owner's question tool on 2026-10-13 after P7's live check. Recommendation B; answer pending. Comment and resolve are live either way. |
+| Q-13 | May an app-owned staging or reversible preservation mechanism keep the current episode's bytes through verified same-slot import? Existing Sonarr upgrade and ManualImport can remove the old file before the new one lands (D-15). Scope any permitted path to one proven release and one episode, with verified failure recovery and existing download policy. | Pending owner ruling. The guide safely refuses this replacement until a permitted mechanism is verified. |
 
 Driver items, resolved inside PLAN-077 (not owner questions):
 

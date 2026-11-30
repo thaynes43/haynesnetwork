@@ -113,8 +113,8 @@ export default function AdminFixesPage() {
                   {fix.reasonText ? <span className="muted"> — {fix.reasonText}</span> : null}
                 </td>
                 <td data-label="Status">
-                  <span className={`badge badge--${fixStatusTone(fix.status)}`}>
-                    {FIX_STATUS_LABELS[fix.status] ?? fix.status}
+                  <span className={`badge badge--${fixStatusTone(fix.status)}`} title={fix.searchOutcome?.message}>
+                    {fix.searchOutcome?.label ?? FIX_STATUS_LABELS[fix.status] ?? fix.status}
                   </span>
                   {fix.pathTaken ? (
                     <span className="muted">

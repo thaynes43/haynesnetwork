@@ -79,7 +79,7 @@ describe('buildRemapPlan: Case A', () => {
     expect(p.refusal).toBe('occupied');
     expect(p.blocker?.episode.episodeNumber).toBe(11);
     expect(remapRefusalText(p)).toBe(
-      'S01E11 · Spice It Up has its own file, which this would not move. Fix that episode first, or ask staff for help.',
+      'S01E11 · Spice It Up already has a file. Moving this file there would displace it.',
     );
     const single = plan({ kind: 'single', fromEpisodeId: ep(24).id, toEpisodeId: ep(1).id });
     expect(single.refusal).toBe('occupied');
@@ -164,7 +164,7 @@ describe('buildRemapPlan: shapes beyond Case A', () => {
 });
 
 describe('buildRemapPlan: a file in the way that is misplaced too', () => {
-  it('says the two would have to trade places (staff), not "Fix that episode first"', () => {
+  it('explains that the two files would have to trade places', () => {
     const season: RemapEpisode[] = [
       { id: 1, seasonNumber: 1, episodeNumber: 8, title: 'Work Family', episodeFileId: 18 },
       { id: 2, seasonNumber: 1, episodeNumber: 9, title: 'Step Class', episodeFileId: 19 },
@@ -184,7 +184,7 @@ describe('buildRemapPlan: a file in the way that is misplaced too', () => {
     expect(p.refusal).toBe('occupied');
     expect(p.blocker).toMatchObject({ misplaced: true });
     expect(remapRefusalText(p)).toBe(
-      'The file on S01E09 · Step Class seems to be on the wrong episode too, so the two would have to trade places. That needs staff for now.',
+      'The file on S01E09 · Step Class also seems misplaced. The two files would have to trade places.',
     );
   });
 });

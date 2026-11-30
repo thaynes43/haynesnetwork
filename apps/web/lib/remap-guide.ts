@@ -271,34 +271,13 @@ export function episodeLabelOf(seasonNumber: number, episodeNumber: number, titl
   return t ? `${code} · ${t}` : code;
 }
 
-/** The flag's line: "This file's name says it's S01E23 · All You Can Fit". */
+/** The flag's line names the episode the release title points to. */
 export function titleFlagText(flag: {
   seasonNumber: number;
   best: { episodeNumber: number; title: string | null } | null;
 }): string | null {
   if (!flag.best) return null;
-  return `This file's name says it's ${episodeLabelOf(flag.seasonNumber, flag.best.episodeNumber, flag.best.title)}`;
-}
-
-/**
- * A flag whose move cannot run (that episode keeps its own file, so the guide would refuse): the line under the flag,
- * and the prefilled Helpdesk ticket staff work from (DESIGN-055 P4 decision 15).
- */
-export const TITLE_FLAG_STAFF_LINE = 'That episode already has a file, so staff need to move this one.';
-
-export function titleFlagStaffTicket(flag: {
-  seasonNumber: number;
-  episodeNumber: number;
-  episodeTitle: string | null;
-  sourceTitle: string;
-  best: { episodeNumber: number; title: string | null } | null;
-}): { subject: string; note: string } {
-  const on = episodeLabelOf(flag.seasonNumber, flag.episodeNumber, flag.episodeTitle);
-  const named = flag.best ? episodeLabelOf(flag.seasonNumber, flag.best.episodeNumber, flag.best.title) : 'another episode';
-  return {
-    subject: `${on} plays another episode`,
-    note: `The file on ${on} is named for ${named} (${flag.sourceTitle}), and that episode has its own file, so it cannot be moved from the episode page.`,
-  };
+  return `This file's name points to ${episodeLabelOf(flag.seasonNumber, flag.best.episodeNumber, flag.best.title)}`;
 }
 
 /** The single-move claim a flag opens the guide with, or null when the name points nowhere. */

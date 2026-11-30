@@ -18,6 +18,7 @@ import {
   anyRemedyOn,
   closeFixManually,
   computeFixProgress,
+  captureEpisodeFixSearch,
   computeRepairProgress,
   computeSearchProgress,
   grabFromReleaseList,
@@ -40,6 +41,7 @@ import {
   readSeasonChoices,
   runFixRequest,
   runForceSearch,
+  savedEpisodeFixSearchEnd,
   setAudioPreference,
   setKnownIssueServers,
   setRepairGuideRemedies,
@@ -183,6 +185,7 @@ export const fixRouter = router({
           targetChildId: z.number().int().positive().optional(),
           seasonNumber: z.number().int().min(0).optional(),
           ...guideChoices,
+          reason: z.enum(FIX_REASONS).optional(),
           /** DESIGN-055 D-08 rule 4 — a Wrong language Fix: the wanted language (the Language Replace's plan). */
           wantedLanguage: languageCode.optional(),
         })
@@ -191,6 +194,7 @@ export const fixRouter = router({
     .query(async ({ ctx, input }) => {
       return mapDomainErrors(async () => {
         const plan = await previewRepairPlan({
+          reason: input.reason,
           wantedLanguage: input.wantedLanguage,
           db: ctx.db,
           arr: resolveArrBundle(ctx),
@@ -499,9 +503,10 @@ export const fixRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       return mapDomainErrors(async () => {
+        const arr = resolveArrBundle(ctx);
         const result = await runFixRequest({
           db: ctx.db,
-          arr: resolveArrBundle(ctx),
+          arr,
           requesterId: ctx.user.id,
           requesterIsAdmin: ctx.user.role.isAdmin,
           mediaItemId: input.mediaItemId,
@@ -517,6 +522,25 @@ export const fixRouter = router({
           planDigest: input.planDigest,
           seerrIssueId: input.seerrIssueId ?? null,
         });
+        if (ctx.afterResponse && input.reason === 'other' && input.targetChildId !== undefined && input.scope !== 'album') {
+          const onReadError = (operation: string, error: unknown) => {
+            console.warn('[fix] Sonarr search observation failed', {
+              fixRequestId: result.id,
+              operation,
+              error: error instanceof Error ? error.name : 'UnknownError',
+            });
+          };
+          try {
+            ctx.afterResponse(() => captureEpisodeFixSearch({
+              db: ctx.db,
+              fixRequestId: result.id,
+              sonarr: arr.read.sonarr,
+              onReadError,
+            }).catch((error: unknown) => onReadError('save observation', error)));
+          } catch (error) {
+            onReadError('schedule observation', error);
+          }
+        }
         return result; // {id, status, pathTaken, targetLabel}
       });
     }),
@@ -770,6 +794,7 @@ export const fixRouter = router({
         reasonText: fixRequests.reasonText,
         status: fixRequests.status,
         pathTaken: fixRequests.pathTaken,
+        actionsTaken: fixRequests.actionsTaken,
         createdAt: fixRequests.createdAt,
         updatedAt: fixRequests.updatedAt,
       })
@@ -786,6 +811,7 @@ export const fixRouter = router({
       reasonText: row.reasonText,
       status: row.status,
       pathTaken: row.pathTaken,
+      searchOutcome: savedEpisodeFixSearchEnd(row.actionsTaken),
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
     }));
@@ -850,6 +876,7 @@ export const fixRouter = router({
           reasonText: row.reasonText,
           status: row.status,
           pathTaken: row.pathTaken,
+          searchOutcome: savedEpisodeFixSearchEnd(row.actionsTaken),
           actionsTaken: row.actionsTaken,
           createdAt: iso(row.createdAt),
           updatedAt: iso(row.updatedAt),

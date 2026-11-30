@@ -4,10 +4,9 @@
 // queue + the sync-ingested ledger milestones, it computes a user-facing Action Progress Phase.
 //
 // NOTHING here writes. No new table, no migration, no enum growth (ADR-028): the phase is a
-// projection recomputed per poll. The single live *arr read is the queue (read side of the
-// bundle — the @hnet/arr/write import guard is untouched); everything else is a cheap DB read
-// of ledger_events (the authoritative grabbed/imported/download_failed milestones the sync cron
-// already ingests, so History stays correct even when nobody is watching).
+// projection recomputed per poll. Most actions use the live queue and ledger milestones.
+// A Sonarr episode Other Fix also reads its exact command and bound download evidence until
+// sync records the outcome. All *arr calls here use the read side of the bundle.
 import {
   fixRequests,
   ledgerEvents,
@@ -22,6 +21,13 @@ import { NotFoundError } from './errors';
 import { guardArrCall, listMediaChildren, type MediaChildTarget } from './media-children';
 import { resolveSearchTarget, type SearchScope } from './action-scope';
 import type { ArrClientBundle } from './arr-clients';
+import {
+  episodeFixSearchEnd,
+  isObservedEpisodeFix,
+  observeEpisodeFixSearch,
+  savedEpisodeFixSearchEnd,
+  savedEpisodeSearchGrab,
+} from './episode-fix-search';
 
 // ---------------------------------------------------------------------------
 // The phase model — the WIRE CONTRACT the Fable progress-UI agent consumes (DESIGN-005 D-20).
@@ -36,6 +42,7 @@ import type { ArrClientBundle } from './arr-clients';
  *   terminal:      completed | nothing_found | stalled | failed
  */
 export type ActionPhase =
+  | 'checking'
   | 'queued'
   | 'searching'
   | 'grabbed'
@@ -67,6 +74,11 @@ export interface ActionProgress {
   perChild?: ActionProgressChild[];
   /** A short human note for the terminal/stalled cases (the stall reason). */
   message?: string;
+  /** When a terminal search outcome has its own short label and plain-language reason. */
+  label?: string;
+  /** Continue polling until sync closes the Fix and releases the per-target lock. */
+  awaitingSync?: boolean;
+  retryAllowed?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -111,6 +123,7 @@ export function isTerminalPhase(phase: ActionPhase): boolean {
 
 /** Advancement order among the NON-terminal phases (roll-up picks the least-advanced). */
 const ADVANCEMENT: Record<ActionPhase, number> = {
+  checking: 0,
   searching: 0,
   queued: 1,
   grabbed: 2,
@@ -139,6 +152,7 @@ export interface NormalizedQueueRecord {
   childId: number | null;
   /** sonarr season number; null otherwise. */
   seasonNumber: number | null;
+  downloadId?: string | null;
 }
 
 function queueMessage(rec: {
@@ -166,6 +180,7 @@ async function readNormalizedQueue(
     estimatedCompletionTime?: string | null;
     errorMessage?: string | null;
     statusMessages?: { title?: string | null; messages?: string[] | null }[] | null;
+    downloadId?: string | null;
     childId: number | null;
     seasonNumber: number | null;
   }): NormalizedQueueRecord => ({
@@ -178,6 +193,7 @@ async function readNormalizedQueue(
     message: queueMessage(rec),
     childId: rec.childId,
     seasonNumber: rec.seasonNumber,
+    downloadId: rec.downloadId,
   });
 
   if (kind === 'sonarr') {
@@ -545,11 +561,12 @@ export interface ComputeFixProgressInput {
   /** The caller — own-fix (requester) or admin may read; anyone else sees NOT_FOUND (no leak). */
   requesterId: string;
   requesterIsAdmin?: boolean;
+  asOf?: Date;
 }
 
 /**
  * ADR-028 — the live Action Progress Phase for a Fix. Reads the fix row (authority for its own
- * terminals) + ONE live queue read + the sync-ingested ledger milestones, and derives the phase.
+ * terminals), live Sonarr command evidence where needed, the queue and sync-ingested milestones.
  * Own-fix or admin only. A season fix reports per-child episode phases + the roll-up headline.
  */
 export async function computeFixProgress(input: ComputeFixProgressInput): Promise<ActionProgress> {
@@ -563,6 +580,8 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
       targetArrChildId: fixRequests.targetArrChildId,
       targetSeason: fixRequests.targetSeason,
       pathTaken: fixRequests.pathTaken,
+      reason: fixRequests.reason,
+      actionsTaken: fixRequests.actionsTaken,
       createdAt: fixRequests.createdAt,
       mediaItemId: fixRequests.mediaItemId,
       arrKind: mediaItems.arrKind,
@@ -580,6 +599,8 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
   // A fix closed to a non-open terminal the projection has no live phase for (timed_out /
   // closed_manually) reports a terminal phase so the client stops polling — no *arr read needed.
   if (fix.status === 'timed_out' || fix.status === 'closed_manually') {
+    const settled = savedEpisodeFixSearchEnd(fix.actionsTaken);
+    if (settled) return settled;
     return {
       phase: 'nothing_found',
       message:
@@ -589,12 +610,42 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
     };
   }
 
-  const now = new Date();
+  const now = input.asOf ?? new Date();
   const anchorAt = fix.createdAt;
   const kind = fix.arrKind;
   const rowTerminal =
     fix.status === 'completed' ? 'completed' : fix.status === 'failed' ? 'failed' : undefined;
   const isSubtitle = fix.pathTaken === 'bazarr_subtitle';
+
+  if (isObservedEpisodeFix(fix)) {
+    if (rowTerminal === 'completed') return { phase: 'completed', progressPct: 100 };
+    if (rowTerminal === 'failed') return savedEpisodeFixSearchEnd(fix.actionsTaken) ?? { phase: 'failed' };
+    let grab = savedEpisodeSearchGrab(fix.actionsTaken);
+    if (!grab) {
+      const observation = await observeEpisodeFixSearch(fix, input.arr.read.sonarr, now);
+      if (observation.outcome === 'checking' || observation.outcome === 'searching') return { phase: observation.outcome };
+      if (observation.outcome === 'delegated') {
+        return { phase: 'checking', label: 'Search left to Sonarr', message: 'The Fix left the search to Sonarr’s Redownload Failed setting.' };
+      }
+      if (observation.outcome !== 'grabbed') return { ...episodeFixSearchEnd(observation.outcome), awaitingSync: true };
+      grab = observation;
+    }
+
+    const queue = await readNormalizedQueue(input.arr, kind, fix.arrItemId);
+    const progress = derivePhaseForTarget({
+      now,
+      anchorAt,
+      queueRecords: queue.filter((record) => record.childId === fix.targetArrChildId && record.downloadId === grab.downloadId),
+      hasGrabbed: true,
+      lastActivityAt: grab.grabbedAt,
+    });
+    // Queue state can say imported even when its history links an old file. Sync alone closes the Fix.
+    if (progress.phase === 'completed') return { ...progress, phase: 'importing' };
+    if (progress.phase === 'failed' || progress.phase === 'stalled') {
+      return { ...progress, awaitingSync: true, retryAllowed: false };
+    }
+    return progress;
+  }
 
   const queue = await readNormalizedQueue(input.arr, kind, fix.arrItemId);
   const events = await loadMilestones(db, fix.mediaItemId, anchorAt);

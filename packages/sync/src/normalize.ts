@@ -71,6 +71,12 @@ function dataString(data: Record<string, unknown> | undefined, key: string): str
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+function positiveHistoryInteger(data: Record<string, unknown> | undefined, key: string): number | null {
+  const raw = dataString(data, key);
+  const value = raw !== null && /^\d+$/.test(raw) ? Number(raw) : NaN;
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
 export interface HistoryEventContext {
   arrKind: ArrKind;
   arrInstanceId: string;
@@ -112,6 +118,10 @@ export function historyRecordToLedgerEvent(
       const r = record as SonarrHistoryRecord;
       payload['seriesId'] = r.seriesId;
       payload['episodeId'] = r.episodeId;
+      if (eventType === 'imported') {
+        payload['episodeFileId'] = positiveHistoryInteger(r.data, 'fileId');
+        payload['size'] = positiveHistoryInteger(r.data, 'size');
+      }
       break;
     }
     case 'radarr': {

@@ -224,11 +224,11 @@ export function remapRefusalText(plan: Pick<RemapPlan, 'refusal' | 'blocker'>): 
       return 'That would move a file past the last episode of the season.';
     case 'occupied':
       if (b?.misplaced) {
-        return `The file on ${b.episode.label} seems to be on the wrong episode too, so the two would have to trade places. That needs staff for now.`;
+        return `The file on ${b.episode.label} also seems misplaced. The two files would have to trade places.`;
       }
       return b
-        ? `${b.episode.label} has its own file, which this would not move. Fix that episode first, or ask staff for help.`
-        : 'One of those episodes has its own file, which this would not move. Ask staff for help.';
+        ? `${b.episode.label} already has a file. Moving this file there would displace it.`
+        : 'The destination already has a file. This move would displace it.';
     case 'collision':
       return b ? `Two files would end up on ${b.episode.label}.` : 'Two files would end up on the same episode.';
     case 'cycle':

@@ -42,7 +42,7 @@ import {
   SubtitleFixUnsupportedError,
 } from './errors';
 import { getRepairGuideRemedies, type RepairGuideRemedies } from './repair-guide-settings';
-import { forgetReleaseLists, planApplies, planFix, type FixPlan, type PlanReplacement } from './fix-plan';
+import { assertEpisodeFixSafe, forgetReleaseLists, planApplies, planFix, type FixPlan, type PlanReplacement } from './fix-plan';
 import { languagePlanApplies, readLanguagePlan } from './language-replace';
 import { languageVerdict, readFileAudio } from './language-check';
 import { arrSearchesAfterMarkFailed, audioLanguageName } from './fix-guards';
@@ -94,7 +94,7 @@ export interface RunFixRequestInput {
 
 export interface RunFixRequestResult {
   id: string;
-  status: FixStatus; // 'search_triggered' on success
+  status: FixStatus;
   pathTaken: FixPath;
   targetLabel: string | null;
   /**
@@ -176,6 +176,15 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
     scope: input.scope,
     targetChildId: input.targetChildId,
     seasonNumber: input.seasonNumber,
+  });
+
+  await assertEpisodeFixSafe({
+    ...input,
+    arrKind: kind,
+    arrItemId: item.arrItemId,
+    scope,
+    episodeId: targetChildId,
+    seasonNumber,
   });
 
   // ADR-016 / D-19: a missing_subtitles Fix routes to Bazarr (subtitle search), never the
@@ -418,6 +427,7 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
   }
   const commandEndpoint = `POST ${base}/command`;
   try {
+    const requestedAt = nowIso();
     const command =
       kind === 'sonarr'
         ? await input.arr.write.sonarr.searchEpisodes([targetChildId!])
@@ -432,6 +442,7 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
         stepOk('trigger_search', commandEndpoint, {
           commandId: command.id,
           commandName: command.name,
+          ...(kind === 'sonarr' && input.reason === 'other' ? { requestedAt } : {}),
         }),
       ],
     });
@@ -440,7 +451,6 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
       await fail(stepFailed('trigger_search', commandEndpoint, err), err);
     throw err;
   }
-
   return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel };
 }
 
@@ -885,12 +895,17 @@ async function runGuardedFix(
   const search = async (run: () => Promise<{ id: number; name: string }>): Promise<void> => {
     const endpoint = `POST ${base}/command`;
     try {
+      const requestedAt = nowIso();
       const command = await run();
       await recordFixAction({
         db: input.db,
         fixRequestId,
         transition: 'search_triggered',
-        actions: [stepOk('trigger_search', endpoint, { commandId: command.id, commandName: command.name })],
+        actions: [stepOk('trigger_search', endpoint, {
+          commandId: command.id,
+          commandName: command.name,
+          ...(kind === 'sonarr' && resolved.scope === 'episode' && input.reason === 'other' ? { requestedAt } : {}),
+        })],
       });
     } catch (err) {
       if (err instanceof ArrError) await fail(stepFailed('trigger_search', endpoint, err), err);

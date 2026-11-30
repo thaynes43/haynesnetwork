@@ -21,6 +21,7 @@ import {
   listAlbumTracks,
   listMediaChildren,
   provenanceDisplayName,
+  savedEpisodeFixSearchEnd,
 } from '@hnet/domain';
 import {
   authedProcedure,
@@ -539,6 +540,7 @@ export const ledgerRouter = router({
         targetSeason: fixRequests.targetSeason,
         requesterId: fixRequests.requesterId,
         pathTaken: fixRequests.pathTaken,
+        actionsTaken: fixRequests.actionsTaken,
         createdAt: fixRequests.createdAt,
         requesterDisplayName: users.displayName,
       })
@@ -597,6 +599,7 @@ export const ledgerRouter = router({
         // fix.progress is own-or-admin; watchable ⇒ this caller may poll it live.
         watchable: f.requesterId === ctx.user.id || ctx.user.role.isAdmin,
         pathTaken: f.pathTaken,
+        searchOutcome: savedEpisodeFixSearchEnd(f.actionsTaken),
         createdAt: iso(f.createdAt),
         requesterDisplayName: f.requesterDisplayName,
       })),

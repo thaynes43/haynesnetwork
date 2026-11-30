@@ -158,8 +158,9 @@ export function fixStatusTone(status: string): BadgeTone {
 // fixReasonsForKind above: lib/media.ts never imports @hnet/domain).
 // ---------------------------------------------------------------------------
 
-/** The nine derived phases (DDD-001 T-90): five in-flight, four terminal. */
+/** The derived phases (DDD-001 T-90). */
 export type ActionPhaseName =
+  | 'checking'
   | 'searching'
   | 'queued'
   | 'grabbed'
@@ -184,6 +185,7 @@ export function isTerminalActionPhase(phase: string): boolean {
 
 /** Short chip labels (the compact in-row form; the dialogs use actionPhaseCopy). */
 export const ACTION_PHASE_LABELS: Record<string, string> = {
+  checking: 'Checking outcome…',
   searching: 'Searching…',
   queued: 'Queued',
   grabbed: 'Grabbed',

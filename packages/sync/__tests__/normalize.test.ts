@@ -43,7 +43,7 @@ describe('historyRecordToLedgerEvent', () => {
     sourceTitle: 'Show S01E01',
     downloadId: 'abc',
     quality: { quality: { id: 4, name: 'WEBDL-1080p' } },
-    data: { indexer: 'Idx', releaseGroup: 'GRP', downloadClient: 'sab' },
+    data: { indexer: 'Idx', releaseGroup: 'GRP', downloadClient: 'sab', fileId: '123', size: '456789' },
     seriesId: 9,
     episodeId: 901,
   };
@@ -70,6 +70,8 @@ describe('historyRecordToLedgerEvent', () => {
       downloadClient: 'sab',
       seriesId: 9,
       episodeId: 901, // completeFixRequests matches on this key
+      episodeFileId: 123,
+      size: 456789,
     });
     expect(event.payload).not.toHaveProperty('kind'); // only deletions carry payload.kind
   });

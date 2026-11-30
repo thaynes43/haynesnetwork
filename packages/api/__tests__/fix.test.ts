@@ -5,7 +5,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { and, asc, eq } from 'drizzle-orm';
 import * as schema from '@hnet/db/schema';
-import { MEDIA_ACTION_BUDGET_FALLBACK, tombstoneMissingItems } from '@hnet/domain';
+import {
+  carryTitleCheckForward,
+  MEDIA_ACTION_BUDGET_FALLBACK,
+  setRepairGuideRemedies,
+  tombstoneMissingItems,
+} from '@hnet/domain';
 import {
   bootMigratedDb,
   caller,
@@ -67,7 +72,143 @@ async function eventsFor(mediaItemId: string) {
     .orderBy(asc(schema.ledgerEvents.createdAt));
 }
 
+describe('fix.create — safe wrong-file refusal for one episode (DESIGN-055 D-15)', () => {
+  it('keeps the requested and adjacent files out of legacy writes on a repeated or alternate report', async () => {
+    const member = await createUser(tdb.db);
+    const seriesId = 1815;
+    const item = await seedMediaItem(tdb.db, 'sonarr', { title: 'Frontier Patrol', arrItemId: seriesId });
+    const fileReported = 97_007;
+    const fileAdjacent = 97_006;
+    const adjacent = episodeJson(18_156, 1, 6, { seriesId, title: 'Rough Stock', episodeFileId: fileAdjacent });
+    const reported = episodeJson(18_157, 1, 7, { seriesId, title: 'The Dawn Ride', episodeFileId: fileReported });
+    const flag = await carryTitleCheckForward({
+      db: tdb.db,
+      seriesId,
+      mediaItemId: item.id,
+      oldFileId: 90_007,
+      newFileId: fileReported,
+      names: ['Frontier.Patrol.S01E07.Rough.Stock.1080p.WEB-DL-GRP'],
+      episodes: [adjacent, reported],
+      fileEpisodeIds: [reported.id],
+    });
+    expect(flag.verdict).toBe('disagrees');
+
+    const stub = stubArrBundle([{ path: '/api/v3/episode', body: [adjacent, reported] }]);
+    const api = caller(makeCtx(tdb.db, sessionUser(member), stub.bundle));
+    const input = { mediaItemId: item.id, targetChildId: reported.id };
+    for (const reason of ['wrong_content', 'other', 'wrong_content'] as const) {
+      const error = await api.fix.create({
+        ...input,
+        reason,
+        ...(reason === 'other' ? { reasonText: "This file plays S01E06" } : {}),
+      }).catch((e: unknown) => e);
+      expect(wireShape(error, 'fix.create')).toMatchObject({
+        data: { code: 'PRECONDITION_FAILED', appCode: 'FIX_REFUSED' },
+        message: "Couldn't fix this episode. Replacing it could remove the current file before the new one is in place.",
+      });
+    }
+    expect(stub.calls.map((call) => [call.method, call.url.pathname])).toEqual([
+      ['GET', '/api/v3/episode'],
+      ['GET', '/api/v3/episode'],
+      ['GET', '/api/v3/episode'],
+    ]);
+    expect(await eventsFor(item.id)).toEqual([]);
+
+    const { before } = await setRepairGuideRemedies({
+      db: tdb.db,
+      actorId: null,
+      remedies: { replacement_preview: true },
+    });
+    try {
+      for (const reason of ['wrong_content', 'other'] as const) {
+        const error = await api.fix.preview({ ...input, reason }).catch((e: unknown) => e);
+        expect(wireShape(error, 'fix.preview')).toMatchObject({
+          data: { appCode: 'FIX_REFUSED' },
+          message: "Couldn't fix this episode. Replacing it could remove the current file before the new one is in place.",
+        });
+      }
+      expect(stub.callsFor('GET', '/api/v3/release')).toHaveLength(0);
+    } finally {
+      await setRepairGuideRemedies({ db: tdb.db, actorId: null, remedies: before });
+    }
+
+    const unknownEpisode = await api.fix.create({
+      ...input, targetChildId: reported.id + 1, reason: 'wrong_content',
+    }).catch((error: unknown) => error);
+    expect(wireShape(unknownEpisode, 'fix.create').data.code).toBe('NOT_FOUND');
+
+    const missing = stubArrBundle([{
+      path: '/api/v3/episode',
+      body: [adjacent, { ...reported, episodeFileId: 0, hasFile: false }],
+    }]);
+    const missingApi = caller(makeCtx(tdb.db, sessionUser(member), missing.bundle));
+    const missingEpisode = await missingApi.fix.create({ ...input, reason: 'wrong_content' }).catch((error: unknown) => error);
+    expect(wireShape(missingEpisode, 'fix.create')).toMatchObject({
+      data: { appCode: 'FIX_REFUSED' },
+      message: "Couldn't fix this episode. There isn't a current file to replace.",
+    });
+    expect(missing.calls.every((call) => call.method === 'GET')).toBe(true);
+
+    const unavailable = stubArrBundle([{ path: '/api/v3/episode', status: 503, body: {} }]);
+    const unavailableApi = caller(makeCtx(tdb.db, sessionUser(member), unavailable.bundle));
+    const error = await unavailableApi.fix.create({
+      ...input, reason: 'other', reasonText: 'This file plays the wrong episode.',
+    }).catch((e: unknown) => e);
+    expect(wireShape(error, 'fix.create')).toMatchObject({
+      data: { code: 'PRECONDITION_FAILED', appCode: 'FIX_REFUSED' },
+      message: "Couldn't fix this episode. The media manager didn't confirm which file is on it.",
+    });
+    expect(unavailable.calls.every((call) => call.method === 'GET')).toBe(true);
+    expect(await eventsFor(item.id)).toEqual([]);
+  });
+});
+
 describe('fix.create — primary path (AC-07)', () => {
+  it('observes the acknowledged Other search after responding, even when the first read is still active', async () => {
+    const member = await createUser(tdb.db);
+    const seriesId = 65_001;
+    const episodeId = 65_002;
+    const item = await seedMediaItem(tdb.db, 'sonarr', { title: 'Command Observation Test', arrItemId: seriesId });
+    const tasks: Array<() => Promise<void>> = [];
+    let queuedAt = '';
+    let commandReads = 0;
+    const stub = stubArrBundle([
+      { path: '/api/v3/episode', body: [episodeJson(episodeId, 1, 2, { seriesId })] },
+      { path: '/api/v3/history', body: historyPage([grabHistoryJson(65_003, '2026-07-01T10:00:00Z', { episodeId, seriesId })]) },
+      { method: 'POST', path: '/api/v3/history/failed/65003', body: {} },
+      { method: 'POST', path: '/api/v3/command', status: 201, body: () => {
+        queuedAt = new Date().toISOString();
+        return { id: 65_004, name: 'EpisodeSearch' };
+      } },
+      { path: '/api/v3/command/65004', body: () => ({
+        id: 65_004,
+        name: 'EpisodeSearch',
+        body: { episodeIds: [episodeId] },
+        trigger: 'manual',
+        queued: queuedAt,
+        started: queuedAt,
+        ended: new Date().toISOString(),
+        status: ++commandReads === 1 ? 'started' : 'completed',
+        message: commandReads === 1 ? null : 'Episode search completed. 0 reports downloaded.',
+      }) },
+    ]);
+    const api = caller({
+      ...makeCtx(tdb.db, sessionUser(member), stub.bundle),
+      afterResponse: (task) => { tasks.push(task); },
+    });
+    const result = await api.fix.create({ mediaItemId: item.id, targetChildId: episodeId, reason: 'other', reasonText: 'Playback cuts out' });
+    expect(result.status).toBe('search_triggered');
+    expect(commandReads).toBe(0);
+    expect(tasks).toHaveLength(1);
+    await tasks[0]!();
+    expect(commandReads).toBe(2);
+    expect((await fixRow(result.id)).status).toBe('failed');
+    expect(await eventsFor(item.id)).toContainEqual(expect.objectContaining({
+      eventType: 'fix_failed', payload: expect.objectContaining({ reason: 'no_download' }),
+    }));
+    expect(stub.callsFor('POST', '/api/v3/command')).toHaveLength(1);
+  }, 15_000);
+
   it('blocklists the latest grab, triggers the search, and records everything', async () => {
     const member = await createUser(tdb.db);
     const item = await seedMediaItem(tdb.db, 'sonarr', { title: 'Alpha Show', arrItemId: 501 });

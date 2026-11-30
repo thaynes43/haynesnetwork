@@ -180,21 +180,22 @@ const dotted = (title: string) => title.replace(/\s+/g, '.');
  * moves seven files highest first and leaves E11 and E13 empty. And the Title Check's single move: the FLUX file on E02
  * is really E01 (free). E10's file is where it belongs.
  */
-export function remapSeasonFixture(): RemapStubState {
+function remapSeasonFixture(occupiedDestination: boolean, generation: number): RemapStubState {
   const episodeFile = new Map<number, number>();
   const files = new Map<number, RemapStubFile>();
   for (const n of Object.keys(REMAP_TITLES).map(Number)) episodeFile.set(remapEpisodeIdFor(n), 0);
   const add = (slot: number, really: number, group: string, size: number) => {
-    const id = 3400 + slot;
+    const id = 3400 + generation * 100 + slot;
     const scene = `Breaking.Prod.S0${REMAP_SEASON}E${String(slot).padStart(2, '0')}.${dotted(REMAP_TITLES[really]!)}.1080p.WEB-DL.DDP5.1.H.264-${group}`;
     files.set(id, { id, relativePath: remapNameFor([slot], REMAP_TITLES[slot]!, group), size, releaseGroup: group, sceneName: scene });
     episodeFile.set(remapEpisodeIdFor(slot), id);
   };
+  if (occupiedDestination) add(1, 1, 'STUB', 1_073_741_824);
   add(2, 1, 'FLUX', 1_610_612_736);
   add(10, 10, 'STUB', 1_073_741_824);
   add(11, 12, REMAP_MISLABEL_GROUP, 1_073_741_811);
   for (const slot of [13, 14, 15, 16, 17, 18]) add(slot, slot + 1, REMAP_MISLABEL_GROUP, 1_073_741_800 + slot);
-  return { episodeFile, files, nextFileId: 95_000, orphaned: [] };
+  return { episodeFile, files, nextFileId: 95_000 + generation * 100, orphaned: [] };
 }
 
 const remapQuality = {
@@ -1334,6 +1335,9 @@ export async function startStubArr(): Promise<StubArrServer> {
   let nextSeerrCommentId = 9500;
   // ADR-109 C-02 / DESIGN-055 D-04 — the Episode Re-map season (POST /_stub/remap); null while off.
   let remapState: RemapStubState | null = null;
+  // The SQL Title Check ledger survives a stub reset and never reopens a flag for a file
+  // that already moved. Each staged scenario has newly imported file identities.
+  let remapGeneration = 0;
   // ADR-109 / DESIGN-055 D-06 — the Release Pick fixtures (POST /_stub/release-pick), the bodies of the `POST /release`
   // grabs this stub accepted, and the download each one left in the queue (all cleared by reset).
   let releasePickFixtures = false;
@@ -1573,7 +1577,10 @@ export async function startStubArr(): Promise<StubArrServer> {
       }
       if (url.pathname === '/_stub/remap' && method === 'POST') {
         const raw = await readBody(req);
-        remapState = raw !== '' && (JSON.parse(raw) as { on?: unknown }).on === true ? remapSeasonFixture() : null;
+        const config = raw !== '' ? JSON.parse(raw) as { on?: unknown; occupiedDestination?: unknown } : null;
+        remapState = config?.on === true
+          ? remapSeasonFixture(config.occupiedDestination === true, remapGeneration++)
+          : null;
         res.writeHead(204);
         return res.end();
       }

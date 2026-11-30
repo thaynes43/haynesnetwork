@@ -3,9 +3,12 @@
 // acknowledged), the refusals that end the guide without a confirm, and the confirm wording and fields.
 import { describe, expect, it } from 'vitest';
 import {
+  EPISODE_REPLACEMENT_FAILED,
+  EPISODE_REPLACEMENT_REASON,
   GUIDE_REASON_LABELS,
   confirmFieldsFor,
   confirmLabelFor,
+  episodeReplacementChoice,
   filesLacking,
   firstGuideStep,
   goneLinesFor,
@@ -98,6 +101,22 @@ const seasonPlan = (marks: number, actionable = marks > 0): GuidePlan => ({
   wholeSeason: false,
   actionable,
   digest: 'season',
+});
+
+describe('single-episode wrong-file reports', () => {
+  it('takes the wrong-file reason and a flagged Other report to the same safe outcome', () => {
+    expect(episodeReplacementChoice('episode', 'wrong_content')).toBe('replace');
+    expect(episodeReplacementChoice('episode', 'other', true)).toBe('replace');
+    expect(EPISODE_REPLACEMENT_FAILED).toBe("Couldn't fix this episode");
+    expect(EPISODE_REPLACEMENT_REASON).toContain('remove the current file before the new one is in place');
+  });
+
+  it('offers an explicit replacement choice for unflagged Other, and leaves separate repairs available', () => {
+    expect(episodeReplacementChoice('episode', 'other')).toBe('choose');
+    expect(episodeReplacementChoice('episode', 'wrong_language', true)).toBeNull();
+    expect(episodeReplacementChoice('season', 'wrong_content')).toBeNull();
+    expect(episodeReplacementChoice('item', 'other')).toBeNull();
+  });
 });
 
 describe('step order (each remedy switches its own step)', () => {

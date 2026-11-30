@@ -944,6 +944,7 @@ export async function listTitleFlags(input: {
   db?: DbClient;
   sonarr: Pick<TitleCheckSonarrReader, 'listEpisodes'>;
   mediaItemId: string;
+  episodeId?: number;
   now?: Date;
 }): Promise<TitleFlag[]> {
   const db = resolveDb(input.db);
@@ -955,7 +956,11 @@ export async function listTitleFlags(input: {
   const flags = await db
     .select()
     .from(titleChecks)
-    .where(and(openFlagWhere(), eq(titleChecks.seriesId, item.seriesId)))
+    .where(and(
+      openFlagWhere(),
+      eq(titleChecks.seriesId, item.seriesId),
+      input.episodeId === undefined ? undefined : sql`${input.episodeId} = ANY(${titleChecks.episodeIds})`,
+    ))
     .orderBy(asc(titleChecks.seasonNumber), asc(titleChecks.episodeId));
   if (flags.length === 0) return [];
 

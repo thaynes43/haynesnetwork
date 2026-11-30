@@ -7,15 +7,16 @@
 // `replacement_preview` reads the release list before any delete; `season_guard` holds back packs and shows an
 // episode Fix's pack cost. With both off there is no plan, and Fix runs exactly as before.
 import { createHash } from 'node:crypto';
-import { mediaItems, type DbClient } from '@hnet/db';
+import { mediaItems, type ArrKind, type DbClient, type FixReason } from '@hnet/db';
 import { eq } from 'drizzle-orm';
-import type { ArrRelease, ArrReleaseHistoryRecord } from '@hnet/arr';
-import { FixRateLimitError, FixTargetRequiredError, LedgerItemTombstonedError, NotFoundError } from './errors';
+import { ArrError, type ArrRelease, type ArrReleaseHistoryRecord } from '@hnet/arr';
+import { FixRateLimitError, FixRefusedError, FixTargetRequiredError, LedgerItemTombstonedError, NotFoundError } from './errors';
 import { assertFixAllowed } from './fix-requests';
 import { resolveDb } from './db-client';
 import type { ArrClientBundle } from './arr-clients';
 import { guardArrCall, listMediaChildren, type MediaChildTarget } from './media-children';
-import { resolveFixTarget, type SearchScope } from './action-scope';
+import { resolveFixTarget, type FixScope, type SearchScope } from './action-scope';
+import { listTitleFlags } from './title-check';
 import {
   checkReplacement,
   latestGrabsByEpisode,
@@ -679,24 +680,98 @@ export async function readSeasonChoices(input: {
 }
 
 /**
+ * DESIGN-055 D-15 — an on-disk wrong-file episode has no safe replacement path. The same interlock
+ * runs before both the legacy preview and its writer. Other has distinct uses, so it needs a live flag.
+ */
+export async function assertEpisodeFixSafe(input: {
+  db?: DbClient;
+  arr: Pick<ArrClientBundle, 'read'>;
+  arrKind: ArrKind;
+  arrItemId: number;
+  mediaItemId: string;
+  requesterId: string | null;
+  requesterIsAdmin?: boolean;
+  reason?: FixReason;
+  scope: FixScope;
+  episodeId: number | null;
+  seasonNumber: number | null;
+}): Promise<void> {
+  const { arrKind, arrItemId, episodeId, reason, requesterId, scope } = input;
+  if (arrKind !== 'sonarr' || scope !== 'episode' || episodeId === null || requesterId === null) return;
+  if (reason !== 'wrong_content' && reason !== 'other') return;
+  try {
+    if (reason === 'wrong_content') {
+      const episodes = await input.arr.read.sonarr.listEpisodes(arrItemId);
+      const target = episodes.find((episode) => episode.id === episodeId && episode.seriesId === arrItemId);
+      if (!target) throw new NotFoundError(`Sonarr episode ${episodeId} not found on series ${arrItemId}`);
+      if (!target.hasFile || (target.episodeFileId ?? 0) <= 0) {
+        throw new FixRefusedError('nothing_safe', "Couldn't fix this episode. There isn't a current file to replace.");
+      }
+    } else {
+      const flags = await listTitleFlags({
+        db: input.db,
+        sonarr: input.arr.read.sonarr,
+        mediaItemId: input.mediaItemId,
+        episodeId,
+      });
+      if (flags.length === 0) return;
+    }
+  } catch (error) {
+    if (error instanceof ArrError) {
+      throw new FixRefusedError(
+        'nothing_safe',
+        "Couldn't fix this episode. The media manager didn't confirm which file is on it.",
+      );
+    }
+    throw error;
+  }
+
+  await assertFixAllowed({
+    ...input,
+    requesterId,
+    targetArrChildId: episodeId,
+  });
+  throw new FixRefusedError(
+    'nothing_safe',
+    "Couldn't fix this episode. Replacing it could remove the current file before the new one is in place.",
+  );
+}
+
+/**
  * DESIGN-055 D-01, D-09 — the guide's preview for one person (`fix.preview`): null when no planning remedy is on or the
  * kind has none (Lidarr). It refuses early, like the Fix itself, when the person is over their hourly budget or a Fix is
  * already open on the grain, so a request that would be refused anyway never runs a release search.
  */
 export async function previewFix(
-  input: Omit<PlanFixInput, 'requesterId'> & { requesterId: string },
+  input: Omit<PlanFixInput, 'requesterId'> & { requesterId: string; reason?: FixReason },
 ): Promise<FixPlan | null> {
   const db = resolveDb(input.db);
   const [item] = await db
-    .select({ id: mediaItems.id, arrKind: mediaItems.arrKind })
+    .select({
+      id: mediaItems.id,
+      arrKind: mediaItems.arrKind,
+      arrItemId: mediaItems.arrItemId,
+      deletedFromArrAt: mediaItems.deletedFromArrAt,
+    })
     .from(mediaItems)
     .where(eq(mediaItems.id, input.mediaItemId));
   if (!item) throw new NotFoundError(`Media item ${input.mediaItemId} not found`);
   if (!planApplies(item.arrKind, input.remedies)) return null;
+  if (item.deletedFromArrAt !== null) {
+    throw new LedgerItemTombstonedError(`Media item ${input.mediaItemId} is tombstoned`);
+  }
   const resolved = resolveFixTarget(item.arrKind, {
     scope: input.scope,
     targetChildId: input.targetChildId,
     seasonNumber: input.seasonNumber,
+  });
+  await assertEpisodeFixSafe({
+    ...input,
+    arrKind: item.arrKind,
+    arrItemId: item.arrItemId,
+    scope: resolved.scope,
+    episodeId: resolved.targetChildId,
+    seasonNumber: resolved.seasonNumber,
   });
   await assertFixAllowed({
     db: input.db,

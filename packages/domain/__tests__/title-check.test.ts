@@ -448,6 +448,19 @@ describe('the Title Check census (D-05)', () => {
     expect(sonarr.state.episodeReads).toHaveLength(before);
   });
 
+  it('retires the old file flag after a replacement with the adjacent episode still on disk', async () => {
+    const sonarr = caseA();
+    sonarr.state.episodes.set(SERIES, seasonEpisodes({ 23: 9023, 24: 9024 }));
+    await runTitleCheck({ db: t.db, sonarr: sonarr.reader, now: NOW });
+    expect(await listTitleFlags({ db: t.db, sonarr: sonarr.reader, mediaItemId: itemId })).toMatchObject([
+      { episodeId: ep(24), episodeFileId: 9024, best: { episodeId: ep(23) }, movable: false },
+    ]);
+
+    sonarr.state.episodes.set(SERIES, seasonEpisodes({ 23: 9023, 24: 9924 }));
+    expect(await listTitleFlags({ db: t.db, sonarr: sonarr.reader, mediaItemId: itemId, now: NOW })).toEqual([]);
+    expect((await rowFor(9024))!.clearedAt).not.toBeNull();
+  });
+
   it('sourceTitlesForSeries maps each file to its judged name', async () => {
     await runTitleCheck({ db: t.db, sonarr: caseA().reader, now: NOW });
     const names = await sourceTitlesForSeries({ db: t.db, seriesId: SERIES });

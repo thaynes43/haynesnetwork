@@ -447,6 +447,36 @@ pending ──(blocklist or delete succeeded)──> actioned ──(search comm
 - `failed`: any step errored; response captured; surfaced to admins (R-46). Terminal
   alongside `completed`; users re-raise rather than retry in place.
 
+**Single-episode Sonarr “Something else” Fix (OP993).** The accepted `EpisodeSearch` command is
+observed by its receipt and exact episode body. The progress query can show the result immediately;
+sync records the outcome even if nobody has the page open. A completed command can report a grab
+count while it is in memory, but Sonarr's stored command can have an empty message. In that case
+report the evidence the app has: Sonarr finished the search and no replacement download was
+confirmed. A failed/cancelled command or an unconfirmed search beyond the existing 15-minute
+observation window also closes the Fix with a reason. A Fix delegated through Redownload Failed
+shows that Sonarr handles the search, then closes as delegated and unconfirmed after the same
+window. After a successful submission returns, the web server makes up to five short command
+observations over two and a half minutes to capture the result before Sonarr discards its message.
+A slow read is cancelled before the next observation so later slots can still capture a result.
+Normal sync finishes reconciliation. No extra search or download action is issued.
+
+To follow a replacement, require one grab reported by the command, a unique exact-episode
+`UserInvokedSearch` grab with a download ID inside that command's execution window, and no concurrent
+applicable search. The live queue is then scoped to that episode and download. Completion requires
+a later Sonarr download-folder import for the same episode and download, with tracked download
+client metadata, a file ID and a positive byte count matching the newly added file the episode
+currently owns. A failed download closes only on that download's native failure history. An independent interactive grab, an untracked
+manual import, another episode's event, and a file already in the library cannot close the Fix.
+Existing open requests are subject to the same evidence checks. Terminal reasons and grab evidence
+are appended to `actions_taken`; the established `failed` status releases the open-Fix lock. The
+usual import horizon still applies when the tracked download fails to yield verification. A completed
+command with an empty message receives a short grace period for a confirming history read.
+
+Sonarr's [command persistence](https://github.com/Sonarr/Sonarr/blob/v4.0.20.3012/src/NzbDrone.Core/Messaging/Commands/CommandRepository.cs),
+[search result count](https://github.com/Sonarr/Sonarr/blob/v4.0.20.3012/src/NzbDrone.Core/IndexerSearch/EpisodeSearchService.cs),
+and [history provenance](https://github.com/Sonarr/Sonarr/blob/v4.0.20.3012/src/NzbDrone.Core/History/HistoryService.cs)
+define the evidence available to the app.
+
 **Amendment — Fix budget raised 5 → 25 (owner ruling 2026-07-15).** The flat cap was raised to `25`
 so the friends-and-family group effectively never hit it; the "5" figures below are historical.
 

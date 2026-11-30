@@ -285,8 +285,8 @@ abstract class ArrReadClientBase {
    * failed, ...). The Import Check reads its ManualImport command back before it reads the target's file. Shared
    * verbatim by all three.
    */
-  getCommand(id: number): Promise<ArrCommandStatus> {
-    return this.http.requestJson('GET', `command/${id}`, arrCommandStatusSchema);
+  getCommand(id: number, signal?: AbortSignal): Promise<ArrCommandStatus> {
+    return this.http.requestJson('GET', `command/${id}`, arrCommandStatusSchema, { signal });
   }
 
   /**
@@ -294,8 +294,8 @@ abstract class ArrReadClientBase {
    * refuses while a ManualImport or RenameFiles is still queued or running (a late one could land on a slot a new plan
    * counts as free). Shared verbatim by all three.
    */
-  listCommands(): Promise<ArrCommandStatus[]> {
-    return this.http.requestJson('GET', 'command', z.array(arrCommandStatusSchema));
+  listCommands(signal?: AbortSignal): Promise<ArrCommandStatus[]> {
+    return this.http.requestJson('GET', 'command', z.array(arrCommandStatusSchema), { signal });
   }
 
   protected historyQuery(params: HistoryPageParams): QueryParams {
@@ -417,8 +417,9 @@ export class SonarrClient extends ArrReadClientBase {
    * Newest first (the *arr default sort is honored explicitly). The paged `/history`
    * endpoint binds `eventType` to the INTEGER enum; the string `grabbed` yields HTTP 400.
    */
-  getEpisodeGrabHistory(episodeId: number): Promise<ArrPage<SonarrHistoryRecord>> {
+  getEpisodeGrabHistory(episodeId: number, signal?: AbortSignal): Promise<ArrPage<SonarrHistoryRecord>> {
     return this.http.requestJson('GET', 'history', pagedSchema(sonarrHistoryRecordSchema), {
+      signal,
       query: {
         ...this.historyQuery({ pageSize: 20 }),
         episodeId,
