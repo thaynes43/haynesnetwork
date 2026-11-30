@@ -261,6 +261,7 @@ export function RepairGuide({
     : titleFlags.data?.flags.find((flag) => flag.episodeIds.includes(episodeId));
   const episodeTitleFlag = episodeFlag ? titleFlagText(episodeFlag) : null;
   const remapKind = remapKindFor({ remapOn, arrKind: item.arrKind, target: effectiveTarget });
+  const reasonRemapKind = isEpisode ? 'single' : remapChoiceOn('reason', remapKind, remedies) ? remapKind : null;
   const canOfferMove = remapKind === 'single' && titleFlags.isSuccess && (episodeFlag?.movable ?? true);
   const episodeReplacement = episodeReplacementChoice(effectiveTarget?.scope, reason, episodeFlag !== undefined);
   const episodeIds = isSeason && remedies.season_guard && chosen.size > 0 ? [...chosen].sort((a, b) => a - b) : undefined;
@@ -394,9 +395,16 @@ export function RepairGuide({
 
   function afterReason() {
     if (isEpisode && (remapPicked || reason === 'other') && titleFlags.isPending) return;
-    if (remapPicked && isEpisode) {
-      go(canOfferMove ? 'episode-repair-choice' : 'episode-replacement');
-      return;
+    if (remapPicked) {
+      if (isEpisode) {
+        go(canOfferMove ? 'episode-repair-choice' : 'episode-replacement');
+        return;
+      }
+      if (reasonRemapKind === 'shift') {
+        setRemapBack('reason');
+        go(stepAfterChoice('remap', remedies));
+        return;
+      }
     }
     if (episodeReplacement !== null) {
       go(episodeReplacement === 'replace' ? 'episode-replacement' : 'episode-repair-choice');
@@ -581,7 +589,7 @@ export function RepairGuide({
                 {reasons.map((value) => (
                   <Fragment key={value}>
                     {/* DESIGN-055 D-04: the re-map choice sits just before "It's a different show or movie". */}
-                    {value === 'wrong_content' && isEpisode ? (
+                    {value === 'wrong_content' && reasonRemapKind !== null ? (
                       <li>
                         <label className="check-row">
                           <input
@@ -591,7 +599,7 @@ export function RepairGuide({
                             checked={remapPicked}
                             onChange={() => setRemapPicked(true)}
                           />
-                          <span>{REMAP_CHOICE_LABELS.single}</span>
+                          <span>{REMAP_CHOICE_LABELS[reasonRemapKind]}</span>
                         </label>
                       </li>
                     ) : null}

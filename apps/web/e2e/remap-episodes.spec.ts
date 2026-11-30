@@ -240,6 +240,8 @@ test.describe('Episode Re-map (ADR-109 C-02 / DESIGN-055 D-04, D-05, PLAN-077 P4
     await page.setViewportSize({ width: 1280, height: 900 });
     await stageRemapSeason();
     runTitleCheck();
+    const original = fileOn(await remapSeason(), 2);
+    expect(original).not.toBeNull();
     await signIn(page, 'member');
     const season = await openSeasonThree(page);
 
@@ -270,7 +272,7 @@ test.describe('Episode Re-map (ADR-109 C-02 / DESIGN-055 D-04, D-05, PLAN-077 P4
     const calls = await arrCalls();
     const imports = manualImports(calls);
     expect(imports).toHaveLength(1);
-    expect(imports[0]).toMatchObject({ importMode: 'move', files: [{ episodeIds: [remapEpisodeIdFor(1)], episodeFileId: 3402 }] });
+    expect(imports[0]).toMatchObject({ importMode: 'move', files: [{ episodeIds: [remapEpisodeIdFor(1)], episodeFileId: original?.id }] });
     expect(calls.filter((c) => (c.body as { name?: string } | undefined)?.name === 'RenameFiles')).toHaveLength(1);
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
     const state = await remapSeason();
@@ -287,6 +289,7 @@ test.describe('Episode Re-map (ADR-109 C-02 / DESIGN-055 D-04, D-05, PLAN-077 P4
   test('Case A: a member moves a season that is off by one, and nothing is lost (AC-40)', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await stageRemapSeason();
+    runTitleCheck();
     await signIn(page, 'member');
     const season = await openSeasonThree(page);
     await season.locator('.season__head').getByRole('button', { name: 'Fix' }).click();

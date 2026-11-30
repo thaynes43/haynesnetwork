@@ -296,14 +296,16 @@ test.describe('media ledger + fix flow', () => {
     const row = page.locator('.child-row').filter({ hasText: 'S01E03 · Chapter 3' });
     await row.getByRole('button', { name: 'Fix' }).click();
     const dialog = page.getByRole('dialog', { name: 'Fix Breaking Prod' });
-    await dialog.getByRole('radio', { name: 'Other' }).check();
+    await dialog.getByRole('radio', { name: 'Something else' }).check();
+    await dialog.getByRole('button', { name: 'Continue with a different issue' }).click();
 
     // Type MANY characters one at a time: the pre-fix bug re-ran the Modal focus
     // effect on every keystroke and stole focus back to the dialog after char one.
-    const textarea = dialog.getByRole('textbox');
+    const textarea = dialog.getByRole('textbox', { name: 'Describe the different issue' });
     await textarea.click();
     const typed = 'the audio track is out of sync with the video';
     await textarea.pressSequentially(typed, { delay: 15 });
     await expect(textarea).toHaveValue(typed);
+    await expect(textarea).toBeFocused();
   });
 });
