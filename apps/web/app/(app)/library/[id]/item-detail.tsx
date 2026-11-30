@@ -60,15 +60,11 @@ import {
 } from '@/components/action-progress';
 import { FixDialog } from './fix-dialog';
 import type { GuideRemapStart } from './repair-guide';
-import Link from 'next/link';
 import {
-  TITLE_FLAG_STAFF_LINE,
   flagsByEpisode,
   titleFlagClaim,
-  titleFlagStaffTicket,
   titleFlagText,
 } from '@/lib/remap-guide';
-import { ticketComposeHref } from '@/lib/ticket-compose-link';
 import { ForceSearchDialog } from './force-search-dialog';
 import { SeerrReportBanner } from './seerr-report-banner';
 import { guideIntroText, seerrGuideEntry, type SeerrGuideEntry } from '@/lib/seerr-issues';
@@ -84,6 +80,8 @@ type PendingAction = {
   intro?: string | null;
   /** DESIGN-055 D-05 (PLAN-077 P4) — a Title Check flag's move: the guide opens at the Episode Re-map preview. */
   remap?: GuideRemapStart | null;
+  /** Title Evidence shown with the reported episode's Fix. It never supplies a second repair target. */
+  episodeTitleFlag?: string | null;
   /** PLAN-077 P7 — the Seerr report the guide was opened from; its remedies name it, so the bridge can resolve it. */
   seerrIssueId?: number | null;
 };
@@ -324,7 +322,7 @@ export function ItemDetail({
   // only while the `episode_remap` remedy is on; its action opens the Repair Guide at the Episode Re-map preview.
   const titleFlags = trpc.fix.titleFlags.useQuery(
     { mediaItemId },
-    { enabled: arrKind === 'sonarr' && !tombstoned, staleTime: 60_000, retry: false, refetchOnWindowFocus: false },
+    { enabled: arrKind === 'sonarr' && !tombstoned, staleTime: 60_000, retry: false, refetchOnWindowFocus: true },
   );
   const flagByEpisode = useMemo(
     () => flagsByEpisode(titleFlags.data?.remapOn ? titleFlags.data.flags : []),
@@ -532,12 +530,16 @@ export function ItemDetail({
             <MediaAction
               action="fix"
               size="sm"
-              onFire={() =>
+              onFire={() => {
+                const flag = scope === 'episode' ? flagByEpisode.get(child.arrChildId) : undefined;
+                const evidence = flag ? titleFlagText(flag) : null;
                 setAction({
                   mode: 'fix',
                   target: { scope, childId: child.arrChildId, label: child.label },
-                })
-              }
+                  reason: evidence ? 'wrong_content' : null,
+                  episodeTitleFlag: evidence,
+                });
+              }}
             />
           ) : null,
           searchButton: (
@@ -566,24 +568,9 @@ export function ItemDetail({
     const claim = titleFlagClaim(flag);
     if (text === null || claim === null || claim.kind !== 'single') return null;
     if (!flag.movable) {
-      // The move would be refused (that episode keeps its own file): say so, and hand it to staff with the evidence.
-      const ticket = titleFlagStaffTicket(flag);
       return (
         <span className="child-row__flag" data-testid="title-check-flag">
-          <span className="child-row__flag-text">
-            {text}. {TITLE_FLAG_STAFF_LINE}{' '}
-            <Link
-              href={ticketComposeHref({
-                mediaItemId,
-                episodeId: child.arrChildId,
-                subject: ticket.subject,
-                note: ticket.note,
-                category: 'other',
-              })}
-            >
-              Ask staff
-            </Link>
-          </span>
+          <span className="child-row__flag-text">{text}</span>
         </span>
       );
     }
@@ -1111,6 +1098,7 @@ export function ItemDetail({
         initialReason={action?.mode === 'fix' ? (action.reason ?? null) : null}
         intro={action?.mode === 'fix' && action.intro ? <GuideIntro text={action.intro} /> : undefined}
         initialRemap={action?.mode === 'fix' ? (action.remap ?? null) : null}
+        episodeTitleFlag={action?.mode === 'fix' ? (action.episodeTitleFlag ?? null) : null}
         onForceSearch={(t) => setAction({ mode: 'search', target: t, seerrIssueId: action?.seerrIssueId ?? null })}
       />
       <ForceSearchDialog

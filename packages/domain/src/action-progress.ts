@@ -22,6 +22,13 @@ import { NotFoundError } from './errors';
 import { guardArrCall, listMediaChildren, type MediaChildTarget } from './media-children';
 import { resolveSearchTarget, type SearchScope } from './action-scope';
 import type { ArrClientBundle } from './arr-clients';
+import {
+  episodeFixSearchEnd,
+  isObservedEpisodeFix,
+  observeEpisodeFixSearch,
+  savedEpisodeFixSearchEnd,
+  savedEpisodeSearchGrab,
+} from './episode-fix-search';
 
 // ---------------------------------------------------------------------------
 // The phase model — the WIRE CONTRACT the Fable progress-UI agent consumes (DESIGN-005 D-20).
@@ -36,6 +43,7 @@ import type { ArrClientBundle } from './arr-clients';
  *   terminal:      completed | nothing_found | stalled | failed
  */
 export type ActionPhase =
+  | 'checking'
   | 'queued'
   | 'searching'
   | 'grabbed'
@@ -67,6 +75,8 @@ export interface ActionProgress {
   perChild?: ActionProgressChild[];
   /** A short human note for the terminal/stalled cases (the stall reason). */
   message?: string;
+  /** When a terminal search outcome has its own short label and plain-language reason. */
+  label?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -111,6 +121,7 @@ export function isTerminalPhase(phase: ActionPhase): boolean {
 
 /** Advancement order among the NON-terminal phases (roll-up picks the least-advanced). */
 const ADVANCEMENT: Record<ActionPhase, number> = {
+  checking: 0,
   searching: 0,
   queued: 1,
   grabbed: 2,
@@ -139,6 +150,7 @@ export interface NormalizedQueueRecord {
   childId: number | null;
   /** sonarr season number; null otherwise. */
   seasonNumber: number | null;
+  downloadId?: string | null;
 }
 
 function queueMessage(rec: {
@@ -166,6 +178,7 @@ async function readNormalizedQueue(
     estimatedCompletionTime?: string | null;
     errorMessage?: string | null;
     statusMessages?: { title?: string | null; messages?: string[] | null }[] | null;
+    downloadId?: string | null;
     childId: number | null;
     seasonNumber: number | null;
   }): NormalizedQueueRecord => ({
@@ -178,6 +191,7 @@ async function readNormalizedQueue(
     message: queueMessage(rec),
     childId: rec.childId,
     seasonNumber: rec.seasonNumber,
+    downloadId: rec.downloadId,
   });
 
   if (kind === 'sonarr') {
@@ -563,6 +577,8 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
       targetArrChildId: fixRequests.targetArrChildId,
       targetSeason: fixRequests.targetSeason,
       pathTaken: fixRequests.pathTaken,
+      reason: fixRequests.reason,
+      actionsTaken: fixRequests.actionsTaken,
       createdAt: fixRequests.createdAt,
       mediaItemId: fixRequests.mediaItemId,
       arrKind: mediaItems.arrKind,
@@ -595,6 +611,29 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
   const rowTerminal =
     fix.status === 'completed' ? 'completed' : fix.status === 'failed' ? 'failed' : undefined;
   const isSubtitle = fix.pathTaken === 'bazarr_subtitle';
+
+  if (isObservedEpisodeFix(fix)) {
+    if (rowTerminal === 'completed') return { phase: 'completed', progressPct: 100 };
+    if (rowTerminal === 'failed') return savedEpisodeFixSearchEnd(fix.actionsTaken) ?? { phase: 'failed' };
+    let grab = savedEpisodeSearchGrab(fix.actionsTaken);
+    if (!grab) {
+      const observation = await observeEpisodeFixSearch(fix, input.arr.read.sonarr, now);
+      if (observation.outcome === 'checking' || observation.outcome === 'searching') return { phase: observation.outcome };
+      if (observation.outcome !== 'grabbed') return episodeFixSearchEnd(observation.outcome);
+      grab = observation;
+    }
+
+    const queue = await readNormalizedQueue(input.arr, kind, fix.arrItemId);
+    const progress = derivePhaseForTarget({
+      now,
+      anchorAt,
+      queueRecords: queue.filter((record) => record.childId === fix.targetArrChildId && record.downloadId === grab.downloadId),
+      hasGrabbed: true,
+      lastActivityAt: grab.grabbedAt,
+    });
+    // Queue state can say imported even when its history links an old file. Sync alone closes the Fix.
+    return progress.phase === 'completed' ? { ...progress, phase: 'importing' } : progress;
+  }
 
   const queue = await readNormalizedQueue(input.arr, kind, fix.arrItemId);
   const events = await loadMilestones(db, fix.mediaItemId, anchorAt);

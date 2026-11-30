@@ -168,7 +168,7 @@ test.describe('Episode Re-map (ADR-109 C-02 / DESIGN-055 D-04, D-05, PLAN-077 P4
 
     const row = season.locator('.child-row').filter({ hasText: 'S03E02 · Disney Plus' });
     const flag = row.getByTestId('title-check-flag');
-    await expect(flag).toContainText("This file's name says it's S03E01 · All You Can Fit", { timeout: 30_000 });
+    await expect(flag).toContainText("This file's name points to S03E01 · All You Can Fit", { timeout: 30_000 });
     await expect(season.locator('.season__head')).toContainText('may be misplaced');
     const rowShot = testInfo.outputPath('remap-flag-row.png');
     await season.screenshot({ path: rowShot });

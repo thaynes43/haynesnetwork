@@ -12,6 +12,11 @@ import { useState, type ReactNode } from 'react';
 import { trpc } from '@/lib/trpc-client';
 import { describeMutationError } from '@/lib/app-error';
 import {
+  EPISODE_REPLACEMENT_FAILED,
+  EPISODE_REPLACEMENT_REASON,
+  episodeReplacementChoice,
+} from '@/lib/repair-guide';
+import {
   FIX_REASON_LABELS,
   fixReasonsForKind,
   targetToInput,
@@ -55,6 +60,7 @@ export interface FixDialogProps {
    * this move (the file on one episode belongs on the one its name says). Ignored while the remedy is off.
    */
   initialRemap?: GuideRemapStart | null;
+  episodeTitleFlag?: string | null;
   /**
    * DESIGN-055 D-06 (PLAN-077 P5): open Force Search for one episode in place of the guide (the Release Pick sends a
    * download that needs a hand to Force Search, whose Import Check adds it).
@@ -85,6 +91,7 @@ export function FixDialog(props: FixDialogProps) {
         intro={props.intro}
         remapOn={guide.data.remapOn}
         initialRemap={props.initialRemap ?? null}
+        episodeTitleFlag={props.episodeTitleFlag ?? null}
         releasePickOn={guide.data.releasePickOn}
         onForceSearch={props.onForceSearch}
       />
@@ -101,7 +108,9 @@ interface DoneState {
   searchInput: SearchProgressInput;
 }
 
-function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialReason, intro }: FixDialogProps) {
+function ClassicFixDialog({
+  open, onClose, item, target, onSubmitted, initialReason, intro, episodeTitleFlag,
+}: FixDialogProps) {
   const seerrLink = useSeerrIssueLink();
   const needsTarget = item.arrKind === 'sonarr' || item.arrKind === 'lidarr';
   const targetNoun = item.arrKind === 'sonarr' ? 'episode' : 'album';
@@ -117,6 +126,9 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
   const [pickedReason, setReason] = useState<FixReasonName | null>(null);
   const reason: FixReasonName =
     pickedReason ?? (initialReason && reasons.includes(initialReason) ? initialReason : 'wont_play_corrupt');
+  const scope = preselected?.scope ?? (item.arrKind === 'sonarr' ? 'episode' : undefined);
+  const replacement = episodeReplacementChoice(scope, reason, Boolean(episodeTitleFlag));
+  const replacementFailure = `${EPISODE_REPLACEMENT_FAILED}. ${EPISODE_REPLACEMENT_REASON}`;
   const [reasonText, setReasonText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<DoneState | null>(null);
@@ -206,6 +218,10 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
     }
     if (reason === 'other' && reasonText.trim() === '') {
       setError('Tell us what is wrong — the Other reason needs a few words.');
+      return;
+    }
+    if (replacement === 'replace') {
+      setError(replacementFailure);
       return;
     }
     create.mutate({
@@ -307,6 +323,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
             </label>
           ) : null}
 
+          {episodeTitleFlag ? <p>{episodeTitleFlag}.</p> : null}
           <fieldset className="field">
             <legend>What is wrong? (required)</legend>
             <ul className="check-list">
@@ -320,7 +337,11 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
                       checked={reason === value}
                       onChange={() => setReason(value)}
                     />
-                    <span>{FIX_REASON_LABELS[value]}</span>
+                    <span>
+                      {value === 'wrong_content' && scope === 'episode'
+                        ? 'This file plays the wrong episode or show'
+                        : FIX_REASON_LABELS[value]}
+                    </span>
                   </label>
                 </li>
               ))}
@@ -342,6 +363,16 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
           ) : null}
 
           <div className="form-actions">
+            {replacement === 'choose' ? (
+              <button
+                type="button"
+                className="btn"
+                disabled={create.isPending || (preselected === null && targetChildId === '')}
+                onClick={() => setError(replacementFailure)}
+              >
+                Replace this episode&rsquo;s file
+              </button>
+            ) : null}
             <button type="submit" className="btn primary" disabled={create.isPending}>
               {create.isPending ? 'Submitting…' : 'Submit fix'}
             </button>

@@ -112,6 +112,7 @@ export * from './user-media-watch';
 export * from './user-book-progress';
 export * from './ledger-ingest';
 export * from './fix-requests';
+export { savedEpisodeFixSearchEnd } from './episode-fix-search';
 export * from './restore-runs';
 // DESIGN-005 Phase 2 — fix/restore orchestration over @hnet/arr (D-15/D-16; the
 // mutating *arr surface stays confined to this package — D-12/D-18 guard test)

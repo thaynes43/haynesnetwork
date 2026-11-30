@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { and, asc, eq } from 'drizzle-orm';
 import * as schema from '@hnet/db/schema';
-import { MEDIA_ACTION_BUDGET_FALLBACK, tombstoneMissingItems } from '@hnet/domain';
+import { carryTitleCheckForward, MEDIA_ACTION_BUDGET_FALLBACK, tombstoneMissingItems } from '@hnet/domain';
 import {
   bootMigratedDb,
   caller,
@@ -66,6 +66,58 @@ async function eventsFor(mediaItemId: string) {
     .where(eq(schema.ledgerEvents.mediaItemId, mediaItemId))
     .orderBy(asc(schema.ledgerEvents.createdAt));
 }
+
+describe('fix.create — safe wrong-file refusal for one episode (DESIGN-055 D-15)', () => {
+  it('keeps the requested and adjacent files out of legacy writes on a repeated or alternate report', async () => {
+    const member = await createUser(tdb.db);
+    const seriesId = 1815;
+    const item = await seedMediaItem(tdb.db, 'sonarr', { title: 'Frontier Patrol', arrItemId: seriesId });
+    const fileReported = 97_007;
+    const fileAdjacent = 97_006;
+    const adjacent = episodeJson(18_156, 1, 6, { seriesId, title: 'Rough Stock', episodeFileId: fileAdjacent });
+    const reported = episodeJson(18_157, 1, 7, { seriesId, title: 'The Dawn Ride', episodeFileId: fileReported });
+    const flag = await carryTitleCheckForward({
+      db: tdb.db,
+      seriesId,
+      mediaItemId: item.id,
+      oldFileId: 90_007,
+      newFileId: fileReported,
+      names: ['Frontier.Patrol.S01E07.Rough.Stock.1080p.WEB-DL-GRP'],
+      episodes: [adjacent, reported],
+      fileEpisodeIds: [reported.id],
+    });
+    expect(flag.verdict).toBe('disagrees');
+
+    const stub = stubArrBundle([{ path: '/api/v3/episode', body: [adjacent, reported] }]);
+    const api = caller(makeCtx(tdb.db, sessionUser(member), stub.bundle));
+    const input = { mediaItemId: item.id, targetChildId: reported.id };
+    for (const reason of ['wrong_content', 'other', 'wrong_content'] as const) {
+      const error = await api.fix.create({
+        ...input,
+        reason,
+        ...(reason === 'other' ? { reasonText: "This file plays S01E06" } : {}),
+      }).catch((e: unknown) => e);
+      expect(wireShape(error, 'fix.create')).toMatchObject({
+        data: { code: 'PRECONDITION_FAILED', appCode: 'FIX_REFUSED' },
+        message: "Couldn't fix this episode. Replacing it could remove the current file before the new one is in place.",
+      });
+    }
+    expect(stub.calls.map((call) => [call.method, call.url.pathname])).toEqual([['GET', '/api/v3/episode']]);
+    expect(await eventsFor(item.id)).toEqual([]);
+
+    const unavailable = stubArrBundle([{ path: '/api/v3/episode', status: 503, body: {} }]);
+    const unavailableApi = caller(makeCtx(tdb.db, sessionUser(member), unavailable.bundle));
+    const error = await unavailableApi.fix.create({
+      ...input, reason: 'other', reasonText: 'This file plays the wrong episode.',
+    }).catch((e: unknown) => e);
+    expect(wireShape(error, 'fix.create')).toMatchObject({
+      data: { code: 'PRECONDITION_FAILED', appCode: 'FIX_REFUSED' },
+      message: "Couldn't fix this episode. The media manager didn't confirm which file is on it.",
+    });
+    expect(unavailable.calls.every((call) => call.method === 'GET')).toBe(true);
+    expect(await eventsFor(item.id)).toEqual([]);
+  });
+});
 
 describe('fix.create — primary path (AC-07)', () => {
   it('blocklists the latest grab, triggers the search, and records everything', async () => {

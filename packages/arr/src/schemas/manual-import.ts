@@ -134,8 +134,11 @@ export const arrCommandStatusSchema = z.object({
   status: z.string(),
   message: z.string().nullish(),
   result: z.string().nullish(),
+  queued: z.string().nullish(),
   started: z.string().nullish(),
   ended: z.string().nullish(),
+  trigger: z.string().nullish(),
+  body: z.object({ episodeIds: z.array(z.number().int()).nullish() }).nullish(),
 });
 export type ArrCommandStatus = z.infer<typeof arrCommandStatusSchema>;
 

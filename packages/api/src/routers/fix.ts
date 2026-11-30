@@ -40,6 +40,7 @@ import {
   readSeasonChoices,
   runFixRequest,
   runForceSearch,
+  savedEpisodeFixSearchEnd,
   setAudioPreference,
   setKnownIssueServers,
   setRepairGuideRemedies,
@@ -770,6 +771,7 @@ export const fixRouter = router({
         reasonText: fixRequests.reasonText,
         status: fixRequests.status,
         pathTaken: fixRequests.pathTaken,
+        actionsTaken: fixRequests.actionsTaken,
         createdAt: fixRequests.createdAt,
         updatedAt: fixRequests.updatedAt,
       })
@@ -786,6 +788,7 @@ export const fixRouter = router({
       reasonText: row.reasonText,
       status: row.status,
       pathTaken: row.pathTaken,
+      searchOutcome: savedEpisodeFixSearchEnd(row.actionsTaken),
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
     }));
@@ -850,6 +853,7 @@ export const fixRouter = router({
           reasonText: row.reasonText,
           status: row.status,
           pathTaken: row.pathTaken,
+          searchOutcome: savedEpisodeFixSearchEnd(row.actionsTaken),
           actionsTaken: row.actionsTaken,
           createdAt: iso(row.createdAt),
           updatedAt: iso(row.updatedAt),

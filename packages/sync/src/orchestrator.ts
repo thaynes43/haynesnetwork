@@ -1947,7 +1947,7 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
   }
 
   try {
-    const { completed } = await completeFixRequests({ db });
+    const { completed } = await completeFixRequests({ db, sonarr: options.clients.sonarr, arrInstanceId: options.arrInstanceId });
     fixesCompleted = completed.length;
     if (completed.length > 0) {
       logger.info('fix requests completed by ingested imports', { count: completed.length });

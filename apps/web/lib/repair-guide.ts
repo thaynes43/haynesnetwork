@@ -3,7 +3,7 @@
 // component (app/(app)/library/[id]/repair-guide.tsx) renders them; lib/__tests__/repair-guide.test.ts proves them.
 // Copy follows the owner's rules: plain and friendly, no em-dashes, no names.
 import type { RouterOutputs } from './trpc-client';
-import { formatBytes, type FixReasonName } from './media';
+import { formatBytes, type ActionScope, type FixReasonName } from './media';
 
 /** The remedies `repair_guide_remedies` switches (mirrors @hnet/db REPAIR_GUIDE_REMEDIES). */
 export interface GuideRemedies {
@@ -21,6 +21,8 @@ export type GuideStep =
   | 'pick'
   | 'episodes'
   | 'reason'
+  | 'episode-repair-choice'
+  | 'episode-replacement'
   | 'playback'
   | 'language'
   | 'language-present'
@@ -45,6 +47,20 @@ export const GUIDE_REASON_LABELS: Record<FixReasonName, string> = {
   wrong_content: "It's a different show or movie",
   other: 'Something else',
 };
+
+export const EPISODE_REPLACEMENT_FAILED = "Couldn't fix this episode";
+export const EPISODE_REPLACEMENT_REASON = 'Replacing it could remove the current file before the new one is in place.';
+
+/** D-15 — a specific wrong-file report has one target. An unflagged Other report asks what the person wants to do. */
+export function episodeReplacementChoice(
+  scope: ActionScope | undefined,
+  reason: FixReasonName,
+  titleFlagged = false,
+): 'replace' | 'choose' | null {
+  if (scope !== 'episode') return null;
+  if (reason === 'wrong_content' || (reason === 'other' && titleFlagged)) return 'replace';
+  return reason === 'other' ? 'choose' : null;
+}
 
 /** Common audio languages for "Another language" (ISO 639-2, the codes Sonarr and Radarr report). */
 export const OTHER_AUDIO_LANGUAGES: ReadonlyArray<{ code: string; name: string }> = [

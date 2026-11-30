@@ -25,6 +25,7 @@ export interface ActionProgressData {
   etaSeconds?: number;
   perChild?: { childId: number; label: string; phase: string; progressPct?: number }[];
   message?: string;
+  label?: string;
 }
 
 /** fix.searchProgress input — the same grain shape fix.forceSearch takes. */
@@ -175,7 +176,7 @@ export function ActionLiveChip({
   return (
     <PhaseChip
       phase={progress.phase}
-      label={ACTION_PHASE_LABELS[progress.phase] ?? progress.phase}
+      label={progress.label ?? ACTION_PHASE_LABELS[progress.phase] ?? progress.phase}
       tone={actionPhaseTone(progress.phase)}
       progressPct={progress.phase === 'downloading' ? progress.progressPct : undefined}
       meter={!terminal}
@@ -264,13 +265,15 @@ export function ActionProgressBlock({
           ? 'Could not check the status — the manager may be busy. Retrying…'
           : progress === null
             ? 'Checking status…'
-            : actionPhaseCopy({
-                phase: progress.phase,
-                kind,
-                progressPct: progress.progressPct,
-                etaSeconds: progress.etaSeconds,
-                message: progress.message,
-              })}
+            : progress.label !== undefined && progress.message !== undefined
+              ? progress.message
+              : actionPhaseCopy({
+                  phase: progress.phase,
+                  kind,
+                  progressPct: progress.progressPct,
+                  etaSeconds: progress.etaSeconds,
+                  message: progress.message,
+                })}
       </p>
       {/* The retry slot is ALWAYS rendered (reserved height) — it fills in on the
           never-stuck terminals instead of appearing and pushing the dialog taller. */}

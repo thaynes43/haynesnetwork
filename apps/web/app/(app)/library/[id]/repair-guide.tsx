@@ -37,11 +37,14 @@ import {
   type FixReasonName,
 } from '@/lib/media';
 import {
+  EPISODE_REPLACEMENT_FAILED,
+  EPISODE_REPLACEMENT_REASON,
   GUIDE_REASON_LABELS,
   OTHER_AUDIO_LANGUAGES,
   confirmFieldsFor,
   confirmLabelFor,
   describeRelease,
+  episodeReplacementChoice,
   filesLacking,
   firstGuideStep,
   goneLinesFor,
@@ -106,6 +109,7 @@ export interface RepairGuideProps {
   remapOn?: boolean;
   /** D-05 — opened from a Title Check flag: start at the re-map preview with this move. */
   initialRemap?: GuideRemapStart | null;
+  episodeTitleFlag?: string | null;
   /** DESIGN-055 D-06 (PLAN-077 P5): the `release_pick` remedy, offered on each episode a re-map leaves empty. */
   releasePickOn?: boolean;
   /** Closes the guide and opens Force Search for one episode (the Release Pick's way to add a download). */
@@ -204,6 +208,7 @@ export function RepairGuide({
   intro,
   remapOn = false,
   initialRemap = null,
+  episodeTitleFlag = null,
   releasePickOn = false,
   onForceSearch,
 }: RepairGuideProps) {
@@ -386,7 +391,10 @@ export function RepairGuide({
       setError('Tell us what is wrong. A few words are enough.');
       return;
     }
-    go(stepAfterChoice(reason, remedies));
+    const replacement = episodeReplacementChoice(effectiveTarget?.scope, reason, episodeTitleFlag !== null);
+    if (replacement === 'replace') go('episode-replacement');
+    else if (replacement === 'choose') go('episode-repair-choice');
+    else go(stepAfterChoice(reason, remedies));
   }
 
   function submit(extra: Record<string, unknown> = {}) {
@@ -583,7 +591,11 @@ export function RepairGuide({
                             setReason(value);
                           }}
                         />
-                        <span>{GUIDE_REASON_LABELS[value] ?? FIX_REASON_LABELS[value]}</span>
+                        <span>
+                          {value === 'wrong_content' && effectiveTarget?.scope === 'episode'
+                            ? "This file plays the wrong episode or show"
+                            : (GUIDE_REASON_LABELS[value] ?? FIX_REASON_LABELS[value])}
+                        </span>
                       </label>
                     </li>
                   </Fragment>
@@ -608,6 +620,37 @@ export function RepairGuide({
               </button>
             </div>
           </form>
+        );
+
+      case 'episode-repair-choice':
+        return (
+          <div className="repair-guide__step">
+            {targetLine}
+            <h3 className="repair-guide__question">Do you want to replace this episode&rsquo;s file?</h3>
+            <div className="form-actions">
+              <button type="button" className="btn primary" onClick={() => go('episode-replacement')}>
+                Replace this episode&rsquo;s file
+              </button>
+              <button type="button" className="btn" onClick={() => go(stepAfterChoice('other', remedies))}>
+                Continue with a different issue
+              </button>
+            </div>
+          </div>
+        );
+
+      case 'episode-replacement':
+        return (
+          <div className="repair-guide__step">
+            {targetLine}
+            {episodeTitleFlag ? <p>{episodeTitleFlag}.</p> : null}
+            <h3 className="repair-guide__question">{EPISODE_REPLACEMENT_FAILED}</h3>
+            <p>{EPISODE_REPLACEMENT_REASON}</p>
+            <div className="form-actions">
+              <button type="button" className="btn primary" onClick={close}>
+                Done
+              </button>
+            </div>
+          </div>
         );
 
       case 'playback':

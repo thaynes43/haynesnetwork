@@ -13,6 +13,7 @@ import {
   NotFoundError,
   STALLED_THRESHOLD_MS,
   buildArrClientBundle,
+  completeFixRequests,
   computeFixProgress,
   computeSearchProgress,
   createFixRequest,
@@ -294,6 +295,145 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     await recordFixAction({ db: t.db, fixRequestId, transition: 'search_triggered' });
     return fixRequestId;
   }
+
+  async function openOtherFix(episodeId: number, commandId: number) {
+    const { fixRequestId } = await createFixRequest({
+      db: t.db,
+      requesterId: memberId,
+      requesterIsAdmin: true,
+      mediaItemId: sonarrItemId,
+      targetArrChildId: episodeId,
+      reason: 'other',
+      reasonText: 'The copy is wrong',
+    });
+    const queuedAt = Math.floor(Date.now() / 1000) * 1000;
+    const requestedAt = new Date(queuedAt + 815).toISOString();
+    const endedAt = queuedAt + 1000;
+    const command = {
+      id: commandId,
+      name: 'EpisodeSearch',
+      trigger: 'manual',
+      body: { episodeIds: [episodeId] },
+      queued: new Date(queuedAt).toISOString().replace('.000Z', 'Z'),
+      started: new Date(queuedAt).toISOString().replace('.000Z', 'Z'),
+      ended: new Date(endedAt).toISOString().replace('.000Z', 'Z'),
+      status: 'completed',
+      result: 'unknown',
+      message: null,
+    };
+    await recordFixAction({ db: t.db, fixRequestId, transition: 'actioned', pathTaken: 'blocklist_search' });
+    await recordFixAction({
+      db: t.db,
+      fixRequestId,
+      transition: 'search_triggered',
+      actions: [{ step: 'trigger_search', commandName: 'EpisodeSearch', commandId, ok: true, requestedAt, at: requestedAt }],
+    });
+    const history = (id: number, releaseSource: string, downloadId: string, overrides: Record<string, unknown> = {}) => ({
+      id,
+      episodeId,
+      seriesId: 900,
+      eventType: 'grabbed',
+      date: new Date(queuedAt + 930).toISOString(),
+      downloadId,
+      data: { releaseSource },
+      ...overrides,
+    });
+    const importEvent = (sourceEventId: string, overrides: Record<string, unknown> = {}, occurredAt = new Date(endedAt + 1000)) => ({
+      mediaItemId: sonarrItemId,
+      source: 'sonarr' as const,
+      eventType: 'imported' as const,
+      sourceEventId,
+      occurredAt,
+      payload: { arrInstanceId: 'main', rawEventType: 'downloadFolderImported', seriesId: 900, episodeId, downloadId: 'replacement', downloadClient: 'SABnzbd', ...overrides },
+    });
+    return { fixRequestId, command, commandPath: `/api/v3/command/${commandId}`, history, importEvent, endedAt };
+  }
+
+  it('closes a finished Other search with an empty stored message and ignores a concurrent interactive grab', async () => {
+    const fix = await openOtherFix(91101, 579794);
+    const arr = stubBundle([
+      { path: fix.commandPath, body: fix.command },
+      { path: '/api/v3/history', body: queuePage([
+        fix.history(1, 'InteractiveSearch', 'interactive'),
+        fix.history(2, 'UserInvokedSearch', 'other-episode', { episodeId: 91102 }),
+        fix.history(3, 'UserInvokedSearch', 'old', { date: '2024-01-01T00:00:00Z' }),
+      ]) },
+    ]);
+    const progress = () => computeFixProgress({ db: t.db, arr, fixRequestId: fix.fixRequestId, requesterId: memberId });
+    const outcome = {
+      phase: 'nothing_found',
+      label: 'No download confirmed',
+      message: 'Sonarr finished searching. No replacement download was confirmed.',
+    };
+    expect(await progress()).toEqual(outcome);
+    const rows = () => t.db.select().from(fixRequests).where(eq(fixRequests.id, fix.fixRequestId));
+    expect((await rows())[0]!.status).toBe('search_triggered');
+
+    await ingestLedgerEvents({ db: t.db, source: 'sonarr', events: [fix.importEvent('interactive-import', { downloadId: 'interactive' })] });
+    expect((await completeFixRequests({ db: t.db })).completed).toEqual([]);
+    const complete = () => completeFixRequests({ db: t.db, sonarr: arr.read.sonarr });
+    expect((await complete()).completed).toEqual([]);
+    expect((await complete()).completed).toEqual([]);
+    const [row] = await rows();
+    expect(row).toMatchObject({ status: 'failed', completedEventId: null });
+    expect(row!.actionsTaken.filter((entry) => entry.step === 'observe_episode_search')).toMatchObject([
+      { outcome: 'no_confirmed_download', commandId: 579794, note: outcome.message },
+    ]);
+    expect(await progress()).toEqual(outcome);
+  });
+
+  it('tracks only the command-window download and completes only its tracked native import on the exact episode', async () => {
+    const fix = await openOtherFix(91102, 579795);
+    let downloads = [sonarrQueueRec({ episodeId: 91102, downloadId: 'unrelated' })];
+    const arr = stubBundle([
+      { path: fix.commandPath, body: fix.command },
+      { path: '/api/v3/history', body: queuePage([fix.history(4, 'UserInvokedSearch', 'replacement')]) },
+      { path: '/api/v3/queue', body: () => queuePage(downloads) },
+    ]);
+    const complete = () => completeFixRequests({ db: t.db, sonarr: arr.read.sonarr });
+    const progress = () => computeFixProgress({ db: t.db, arr, fixRequestId: fix.fixRequestId, requesterId: memberId });
+    expect((await progress()).phase).toBe('grabbed');
+    downloads = [sonarrQueueRec({ episodeId: 91102, downloadId: 'replacement', sizeleft: 380 })];
+    expect(await progress()).toMatchObject({ phase: 'downloading', progressPct: 62 });
+    downloads = [sonarrQueueRec({ episodeId: 91102, downloadId: 'replacement', trackedDownloadState: 'imported' })];
+    expect((await progress()).phase).toBe('importing');
+
+    await ingestLedgerEvents({ db: t.db, source: 'sonarr', events: [
+      fix.importEvent('manual-import', { downloadClient: null }),
+      fix.importEvent('adjacent-import', { episodeId: 91101 }),
+      fix.importEvent('wrong-series-import', { seriesId: 901 }),
+      fix.importEvent('other-download-import', { downloadId: 'unrelated' }),
+      fix.importEvent('prior-import', {}, new Date(fix.endedAt - 130)),
+    ] });
+    expect((await complete()).completed).toEqual([]);
+    const [bound] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, fix.fixRequestId));
+    expect(bound!.actionsTaken.at(-1)).toMatchObject({ outcome: 'grabbed', grabHistoryId: 4, downloadId: 'replacement' });
+
+    await ingestLedgerEvents({ db: t.db, source: 'sonarr', events: [fix.importEvent('replacement-import')] });
+    expect((await completeFixRequests({ db: t.db })).completed).toMatchObject([{ fixRequestId: fix.fixRequestId }]);
+    expect(await progress()).toEqual({ phase: 'completed', progressPct: 100 });
+  });
+
+  it('distinguishes active, failed, ambiguous and unavailable command observations', async () => {
+    const fix = await openOtherFix(91103, 579796);
+    const progress = (routes: StubRoute[]) => computeFixProgress({ db: t.db, arr: stubBundle(routes), fixRequestId: fix.fixRequestId, requesterId: memberId });
+    expect(await progress([])).toEqual({ phase: 'checking' });
+    expect(await progress([{ path: fix.commandPath, body: { ...fix.command, status: 'started' } }])).toEqual({ phase: 'searching' });
+    expect(await progress([{ path: fix.commandPath, body: { ...fix.command, status: 'failed' } }])).toMatchObject({ phase: 'failed', label: 'Search failed' });
+    expect(await progress([{ path: fix.commandPath, body: { ...fix.command, message: 'Episode search completed. 0 reports downloaded.' } }])).toMatchObject({ phase: 'nothing_found', label: 'No download' });
+    expect(await progress([{ path: fix.commandPath, body: { ...fix.command, queued: '2024-01-01T00:00:00Z', body: { episodeIds: [91104] } } }])).toEqual({ phase: 'checking' });
+
+    const ambiguous: StubRoute[] = [
+      { path: fix.commandPath, body: fix.command },
+      { path: '/api/v3/history', body: queuePage([
+        fix.history(5, 'UserInvokedSearch', 'first'),
+        fix.history(6, 'UserInvokedSearch', 'second'),
+      ]) },
+    ];
+    expect(await progress(ambiguous)).toEqual({ phase: 'checking' });
+    await completeFixRequests({ db: t.db, sonarr: stubBundle(ambiguous).read.sonarr, asOf: new Date(Date.now() + 16 * 60_000) });
+    expect(await progress([])).toMatchObject({ phase: 'failed', label: 'Unconfirmed' });
+  });
 
   it('derives downloading + pct from the live queue for an episode fix', async () => {
     const fixId = await openFix(memberId, 91001);
