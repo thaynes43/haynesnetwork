@@ -457,6 +457,7 @@ observation window also closes the Fix with a reason. A Fix delegated through Re
 shows that Sonarr handles the search, then closes as delegated and unconfirmed after the same
 window. After a successful submission returns, the web server makes up to five short command
 observations over two and a half minutes to capture the result before Sonarr discards its message.
+A slow read is cancelled before the next observation so later slots can still capture a result.
 Normal sync finishes reconciliation. No extra search or download action is issued.
 
 To follow a replacement, require one grab reported by the command, a unique exact-episode

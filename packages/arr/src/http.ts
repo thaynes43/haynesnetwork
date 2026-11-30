@@ -18,6 +18,7 @@ export interface RequestOptions {
   query?: QueryParams;
   body?: unknown;
   headers?: Record<string, string>;
+  signal?: AbortSignal;
 }
 
 export interface ArrHttpOptions {
@@ -117,8 +118,10 @@ export class ArrHttp {
     url: string,
     body?: unknown,
     extraHeaders?: Record<string, string>,
+    requestSignal?: AbortSignal,
   ): Promise<Response> {
     const controller = new AbortController();
+    const signal = requestSignal ? AbortSignal.any([controller.signal, requestSignal]) : controller.signal;
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       let response: Response;
@@ -132,9 +135,10 @@ export class ArrHttp {
             ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
           },
           body: body !== undefined ? JSON.stringify(body) : undefined,
-          signal: controller.signal,
+          signal,
         });
       } catch (error) {
+        requestSignal?.throwIfAborted();
         if (controller.signal.aborted) throw new ArrTimeoutError(method, url, this.timeoutMs);
         throw error;
       }
@@ -155,6 +159,7 @@ export class ArrHttp {
           headers: response.headers,
         });
       } catch (error) {
+        requestSignal?.throwIfAborted();
         if (controller.signal.aborted) throw new ArrTimeoutError(method, url, this.timeoutMs);
         throw error; // the connection dropped mid-body: a network error (retried like one)
       }
@@ -174,9 +179,11 @@ export class ArrHttp {
     let lastError: unknown;
     for (let i = 0; i < attempts; i++) {
       if (i > 0) await sleep(this.retryBackoffMs(i));
+      options.signal?.throwIfAborted();
       try {
-        return await this.attempt(method, url, options.body, options.headers);
+        return await this.attempt(method, url, options.body, options.headers, options.signal);
       } catch (error) {
+        options.signal?.throwIfAborted();
         lastError = error;
         const retryable =
           error instanceof ArrTimeoutError ||
@@ -201,8 +208,10 @@ export class ArrHttp {
     try {
       json = await response.json();
     } catch {
+      options.signal?.throwIfAborted();
       throw new ArrParseError(method, url, ['response body is not valid JSON']);
     }
+    options.signal?.throwIfAborted();
     try {
       return schema.parse(json);
     } catch (error) {

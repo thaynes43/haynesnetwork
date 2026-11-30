@@ -176,7 +176,7 @@ interface StubRoute {
   method?: string;
   path: string | RegExp;
   status?: number;
-  body?: unknown | ((url: URL) => unknown);
+  body?: unknown | ((url: URL, signal?: AbortSignal | null) => unknown);
 }
 
 function stubBundle(routes: StubRoute[]): ArrClientBundle {
@@ -194,7 +194,7 @@ function stubBundle(routes: StubRoute[]): ArrClientBundle {
         headers: { 'content-type': 'application/json' },
       });
     }
-    const body = typeof route.body === 'function' ? route.body(url) : route.body;
+    const body = typeof route.body === 'function' ? await route.body(url, init.signal) : route.body;
     return new Response(body === undefined ? null : JSON.stringify(body), {
       status: route.status ?? 200,
       headers: { 'content-type': 'application/json' },
@@ -498,6 +498,57 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     expect(readTimes).toEqual([1000, 8000, 30_000, 75_000]);
     await expireStaleFixRequests({ db: t.db, asOf: new Date(beganAt + 49 * 60 * 60_000) });
   });
+
+  it('drops a late result from a timed-out read, then captures the next scheduled observation', async () => {
+    const fix = await openOtherFix(91108, 579808);
+    const beganAt = Date.now();
+    let now = beganAt;
+    const readTimes: number[] = [];
+    const errors: Array<{ operation: string; name: string }> = [];
+    const command = {
+      ...fix.command,
+      ended: new Date(beganAt + 7000).toISOString(),
+      message: 'Episode search completed. 1 reports downloaded.',
+    };
+    let activeReads = 0;
+    let highestActiveReads = 0;
+    const arr = stubBundle([
+      { path: fix.commandPath, body: async (_url: URL, signal?: AbortSignal | null) => {
+        readTimes.push(now - beganAt);
+        activeReads++;
+        highestActiveReads = Math.max(activeReads, highestActiveReads);
+        try {
+          if (readTimes.length > 1) return command;
+          if (!signal) throw new Error('Expected a read deadline');
+          await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+          // Simulate a response racing cancellation. This wrong result must never be persisted.
+          return { ...command, message: 'Episode search completed. 0 reports downloaded.' };
+        } finally {
+          activeReads--;
+        }
+      } },
+      { path: '/api/v3/command', body: [command] },
+      { path: '/api/v3/history', body: queuePage([
+        fix.history(92, 'UserInvokedSearch', 'after-timeout', { date: new Date(beganAt + 6000).toISOString() }),
+      ]) },
+    ]);
+    await captureEpisodeFixSearch({
+      db: t.db,
+      fixRequestId: fix.fixRequestId,
+      sonarr: arr.read.sonarr,
+      onReadError: (operation, error) => { errors.push({ operation, name: (error as Error).name }); },
+      clock: { now: () => now, wait: async (ms) => { now += ms; } },
+    });
+    const [row] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, fix.fixRequestId));
+    expect(row!.status).toBe('search_triggered');
+    expect(row!.actionsTaken.filter((action) => action.step === 'observe_episode_search')).toMatchObject([
+      { outcome: 'grabbed', downloadId: 'after-timeout' },
+    ]);
+    expect(errors).toEqual([{ operation: 'command observation', name: 'TimeoutError' }]);
+    expect(readTimes).toEqual([1000, 8000]);
+    expect(highestActiveReads).toBe(1);
+    await expireStaleFixRequests({ db: t.db, asOf: new Date(beganAt + 49 * 60 * 60_000) });
+  }, 10_000);
 
   it.each([['replacement', 'Download failed'], ['unrelated', 'Import unconfirmed']])(
     'settles a bound download using its own failure or the verified-import deadline (%s)',

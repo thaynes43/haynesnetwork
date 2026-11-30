@@ -180,8 +180,8 @@ export async function observeEpisodeFixSearch(
     age < OBSERVATION_WINDOW_MS ? { outcome: 'checking' } : { outcome: 'unconfirmed', commandId };
   if (commandId === undefined) return inconclusive;
 
-  const command = await sonarr.getCommand(commandId).catch((error: unknown) => {
-    onReadError?.('command', error);
+  const command = await sonarr.getCommand(commandId, signal).catch((error: unknown) => {
+    if (!signal?.aborted) onReadError?.('command', error);
     return null;
   });
   if (
@@ -218,9 +218,9 @@ export async function observeEpisodeFixSearch(
   if (count === '0') return { outcome: 'no_download', commandId };
 
   const history = await sonarr
-    .getEpisodeGrabHistory(fix.targetArrChildId)
+    .getEpisodeGrabHistory(fix.targetArrChildId, signal)
     .catch((error: unknown) => {
-      onReadError?.('grab history', error);
+      if (!signal?.aborted) onReadError?.('grab history', error);
       return null;
     });
   if (!history || signal?.aborted) return inconclusive;
@@ -253,7 +253,7 @@ export async function observeEpisodeFixSearch(
     if (
       record.downloadId &&
       time >= requestedAt &&
-      (await hasExclusiveSearchWindow(sonarr, fix, commandId, startedAt, endedAt, onReadError))
+      (await hasExclusiveSearchWindow(sonarr, fix, commandId, startedAt, endedAt, onReadError, signal))
     ) {
       return {
         outcome: 'grabbed',
@@ -279,9 +279,10 @@ async function hasExclusiveSearchWindow(
   startedAt: number,
   endedAt: number,
   onReadError?: (operation: string, error: unknown) => void,
+  signal?: AbortSignal,
 ): Promise<boolean> {
-  const commands = await sonarr.listCommands().catch((error: unknown) => {
-    onReadError?.('command list', error);
+  const commands = await sonarr.listCommands(signal).catch((error: unknown) => {
+    if (!signal?.aborted) onReadError?.('command list', error);
     return null;
   });
   if (!commands?.some((command) => command.id === commandId)) return false;

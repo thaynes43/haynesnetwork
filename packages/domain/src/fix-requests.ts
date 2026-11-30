@@ -575,17 +575,13 @@ export async function captureEpisodeFixSearch(input: {
     await clock.wait(Math.max(0, beganAt + offset - clock.now()));
     const [fix] = await episodeFixTargets(db, undefined, input.fixRequestId);
     if (!fix || !isObservedEpisodeFix(fix) || savedEpisodeSearchGrab(fix.actionsTaken)) return;
-    const attempt = new AbortController();
-    const observation = await Promise.race([
-      observeEpisodeFixSearch(fix, input.sonarr, new Date(clock.now()), input.onReadError, attempt.signal),
-      delay(2500, 'timeout' as const, { ref: false }).then((result) => {
-        attempt.abort();
-        return result;
-      }),
-    ]);
-    if (observation === 'timeout') {
-      input.onReadError('command observation', new DOMException('Command observation timed out', 'TimeoutError'));
-      return;
+    const timeout = AbortSignal.timeout(2500);
+    const observation = await observeEpisodeFixSearch(
+      fix, input.sonarr, new Date(clock.now()), input.onReadError, timeout,
+    );
+    if (timeout.aborted) {
+      input.onReadError('command observation', timeout.reason);
+      continue;
     }
     if (observation.outcome === 'delegated') return;
     if (observation.outcome === 'checking' || observation.outcome === 'searching') continue;
