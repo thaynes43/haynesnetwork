@@ -1,5 +1,16 @@
 # HANDOFF — cold-start resume point
 
+## 2026-12-04: OP1002 read-only check of the paused Mickey and Pokémon repairs
+
+- Read-only, no writes. Evidence: `.agents/context/2026-12-04-op1002-readonly-verification/README.md`. GH #992 and
+  #991 stay paused; OP993 Q-13 stays held.
+- Mickey S01E45-46: correct content proved, Fix completed and Carry verified on 2026-10-14. Open: nobody has
+  listened to the default audio stream (untagged; Plex shows it as English).
+- Pokémon S03E32, E33 and E34 regressed on 2026-11-05: Sonarr imported `Pokemon.Horizons.The.Series` releases over
+  the repaired files (15 episodes in the batch, S20E01-E12 unchecked). Do not deliver controller finish 64.
+- Next safe step is on OP1002: first stop Sonarr matching Horizons releases to this series, then new repairs.
+  Each needs the owner's word. Do not re-grab from this note.
+
 ## 2026-11-13: story #836 Age Guard library fill (proposed, setting off)
 
 - ADR-119 and DESIGN-052 D-31. The audited setting `age_guard_ignore_library_fill` defaults off. Off keeps the 2026-10-03 newest-date rule, except one case: a pool member with no Plex match and no download import inside 180 days is `unknown` (kept). That is the one change that alters today's behaviour, and it only ever keeps more. Measured 2026-11-13 on replica postgres16-11 (`SELECT` on `trash_candidates`, `refreshed_at` 2026-11-13 15:15:05.495-05): 0 of 524 movie candidates have no Plex match, and the TV pool has 0 members. The ten shows that pass story 835's predicates all have a Plex match (same replica, same day).
