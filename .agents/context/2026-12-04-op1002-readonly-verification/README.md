@@ -61,4 +61,5 @@ transactions. No Sonarr, Plex, Seerr, SABnzbd or app HTTP call and no API key or
 - Sonarr-native rows (current episode file, history, the command that started the November searches).
 - No listening check of any audio stream.
 
-The next safe queue and the owner decisions are on OP1002.
+The next safe queue is on OP1002. Owner ruling 2026-12-04, by phone question: "Find the cause first" (no block
+term and no re-repair yet); that read-only work is story OP1005.

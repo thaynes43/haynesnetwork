@@ -8,8 +8,9 @@
   listened to the default audio stream (untagged; Plex shows it as English).
 - Pokémon S03E32, E33 and E34 regressed on 2026-11-05: Sonarr imported `Pokemon.Horizons.The.Series` releases over
   the repaired files (15 episodes in the batch, S20E01-E12 unchecked). Do not deliver controller finish 64.
-- Next safe step is on OP1002: first stop Sonarr matching Horizons releases to this series, then new repairs.
-  Each needs the owner's word. Do not re-grab from this note.
+- Owner ruling 2026-12-04 (phone question from OP1002): "Find the cause first". No Mislabel Block and no
+  re-repair yet. Next safe step is read-only story OP1005, which needs a Sonarr history read route first.
+  Do not re-grab from this note.
 
 ## 2026-11-13: story #836 Age Guard library fill (proposed, setting off)
 
