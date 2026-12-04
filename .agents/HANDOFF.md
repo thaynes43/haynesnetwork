@@ -1,5 +1,14 @@
 # HANDOFF — cold-start resume point
 
+## 2026-12-05: OP1008 Destination Guard proposal
+
+- ADR-126 and DESIGN-046 D-28 propose checking Sonarr's mapped episodes for series 549.
+  Replica replay gave 66 kept, 4 would remove and 0 unplaced. PR #1090 remains held.
+- The pilot recommends Sonarr Connect On Grab with the hourly job as a backstop. The
+  trigger, recycle bin, broader scope, unmonitor fallback and mixed packs await rulings.
+- Review the proposal and resolve the open questions before promotion. Keep below-cutoff
+  re-repairs for S03E16/E32/E33/E34 on hold until enforcement. DESIGN-055 Q-13 stays held.
+
 ## 2026-12-04: OP1002 read-only check of the paused Mickey and Pokémon repairs
 
 - Read-only, no writes. Evidence: `.agents/context/2026-12-04-op1002-readonly-verification/README.md`. GH #992 and
