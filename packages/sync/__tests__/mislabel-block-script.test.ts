@@ -76,6 +76,8 @@ describe('mislabel-block.ts arguments', () => {
       expect(() => parseMislabelBlockArgs(['add-name', ...flags.slice(0, -1), season])).toThrow(/0 to 999/);
     }
     expect(() => parseMislabelBlockArgs(['add-name', ...flags, '--season', '4'])).toThrow(/give --season once/);
+    expect(() => parseMislabelBlockArgs(['add-name', ...flags, '--state', 'removed'])).toThrow(/takes no --state/);
+    expect(() => parseMislabelBlockArgs(['add-name', ...flags, '--series', '1061'])).toThrow(/give --series once/);
     expect(() => parseMislabelBlockArgs(['add-name', '--series', '549', '--alias', 'Other Title', '--season', '3']))
       .toThrow(/--season requires --alias-season/);
   });

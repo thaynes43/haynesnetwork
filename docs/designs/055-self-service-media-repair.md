@@ -270,25 +270,31 @@ season of a Sonarr-listed alternate title. Tom's two directions were relayed by 
 “Fable needs to be making these calls” and “The answer here is obvious. Make it objectively correct.” The Fable
 coordinator chose the season-qualified alias in note 11154.
 
-- The grammar is `/^{alias words}SEP+s0*{S}(?:e0*[1-9][0-9]{0,3})*(?![a-z0-9])/i`. It starts at the release's
-  title, uses the existing title-word grammar with `SEP+` between words, and puts the season token directly after
-  the title and its separator. Season 0–999 is required explicitly. The final boundary protects the digits of both
-  the season and episode tokens. A selected season matches single episodes (1–9999, with optional zero padding),
-  compact multi-episode tokens and a standalone season pack such as `S03`. A pack starts with the same alias and
-  season and could import into the wrong season in one grab. A separate release prefix, intervening words or year,
-  and other seasons are outside this grammar.
+- The grammar is `/^{alias words}SEP+s0*{S}(?:e0*[1-9][0-9]{0,3})*(?![a-z0-9\u0080-\uFFFF])/i`. Here `SEP` is
+  `[^a-z0-9\u0080-\uFFFF]`, so gaps consume ASCII non-alphanumerics and a letter or digit from any script cannot
+  extend a complete token. The explicit ranges work in .NET and JavaScript without Unicode property classes. A
+  selected season (0–999) matches single episodes (1–9999, with optional zero padding), compact multi-episode tokens
+  and a standalone season pack such as `S03`. A pack starts with the same alias and season and could import into
+  the wrong season in one grab. Leading tags and alias-year-season, alias-absolute-number-season and alias-date-season
+  forms deliberately remain eligible under this term. A miss blocks nothing extra.
 - The folded alias must match a listed alternate title and differ from the series' title. Render from the given
   spelling and writable, folded-equivalent spellings supplied by Sonarr. Check the raw and dotted samples, other
-  seasons (including numeric extensions), the original title with ordinary tags, and the other series titles in
-  the ledger. The restriction evaluates release text, so the same title and token in another series' release is
-  indistinguishable in the profile. A known collision in the checked library titles is refused.
+  seasons (including numeric extensions) and the original title with ordinary tags or a year before the season
+  token. Year probes include the Sonarr year and 19xx or 20xx years used by the candidate alias. Check the canonical
+  ledger titles and the live Sonarr series list. Refuse a folded alias that another series lists as its canonical
+  or alternate title. The profile evaluates release text globally.
 - Staff use `add-name --alias-season "<alternate title>" --season 3`, or the same flags when adopting a hand-made
   term. Dry run prints the term and its positive and negative probes. `list` and the admin card show the kind and
   a display token such as `Pokémon Horizons: The Series S03`. The database CHECK admits `alias_season` as a name
-  kind. The existing single writer manages the profile write, read-back, idempotency, expiry and drift repair.
+  kind. An active row with the same folded key and different regex text makes dry run and apply return `term_differs`
+  with both terms. Staff remove the active term before retrying. The single writer inserts the pending row before
+  writing the profile, then commits after read-back. If the transaction fails after read-back and no active row owns
+  the term, it restores and verifies the profile from the committed ledger.
 - A Horizons release labelled season 3 remains blocked for the term's 365-day life even if scene mapping learns
   to file it correctly. Staff can remove it from the admin card via the audited `removeMislabelTerm` action. The
-  profile read-back confirms the term is gone. Do this before downgrading to a writer without the new grammar.
+  profile read-back confirms the term is gone. Before saving a term, install migration 0116 and verify every image
+  that writes the profile knows the new kind, including the CLI, web app and hourly upkeep. Before downgrading any
+  writer, remove every active term of this kind and verify the profile with a writer that supports it.
 - Implementation and evidence order for OP1002: record baseline matches with the pure functions, implement the
   grammar and checks, extend the storage CHECK and staff interfaces, then exercise the raw names and existing
   stubbed Sonarr writer. Staff verify Q-14 and the live profile only after deployment.
@@ -1700,7 +1706,7 @@ before the next. Q-09 came up in review afterwards; the owner's clarification of
 | Q-11 | The library-wide Title Check (P4, issue #916) leaves 622 open flags after staff fixed the five seasons a single claim could fix. Nearly all are whole-season reorderings (a streaming service's order against TVDB's), where the episode a file names keeps its own file, or the moves form a rotation. The re-map refuses both by design: it displaces nothing, and Sonarr's rename cannot pass two files through each other's names. Options: **A** a staff season re-map that follows the names. It parks one file on a free episode to break a rotation and renames as it goes; staff place the files whose names are silent; seasons are worked one at a time after an evidence and watch-state check. **B** staff fix the seasons by hand as they are reported. **C** leave them; fix only what people report. Recommendation: **A** (548 of the 692 showed viewers one title and played another; the Plex watch marks on those seasons stay with the episode numbers). | **Resolved (owner ruling, 2026-10-13): A.** P4 decisions 18 to 24 (the Season Re-map); the run and its leftovers are recorded in PLAN-077 and issue #916. |
 | Q-12 | Seerr delivers a comment to its reporter only through its notification agents, and only the webhook to this app is on (email and web push are off, read 2026-10-13), so a reporter sees the bridge's comment only by opening the issue in Seerr (P7 decision 10). Options: **A** leave it: the reporter checks the issue, as with the hand replies so far; **B** turn on Seerr's web push (each person allows it once in their browser; no new service); **C** turn on Seerr's email (needs a mail relay and sender address for Seerr); **D** the app tells the reporter itself (a Pushover or email channel it does not have for members today). Recommendation: **B**. | Open; asked through the owner's question tool on 2026-10-13 after P7's live check. Recommendation B; answer pending. Comment and resolve are live either way. |
 | Q-13 | May an app-owned staging or reversible preservation mechanism keep the current episode's bytes through verified same-slot import? Existing Sonarr upgrade and ManualImport can remove the old file before the new one lands (D-15). Scope any permitted path to one proven release and one episode, with verified failure recovery and existing download policy. | Pending owner ruling. The guide safely refuses this replacement until a permitted mechanism is verified. |
-| Q-14 | Which spelling of the Horizons alternate title does Sonarr currently list for series 549, and does native release evaluation agree with the local probes? | **Open, post-deploy staff verification.** Run the read-only staff dry run for series 549. The source work uses the supplied ASCII and accented spellings as fixtures. Record the dry run, profile read-back after an authorized apply, and native rejection and non-rejection evidence for the bad and good names. |
+| Q-14 | Which spelling of the Horizons alternate title does Sonarr currently list for series 549, and does native release evaluation agree with the local probes? | **Open, post-deploy staff verification.** Run the read-only staff dry run for series 549. The source work uses the supplied ASCII and accented spellings as fixtures. JavaScript `/i` and .NET `IgnoreCase` can differ on exotic case folds, for example `PoKemon` with the Kelvin sign. Leading tags and alias-year-season, alias-absolute-number-season and alias-date-season forms deliberately miss the anchored term, leaving those postings eligible under it. Confirm migration 0116 and support in every profile-writing image before saving a term. Record the dry run, profile read-back after an authorized apply, and native rejection and non-rejection evidence for the bad and good names. Remove every active term of this kind and verify the profile before downgrading any writer. |
 
 Driver items, resolved inside PLAN-077 (not owner questions):
 

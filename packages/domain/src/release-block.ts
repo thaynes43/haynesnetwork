@@ -63,7 +63,7 @@ import {
   RELEASE_BLOCK_SENTINEL,
   deriveTerm,
   deriveTermsPerName,
-  isReleaseBlockTerm,
+  isGrammarTerm,
   looksLikeRelease,
   parseReleaseName,
   releaseBaseName,
@@ -1400,7 +1400,7 @@ export async function insertReleaseRecords(input: {
       const ids: string[] = [];
       const from = input.expiresFrom?.(item.key) ?? at;
       for (const d of item.drafts) {
-        if (d.term !== null && !isReleaseBlockTerm(d.term)) {
+        if (d.term !== null && !isGrammarTerm(d.term)) {
           // Never reachable through deriveTerm; a guard so a malformed term can never be stored (D-12).
           throw new ReleaseBlockError(d.arrKind, 'validate');
         }
@@ -1841,7 +1841,7 @@ export async function reconcileReleaseBlock(input: {
       const desired = [RELEASE_BLOCK_SENTINEL, ...live];
 
       // 2 — the grammar, before any write.
-      if (!desired.every(isReleaseBlockTerm)) throw new ReleaseBlockError(kind, 'validate');
+      if (!desired.every(isGrammarTerm)) throw new ReleaseBlockError(kind, 'validate');
 
       // 3 — the profile.
       const write = input.arr.write[kind];

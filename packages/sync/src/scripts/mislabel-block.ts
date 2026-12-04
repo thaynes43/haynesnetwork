@@ -99,6 +99,7 @@ export function parseMislabelBlockArgs(argv: readonly string[]): MislabelBlockAr
     const value = rest[i + 1];
     switch (flag) {
       case '--state':
+        if (command === 'add-name') throw new Error('add-name takes no --state');
         if (value !== 'all' && !(MISLABEL_TERM_STATES as readonly string[]).includes(value ?? '')) {
           throw new Error('--state needs active, expired, removed or all');
         }
@@ -106,6 +107,7 @@ export function parseMislabelBlockArgs(argv: readonly string[]): MislabelBlockAr
         i += 1;
         break;
       case '--series':
+        if (seriesId !== undefined) throw new Error('give --series once');
         if (value === undefined || !/^\d+$/.test(value)) throw new Error('--series needs the Sonarr series id');
         seriesId = Number(value);
         i += 1;

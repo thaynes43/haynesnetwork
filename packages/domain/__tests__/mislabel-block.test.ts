@@ -5,7 +5,7 @@
 // ADR-113 (DESIGN-055 Q-10 ruling) — the mislabelled-name terms (pair, double, alias): grammar, the Case A hand
 // profile's five names, the refusals, and the same writer for them (add, dry run, refuse, roll back, remove).
 import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mislabelBlockTerms, permissionAudit, repairRequests } from '@hnet/db/schema';
 import {
   MISLABEL_BLOCK_PROFILE_NAME,
@@ -33,7 +33,6 @@ import {
   isGrammarTerm,
   isMislabelNameTerm,
   isMislabelTerm,
-  isReleaseBlockTerm,
   isWholeNameTerm,
   mislabelNameKindOf,
   renderMislabelNameTerm,
@@ -415,17 +414,24 @@ describe('season-qualified aliases (OP1002)', () => {
 
   it('renders and validates the anchored season token and preserves the Release Block grammar', () => {
     const term = renderMislabelNameTerm({ kind: 'alias_season', alias: termWords(HORIZONS_ASCII), season: 3 });
+    const sep = '[^a-z0-9\\u0080-\\uFFFF]+';
+    const boundary = '(?![a-z0-9\\u0080-\\uFFFF])';
     expect(term).toBe(
-      '/^pokemon[^a-z0-9]+horizons[^a-z0-9]+the[^a-z0-9]+series[^a-z0-9]+s0*3(?:e0*[1-9][0-9]{0,3})*(?![a-z0-9])/i',
+      `/^pokemon${sep}horizons${sep}the${sep}series${sep}s0*3(?:e0*[1-9][0-9]{0,3})*${boundary}/i`,
     );
     expect(compileTerm(term)).toBeInstanceOf(RegExp);
     expect(mislabelNameKindOf(term)).toBe('alias_season');
     expect(isMislabelNameTerm(term)).toBe(true);
     expect(isMislabelBlockTerm(term)).toBe(true);
-    expect(isGrammarTerm(term)).toBe(true);
-    expect(isReleaseBlockTerm(term)).toBe(false);
+    expect(isGrammarTerm(term)).toBe(false);
     expect(isWholeNameTerm(term)).toBe(false);
-    for (const bad of [term.replace('s0*3', 's0*03'), term.replace('s0*3', 's.*'), term.replace('(?![a-z0-9])', '')]) {
+    for (const bad of [
+      term.replace('s0*3', 's0*03'),
+      term.replace('s0*3', 's.*'),
+      term.replace(sep, '[^a-z0-9]+'),
+      term.replace(boundary, '(?![a-z0-9])'),
+      term.replace(boundary, ''),
+    ]) {
       expect(mislabelNameKindOf(bad)).toBeNull();
       expect(isGrammarTerm(bad)).toBe(false);
     }
@@ -439,6 +445,10 @@ describe('season-qualified aliases (OP1002)', () => {
     if (!('term' in derived)) throw new Error(derived.refused);
     const { term, nameToken } = derived;
     expect(nameToken).toBe('Pokémon Horizons: The Series S03');
+    const sep = '[^a-z0-9\\u0080-\\uFFFF]+';
+    expect(term).toBe(
+      `/^pok(?:e|é)mon${sep}horizons${sep}the${sep}series${sep}s0*3(?:e0*[1-9][0-9]{0,3})*(?![a-z0-9\\u0080-\\uFFFF])/i`,
+    );
     for (const name of [
       ...HORIZONS_BAD,
       'Pokémon Horizons: The Series S03E01 1080p',
@@ -471,6 +481,14 @@ describe('season-qualified aliases (OP1002)', () => {
       'Other.Show.S03E01.1080p',
       'Other.Show.Pokemon.Horizons.The.Series.S03E01.1080p',
       'Pokemon.Horizons.The.Series.Special.S03E01.1080p',
+      'Pokemon.Horizons.The.Series.外伝.S03E01.1080p',
+      'Pokemon.Horizons.外伝.The.Series.S03E01.1080p',
+      'Pokemon.Horizons.The.Series.S03E32é.1080p',
+      'Pokemon.Horizons.The.Series.S03E32٣.1080p',
+      '[Group] Pokemon Horizons The Series S03E32',
+      'Pokemon.Horizons.The.Series.2023.S03E32.1080p',
+      'Pokemon.Horizons.The.Series.032.S03E32.1080p',
+      'Pokemon.Horizons.The.Series.2026.12.04.S03E32.1080p',
     ]) {
       expect(termMatchesRaw(term, name), name).toBe(false);
     }
@@ -480,6 +498,17 @@ describe('season-qualified aliases (OP1002)', () => {
       expect(regex.test(`Pokemon.Horizons.The.Series.${token}E01.1080p`), token).toBe(season === 3);
     }
   });
+
+  it.each([[1997, undefined], [2023, undefined], [1899, 1899]])(
+    'refuses an alias that is the original title plus year %s',
+    (year, seriesYear) => {
+      const alias = `Pokémon ${year}`;
+      const term = renderMislabelNameTerm({ kind: 'alias_season', alias: termWords(alias), season: 3 });
+      expect(termMatchesRaw(term, `Pokemon.${year}.S03E34.1080p.WEB-DL-GRP`)).toBe(true);
+      expect(deriveMislabelNameTerm({ ...HORIZONS_QUALIFIED, seriesYear, name: alias, alternateTitles: [alias] }))
+        .toEqual({ refused: 'name_too_broad' });
+    },
+  );
 
   it('folds the listed alias for validation and renders raw accent and punctuation variants', () => {
     const mixed = deriveMislabelNameTerm({
@@ -545,6 +574,7 @@ interface StubOptions {
   onReadBack?: () => Promise<void>;
   /** The series read throws. */
   failSeries?: boolean;
+  series?: Awaited<ReturnType<MislabelBlockSonarr['read']['listSeries']>>;
 }
 
 function stubSonarr(initial: MislabelReleaseProfile[] = [], opts: StubOptions = {}) {
@@ -560,6 +590,11 @@ function stubSonarr(initial: MislabelReleaseProfile[] = [], opts: StubOptions = 
         if (opts.failSeries) throw new Error('sonarr down');
         if (id === 549) return { title: POKEMON, alternateTitles: [{ title: HORIZONS_ACCENTED }] };
         return id === 1061 ? { title: LOST_TAPES, alternateTitles: [{ title: GERMAN_TITLE }] } : null;
+      },
+      async listSeries() {
+        log.push('GET series');
+        if (opts.failSeries) throw new Error('sonarr down');
+        return opts.series ?? [{ id: 549, title: POKEMON, year: 1997, alternateTitles: [{ title: HORIZONS_ACCENTED }] }];
       },
       async listEpisodes(id: number) {
         log.push(`episodes ${id}`);
@@ -690,7 +725,7 @@ describe('the Mislabel Block writer (ADR-110 C-04, C-05, C-08)', () => {
     await t.db.delete(repairRequests);
   });
 
-  it('writes the one profile, reads it back, then inserts the row in that transaction', async () => {
+  it('commits the new row only after the profile write and read-back', async () => {
     let rowsAtReadBack = -1;
     const s = stubSonarr(othersProfiles(), {
       onReadBack: async () => {
@@ -1135,7 +1170,7 @@ describe('the Mislabel Block writer (ADR-110 C-04, C-05, C-08)', () => {
       { name: 'pokemon.horizons.the.series.S030E01.1080p.WEB-DL-GRP', expectedMatch: false, matches: false },
     ]));
     expect(probes.every((probe) => probe.matches === probe.expectedMatch)).toBe(true);
-    expect(s.log).toEqual(['series 549']);
+    expect(s.log).toEqual(['GET series']);
     expect(await rows()).toEqual([]);
 
     s.log.length = 0;
@@ -1143,7 +1178,7 @@ describe('the Mislabel Block writer (ADR-110 C-04, C-05, C-08)', () => {
     if (!saved.saved) throw new Error(JSON.stringify(saved));
     const { termId, term } = saved;
     expect(saved).toMatchObject({ kind: 'alias_season', term: preview.term, alreadyActive: false });
-    expect(s.log).toEqual(['series 549', 'GET', 'POST', 'GET']);
+    expect(s.log).toEqual(['GET series', 'GET', 'POST', 'GET']);
     expect(s.ours()[0]!.ignored).toEqual([MISLABEL_BLOCK_SENTINEL, term]);
     expect(await listMislabelTerms({ db: t.db, state: 'active' })).toEqual([
       expect.objectContaining({
@@ -1161,7 +1196,7 @@ describe('the Mislabel Block writer (ADR-110 C-04, C-05, C-08)', () => {
 
     s.log.length = 0;
     expect(await add(false, HORIZONS_ACCENTED)).toMatchObject({ saved: true, termId, alreadyActive: true });
-    expect(s.log).toEqual(['series 549']);
+    expect(s.log).toEqual(['GET series']);
     expect(await rows()).toHaveLength(1);
     s.ours()[0]!.ignored = [MISLABEL_BLOCK_SENTINEL];
     expect(await mislabelBlockUpkeep({ db: t.db, sonarr: s.sonarr, now: T0, logger: silentDomainLogger })).toMatchObject({
@@ -1184,6 +1219,107 @@ describe('the Mislabel Block writer (ADR-110 C-04, C-05, C-08)', () => {
     expect(s.profiles.filter((profile) => profile.id !== 40)).toEqual(othersProfiles());
   });
 
+  it('refuses aliases shared with another live series, including its alternate titles', async () => {
+    const target = { id: 549, title: POKEMON, alternateTitles: [{ title: HORIZONS_ASCII }] };
+    const options = { seriesId: 549, origin: 'staff', season: 3 } as const;
+    for (const other of [
+      { id: 9000, title: HORIZONS_ACCENTED },
+      { id: 9000, title: 'Pocket Monsters Horizons', alternateTitles: [{ title: HORIZONS_ACCENTED }] },
+    ]) {
+      const s = stubSonarr([], { series: [target, other] });
+      expect(await addName(s.sonarr, 'alias_season', HORIZONS_ASCII, options)).toMatchObject({
+        saved: false,
+        reason: 'names_other_series',
+        otherSeries: HORIZONS_ACCENTED,
+      });
+      expect(s.log).toEqual(['GET series']);
+    }
+    const down = stubSonarr([], { failSeries: true });
+    expect(await addName(down.sonarr, 'alias_season', HORIZONS_ASCII, options)).toMatchObject({
+      saved: false, reason: 'sonarr_unavailable',
+    });
+    expect(down.log).toEqual(['GET series']);
+    expect(await rows()).toEqual([]);
+  });
+
+  it('refuses a stale term in preview and apply after Sonarr adds a folded-equivalent spelling', async () => {
+    const alternateTitles = [{ title: HORIZONS_ASCII }];
+    const s = stubSonarr([], { series: [{ id: 549, title: POKEMON, alternateTitles }] });
+    const add = (dryRun: boolean) => addName(s.sonarr, 'alias_season', HORIZONS_ASCII, {
+      seriesId: 549, origin: 'staff', season: 3, dryRun,
+    });
+    const saved = await add(false);
+    if (!saved.saved) throw new Error(JSON.stringify(saved));
+    const accentedName = 'Pokémon.Horizons.The.Series.S03E32.1080p';
+    expect(termMatchesRaw(saved.term, accentedName)).toBe(false);
+
+    alternateTitles.push({ title: HORIZONS_ACCENTED });
+    s.log.length = 0;
+    for (const dryRun of [true, false]) {
+      const result = await add(dryRun);
+      expect(result).toMatchObject({ saved: false, reason: 'term_differs', storedTerm: saved.term });
+      if (!('derivedTerm' in result) || result.derivedTerm === undefined) throw new Error(JSON.stringify(result));
+      expect(termMatchesRaw(result.derivedTerm, accentedName)).toBe(true);
+    }
+    // Returning the accented spelling first also changes the display token, but it has the same folded key.
+    alternateTitles.reverse();
+    expect(await add(false)).toMatchObject({ saved: false, reason: 'term_differs', storedTerm: saved.term });
+    expect(s.log).toEqual(['GET series', 'GET series', 'GET series']);
+    expect(s.ours()[0]!.ignored).toEqual([MISLABEL_BLOCK_SENTINEL, saved.term]);
+    expect(await rows()).toHaveLength(1);
+  });
+
+  it('surfaces a ledger insert error before writing anything to Sonarr', async () => {
+    const s = stubSonarr();
+    const insertError = new Error('fixture ledger insert failed');
+    const transaction = t.db.transaction.bind(t.db);
+    const spy = vi.spyOn(t.db, 'transaction').mockImplementationOnce((run, config) =>
+      transaction(async (tx) => {
+        vi.spyOn(tx, 'insert').mockImplementationOnce(() => { throw insertError; });
+        return run(tx);
+      }, config),
+    );
+    try {
+      await expect(addName(s.sonarr, 'alias_season', HORIZONS_ASCII, { seriesId: 549, origin: 'staff', season: 3 }))
+        .rejects.toBe(insertError);
+      expect(s.log).toEqual(['GET series']);
+      expect(s.profiles).toEqual([]);
+      expect(await rows()).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([false, true])('verifies profile rollback after a ledger commit failure (existing term: %s)', async (hasExistingTerm) => {
+    const s = stubSonarr();
+    const originalTerms = [MISLABEL_BLOCK_SENTINEL];
+    const originalRows: Array<{ id: string }> = [];
+    if (hasExistingTerm) {
+      const existing = await addName(s.sonarr, 'alias', GERMAN_TITLE, { origin: 'staff' });
+      if (!existing.saved) throw new Error(JSON.stringify(existing));
+      originalTerms.push(existing.term);
+      originalRows.push({ id: existing.termId });
+    }
+    s.log.length = 0;
+    const commitError = new Error('fixture ledger commit failed');
+    const transaction = t.db.transaction.bind(t.db);
+    const spy = vi.spyOn(t.db, 'transaction').mockImplementationOnce((run, config) =>
+      transaction(async (tx) => {
+        await run(tx);
+        throw commitError; // Roll back after the callback, as with a deferred constraint failure.
+      }, config),
+    );
+    try {
+      await expect(addName(s.sonarr, 'alias_season', HORIZONS_ASCII, { seriesId: 549, origin: 'staff', season: 3 }))
+        .rejects.toBe(commitError);
+      expect(s.log).toEqual(['GET series', 'GET', hasExistingTerm ? 'PUT 40' : 'POST', 'GET', 'GET', 'PUT 40', 'GET']);
+      expect(s.ours()[0]!.ignored).toEqual(originalTerms);
+      expect((await rows()).map(({ id }) => ({ id }))).toEqual(originalRows);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('refuses season-qualified staff requests before a write and records a failed read-back', async () => {
     const s = stubSonarr();
     const options = { seriesId: 549, origin: 'staff', season: 3 } as const;
@@ -1191,13 +1327,13 @@ describe('the Mislabel Block writer (ADR-110 C-04, C-05, C-08)', () => {
       .toMatchObject({ saved: false, reason: 'name_unwritable' });
     expect(await addName(s.sonarr, 'alias_season', 'Other Title', options))
       .toMatchObject({ saved: false, reason: 'alias_not_listed' });
-    expect(s.log).toEqual(['series 549', 'series 549']);
+    expect(s.log).toEqual(['GET series', 'GET series']);
     expect(await rows()).toEqual([]);
 
     const broken = stubSonarr([], { dropWrites: true });
     expect(await addName(broken.sonarr, 'alias_season', HORIZONS_ASCII, options))
       .toMatchObject({ saved: false, reason: 'read_back_failed' });
-    expect(broken.log).toEqual(['series 549', 'GET', 'POST', 'GET']);
+    expect(broken.log).toEqual(['GET series', 'GET', 'POST', 'GET']);
     expect(await rows()).toEqual([
       expect.objectContaining({ kind: 'alias_season', state: 'removed', endedReason: 'read_back_failed' }),
     ]);
