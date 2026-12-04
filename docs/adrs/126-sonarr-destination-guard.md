@@ -37,7 +37,7 @@ Choose the **Destination Guard** on Sonarr's mapped queue item. Evaluate the pos
 |----|-------------|
 | C-01 | Scope rules by Sonarr instance and series. The first rule covers series 549 only. Staff changes are audited. |
 | C-02 | Ship in census mode. Require a read-only replay, live census timing evidence and a rollback drill before promoting the single Sonarr cell. |
-| C-03 | Removal requests delete from the download client, skip redownload and leave the release eligible for later grabs. There is no search. RSS can re-grab it. A removal budget bounds repeated writes. |
+| C-03 | Removal requests delete from the download client, skip redownload and leave the release eligible for later grabs. There is no search. RSS can re-grab it. A removal budget bounds repeated writes, and once it is spent a later grab of the same release can import. Enforcement is blocked until DESIGN-046 Q-14 settles what stops that. |
 | C-04 | An On-Grab notification can shorten the race. Sonarr can still import first. Title Check flags a verified alias and destination mismatch after the import. |
 | C-05 | On implementation, add the hard rule 4 clause below to `CLAUDE.md`. The queue removal remains domain-confined. |
 

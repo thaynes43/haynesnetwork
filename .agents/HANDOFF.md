@@ -6,6 +6,8 @@
   Replica replay gave 66 kept, 4 would remove and 0 unplaced. PR #1090 remains held.
 - The pilot recommends Sonarr Connect On Grab with the hourly job as a backstop. The
   trigger, recycle bin, broader scope, unmonitor fallback and mixed packs await rulings.
+- Q-14 blocks enforcement: without a blocklist the same release can be grabbed again at the next RSS
+  sync, and the removal cap would let a later grab import. No answer yet.
 - Review the proposal and resolve the open questions before promotion. Keep below-cutoff
   re-repairs for S03E16/E32/E33/E34 on hold until enforcement. DESIGN-055 Q-13 stays held.
 
@@ -17,9 +19,10 @@
   listened to the default audio stream (untagged; Plex shows it as English).
 - Pokémon S03E32, E33 and E34 regressed on 2026-11-05: Sonarr imported `Pokemon.Horizons.The.Series` releases over
   the repaired files (15 episodes in the batch, S20E01-E12 unchecked). Do not deliver controller finish 64.
-- Owner ruling 2026-12-04 (phone question from OP1002): "Find the cause first". No Mislabel Block and no
-  re-repair yet. Next safe step is read-only story OP1005, which needs a Sonarr history read route first.
-  Do not re-grab from this note.
+- Owner ruling 2026-12-04 (phone question from OP1002): "Find the cause first". Later that day the owner
+  gave the block decision to the coordinator (OP1002 notes 11149 to 11173): the raw-name term in draft PR 1090
+  is held, S03E16 was found overwritten too (2026-11-25), and the cause is Sonarr's RSS upgrade of below-cutoff
+  files. The fix is designed under OP1008 (entry above). Do not re-grab from this note.
 
 ## 2026-11-13: story #836 Age Guard library fill (proposed, setting off)
 
