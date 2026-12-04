@@ -30,6 +30,7 @@ const sqlList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(
  * `name_token` its display text and `release_group` null. A group term has `kind` `group`, its group, and no
  * `name_token`. A name term comes only from staff (`origin` `staff`, the in-cluster tool) or the adoption; a group term
  * only from a confirmed re-map or the adoption. One live term per (series, kind, group or name token).
+ * ADR-125 adds `alias_season`, whose name token includes the posted season.
  */
 export const mislabelBlockTerms = pgTable(
   'mislabel_block_terms',
@@ -42,7 +43,7 @@ export const mislabelBlockTerms = pgTable(
     kind: text('kind').$type<MislabelTermKind>().notNull().default('group'),
     /** The release group (kind `group`); null for a mislabelled-name term. */
     releaseGroup: text('release_group'),
-    /** A mislabelled name's display text (kinds `pair`, `double`, `alias`); null for a group term. */
+    /** A mislabelled name's display text. A group term stores null here. */
     nameToken: text('name_token'),
     term: text('term').notNull(),
     state: text('state').$type<MislabelTermState>().notNull().default('active'),

@@ -3,7 +3,7 @@
 // A term is a Perl-style regex (`/pattern/i`) Radarr and Sonarr match against every release title they consider.
 // They never validate a term on write and compile it only at decision time, so ONE term that does not compile in .NET
 // rejects every release on that *arr (ADR-093 C-19). This module is therefore the only place a term is built
-// (`renderTerm`) and the grammar check the writer runs before every POST / PUT (`isGrammarTerm`) accepts exactly the
+// (`renderTerm`) and the grammar check the writer runs before every POST / PUT (`isReleaseBlockTerm`) accepts exactly the
 // three templates below and nothing else:
 //
 //   movie, group known   /^{T}SEP+{Y}SEP(?=.*(?<![a-z0-9]){R}p(?![a-z0-9])){X}.*SEP{G}(?:SEP|$)/i
@@ -558,18 +558,20 @@ export function isMislabelTerm(term: string): boolean {
 }
 
 /**
- * ADR-113 / DESIGN-055 Q-10 ruling — the three MISLABELLED-NAME kinds of a Mislabel Block term (beside the group term
+ * ADR-113 / ADR-125 — the MISLABELLED-NAME kinds of a Mislabel Block term (beside the group term
  * above): a release name that files a series wrong whoever posts it.
  *
  *   pair     /^(?=.*(?<![a-z0-9]){series words}(?![a-z0-9]))(?=.*(?<![a-z0-9])s0*{S}e0*{E}SEP*{title words}(?![a-z0-9]))/i
  *   double   /^(?=.*(?<![a-z0-9]){series words}(?![a-z0-9]))(?=.*(?<![a-z0-9])s0*{S}e0*{E}SEP*e0*{F}(?![a-z0-9]))/i
  *   alias    /^(?=.*(?<![a-z0-9]){alias words}(?![a-z0-9]))/i
+ *   alias_season  /^{alias title words}SEP+s0*{S}(?:e0*[1-9][0-9]{0,3})*(?![a-z0-9])/i
  *
  * SEP is `[^a-z0-9]`; the words are the exact form's (`termWords`: apostrophes, accented letters, `&`), joined by SEP*.
  * The episode token is the show template's `s0*` form, so `S01E11`, `S1E11` and `S01E011` match and no other number
  * does (a digit after the number is neither a separator nor the next letter). S is 0..999, E and F 1..9999, F > E. A
  * pair and a double carry the series anchor, since the profile has no tags; an alias is an alternate title of the
- * series, which names the series by itself. Throws outside the grammar.
+ * series, which names the series by itself. A season-qualified alias uses the title form's SEP+ and must start
+ * the release name immediately before the selected season token. Throws outside the grammar.
  */
 export type MislabelNameParts =
   | {
@@ -586,12 +588,15 @@ export type MislabelNameParts =
       episode: number;
       lastEpisode: number;
     }
-  | { kind: 'alias'; alias: readonly TermToken[] };
+  | { kind: 'alias'; alias: readonly TermToken[] }
+  | { kind: 'alias_season'; alias: readonly TermToken[]; season: number };
 
 export type MislabelNameKind = MislabelNameParts['kind'];
 
-const okSeason = (n: number) => Number.isInteger(n) && n >= 0 && n <= 999;
+export const isMislabelSeason = (n: number | undefined): n is number =>
+  typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 999;
 const okEpisode = (n: number) => Number.isInteger(n) && n >= 1 && n <= 9999;
+const ALIAS_SEASON_EPISODES = '(?:e0*[1-9][0-9]{0,3})*';
 
 export function renderMislabelNameTerm(parts: MislabelNameParts): string {
   const words = (w: readonly TermToken[]) => {
@@ -601,13 +606,13 @@ export function renderMislabelNameTerm(parts: MislabelNameParts): string {
   const look = (body: string) => `(?=.*${NOT_ALNUM_BEFORE}${body}${NOT_ALNUM_AFTER})`;
   switch (parts.kind) {
     case 'pair': {
-      if (!okSeason(parts.season) || !okEpisode(parts.episode)) throw new Error('term: bad episode');
+      if (!isMislabelSeason(parts.season) || !okEpisode(parts.episode)) throw new Error('term: bad episode');
       const token = `s0*${parts.season}e0*${parts.episode}`;
       return `/^${look(words(parts.series))}${look(`${token}${SEP}*${words(parts.title)}`)}/i`;
     }
     case 'double': {
       if (
-        !okSeason(parts.season) ||
+        !isMislabelSeason(parts.season) ||
         !okEpisode(parts.episode) ||
         !okEpisode(parts.lastEpisode) ||
         parts.lastEpisode <= parts.episode
@@ -619,13 +624,20 @@ export function renderMislabelNameTerm(parts: MislabelNameParts): string {
     }
     case 'alias':
       return `/^${look(words(parts.alias))}/i`;
+    case 'alias_season': {
+      if (!isMislabelSeason(parts.season)) throw new Error('term: bad season');
+      if (parts.alias.length === 0 || !parts.alias.every(okWord)) throw new Error('term: bad tokens');
+      const alias = renderWords(parts.alias, `${SEP}+`, JOIN_TITLE, OPTIONAL_AND_TITLE);
+      return `/^${alias}${SEP}+s0*${parts.season}${ALIAS_SEASON_EPISODES}${NOT_ALNUM_AFTER}/i`;
+    }
   }
 }
 
 const LOOK_OPEN_META = esc(`(?=.*${NOT_ALNUM_BEFORE}`);
 const LOOK_CLOSE_META = esc(`${NOT_ALNUM_AFTER})`);
 const EPISODE_META = '[1-9][0-9]{0,3}';
-const EPISODE_TOKEN_META = `${esc('s0*')}(?:0|[1-9][0-9]{0,2})${esc('e0*')}${EPISODE_META}`;
+const SEASON_TOKEN_META = `${esc('s0*')}(?:0|[1-9][0-9]{0,2})`;
+const EPISODE_TOKEN_META = `${SEASON_TOKEN_META}${esc('e0*')}${EPISODE_META}`;
 const SERIES_LOOK_META = `${LOOK_OPEN_META}${EXACT_WORDS_META}${LOOK_CLOSE_META}`;
 const PAIR_META = new RegExp(
   `^${esc('/^')}${SERIES_LOOK_META}${LOOK_OPEN_META}${EPISODE_TOKEN_META}${esc(`${SEP}*`)}${EXACT_WORDS_META}` +
@@ -636,9 +648,12 @@ const DOUBLE_META = new RegExp(
     `${LOOK_CLOSE_META}${esc('/i')}$`,
 );
 const ALIAS_META = new RegExp(`^${esc('/^')}${SERIES_LOOK_META}${esc('/i')}$`);
+const ALIAS_SEASON_META = new RegExp(
+  `^${esc('/^')}${TITLE_META}${esc(`${SEP}+`)}${SEASON_TOKEN_META}` +
+    `${esc(`${ALIAS_SEASON_EPISODES}${NOT_ALNUM_AFTER}/i`)}$`,
+);
 
-/** ADR-113 — which mislabelled-name template this term is exactly, if it compiles; null for anything else (the group
- *  term and the sentinel included). */
+/** Identify the exact mislabelled-name template and check that it compiles. */
 export function mislabelNameKindOf(term: string): MislabelNameKind | null {
   if (term.length > 1_000) return null;
   const kind: MislabelNameKind | null = PAIR_META.test(term)
@@ -647,11 +662,13 @@ export function mislabelNameKindOf(term: string): MislabelNameKind | null {
       ? 'double'
       : ALIAS_META.test(term)
         ? 'alias'
-        : null;
+        : ALIAS_SEASON_META.test(term)
+          ? 'alias_season'
+          : null;
   return kind !== null && compileTerm(term) !== null ? kind : null;
 }
 
-/** ADR-113 — is this exactly one of the three mislabelled-name templates, and does it compile? The Mislabel Block's
+/** Is this exactly one of the mislabelled-name templates, and does it compile? The Mislabel Block's
  *  writer accepts these, its group terms and its sentinel, and nothing else (`isMislabelBlockTerm`). */
 export function isMislabelNameTerm(term: string): boolean {
   return mislabelNameKindOf(term) !== null;
@@ -661,11 +678,17 @@ export function isMislabelNameTerm(term: string): boolean {
  * DESIGN-052 D-12 / D-13 step 2 — is this exactly one of the three templates (or the sentinel), and does it compile?
  * The writer refuses to POST / PUT a profile holding any term for which this is false.
  */
-export function isGrammarTerm(term: string): boolean {
+export function isReleaseBlockTerm(term: string): boolean {
   if (term === RELEASE_BLOCK_SENTINEL) return true;
   if (term.length > 1_000) return false;
   if (!MOVIE_META.test(term) && !SHOW_META.test(term) && !EXACT_META.test(term)) return false;
   return compileTerm(term) !== null;
+}
+
+/** Validate Release Block syntax and the season-qualified alias syntax (ADR-125). */
+export function isGrammarTerm(term: string): boolean {
+  return isReleaseBlockTerm(term) ||
+    (term.length <= 1_000 && ALIAS_SEASON_META.test(term) && compileTerm(term) !== null);
 }
 
 /** Compile a `/pattern/i` term the way the *arr does (`PerlRegexFactory`), or null when it is not one. */
@@ -858,7 +881,7 @@ export function deriveTerm(input: TermDerivationInput): DerivedTerm | null {
     }
     if (
       term !== null &&
-      isGrammarTerm(term) &&
+      isReleaseBlockTerm(term) &&
       checkNames.every((n) => termMatches(term as string, n))
     ) {
       return { term, shape: 'group', ...judge(term, names), years: yearList, namesakeYears };
@@ -885,7 +908,7 @@ export function deriveTerm(input: TermDerivationInput): DerivedTerm | null {
   } catch {
     return null;
   }
-  if (!isGrammarTerm(exact) || !termMatches(exact, names[0] as string)) return null;
+  if (!isReleaseBlockTerm(exact) || !termMatches(exact, names[0] as string)) return null;
   return {
     term: exact,
     shape: 'exact',

@@ -26,6 +26,7 @@
 // double-episode token and the series anchor (`S01E13E14`); `alias`, an alternate title Sonarr lists for the series
 // ("Regular Show Die verlorenen Videos"). Staff add them with the in-cluster tool (origin `staff`) and the adoption moves
 // Case A's hand-made ones in (origin `adoption`), through the same `saveTerm`: lock, cap, 365 days, write and read-back.
+// ADR-125 adds `alias_season`, one posted season under a listed alternate title, through the same staff writer.
 // No person is offered a name term; the re-map's group offer is unchanged.
 //
 // Hard rule 4 (amended by ADR-110 C-04 and ADR-113): this profile is a write-back through `@hnet/arr/write` from this
@@ -50,6 +51,7 @@ import { consoleDomainLogger, type DomainLogger } from './domain-logger';
 import { hasUnwritableWord } from './janitor-release-block';
 import {
   isMislabelNameTerm,
+  isMislabelSeason,
   isMislabelTerm,
   mergeTermWords,
   mislabelNameKindOf,
@@ -248,22 +250,28 @@ export function deriveMislabelTerm(input: {
 export type ParsedMislabelName =
   | { kind: 'pair'; nameToken: string; season: number; episode: number; title: string }
   | { kind: 'double'; nameToken: string; season: number; episode: number; lastEpisode: number }
-  | { kind: 'alias'; nameToken: string; alias: string };
+  | { kind: 'alias'; nameToken: string; alias: string }
+  | { kind: 'alias_season'; nameToken: string; alias: string; season: number };
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
-const episodeLabel = (season: number, episode: number) => `S${pad2(season)}E${pad2(episode)}`;
+const seasonLabel = (season: number) => `S${pad2(season)}`;
+const episodeLabel = (season: number, episode: number) => `${seasonLabel(season)}E${pad2(episode)}`;
 
 /**
- * ADR-113 — read a mislabelled name as staff give it, or null when it is none of the three: a `pair` is an `SxxEyy`
+ * ADR-113 / ADR-125 — read a mislabelled name as staff give it: a `pair` is an `SxxEyy`
  * token then the title words (`S01E11 Secret Menu`), a `double` is `SxxEyyEzz` with z after y (`S01E13E14`,
  * `S01E13-E14`), an `alias` is a title. Season 0..999, episodes 1..9999; title words must be writable
- * (`hasUnwritableWord`). The display text (`nameToken`) is `S01E11 Secret Menu`, `S01E13E14`, or the title as given.
+ * (`hasUnwritableWord`). A season-qualified alias takes its season separately and appends it to the display text.
  */
-export function parseMislabelName(kind: MislabelNameKind, raw: string): ParsedMislabelName | null {
+export function parseMislabelName(kind: MislabelNameKind, raw: string, seasonNumber?: number): ParsedMislabelName | null {
   const value = raw.normalize('NFC').trim().replace(/\s+/g, ' ');
   if (value.length === 0 || value.length > 200) return null;
-  if (kind === 'alias') {
+  if (kind === 'alias' || kind === 'alias_season') {
     if (releaseTokens(value).length === 0 || hasUnwritableWord(value)) return null;
+    if (kind === 'alias_season') {
+      if (!isMislabelSeason(seasonNumber)) return null;
+      return { kind, nameToken: `${value} ${seasonLabel(seasonNumber)}`, alias: value, season: seasonNumber };
+    }
     return { kind, nameToken: value, alias: value };
   }
   if (kind === 'double') {
@@ -280,8 +288,13 @@ export function parseMislabelName(kind: MislabelNameKind, raw: string): ParsedMi
   return { kind, nameToken: `${episodeLabel(season, episode)} ${title}`, season, episode, title };
 }
 
+interface MislabelNameProbe {
+  name: string;
+  expectedMatch: boolean;
+}
+
 export type MislabelNameTerm =
-  | { term: string; nameToken: string }
+  | { term: string; nameToken: string; probes?: MislabelNameProbe[] }
   | { refused: MislabelTermRefusal; otherSeries?: string };
 
 /**
@@ -303,7 +316,9 @@ export function deriveMislabelNameTerm(input: {
   seriesTitle: string | null | undefined;
   kind: MislabelNameKind;
   name: string;
-  /** Sonarr's alternate titles for the series (an `alias` must be one of them). */
+  /** The posted season, required for `alias_season`. */
+  season?: number;
+  /** Sonarr's alternate titles for the series. */
   alternateTitles?: readonly string[];
   /** Sonarr's episodes of the series (a `pair` must not name its own episode's title). */
   episodes?: ReadonlyArray<{ seasonNumber: number; episodeNumber: number; title: string | null }>;
@@ -314,7 +329,7 @@ export function deriveMislabelNameTerm(input: {
   const tokens = releaseTokens(title);
   if (tokens.length === 0) return { refused: 'no_title' };
   if (hasUnwritableWord(title)) return { refused: 'title_unwritable' };
-  const parsed = parseMislabelName(input.kind, input.name);
+  const parsed = parseMislabelName(input.kind, input.name, input.season);
   if (parsed === null) return { refused: 'name_unwritable' };
   const dotted = (value: string) => releaseTokens(value).join('.');
   const series = dotted(title);
@@ -328,6 +343,7 @@ export function deriveMislabelNameTerm(input: {
   let broad: string[];
   let correct: string[] = [];
   let otherProbes: (other: string) => string[];
+  let probes: MislabelNameProbe[] | undefined;
   try {
     if (parsed.kind === 'pair') {
       const { season, episode, title: words } = parsed;
@@ -370,22 +386,46 @@ export function deriveMislabelNameTerm(input: {
     } else {
       const wanted = releaseTokens(parsed.alias).join(' ');
       if (wanted === tokens.join(' ')) return { refused: 'alias_is_title' };
-      const listed = (input.alternateTitles ?? [])
+      const aliases = (input.alternateTitles ?? [])
         .map((a) => a.normalize('NFC').trim())
-        .find((a) => releaseTokens(a).join(' ') === wanted);
+        .filter((a) => releaseTokens(a).join(' ') === wanted);
+      const [listed] = aliases;
       if (listed === undefined) return { refused: 'alias_not_listed' };
       if (hasUnwritableWord(listed)) return { refused: 'name_unwritable' };
-      term = renderMislabelNameTerm({
-        kind: 'alias',
-        alias: mergeTermWords(termWords(listed), termWords(parsed.alias)),
-      });
-      nameToken = listed;
-      named = [...new Set([listed, parsed.alias])].flatMap((a) => [
-        `${a} S01E01 ${tail}`,
-        `${dotted(a)}.S01E01.${dottedTail}`,
-      ]);
-      broad = ordinary;
-      otherProbes = (other) => [`${other} S01E01 ${tail}`, `${dotted(other)}.S01E01.${dottedTail}`];
+      const at = (show: string, token: string) => [`${show} ${token} ${tail}`, `${dotted(show)}.${token}.${dottedTail}`];
+      const words = mergeTermWords(termWords(listed), termWords(parsed.alias));
+      if (parsed.kind === 'alias') {
+        term = renderMislabelNameTerm({ kind: 'alias', alias: words });
+        nameToken = listed;
+        named = [...new Set([listed, parsed.alias])].flatMap((a) => at(a, 'S01E01'));
+        broad = ordinary;
+        otherProbes = (other) => at(other, 'S01E01');
+      } else {
+        const { season } = parsed;
+        const seasonToken = seasonLabel(season);
+        const episodeToken = episodeLabel(season, 1);
+        const spellings = [...new Set([parsed.alias, ...aliases.filter((a) => !hasUnwritableWord(a))])];
+        const aliasWords = spellings.reduce((merged, spelling) => mergeTermWords(merged, termWords(spelling)), words);
+        term = renderMislabelNameTerm({ kind: 'alias_season', alias: aliasWords, season });
+        nameToken = `${listed} ${seasonToken}`;
+        named = spellings.flatMap((a) =>
+          [seasonToken, episodeToken, `${episodeToken}E02`, episodeLabel(season, 9999)].flatMap((token) => at(a, token)),
+        );
+        const otherSeasonTokens = [
+          ...(season > 0 ? [episodeLabel(season - 1, 1)] : []),
+          episodeLabel(season + 1, 1),
+          ...(season > 0 ? [`${seasonToken}0E01`] : []),
+          `${seasonToken}1E01`,
+          `S1${season}E01`,
+        ];
+        const negative = [...at(title, episodeToken), ...spellings.flatMap((a) => otherSeasonTokens.flatMap((t) => at(a, t)))];
+        broad = [...ordinary, ...negative, ...ORDINARY_TAGS.flatMap((tag) => at(`${title} ${tag}`, episodeToken))];
+        otherProbes = (other) => [other, dotted(other), ...at(other, episodeToken), ...at(other, seasonToken)];
+        probes = [
+          ...named.map((name) => ({ name, expectedMatch: true })),
+          ...negative.map((name) => ({ name, expectedMatch: false })),
+        ];
+      }
     }
   } catch {
     return { refused: 'grammar' };
@@ -400,7 +440,7 @@ export function deriveMislabelNameTerm(input: {
       return { refused: 'names_other_series', otherSeries: other };
     }
   }
-  return { term, nameToken };
+  return { term, nameToken, ...(probes === undefined ? {} : { probes }) };
 }
 
 /** A term the profile may hold: its sentinel, a group term (ADR-110 C-04), or a mislabelled-name term (ADR-113). */
@@ -576,7 +616,7 @@ export const MISLABEL_REFUSAL_TEXT: Record<MislabelSaveRefusal, string> = {
   names_other_series: "Blocking it would also stop that group's releases of another show in the library.",
   grammar: 'The block could not be built safely, so nothing was saved.',
   name_unwritable:
-    "That name cannot be blocked safely. Give an episode and its title (S01E11 Secret Menu), a double episode (S01E13E14), or one of the show's other titles.",
+    "That name cannot be blocked safely. Give an episode and its title (S01E11 Secret Menu), a double episode (S01E13E14), or one of the show's other titles. A season-qualified alias needs a season from 0 to 999.",
   alias_is_title: "That is the show's own title, so blocking it would stop every download of this show.",
   alias_not_listed: "That title is not one of the show's other titles in Sonarr, so nothing was saved.",
   name_too_broad: 'That name also appears in ordinary release names of this show, so blocking it would stop good downloads.',
@@ -931,6 +971,8 @@ export interface MislabelAdoptPreview {
   /** ADR-113 — a mislabelled-name term's kind and display text (absent for a group term). */
   kind?: MislabelNameKind;
   nameToken?: string;
+  /** Season-qualified alias probes evaluated against the term in this preview. */
+  probes?: Array<MislabelNameProbe & { matches: boolean }>;
 }
 
 export type MislabelAdoptResult = MislabelSaveResult | MislabelAdoptPreview;
@@ -997,7 +1039,7 @@ export async function adoptMislabelTerm(input: {
 }
 
 /**
- * ADR-113 / DESIGN-055 Q-10 ruling — add one MISLABELLED-NAME term (`pair`, `double` or `alias`) for a series: staff
+ * ADR-113 / ADR-125 — add one MISLABELLED-NAME term for a series: staff
  * from the in-cluster tool (origin `staff`), or the adoption of a hand-made block (origin `adoption`, Case A's five).
  * No Repair Request, no creator, no person-facing offer. The series must exist in Sonarr (`findSeries`, which also gives
  * an alias's alternate titles; a pair reads the series' episodes for `name_is_correct`); its title is the ledger's
@@ -1013,6 +1055,7 @@ export async function addMislabelNameTerm(input: {
   kind: MislabelNameKind;
   /** The name as staff give it: `S01E11 Secret Menu` (pair), `S01E13E14` (double), or an alternate title (alias). */
   name: string;
+  season?: number;
   origin: Extract<MislabelTermOrigin, 'staff' | 'adoption'>;
   dryRun?: boolean;
   now?: Date;
@@ -1046,6 +1089,7 @@ export async function addMislabelNameTerm(input: {
     seriesTitle,
     kind: input.kind,
     name: input.name,
+    season: input.season,
     alternateTitles: (live.alternateTitles ?? []).map((a) => a.title),
     episodes,
     otherSeriesTitles: await otherSeriesTitles(db, input.seriesId),
@@ -1058,14 +1102,17 @@ export async function addMislabelNameTerm(input: {
   if (input.dryRun) {
     const existing =
       (await activeRowFor(db, input.seriesId, key, now)) ?? (await activeRowWithTerm(db, input.seriesId, derived.term, now));
+    const term = existing?.term ?? derived.term;
+    const probes = derived.probes?.map((probe) => ({ ...probe, matches: termMatchesRaw(term, probe.name) }));
     return {
       saved: false,
       dryRun: true,
       seriesTitle,
-      term: existing?.term ?? derived.term,
+      term,
       alreadyActive: existing !== undefined,
       kind: input.kind,
       nameToken: derived.nameToken,
+      ...(probes === undefined ? {} : { probes }),
     };
   }
   return saveTerm({

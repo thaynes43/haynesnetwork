@@ -142,6 +142,7 @@ Agent working state lives in `.agents/` (`HANDOFF.md` is the resume point; dated
    drift repair); every write is read back, terms live 365 days, at most 500. **ADR-113** adds mislabelled-name terms to
    the same profile (a number with another episode's title, a double-episode token, an alternate title of the series),
    written only by staff (`mislabel-block.ts add-name`) and the adoption, through the same single writer and read-back.
+   **ADR-125** adds staff-only season-qualified aliases through that same single writer and read-back.
    The Title Check itself is census only and writes nothing to Sonarr. Through `@hnet/arr/write` from `packages/domain` only.
    **ADR-109 adds the Release Pick's grab** (C-02, C-06; DESIGN-055 D-06, PLAN-077 P5): one Sonarr or Radarr
    `POST /release` per press, for one missing episode or movie, of a row from the person's own Release List
