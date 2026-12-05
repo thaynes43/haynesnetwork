@@ -1,7 +1,7 @@
 # DESIGN-046: Arr queue janitor — classifier, census, promotion ladder
 
 - **Status:** Accepted
-- **Last updated:** 2026-12-05 (proposed D-28, ADR-126, OP1008). Prior: 2026-10-12 (D-27, ADR-109 C-05, PLAN-077 P2: a Sonarr or Radarr download blocked only by an
+- **Last updated:** 2026-12-05 (D-28 points to the proposed ADR-126 decision in DESIGN-055 D-05, OP1011). Prior: 2026-10-12 (D-27, ADR-109 C-05, PLAN-077 P2: a Sonarr or Radarr download blocked only by an
   identity rejection gets the Import Check of DESIGN-055 D-07. `importable` imports it through the *arr's own
   ManualImport where its census-default cell is enforced; `title_mismatch` is report only). Prior: 2026-10-12 (D-26, issue #887: the *arrs' "Found archive file, might need to be extracted" is an archive
   the download client left unextracted, not a bad release. It leaves `bad_release` and is reported as `unknown` with the
@@ -28,7 +28,7 @@
   guard, message-only reasons, release-level-only release-defect signals). Prior: 2026-08-01.
 - **Satisfies:** governed by ADR-083 (superseded in part by ADR-094 for `manual_match` and by ADR-095 for the download
   suite and the per-family ladder, and by ADR-098 for the failed-download retry and the one search budget per title;
-  ADR-109 C-05 adds the Import Check classes, D-27. Proposed ADR-126 adds the Destination Guard, D-28);
+  ADR-109 C-05 adds the Import Check classes, D-27);
   extends ADR-007 (Fix / `markHistoryFailed`), ADR-059 /
   DESIGN-030 (queue read model), ADR-082 (audited config precedent). Build plan: PLAN-065.
 
@@ -596,160 +596,11 @@ Franklin 2025 `title_mismatch` on their years; Aqua Teen never checked without a
 sample rejection with one; TurkSeeD's Spider-Man `unknown` on its not-an-upgrade rejection; the Butterbeans read failing),
 then a pack imported once, the age rail, the cap and a failed import, the check cap, the loop guard and the stored row.
 
-### D-28 — Destination Guard (2026-12-05, proposed)
+### D-28 — Misfiled Sonarr alias releases (2026-12-05)
 
-#### Rule and verdict
-
-Store rules in the audited `arr_queue_cleanup_config` app setting (D-05), keyed by
-Sonarr instance and series ID. Each rule has a TVDB identity check, an alias set and a
-non-empty set of Sonarr season numbers (Home Seasons, T-343). The pilot allows only
-Sonarr series 549, TVDB 76703, with aliases `Pokemon Horizons` and
-`Pokemon Horizons The Series` and Home Season 20. This season includes E31 Song Within
-the Mist, E32 Lapras's Feelings for Its Friends, E33 Roar of the Black Rayquaza and
-E34 Respective Departures. Staff alone can edit rules and mode through the existing
-domain settings writer. Validate the rule and record the staff actor and before/after
-values in the same transaction. Missing or invalid data permits no guard write.
-
-Run `releaseTokens` from `packages/domain/src/release-terms.ts` on the posted queue title
-and each configured alias. It decodes supported entities, folds case and accents, and
-splits separators into tokens. `Pokémon` and `Pokemon` fold to the same token. An alias
-must match whole tokens from the start of the name. Match the longest alias first. The
-short alias also covers the short title. `HorizonsExtra` and an alias in the middle
-of a title do not match.
-
-Group all of the live Sonarr queue records by instance and download ID (D-11).
-The current queue schema carries `seriesId`, `episodeId` and `seasonNumber` per record.
-Read the season number of every mapped episode. If only the episode ID is present,
-resolve its season against Sonarr's episode list. Require the whole sibling set, a
-single verified series and consistent posted titles and mapping. An incomplete page,
-missing episode ID, unresolved season or uncertain identity permits no guard write.
-Verify the queue ID, download ID, title and mapping again before removal. A season
-token in a posted name does not supply the runtime destination.
-
-| Evidence for the complete download | Verdict | Destination Guard action |
-|---|---|---|
-| No leading alias matches | Untouched | Existing Sonarr eligibility and queue handling apply. |
-| Alias matches and all mapped episodes are in Home Seasons | Keep | The release stays eligible at that destination. |
-| Alias matches and any mapped episode is outside the Home Seasons | `misfiled_alias` | In enforce mode remove the download once. A pack spanning home and non-home seasons stays report-only pending Q-13. |
-| Alias matches and destination evidence is incomplete | Unplaced | Report the reason and leave the download alone. |
-
-Evaluate the guard before the error-based classes. A proved `misfiled_alias` owns the
-download's janitor decision even in census or on a hold. D-27 cannot auto-import it.
-Other queue classes cannot blocklist or search for it. Hold D-24's retry if its failure
-ties to a proved mismatch. A delay-profile entry without a client download receives no
-guard action.
-
-#### Removal and limits
-
-- Use the existing `deleteQueueItem` through `@hnet/arr/write` from the domain writer
-  in `packages/domain`. Pass `removeFromClient: true`, `blocklist: false` and
-  `skipRedownload: true`. Send no search. Target a pending client download only.
-  A download known to have entered import is report-only.
-- Commit an intent to `arr_queue_cleanup_actions` before calling Sonarr. It records
-  the rule revision, trigger, queue and download IDs, posted title, mapped episode
-  IDs and seasons, and action flags. Append the call result and read-back linked
-  to that intent. Read the queue by download identity and check for a matching
-  import. Queue absence alone proves neither import prevention nor client deletion.
-  A 404 is `skipped_gone`. Check history for a miss. For a timeout or ambiguous
-  result, reconcile by read-back and record uncertainty. Never replay that call.
-- Claim at most one removal intent per instance and download ID. Serialize the fresh
-  checks across triggers. In the claim transaction, recheck the rule revision, mode
-  and budgets. This class bypasses the D-05
-  minimum age to act before import. Keep `maxActionsPerRun` for sweeps and apply the
-  same limit across this cell's invocations in any rolling minute. Count all intents,
-  including uncertain calls.
-- RSS can grab the release again. Allow up to two removal intents on distinct
-  downloads for the same series, folded full release title and sorted destination
-  episode IDs in 30 days. Then record `skipped_loop` and surface a new hold to
-  staff and in the digest. Later grabs held by the cap can still import. A failed
-  budget read is report-only. The removals do not spend D-23's search budget.
-
-#### Trigger, detection and recovery
-
-The hourly job saw five `unknown` observations for the Emmid E34 grab. The AndreMor
-E16 grab imported in 50 seconds. The hourly job cannot cover that window reliably.
-
-| Trigger | Benefit | Limitation |
-|---|---|---|
-| Sonarr Connect On Grab to an authenticated app endpoint | Wakes the guard near the grab without idle queue reads. | The owner must configure a Sonarr notification manually. The app has no writer for Sonarr notification settings today. Delivery may be late or arrive before the queue record. |
-| Short-interval poll CronJob | Needs no Sonarr notification setting. Can find grabs without an event. | Pod starts, queue reads and DB work carry a recurring cost. One-minute scheduling alone can miss a 50-second import. A sub-minute loop adds load and still races import. |
-| Both fast triggers | Polling can catch some missed events. | Adds the polling cost and duplicate work. Both triggers need the same claim and can still lose the import race. |
-
-Recommend On Grab with the existing hourly job as a backstop. The owner configures
-Connect after Q-09 is answered. Use an internal route and a dedicated Sonarr credential
-bound to its instance. Verify the credential before doing work. Verify the installed
-Sonarr's authentication and payload in a later validation. Treat the event as a
-wake-up hint. Only Sonarr queue reads supply write inputs. Bound payload size,
-paging, read deadlines and concurrent work. If the record is still absent, retry
-the read at most twice within five seconds, then report unresolved delivery. Any
-future poll uses one non-overlapping, resource-limited worker within
-`DEV_ENV_CPU_LIMIT`. Measure its queue and database load before enabling it.
-
-Sonarr can start import before delivery, before the mapping is visible, or between
-the fresh read and removal. The guard has no atomic pre-import veto. After import,
-Title Check compares the verified posted name from import history with the seasons
-of the episodes that own the current file. Use the guard's alias matcher. Flag a
-mismatch with its mapped slots and import evidence, and join it to the guard audit
-if present. An unverified posted name is unresolved. Title Check can detect a miss
-after a lost event, late removal or cap hold. It reports the miss for staff review.
-
-Recovery of the replaced file requires its bytes in a recycle bin or verified backup.
-Staff verify the file and its slot before any approved restore. OP993 records that
-Sonarr has no recycle bin. The owner decides whether to enable it (Q-10). The
-protected-backup writer stays held under DESIGN-055 Q-13. Until the guard is enforced,
-defer below-cutoff re-repairs for S03E16, S03E32, S03E33 and S03E34. Unmonitoring is a
-separate fallback decision (Q-12).
-
-#### Census, promotion and rollback
-
-- Add one cell, `modes.sonarr.misfiled_alias`, to the existing arr ladder. It reads as
-  census when absent. Omit it from stored config in census, as in D-27. Legacy
-  configs remain valid. Store rules once the running image supports them.
-- In census, record the would-remove verdict and timing from grab to queue visibility,
-  verdict and observed import. For promotion, repeat the replay and controls below.
-  Check Connect delivery, fresh mapping and pack grouping in live census. Time the
-  path against the 50-second case. Exercise late and missing events, duplicate
-  delivery, incomplete and mixed mapping, and cap holds. Show a stubbed removal
-  and read-back with the requested flags and drill the rollback.
-- Flip this cell to census through the audited writer to roll back. Stop new intents,
-  drain those in flight, verify the mode and check that later events give census rows
-  without removals. The owner removes the Connect entry if retiring the route. Before
-  rolling back the image, remove the rule field and the cell through the current writer
-  so the older reader accepts the remaining settings. Retain action audit rows. A
-  mode flip cannot undo a client removal or recover a replaced library file.
-
-#### Read-only replay
-
-On 2026-12-04 UTC the replica returned 70 grabs since 2026-10-15 UTC. All were
-Horizons-named, with no requester recorded. Their bursts fit Sonarr's 15-minute RSS
-rhythm. All 70 matched to one imported event and the preceding delete for the same
-episode. Four deletes were one second before import. The others shared the import
-timestamp. Exact timestamp equality
-alone left four valid Season 20 rows unplaced. The appendix uses the native
-event ID and checks for a zero- or one-second gap.
-
-| Replay verdict | Grabs | Evidence |
-|---|---:|---|
-| Kept | 66 | The paired delete places each download in S20. |
-| Would remove | 4 | The paired delete places each download in S03. |
-| Unplaced | 0 | Every grab had a uniquely paired delete with a destination slot. |
-
-| Destination | Grabbed (UTC) | Imported (UTC) | Posted release |
-|---|---|---|---|
-| S03E32 | 2026-11-05 00:12:18 | 2026-11-05 04:49:00 | `Pokemon.Horizons.The.Series.S03E32.1080p.NF.WEB-DL.AAC2.0.H.264.MULTi-Emmid` |
-| S03E33 | 2026-11-05 00:12:20 | 2026-11-05 04:49:01 | `Pokemon.Horizons.The.Series.S03E33.1080p.NF.WEB-DL.AAC2.0.H.264.MULTi-Emmid` |
-| S03E34 | 2026-11-05 00:12:22 | 2026-11-05 04:51:00 | `Pokemon.Horizons.The.Series.S03E34.1080p.NF.WEB-DL.AAC2.0.H.264.MULTi-Emmid` |
-| S03E16 | 2026-11-25 03:38:10 | 2026-11-25 03:39:00 | `Pokemon.Horizons.S03E16.Riding.the.Waves.1080p.iP.WEB-DL.AAC2.0.x264-AndreMor` |
-
-| Named control | Destination | Observed verdict |
-|---|---|---|
-| Wrong destination, the three Emmid S03E32–34 names above | Original Pokémon S03E32–34 | All three would be removed. |
-| Home destination, the same three Emmid names | Horizons S20E32–34 | All three stay eligible. |
-| Original Pokémon, `Pokemon.S03E34.Hour.of.the.Houndour.DUBBED.480p.WEBRip.AAC.2.0.x264-SRS` | Original Pokémon S03E34 | Untouched and still eligible. |
-
-The controls supply a destination to the replay predicate. The replay establishes
-classification from past imports. Live queue visibility, webhook delivery and actual
-pre-import removal still require validation.
+[ADR-126](../adrs/126-sonarr-destination-guard.md) records the options and the proposed pre-grab
+decision. See [DESIGN-055 D-05](055-self-service-media-repair.md#off-season-check-proposed-adr-126-op1011-2026-12-05)
+for the Off-Season Check.
 
 ## Alternatives considered
 
@@ -774,121 +625,9 @@ See D-09.
 | Q-06 | Should `leftover` also delete the completed folders of downloads LazyLibrarian failed (including strands the janitor removed, whose folders SABnzbd keeps)? | (open — reported as `unknown`, "Folder of a failed download left in SABnzbd", until the census shows how many there are and what they hold) |
 | Q-07 | LazyLibrarian's `reject_audio` filter lists only German words, so a "[French]" audiobook was grabbed (the coordinator's audit, 2026-09-29). Should its filters reject other languages? | **Answered 2026-09-29 (D-21 rules 7 and 8): not safely.** LazyLibrarian re-checks a torrent's name with a raw substring match and no title exemption, then deletes the torrent, so `french` would reject "The French Lieutenant's Woman". No language tag was added, and `und` was removed for the same reason. A safe filter needs whole-word matching in that re-check (an upstream LazyLibrarian change). |
 | Q-08 | Should the loop guard's count expire? It had no time window (D-13 rule 4, D-23 rule 1), so a title the janitor tried twice, months apart, was never searched by it again; RSS and a person still could. | **Answered 2026-10-03 (owner ruling, "Reset after 30 days"; D-23 rule 7):** at most two automatic janitor tries per title in any rolling 30 days, for every loop guard (the *arrs, the failed-download retry, the suite sources). |
-| Q-09 | May the owner configure Sonarr Connect On Grab for the pilot, or should the trigger use polling or both? | Open. Recommend the manual owner setting and the existing hourly backstop. |
+| Q-09 | Sonarr On-Grab notification or polling? | Closed for ADR-126. See D-28. |
 | Q-10 | Should the owner enable and validate Sonarr's recycle bin? | Open. The protected-backup writer stays held under DESIGN-055 Q-13 and OP993. |
-| Q-11 | When may staff use the guard beyond series 549? | Open. The pilot accepts only 549. |
-| Q-12 | Should staff unmonitor the four exposed slots if the guard cannot meet the needed timing? | Open. This needs a separate decision because correct originals would stop being grabbed automatically. |
-| Q-13 | May the guard remove a pack that maps to both home and non-home episodes? | Open. Record `misfiled_alias` and hold the entire pack in the pilot. |
-| Q-14 | What stops the same release importing after the removal cap? | Open, and it blocks promotion to enforce. A removal without blocklist leaves the release in the RSS feed, so Sonarr can grab it again at the next 15-minute sync; after two removals in 30 days the cap lets the third grab import, which is the damage the guard exists to stop. The choices: no cap for this class (a cancelled download every sync while the release stays in the feed); a Sonarr blocklist entry for that release (Sonarr blocklists per series, so it also bars the release from its right slot until staff remove the entry, which fails the second control); or unmonitoring the exposed slot once the cap is reached (Q-12). The coordinator review found this on 2026-12-05; the replay (4 removed, 66 kept) does not exercise it. |
-
-## Appendix — D-28 read-only replay SQL
-
-Run this in the authorized replica session. It uses the imported event to link
-the grab's download ID to a delete. Deletes have an episode ID and no download
-ID. The delete must belong to the same episode and directly precede the import
-by native event ID. It must occur between the grab and import and within one second
-of the import. Ambiguity or a missing destination is unplaced. The slot comes only
-from the basename in the delete's `sourceTitle`.
-The query includes subsequent grabs if the replica has received them since this run.
-
-The SQL folds the plain posted names in this corpus and the controls. The runtime
-uses `releaseTokens`, including its entity and apostrophe handling. Control
-destinations are supplied test inputs.
-
-```sql
-SET default_transaction_read_only=on;
-\set ON_ERROR_STOP on
-SET TIME ZONE 'UTC';
-BEGIN READ ONLY;
-
-WITH events AS (
-  SELECT e.id, e.media_item_id, e.event_type, e.occurred_at,
-         CASE WHEN e.source_event_id ~ '^[0-9]{1,18}$'
-              THEN e.source_event_id::bigint END AS native_id,
-         NULLIF(e.payload->>'episodeId', '') AS episode_id,
-         NULLIF(e.payload->>'downloadId', '') AS download_id,
-         e.payload->>'sourceTitle' AS title
-  FROM ledger_events e
-  JOIN media_items m ON m.id = e.media_item_id
-  WHERE m.arr_kind = 'sonarr' AND m.arr_item_id = 549 AND e.source = 'sonarr'
-    AND e.occurred_at >= TIMESTAMPTZ '2026-10-15 00:00:00+00'
-    AND e.event_type IN ('grabbed', 'imported', 'deleted')
-), pairs AS (
-  SELECT g.title, g.occurred_at AS grabbed_at, i.imported_at, d.delete_id,
-         count(*) OVER (PARTITION BY d.delete_id) AS grabs_for_delete, s.slot
-  FROM events g
-  LEFT JOIN LATERAL (
-    SELECT min(i.native_id) AS native_id, min(i.occurred_at) AS imported_at
-    FROM events i
-    WHERE i.event_type = 'imported' AND i.media_item_id = g.media_item_id
-      AND i.download_id = g.download_id AND i.episode_id = g.episode_id
-      AND i.native_id > g.native_id AND i.occurred_at >= g.occurred_at
-    HAVING count(*) = 1
-  ) i ON true
-  LEFT JOIN LATERAL (
-    SELECT min(d.id::text) AS delete_id, min(d.title) AS path
-    FROM events d
-    WHERE d.event_type = 'deleted' AND d.media_item_id = g.media_item_id
-      AND d.episode_id = g.episode_id
-      AND d.occurred_at BETWEEN i.imported_at - interval '1 second' AND i.imported_at
-      AND d.occurred_at >= g.occurred_at
-      AND d.native_id > g.native_id AND d.native_id = i.native_id - 1
-    HAVING count(*) = 1
-  ) d ON true
-  LEFT JOIN LATERAL (
-    SELECT upper(min(token[1])) AS slot
-    FROM regexp_matches(
-      regexp_replace(d.path, '^.*/', ''),
-      '(?<![[:alnum:]])(S[0-9]{2,}E[0-9]{2,})(?![[:alnum:]])', 'gi'
-    ) AS f(token)
-    HAVING count(*) = 1
-  ) s ON true
-  WHERE g.event_type = 'grabbed'
-), emmid AS (
-  SELECT v.episode,
-         format('Pokemon.Horizons.The.Series.S03E%s.1080p.NF.WEB-DL.AAC2.0.H.264.MULTi-Emmid',
-                v.episode) AS title
-  FROM (VALUES ('32'), ('33'), ('34')) v(episode)
-), inputs AS (
-  SELECT 'replay' AS section, title, grabbed_at, imported_at,
-         CASE WHEN delete_id IS NOT NULL AND grabs_for_delete = 1 THEN slot END AS slot
-  FROM pairs
-  UNION ALL
-  SELECT 'control / wrong destination', title, NULL, NULL, 'S03E' || episode FROM emmid
-  UNION ALL
-  SELECT 'control / home destination', title, NULL, NULL, 'S20E' || episode FROM emmid
-  UNION ALL
-  SELECT 'control / original Pokémon',
-         'Pokemon.S03E34.Hour.of.the.Houndour.DUBBED.480p.WEBRip.AAC.2.0.x264-SRS',
-         NULL, NULL, 'S03E34'
-), folded AS (
-  SELECT *, trim(regexp_replace(
-           lower(regexp_replace(normalize(title, NFKD), U&'[\0300-\036F]', '', 'g')),
-           '[^a-z0-9]+', ' ', 'g')) AS tokens
-  FROM inputs
-), judgments AS (
-  SELECT *, CASE
-    WHEN slot IS NULL THEN 'unplaced'
-    WHEN (tokens || ' ') LIKE 'pokemon horizons the series %'
-      OR (tokens || ' ') LIKE 'pokemon horizons %'
-      THEN CASE WHEN substring(slot FROM '^S([0-9]+)E')::integer = 20
-                THEN 'kept' ELSE 'removed' END
-    WHEN section = 'replay' THEN 'kept'
-    ELSE 'untouched'
-  END AS verdict
-  FROM folded
-)
-SELECT 'counts' AS section, v.verdict, count(j.verdict) AS grabs,
-       NULL::timestamptz AS grabbed_at, NULL::timestamptz AS imported_at,
-       NULL::text AS slot, NULL::text AS title
-FROM (VALUES ('kept'), ('removed'), ('unplaced')) v(verdict)
-LEFT JOIN judgments j ON j.section = 'replay' AND j.verdict = v.verdict
-GROUP BY v.verdict
-UNION ALL
-SELECT section, verdict, NULL, grabbed_at, imported_at, slot, title
-FROM judgments
-WHERE section <> 'replay' OR verdict IN ('removed', 'unplaced')
-ORDER BY section, grabbed_at, slot, verdict;
-
-ROLLBACK;
-```
+| Q-11 | When may staff use the guard beyond series 549? | Closed for ADR-126. See D-28. |
+| Q-12 | Should staff unmonitor the four exposed slots? | Open as a separate decision. Correct originals would stop being grabbed automatically. |
+| Q-13 | May the guard remove a pack that maps to both home and non-home episodes? | Closed for ADR-126. See D-28. |
+| Q-14 | What stops the same release importing after the removal cap? | Closed for ADR-126. See D-28. |

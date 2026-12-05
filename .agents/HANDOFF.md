@@ -1,15 +1,13 @@
 # HANDOFF — cold-start resume point
 
-## 2026-12-05: OP1008 Destination Guard proposal
+## 2026-12-05: OP1011 Off-Season Check
 
-- ADR-126 and DESIGN-046 D-28 propose checking Sonarr's mapped episodes for series 549.
-  Replica replay gave 66 kept, 4 would remove and 0 unplaced. PR #1090 remains held.
-- The pilot recommends Sonarr Connect On Grab with the hourly job as a backstop. The
-  trigger, recycle bin, broader scope, unmonitor fallback and mixed packs await rulings.
-- Q-14 blocks enforcement: without a blocklist the same release can be grabbed again at the next RSS
-  sync, and the removal cap would let a later grab import. No answer yet.
-- Review the proposal and resolve the open questions before promotion. Keep below-cutoff
-  re-repairs for S03E16/E32/E33/E34 on hold until enforcement. DESIGN-055 Q-13 stays held.
+- Proposed ADR-126 and DESIGN-055 D-05 specify the pre-grab term. Step 1 is a read-only dry run for
+  each alias and posted season. Staff commands are in
+  [DRY-RUN-PLAN.md](context/2026-12-05-op1011-exact-season-dry-run/DRY-RUN-PLAN.md).
+- Real mapping evidence for the full probe set and native term evaluation are pending. Storage,
+  apply and per-season revalidation are separate work. The old PR #1090 stays held.
+- Keep the below-cutoff re-repairs for S03E16/E32/E33/E34 on hold. DESIGN-055 Q-13 stays held.
 
 ## 2026-12-04: OP1002 read-only check of the paused Mickey and Pokémon repairs
 
