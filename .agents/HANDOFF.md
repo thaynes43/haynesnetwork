@@ -1,15 +1,14 @@
 # HANDOFF — cold-start resume point
 
-## 2026-12-05: OP1008 Destination Guard proposal
+## 2026-12-05: OP1008 / OP1002 mapping-verified Mislabel Block
 
-- ADR-126 and DESIGN-046 D-28 propose checking Sonarr's mapped episodes for series 549.
-  Replica replay gave 66 kept, 4 would remove and 0 unplaced. PR #1090 remains held.
-- The pilot recommends Sonarr Connect On Grab with the hourly job as a backstop. The
-  trigger, recycle bin, broader scope, unmonitor fallback and mixed packs await rulings.
-- Q-14 blocks enforcement: without a blocklist the same release can be grabbed again at the next RSS
-  sync, and the removal cap would let a later grab import. No answer yet.
-- Review the proposal and resolve the open questions before promotion. Keep below-cutoff
-  re-repairs for S03E16/E32/E33/E34 on hold until enforcement. DESIGN-055 Q-13 stays held.
+- ADR-126 and DESIGN-055 D-05 select a pre-grab Off-Season Alias. Series 549 has distinct long and short
+  Horizons aliases with scene season 25 and Home Season 20 (OP1008 note 11190). Both need terms. The hourly
+  upkeep retires a term when Sonarr changes the binding or contradicts the parse receipt.
+- Draft PR #1090 carries source and fixture verification. After migration 0116 and upgrade of every writer,
+  dry-run both aliases, then verify the native rejection and eligibility controls after authorized apply.
+  Keep the below-cutoff S03E16/E32/E33/E34 re-repairs held pending protection verification.
+- DESIGN-046 Q-10 (Sonarr recycle bin) and DESIGN-055 Q-13 (reversible preservation) stay held for the owner.
 
 ## 2026-12-04: OP1002 read-only check of the paused Mickey and Pokémon repairs
 
