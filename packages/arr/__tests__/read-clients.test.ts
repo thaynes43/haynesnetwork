@@ -101,7 +101,7 @@ describe('SonarrClient (v3)', () => {
 
   it('reads and validates the destination for the exact release title', async () => {
     const title = 'Pokemon.Horizons.The.Series.S03E34.1080p.NF.WEB-DL.AAC2.0.H.264.MULTi-Emmid';
-    const episode = { id: 49232, seasonNumber: 3, episodeNumber: 34, sceneSeasonNumber: 3 };
+    const episode = { id: 49232, seriesId: 9000, seasonNumber: 3, episodeNumber: 34, sceneSeasonNumber: 3 };
     const { client, calls } = sonarr([
       {
         path: '/api/v3/parse',
@@ -117,6 +117,12 @@ describe('SonarrClient (v3)', () => {
     expect(calls[0]).toMatchObject({ method: 'GET', body: undefined });
     expect(calls[0]?.url.pathname).toBe('/api/v3/parse');
     expect(calls[0]?.url.searchParams.get('title')).toBe(title);
+  });
+
+  it('preserves an episode mapping with a missing ID for the caller to judge', async () => {
+    const body = { series: { id: 549 }, episodes: [{ seriesId: 549, seasonNumber: 3, episodeNumber: 34 }] };
+    const { client } = sonarr([{ path: '/api/v3/parse', body }]);
+    await expect(client.parseReleaseTitle('Pokemon.Horizons.S03E34')).resolves.toEqual(body);
   });
 
   it('preserves an unmapped parse and handles a parse 404', async () => {

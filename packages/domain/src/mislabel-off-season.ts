@@ -1,6 +1,6 @@
 // ADR-126 / DESIGN-055 D-05 — the staff dry run's probe plan and verdict.
-import type { SonarrParse, SonarrSeries } from '@hnet/arr';
-import { renderOffSeasonTerm, termMatchesRaw } from './release-terms';
+import type { SonarrEpisode, SonarrParse, SonarrSeries } from '@hnet/arr';
+import { offSeasonProbePattern, renderOffSeasonTerm, termMatchesRaw } from './release-terms';
 
 export { termMatchesRaw } from './release-terms';
 
@@ -15,6 +15,7 @@ type Probe = {
 type SeasonPlan = {
   postedSeason: number;
   probes: Probe[];
+  episodeNumbers: number[];
   coverageIssue: string | null;
 };
 
@@ -22,7 +23,14 @@ type BindingFailure =
   'alias_not_listed' | 'alias_without_scene_season' | 'home_season_unproved' | 'different_series';
 
 type ProbeFailure = 'unknown_mapping' | 'different_series' | 'missing_probe' | 'contradictory';
-type NoActionReason = BindingFailure | ProbeFailure | 'partial_correction' | 'fully_corrected';
+type NoActionReason =
+  | BindingFailure
+  | ProbeFailure
+  | 'partial_correction'
+  | 'fully_corrected'
+  | 'control_matched';
+
+type EpisodeSlot = Pick<SonarrEpisode, 'seasonNumber' | 'episodeNumber'>;
 
 interface OffSeasonPlan {
   seriesId: number;
@@ -30,6 +38,8 @@ interface OffSeasonPlan {
   aliasWords: string[];
   sceneSeason: number | null;
   bindingFailure: BindingFailure | null;
+  episodeInventory: ReadonlyMap<number, EpisodeSlot>;
+  controls: readonly string[];
   homeProbes: Probe[];
   seasons: SeasonPlan[];
 }
@@ -39,8 +49,9 @@ interface OffSeasonInput {
   alias: string;
   postedSeasons: readonly number[];
   series: Pick<SonarrSeries, 'id' | 'alternateTitles'>;
-  episodeNumbers: ReadonlyMap<number, readonly number[]>;
+  episodeInventory: ReadonlyMap<number, EpisodeSlot>;
   observed: readonly string[];
+  controls: readonly string[];
   homeS01?: string;
   homeScene?: string;
 }
@@ -93,12 +104,13 @@ function syntheticTitle(aliasWords: readonly string[], season: number, episode: 
 export function planOffSeasonCheck(input: OffSeasonInput): OffSeasonPlan {
   const aliasWords = input.alias.split(/[\x20-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]+/).filter(Boolean);
   // Validate the alias and the non-empty list even when the series metadata precludes a verdict.
-  renderOffSeasonTerm(aliasWords, input.postedSeasons);
+  offSeasonProbePattern(aliasWords, input.postedSeasons);
   const postedSeasons = [...new Set(input.postedSeasons)];
   const { sceneSeason, bindingFailure } = sceneSeasonFor(input);
   const seasonPlans = postedSeasons.map((postedSeason): SeasonPlan => ({
     postedSeason,
     probes: [],
+    episodeNumbers: [],
     coverageIssue: null,
   }));
   const plan: OffSeasonPlan = {
@@ -107,16 +119,18 @@ export function planOffSeasonCheck(input: OffSeasonInput): OffSeasonPlan {
     aliasWords,
     sceneSeason,
     bindingFailure,
+    episodeInventory: input.episodeInventory,
+    controls: input.controls,
     homeProbes: [],
     seasons: seasonPlans,
   };
-  const candidates = seasonPlans.map((season) => ({
+  const probePatterns = seasonPlans.map((season) => ({
     season,
-    term: renderOffSeasonTerm(aliasWords, [season.postedSeason]),
+    pattern: offSeasonProbePattern(aliasWords, [season.postedSeason]),
   }));
 
   for (const title of new Set(input.observed)) {
-    const match = candidates.find(({ term }) => termMatchesRaw(term, title));
+    const match = probePatterns.find(({ pattern }) => pattern.test(title));
     if (!match)
       throw new Error(
         'each --observed title must start with this alias and a listed season episode token',
@@ -142,7 +156,7 @@ export function planOffSeasonCheck(input: OffSeasonInput): OffSeasonPlan {
     },
   ];
   for (const probe of plan.homeProbes) {
-    if (!termMatchesRaw(renderOffSeasonTerm(aliasWords, [probe.postedSeason]), probe.title)) {
+    if (!offSeasonProbePattern(aliasWords, [probe.postedSeason]).test(probe.title)) {
       const flag = probe.source === 'home_s01' ? '--home-s01' : '--home-scene';
       throw new Error(
         flag + ' must start with this alias and posted S' + probe.postedSeason + ' episode token',
@@ -150,10 +164,13 @@ export function planOffSeasonCheck(input: OffSeasonInput): OffSeasonPlan {
     }
   }
 
+  const episodeSlots = [...input.episodeInventory.values()];
   for (const season of seasonPlans) {
-    const episodes = [...new Set(input.episodeNumbers.get(season.postedSeason) ?? [])].sort(
-      (a, b) => a - b,
-    );
+    if (season.probes.length === 0) continue;
+    const numbers = episodeSlots
+      .filter(({ seasonNumber }) => seasonNumber === season.postedSeason)
+      .map(({ episodeNumber }) => episodeNumber);
+    const episodes = [...new Set(numbers)].sort((a, b) => a - b);
     if (
       episodes.length === 0 ||
       episodes.some((episode) => !Number.isSafeInteger(episode) || episode < 0)
@@ -166,6 +183,7 @@ export function planOffSeasonCheck(input: OffSeasonInput): OffSeasonPlan {
         MAX_OFF_SEASON_EPISODES +
         '-probe cap';
     } else {
+      season.episodeNumbers = episodes;
       for (const episode of episodes) {
         season.probes.push({
           title: syntheticTitle(aliasWords, season.postedSeason, episode),
@@ -178,31 +196,28 @@ export function planOffSeasonCheck(input: OffSeasonInput): OffSeasonPlan {
   return plan;
 }
 
-function provedHomeSeason(
-  plan: OffSeasonPlan,
-  answers: ReadonlyMap<string, SonarrParse>,
-): number | null {
-  const [first, second] = plan.homeProbes;
-  if (!first || !second || first.title === second.title) return null;
-  const s01 = answers.get(first.title);
-  const scene = answers.get(second.title);
+function provedHomeSeason(homeProbes: readonly ProbeResult[]): number | null {
+  const [first, second] = homeProbes;
   if (
-    s01?.series?.id !== plan.seriesId ||
-    scene?.series?.id !== plan.seriesId ||
-    s01.episodes?.length !== 1 ||
-    scene.episodes?.length !== 1
+    !first ||
+    !second ||
+    first.title === second.title ||
+    first.reason !== null ||
+    second.reason !== null ||
+    first.episodes.length !== 1 ||
+    second.episodes.length !== 1
   ) {
     return null;
   }
-  const firstSeason = s01.episodes[0]?.seasonNumber;
-  const secondSeason = scene.episodes[0]?.seasonNumber;
+  const firstSeason = first.episodes[0]?.seasonNumber;
+  const secondSeason = second.episodes[0]?.seasonNumber;
   return firstSeason === secondSeason ? (firstSeason ?? null) : null;
 }
 
 function judgeProbe(
   probe: Probe,
   answer: SonarrParse | undefined,
-  seriesId: number,
+  plan: OffSeasonPlan,
   homeSeason: number | null,
 ): ProbeResult {
   const result: ProbeResult = {
@@ -213,10 +228,21 @@ function judgeProbe(
     reason: null,
   };
   if (answer === undefined) result.reason = 'missing_probe';
-  else if (result.seriesId === null || result.episodes.length === 0)
+  else if (
+    (result.seriesId !== null && result.seriesId !== plan.seriesId) ||
+    result.episodes.some(({ seriesId }) => seriesId !== undefined && seriesId !== plan.seriesId)
+  ) {
+    result.reason = 'different_series';
+  } else if (
+    result.seriesId === null ||
+    result.episodes.length === 0 ||
+    result.episodes.some(({ id, seasonNumber, episodeNumber }) => {
+      const slot = id == null ? undefined : plan.episodeInventory.get(id);
+      return !slot || slot.seasonNumber !== seasonNumber || slot.episodeNumber !== episodeNumber;
+    })
+  ) {
     result.reason = 'unknown_mapping';
-  else if (result.seriesId !== seriesId) result.reason = 'different_series';
-  else if (homeSeason !== null) {
+  } else if (homeSeason !== null) {
     const inside = result.episodes.filter((episode) => episode.seasonNumber === homeSeason).length;
     if (inside === 0) result.relation = 'outside';
     else if (inside === result.episodes.length) result.relation = 'inside';
@@ -232,18 +258,31 @@ export function evaluateOffSeasonCheck(
   plan: OffSeasonPlan,
   answers: ReadonlyMap<string, SonarrParse>,
 ) {
-  const homeSeason = provedHomeSeason(plan, answers);
-  const judge = (probe: Probe) =>
-    judgeProbe(probe, answers.get(probe.title), plan.seriesId, homeSeason);
-  const homeProbes = plan.homeProbes.map(judge);
-  const probes = plan.seasons.flatMap((season) => season.probes.map(judge));
-  const seasons = plan.seasons.map(({ postedSeason, coverageIssue }): SeasonVerdict => {
+  const homeProbes = plan.homeProbes.map((probe) =>
+    judgeProbe(probe, answers.get(probe.title), plan, null),
+  );
+  const homeSeason = provedHomeSeason(homeProbes);
+  if (homeSeason !== null) {
+    for (const probe of homeProbes) probe.relation = 'inside';
+  }
+  const protectedTitles = [...homeProbes.map(({ title }) => title), ...plan.controls];
+  const probes = plan.seasons.flatMap((season) =>
+    season.probes.map((probe) => judgeProbe(probe, answers.get(probe.title), plan, homeSeason)),
+  );
+  const seasons = plan.seasons.map((season): SeasonVerdict => {
+    const { postedSeason, coverageIssue } = season;
     const base = { postedSeason, coverageIssue };
     const noAction = (reason: NoActionReason): SeasonVerdict => ({
       ...base,
       verdict: 'no_action',
       reason,
     });
+    if (!season.probes.some(({ source }) => source === 'observed')) {
+      return {
+        ...noAction('missing_probe'),
+        coverageIssue: 'no observed release name for this season',
+      };
+    }
     if (plan.bindingFailure !== null) return noAction(plan.bindingFailure);
     if (homeSeason === null) return noAction('home_season_unproved');
     if (coverageIssue !== null) return noAction('missing_probe');
@@ -254,16 +293,19 @@ export function evaluateOffSeasonCheck(
     );
     const failure = applicable.find((probe) => probe.reason !== null)?.reason;
     if (failure) return noAction(failure);
-    if (applicable.length === 0) return noAction('missing_probe');
 
     const inside = applicable.filter((probe) => probe.relation === 'inside').length;
     if (inside === applicable.length) return noAction('fully_corrected');
     if (inside > 0) return noAction('partial_correction');
+    const term = renderOffSeasonTerm(plan.aliasWords, [postedSeason], season.episodeNumbers);
+    if (protectedTitles.some((title) => termMatchesRaw(term, title))) {
+      return noAction('control_matched');
+    }
     return {
       ...base,
       verdict: 'block',
       reason: 'all_outside_home',
-      term: renderOffSeasonTerm(plan.aliasWords, [postedSeason]),
+      term,
     };
   });
   return {

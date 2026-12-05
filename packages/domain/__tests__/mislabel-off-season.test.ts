@@ -48,27 +48,48 @@ function destination(
   episodeNumber: number,
   sceneSeasonNumber: number,
 ) {
-  return { id, seasonNumber, episodeNumber, sceneSeasonNumber };
+  return { id, seriesId: 549, seasonNumber, episodeNumber, sceneSeasonNumber };
 }
 
-function parse(episode: ReturnType<typeof destination>, seriesId = 549): SonarrParse {
+function parse(
+  episode: NonNullable<NonNullable<SonarrParse>['episodes']>[number],
+  seriesId = 549,
+): SonarrParse {
   return { series: { id: seriesId }, episodes: [episode] };
 }
 
 const e01 = destination(50301, 20, 1, 25);
 const e16 = destination(50316, 20, 16, 25);
+const original16 = destination(49214, 3, 16, 3);
+const original32 = destination(49230, 3, 32, 3);
+const original33 = destination(49231, 3, 33, 3);
 const original34 = destination(49232, 3, 34, 3);
 // IDs for imported E32/E33 and values of the episode scene season are fixture data.
 const recorded = new Map<string, SonarrParse>([
-  [emmid32, parse(destination(49230, 3, 32, 3))],
-  [emmid33, parse(destination(49231, 3, 33, 3))],
+  [emmid32, parse(original32)],
+  [emmid33, parse(original33)],
   [emmid34, parse(original34)],
-  [andremor, parse(destination(49214, 3, 16, 3))],
+  [andremor, parse(original16)],
   [longHomeS01, parse(e01)],
   [shortHomeS01, parse(e16)],
   [longHomeS25, parse(e01)],
   [original, parse(original34)],
 ]);
+const homeEpisodes = [e01, e16];
+const libraryEpisodes = [
+  ...homeEpisodes,
+  destination(49199, 3, 1, 3),
+  original16,
+  original32,
+  original33,
+  original34,
+];
+
+function inventory(episodes: readonly ReturnType<typeof destination>[]) {
+  return new Map(
+    episodes.map(({ id, seasonNumber, episodeNumber }) => [id, { seasonNumber, episodeNumber }]),
+  );
+}
 
 function input(overrides: Partial<Parameters<typeof planOffSeasonCheck>[0]> = {}) {
   return {
@@ -76,8 +97,9 @@ function input(overrides: Partial<Parameters<typeof planOffSeasonCheck>[0]> = {}
     series,
     alias: longAlias,
     postedSeasons: [3],
-    episodeNumbers: new Map([[3, [1, 16, 32, 33, 34]]]),
+    episodeInventory: inventory(libraryEpisodes),
     observed: [emmid32, emmid33, emmid34],
+    controls: [original],
     homeS01: longHomeS01,
     homeScene: longHomeS25,
     ...overrides,
@@ -142,6 +164,11 @@ describe('off-season term', () => {
       emmid34.replace('S03', 'S20'),
       emmid34.replace('S03E34', 'S03'),
       emmid34.replace('S03E34', 'S03E34E35'),
+      emmid34.replace('S03E34', 'S03E999999'),
+      'Pokemon.Horizons.S03E999999',
+      emmid34.replace('S03E34', 'S03E35'),
+      'Pokemon.Horizons.S03E35',
+      'Pokemon.Horizons.S03E35-E34',
       emmid34.replace('Horizons.', 'Horizons—'),
       andremor.replace('Horizons.', 'Horizonsé'),
       andremor.replace('S03E16.', 'S03E16—'),
@@ -156,23 +183,35 @@ describe('off-season term', () => {
     for (const title of [
       emmid34.replace('S03', 'S3'),
       emmid34.replace('S03', 'S003'),
+      emmid34.replace('E34', 'E00034'),
+      emmid34.replace('E34', 'E34-E35'),
+      emmid34.replace('E34', 'E34-35'),
       emmid34.toUpperCase().replaceAll('.', '_'),
     ]) {
       expect(termMatchesRaw(long.term, title), title).toBe(true);
     }
+    // The suffix is still within the match set. Its mapping was never probed.
+    expect(termMatchesRaw(short.term, 'Pokemon.Horizons.S03E34.Adventures.S01E01')).toBe(true);
   });
 
   it('accepts exactly the explicit seasons, including distinct zero padding', () => {
-    const term = renderOffSeasonTerm(['Some', 'Alias'], [13, 0, 3]);
+    const term = renderOffSeasonTerm(['Some', 'Alias'], [13, 0, 3], [2]);
     for (const posted of ['0', '000', '3', '03', '003', '13', '013']) {
       expect(termMatchesRaw(term, 'Some_Alias--S' + posted + 'E02')).toBe(true);
     }
     for (const posted of ['1', '20', '25', '30', '130']) {
       expect(termMatchesRaw(term, 'Some.Alias.S' + posted + 'E02')).toBe(false);
     }
-    expect(() => renderOffSeasonTerm(['Some', 'Alias'], [])).toThrow(/explicit seasons/);
-    expect(() => renderOffSeasonTerm(['Some', 'Alias'], [3, -1])).toThrow(/explicit seasons/);
-    expect(() => renderOffSeasonTerm(['Some.*', 'Alias'], [3])).toThrow(/alias words/);
+    expect(() => renderOffSeasonTerm(['Some', 'Alias'], [], [2])).toThrow(/explicit seasons/);
+    expect(() => renderOffSeasonTerm(['Some', 'Alias'], [3, -1], [2])).toThrow(/explicit seasons/);
+    expect(() => renderOffSeasonTerm(['Some.*', 'Alias'], [3], [2])).toThrow(/alias words/);
+    expect(() => renderOffSeasonTerm(['Some', 'Alias'], [3], [])).toThrow(/explicit episode/);
+  });
+
+  it('keeps the digit boundary when E3 is proved and E34 is not', () => {
+    const term = renderOffSeasonTerm(['Some', 'Alias'], [3], [3]);
+    expect(termMatchesRaw(term, 'Some.Alias.S03E003')).toBe(true);
+    expect(termMatchesRaw(term, 'Some.Alias.S03E034')).toBe(false);
   });
 });
 
@@ -208,7 +247,7 @@ describe('off-season verdict', () => {
       input({
         homeS01: undefined,
         homeScene: undefined,
-        episodeNumbers: new Map([[3, [34, 32, 34]]]),
+        episodeInventory: inventory([original34, original32, destination(99999, 3, 34, 3)]),
       }),
     );
     expect(plan.homeProbes.map(({ title }) => title)).toEqual([
@@ -260,6 +299,31 @@ describe('off-season verdict', () => {
     expect(verdict).toMatchObject({ verdict: 'no_action', reason: 'different_series' });
   });
 
+  it('refuses a foreign episode even when the parse envelope names the requested series', () => {
+    const { report, verdict } = oneVerdict({}, (answers) =>
+      answers.set(emmid34, parse({ ...original34, seriesId: 9000 })),
+    );
+    expect(verdict).toMatchObject({ verdict: 'no_action', reason: 'different_series' });
+    expect(verdict).not.toHaveProperty('term');
+    expect(report.probes.find(({ title }) => title === emmid34)).toMatchObject({
+      seriesId: 549,
+      episodes: [{ seriesId: 9000 }],
+      relation: 'unproved',
+      reason: 'different_series',
+    });
+  });
+
+  it.each([
+    ['missing ID', { ...original34, id: undefined }],
+    ['unknown ID', { ...original34, id: 99999 }],
+    ['mismatched season', { ...original34, seasonNumber: 4 }],
+    ['mismatched episode number', { ...original34, episodeNumber: 33 }],
+  ] as const)('refuses a parsed episode with a %s', (_label, episode) => {
+    const { verdict } = oneVerdict({}, (answers) => answers.set(emmid34, parse(episode)));
+    expect(verdict).toMatchObject({ verdict: 'no_action', reason: 'unknown_mapping' });
+    expect(verdict).not.toHaveProperty('term');
+  });
+
   it('refuses a title with contradictory destinations', () => {
     const { report, verdict } = oneVerdict({}, (answers) =>
       answers.set(emmid34, { series: { id: 549 }, episodes: [original34, e01] }),
@@ -291,6 +355,9 @@ describe('off-season verdict', () => {
     ['disagrees with S01', parse(original34)],
     ['has several episode destinations', { series: { id: 549 }, episodes: [e01, e16] }],
     ['has no series', { series: null, episodes: [e01] }],
+    ['has a foreign episode', parse({ ...e01, seriesId: 9000 })],
+    ['has an unlisted episode ID', parse({ ...e01, id: 99999 })],
+    ['has a slot that disagrees with the inventory', parse({ ...e01, episodeNumber: 2 })],
   ] satisfies [string, SonarrParse][])('refuses home proof when S25 %s', (_label, answer) => {
     const { report, verdict } = oneVerdict({}, (answers) => answers.set(longHomeS25, answer));
     expect(report.homeSeason).toBeNull();
@@ -305,29 +372,33 @@ describe('off-season verdict', () => {
   });
 
   it('omits any season that lacks full episode-list coverage', () => {
-    const numbers = Array.from({ length: MAX_OFF_SEASON_EPISODES + 1 }, (_, i) => i + 1);
-    const capped = oneVerdict({ episodeNumbers: new Map([[3, numbers]]) });
+    const episodes = Array.from({ length: MAX_OFF_SEASON_EPISODES + 1 }, (_, i) =>
+      destination(70000 + i, 3, i + 1, 3),
+    );
+    const capped = oneVerdict({ episodeInventory: inventory([...homeEpisodes, ...episodes]) });
     expect(capped.verdict).toMatchObject({
       verdict: 'no_action',
       reason: 'missing_probe',
       coverageIssue: expect.stringContaining('100-probe cap'),
     });
     expect(capped.report.probes.some((probe) => probe.source === 'synthesized')).toBe(false);
-    const empty = oneVerdict({ episodeNumbers: new Map() });
+    const empty = oneVerdict({ episodeInventory: inventory(homeEpisodes) });
     expect(empty.verdict).toMatchObject({ verdict: 'no_action', reason: 'missing_probe' });
   });
 
   it('judges listed seasons independently and renders only the proved season', () => {
     const correctedTitle = 'Pokemon.Horizons.The.Series.S30E01.1080p.WEB-DL-GRP';
+    const correctedObserved = correctedTitle.replace('-GRP', '-Emmid');
     const { report } = oneVerdict(
       {
         postedSeasons: [3, 30],
-        episodeNumbers: new Map([
-          [3, [1]],
-          [30, [1]],
-        ]),
+        episodeInventory: inventory([...libraryEpisodes, destination(60000, 30, 1, 30)]),
+        observed: [emmid34, correctedObserved],
       },
-      (answers) => answers.set(correctedTitle, parse(e01)),
+      (answers) => {
+        answers.set(correctedTitle, parse(e01));
+        answers.set(correctedObserved, parse(e01));
+      },
     );
     expect(report.seasons).toMatchObject([
       { postedSeason: 3, verdict: 'block', reason: 'all_outside_home' },
@@ -341,8 +412,8 @@ describe('off-season verdict', () => {
   it('includes the positive home control if staff puts a home season in the candidate list', () => {
     const { verdict } = oneVerdict({
       postedSeasons: [1],
-      episodeNumbers: new Map([[1, [1]]]),
-      observed: [],
+      episodeInventory: inventory([...libraryEpisodes, destination(60001, 1, 1, 1)]),
+      observed: [longHomeS01],
     });
     expect(verdict).toMatchObject({ verdict: 'no_action', reason: 'partial_correction' });
   });

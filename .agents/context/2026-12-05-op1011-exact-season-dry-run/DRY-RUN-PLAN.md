@@ -2,7 +2,8 @@
 
 After deploying the change, run both commands in the web pod's staff shell with its Sonarr read
 configuration (`SONARR_API_KEY` and optional `SONARR_URL`). The command exits with 0 when every
-requested season is `block`, 1 when any season is `no_action`, and 2 for argument or read errors.
+requested season is `block` and 1 when any season is `no_action`. A parse 404 is an unmapped answer
+(`unknown_mapping`) and exits 1 if nothing else failed. Argument errors and other read failures exit 2.
 
 ```sh
 tsx /sync/src/scripts/mislabel-block.ts off-season-check --series 549 \
@@ -23,14 +24,22 @@ tsx /sync/src/scripts/mislabel-block.ts off-season-check --series 549 \
 ```
 
 The short spelling's S25 control is synthesized. Its live destination still needs a read.
-`--control` adds a name to the raw regex match table. It does not send a parse request.
+`--control` protects a raw name from candidate matches and adds it to the match table without a
+parse request. Both home controls are also protected. A candidate that matches any protected title
+is omitted with `control_matched`.
 
 For each alias, expect scene season 25 and look for Home Season 20. The season is `block` and
-prints a candidate only if each observed title and the synthesized titles for every listed S03
-episode resolve to series 549 outside S20. Check that the term matches the observed names for its
-alias and leaves both home controls and the original S03 release unmatched. With `no_action`,
-read the reason and the probe table. A failed read gives exit 2, with an `unknown_mapping` row
-for a failed parse. A season above the 100-episode probe cap has no term.
+prints a CANDIDATE only if it has at least one exact observed title and all its observed and
+synthesized titles resolve to series 549 outside S20 with episode IDs and slots that agree with
+the inventory. The term only includes episode numbers from the synthesized probes. Check the
+term against the observed names for its alias, both home controls and the original S03 release.
+With `no_action`, read the reason and the probe table. A listed season without an exact observed
+name reports `missing_probe`. An unmapped answer or a failed parse read has an `unknown_mapping`
+row. A season above the 100-episode probe cap has no term.
+
+A CANDIDATE is proved only for the probe table's titles, with any other names it matches (including
+different suffixes or release naming) still unproved, so collision checks and native Sonarr evaluation
+are required before any apply.
 
 ## Native evaluation before a later apply
 

@@ -2,10 +2,10 @@
 
 ## 2026-12-05: OP1011 Off-Season Check
 
-- Proposed ADR-126 and DESIGN-055 D-05 specify the pre-grab term. Step 1 is a read-only dry run for
-  each alias and posted season. Staff commands are in
+- Proposed ADR-126 and DESIGN-055 D-05 specify the Off-Season Check (T-346). Step 1 is a read-only dry
+  run for each alias and Posted Season (T-345). Staff commands are in
   [DRY-RUN-PLAN.md](context/2026-12-05-op1011-exact-season-dry-run/DRY-RUN-PLAN.md).
-- Real mapping evidence for the full probe set and native term evaluation are pending. Storage,
+- Real mapping evidence for the full probe set, collision checks and native term evaluation are pending. Storage,
   apply and per-season revalidation are separate work. The old PR #1090 stays held.
 - Keep the below-cutoff re-repairs for S03E16/E32/E33/E34 on hold. DESIGN-055 Q-13 stays held.
 
@@ -20,7 +20,8 @@
 - Owner ruling 2026-12-04 (phone question from OP1002): "Find the cause first". Later that day the owner
   gave the block decision to the coordinator (OP1002 notes 11149 to 11173): the raw-name term in draft PR 1090
   is held, S03E16 was found overwritten too (2026-11-25), and the cause is Sonarr's RSS upgrade of below-cutoff
-  files. The fix is designed under OP1008 (entry above). Do not re-grab from this note.
+  files. See OP1011 above and [ADR-126](../docs/adrs/126-sonarr-destination-guard.md) for the proposed
+  fix. Do not re-grab from this note.
 
 ## 2026-11-13: story #836 Age Guard library fill (proposed, setting off)
 

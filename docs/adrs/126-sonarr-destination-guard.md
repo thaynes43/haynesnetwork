@@ -21,22 +21,30 @@ Emmid uses a running episode count, while AndreMor uses Horizons' own season num
 
 | Option | Benefit | Limitation |
 |---|---|---|
-| Mapping-verified release-profile term | Sonarr can reject the named alias and proved posted season before the grab. | The profile reads the raw name. Each season needs fresh evidence and must be retired when the mapping changes. |
+| Release-profile candidate based on mapping probes | Sonarr can reject matching posted titles before the grab. | The profile reads the raw name. Each season needs fresh evidence and must be retired when the mapping changes. |
 | Post-grab queue guard | Can inspect the destination of a specific download. | Races import. An On-Grab webhook can shorten the race but adds a delivery dependency. RSS can re-grab a removed release unless it is blocklisted, which can also block it at its correct destination. |
 | Upstream scene mapping | Can fix routing before the grab for other Sonarr users too. | A fixed mapping for one alias and posted season may fail across the two numbering schemes. |
 | Unmonitor exposed slots or recover files after import | Unmonitoring protects the affected slots. A recycle bin could retain files for recovery. | Unmonitoring also stops automatic grabs of correct originals. Recovery requires retained bytes, and Sonarr has no recycle bin configured (OP993). |
 
 ## Decision outcome
 
-Choose a pre-grab term for a specific alternate title and explicitly listed posted seasons. Prove
-each season independently using Sonarr's read-only parse. Include exact observed names and one
-probe for each episode number in that library season. Prove the Home Season with both the alias's
-posted S01 and its listed scene season. A season is eligible only when every required probe maps
-to this series and every mapped episode is outside the Home Season.
+Use the Off-Season Check (T-346) to evaluate a pre-grab term for a specific alternate title.
+Evaluate each listed Posted Season (T-345) independently using Sonarr's read-only parse. Each
+season requires at least one exact observed release name and a synthesized probe for every
+episode number in that library season. Prove the Home Season (T-347) with both the alias's
+posted S01 and its listed scene season. Verify that every mapped episode belongs to the series
+and that its ID and slot agree with the episode inventory. A season is eligible only when every
+required season probe maps exclusively outside the Home Season.
+
+An Off-Season Term (T-348) is a CANDIDATE bounded to the synthesized probe episode numbers.
+Both home controls and all supplied `--control` titles must be unmatched. A CANDIDATE is proved
+only for the probe table's titles, with any other names it matches (including different suffixes
+or release naming) still unproved, so collision checks and native Sonarr evaluation are required
+before any apply.
 
 | ID | Consequence |
 |----|-------------|
-| C-01 | OP1011 delivers the pure verdict and staff dry run. It prints candidate terms and mapping evidence. It stores and writes nothing. |
+| C-01 | OP1011 delivers the pure verdict and staff dry run. It prints CANDIDATE terms and mapping evidence. It stores and writes nothing. |
 | C-02 | A later story must provide storage, single-writer apply, native Sonarr release-profile evaluation, and per-season revalidation and retirement. A change in mapping can make the same raw name eligible. |
 | C-03 | The queue guard stays a considered option. This decision adds no janitor cell, queue action or webhook. |
 

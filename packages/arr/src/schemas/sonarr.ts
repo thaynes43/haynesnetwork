@@ -96,7 +96,8 @@ export const sonarrParseSchema = z
     episodes: z
       .array(
         z.object({
-          id: z.number().int().positive(),
+          id: z.number().int().positive().nullish(),
+          seriesId: z.number().int().optional(),
           seasonNumber: z.number().int().nonnegative(),
           episodeNumber: z.number().int().nonnegative(),
           sceneSeasonNumber: z.number().int().nullish(),

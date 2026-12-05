@@ -114,15 +114,10 @@ export async function runOffSeasonCheck(args: OffSeasonArgs, sonarr: OffSeasonRe
   if (episodes.some((episode) => episode.seriesId !== args.seriesId)) {
     throw new Error('Sonarr episode list contains a different series');
   }
-  const episodeNumbers = new Map(
-    args.postedSeasons.map((season) => [
-      season,
-      episodes
-        .filter((episode) => episode.seasonNumber === season)
-        .map((episode) => episode.episodeNumber),
-    ]),
+  const episodeInventory = new Map(
+    episodes.map(({ id, seasonNumber, episodeNumber }) => [id, { seasonNumber, episodeNumber }]),
   );
-  const plan = planOffSeasonCheck({ ...args, series, episodeNumbers });
+  const plan = planOffSeasonCheck({ ...args, series, episodeInventory });
 
   const answers = new Map<string, SonarrParse>();
   const errors = new Map<string, string>();
@@ -172,7 +167,11 @@ export async function runOffSeasonCheck(args: OffSeasonArgs, sonarr: OffSeasonRe
     );
   }
 
-  lines.push('', 'Posted season\tVerdict\tReason\tTerm');
+  lines.push(
+    '',
+    "A CANDIDATE is proved only for the probe table's titles, with any other names it matches (including different suffixes or release naming) still unproved, so collision checks and native Sonarr evaluation are required before any apply.",
+    'Posted season\tVerdict\tReason\tCANDIDATE',
+  );
   const terms = new Map<number, string>();
   for (const season of report.seasons) {
     const term = season.verdict === 'block' ? season.term : null;
@@ -187,7 +186,7 @@ export async function runOffSeasonCheck(args: OffSeasonArgs, sonarr: OffSeasonRe
     );
   }
 
-  lines.push('', 'Kind\tTitle\tMatching posted-season terms (JavaScript)');
+  lines.push('', 'Kind\tTitle\tMatching posted-season candidates (JavaScript)');
   const describeMatches = (kind: string, title: string) => {
     const matches = [...terms]
       .filter(([, term]) => termMatchesRaw(term, title))

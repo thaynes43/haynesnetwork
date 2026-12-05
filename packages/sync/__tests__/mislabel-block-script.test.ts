@@ -68,7 +68,9 @@ const offSeasonHome = 'Pokemon.Horizons.The.Series.S01E01.1080p.NF.WEB-DL.AAC2.0
 const offSeasonScene = 'Pokemon.Horizons.The.Series.S25E01.1080p.WEB-DL-GRP';
 const offSeasonOriginal = 'Pokemon.S03E34.Hour.of.the.Houndour.DUBBED.480p.WEBRip.AAC.2.0.x264-SRS';
 const generated34 = 'Pokemon.Horizons.The.Series.S03E34.1080p.WEB-DL-GRP';
+const generated04 = 'Pokemon.Horizons.The.Series.S04E02.1080p.WEB-DL-GRP';
 const generated30 = 'Pokemon.Horizons.The.Series.S30E01.1080p.WEB-DL-GRP';
+const observed30 = generated30.replace('-GRP', '-Emmid');
 const offSeasonArgs = [
   'off-season-check',
   '--series',
@@ -130,7 +132,9 @@ function offSeasonReaders() {
     [offSeasonScene, home],
     [offSeasonObserved, outside],
     [generated34, outside],
+    [generated04, outside],
     [generated30, home],
+    [observed30, home],
   ]);
   return {
     home,
@@ -138,12 +142,14 @@ function offSeasonReaders() {
       getSeriesById: vi.fn(async () => series),
       listEpisodes: vi.fn(async () => [
         episode(49232, 3, 34),
+        episode(49999, 4, 2),
         episode(50301, 20, 1),
         episode(60000, 30, 1),
       ]),
-      parseReleaseTitle: vi.fn(async (title: string) => {
-        if (!mappings.has(title)) throw new Error('unexpected parse ' + title);
-        return mappings.get(title)!;
+      parseReleaseTitle: vi.fn(async (title: string): Promise<SonarrParse> => {
+        const mapping = mappings.get(title);
+        if (mapping === undefined) throw new Error('unexpected parse ' + title);
+        return mapping;
       }),
     },
   };
@@ -210,15 +216,48 @@ describe('mislabel-block.ts off-season-check', () => {
     expect(result.output).toContain('Scene season\t25\nHome Season\t20');
     expect(result.output).toContain(offSeasonObserved + '\t549\tS03E34\toutside');
     expect(result.output).toContain(offSeasonScene + '\t549\tS20E01\tinside');
-    expect(result.output).toContain('3\tblock\tall_outside_home\t/^Pokemon');
+    expect(result.output).toContain('Posted season\tVerdict\tReason\tCANDIDATE');
+    expect(result.output).toContain(
+      "A CANDIDATE is proved only for the probe table's titles, with any other names it matches (including different suffixes or release naming) still unproved, so collision checks and native Sonarr evaluation are required before any apply.",
+    );
+    expect(result.output).toMatch(/3\tblock\tall_outside_home\t\/\^Pokemon[^\n]+s0\*3e0\*34/);
     expect(result.output).toContain('observed\t' + offSeasonObserved + '\tS3');
     expect(result.output).toContain('home_s01\t' + offSeasonHome + '\tno match');
     expect(result.output).toContain('home_scene\t' + offSeasonScene + '\tno match');
     expect(result.output).toContain('control\t' + offSeasonOriginal + '\tno match');
   });
 
-  it('keeps the proved term while reporting no action for a corrected second season', async () => {
+  it('omits a candidate that matches a supplied protected release name', async () => {
+    const protectedTitle = 'Pokemon.Horizons.The.Series.S03E34.Adventures.S01E01.1080p.WEB-DL-GRP';
+    const args = parseMislabelBlockArgs([...offSeasonArgs, '--control', protectedTitle]);
+    if (args === 'help' || args.command !== 'off-season-check')
+      throw new Error('expected dry run args');
+    const { reader } = offSeasonReaders();
+    const result = await runOffSeasonCheck(args, reader);
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('3\tno_action\tcontrol_matched\t-');
+    expect(result.output).toContain('control\t' + protectedTitle + '\tno candidate term');
+    expect(result.output).not.toContain('/^Pokemon');
+    expect(reader.parseReleaseTitle).not.toHaveBeenCalledWith(protectedTitle);
+  });
+
+  it('omits S04 when only S03 has an exact observed release name', async () => {
     const argv = [...offSeasonArgs];
+    argv[argv.indexOf('--seasons') + 1] = '3,4';
+    const args = parseMislabelBlockArgs(argv);
+    if (args === 'help' || args.command !== 'off-season-check')
+      throw new Error('expected dry run args');
+    const { reader } = offSeasonReaders();
+    const result = await runOffSeasonCheck(args, reader);
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain('3\tblock\tall_outside_home\t/^Pokemon');
+    expect(result.output).toContain('4\tno_action\tmissing_probe / no observed release name for this season\t-');
+    expect(result.output.match(/\/\^Pokemon/g)).toHaveLength(1);
+    expect(reader.parseReleaseTitle).not.toHaveBeenCalledWith(generated04);
+  });
+
+  it('keeps the proved term while reporting no action for a corrected second season', async () => {
+    const argv = [...offSeasonArgs, '--observed', observed30];
     argv[argv.indexOf('--seasons') + 1] = '3,30';
     const args = parseMislabelBlockArgs(argv);
     if (args === 'help' || args.command !== 'off-season-check')
@@ -259,6 +298,22 @@ describe('mislabel-block.ts off-season-check', () => {
     expect(result.output).toContain('home_s01\t' + offSeasonHome + '\tno candidate term');
     expect(result.output).toContain('home_scene\t' + offSeasonScene + '\tno candidate term');
     expect(reader.parseReleaseTitle).not.toHaveBeenCalled();
+  });
+
+  it('treats an unmapped parse 404 as no action and exits 1', async () => {
+    const args = parseMislabelBlockArgs(offSeasonArgs);
+    if (args === 'help' || args.command !== 'off-season-check')
+      throw new Error('expected dry run args');
+    const { reader, home } = offSeasonReaders();
+    reader.parseReleaseTitle
+      .mockResolvedValueOnce(home)
+      .mockResolvedValueOnce(home)
+      .mockResolvedValueOnce(null); // parseReleaseTitle translates a 404 into null.
+    const result = await runOffSeasonCheck(args, reader);
+    expect(result.exitCode).toBe(1);
+    expect(result.output).toContain(offSeasonObserved + '\t-\t-\tunproved\tunknown_mapping');
+    expect(result.output).toContain('3\tno_action\tunknown_mapping\t-');
+    expect(result.output).not.toContain('/^Pokemon');
   });
 
   it('reports a malformed parse as unknown_mapping and exits with an error', async () => {

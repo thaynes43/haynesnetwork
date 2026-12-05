@@ -600,7 +600,7 @@ then a pack imported once, the age rail, the cap and a failed import, the check 
 
 [ADR-126](../adrs/126-sonarr-destination-guard.md) records the options and the proposed pre-grab
 decision. See [DESIGN-055 D-05](055-self-service-media-repair.md#off-season-check-proposed-adr-126-op1011-2026-12-05)
-for the Off-Season Check.
+for the Off-Season Check (T-346).
 
 ## Alternatives considered
 

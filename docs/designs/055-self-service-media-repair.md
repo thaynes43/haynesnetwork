@@ -267,11 +267,11 @@ do not edit)", "must not contain" terms only, no tags.
 
 #### Off-Season Check (proposed ADR-126, OP1011, 2026-12-05)
 
-Step 1 is a staff dry run. Coordinator reads at 2026-12-05T00:41Z showed Sonarr series 549
+The Off-Season Check (T-346) starts with a staff dry run. Coordinator reads at 2026-12-05T00:41Z showed Sonarr series 549
 "Pokémon", TVDB 76703, with `useSceneNumbering: true`. Alternate titles include
 `Pokemon Horizons`, `Pokemon Horizons The Series`, `Pocket Monsters Horizons` and
 `Pocket Monsters (2023)`, each with `sceneSeasonNumber: 25`. Horizons is library Season 20.
-Parse responses identify series 549 and return each episode's season, number and scene season.
+Parse responses identify the series and return episode IDs, slots and scene seasons.
 
 | Posted title | Destination |
 |---|---|
@@ -285,23 +285,35 @@ Parse responses identify series 549 and return each episode's season, number and
 | `Pokemon.S03E34.Hour.of.the.Houndour.DUBBED.480p.WEBRip.AAC.2.0.x264-SRS` | S03E34, id 49232 (right) |
 
 Match the alias to the requested series's alternate titles by spelling, ignoring case.
-Prove one Home Season with two distinct controls carrying posted S01 and the alias's scene
+Prove one Home Season (T-347) with two distinct controls carrying posted S01 and the alias's scene
 season. Each must resolve to one episode on the requested series, and both library seasons must agree.
-For each listed posted season, parse every supplied observed title for that alias and season plus one
-synthesized title per distinct episode number from the matching library season.
+For each listed Posted Season (T-345), require at least one exact `--observed` title. Parse every such
+title for that alias and season plus one synthesized title per distinct episode number from the matching
+library season. For both home controls and season probes, each parsed episode's `seriesId`, when present,
+must equal the requested series. Its ID must exist in the requested series's episode inventory with the
+same season and episode number.
 The cap is 100 synthesized episode probes per season. An empty list or one above the cap leaves that
 season unproved.
 
-`block` requires all expected probes to resolve to this series with episodes exclusively outside the Home
-Season. The term starts with the exact alias words joined by ASCII separators and requires an explicitly
-proved season, with any zero padding, followed by an episode token. The short alias stops at its own
-season token, so the long spelling needs its own check and term.
+`block` requires every expected season probe to resolve to this series with episodes exclusively outside
+the Home Season. The CANDIDATE Off-Season Term (T-348) starts with the exact alias words joined by ASCII
+separators, then requires the posted season and one of the synthesized probe episode numbers. Both
+numbers accept zero padding. A dashed range can match on its first episode number even when the second
+number is outside the set. The short alias stops at its own season token, so the long spelling needs its
+own check and term. Both home controls and all supplied `--control` titles are protected from matches.
+
+A CANDIDATE is proved only for the probe table's titles, with any other names it matches (including
+different suffixes or release naming) still unproved, so collision checks and native Sonarr evaluation
+are required before any apply.
 
 `no_action` prints a reason and omits the season's term. `alias_not_listed` and
 `alias_without_scene_season` mean the alias or its scene season is absent. `home_season_unproved`
-means the controls or alias binding fail to prove one destination. A season probe can be
-`missing_probe` (including incomplete episode coverage), `unknown_mapping` (no series or episodes, or
-a failed parse read), `different_series`, or `contradictory` (one probe maps both inside and outside home).
+means the controls or alias binding fail to prove one destination. `missing_probe` includes missing
+observed releases and incomplete episode coverage. `unknown_mapping` includes missing series or
+episodes, a failed parse read, a missing or unknown episode ID, or an episode slot that disagrees with
+the inventory. `different_series` covers a foreign series ID in the response or in any of its episodes.
+`contradictory` means one probe maps both inside and outside home. `control_matched` means the
+candidate matches a protected title and is omitted.
 Good answers that span both destinations across different probes yield `partial_correction`.
 Answers all inside home yield `fully_corrected`.
 
