@@ -4,7 +4,7 @@
   approved in PLAN-077's order, one phase per release, each verified live before the next)
 - **Implementation amendment, 2026-10-14:** driving-agent design review authorized P4 decision 40 implementation
   at 09:36Z. This is not a new owner ADR ruling or approval for live execution. Accepted ADRs stay unchanged.
-- **Last updated:** 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
+- **Last updated:** 2026-12-05 (proposed ADR-126, OP1011 Off-Season Check). Before that 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
   missing, is a pick for all of them). Before that 2026-10-13 (P4 decision 25, issue #928: the staff Second-Copy Fix). Before that 2026-10-13 (P5 decision 15: another movie's release is refused; P5 decisions 1-14 after D-06: the Release Pick as built, the season list narrowed to the episode, Q-07's override half resolved, the Release List, the open check per episode, the follow-through). Before that 2026-10-13 (P4 decisions 18 to 24, the owner's ruling on Q-11: staff's Season Re-map puts every file of a season where its own name says, passing cycles through a parking episode, after a Plex check, a watch-state check and an evidence spot-check). Before that 2026-10-13 (Q-10 ruled A, ADR-113: the Mislabel Block's mislabelled-name terms, D-05 "Q-10 ruling decisions"). Before that 2026-10-13 (P4 decisions after D-05: the Episode Re-map as built, no discard, the Title Check and the Mislabel Block as built; decisions 15 to 17: a flag the person cannot act on goes to staff, a library's own names are no evidence, staff run the re-map from the cluster). Before that 2026-10-12 (P3 decisions after D-11: the Seerr Issue mirror, the title page reports, the `/r/seerr/<id>` link, the admin list and Activity's Import Check row; P2 decisions in D-02, D-05 and D-07; P1 decisions in D-08 and D-09; D-12 and Q-04 and Q-09 amended: the readiness gate is the owner's judgment, ADR-112)
 - **Satisfies:** PRD-001 R-262..R-271, US-18, US-19, AC-40..AC-45; governed by ADR-109 (repair in place), ADR-110
   (episode-title evidence; amended by ADR-113, mislabelled-name terms), ADR-111 (Seerr issue bridge and readiness gate). Extends DESIGN-005 (Fix D-15, Force Search
@@ -264,6 +264,67 @@ do not edit)", "must not contain" terms only, no tags.
 - **Retiring the hand profile** (PLAN-077 P4, owed after the deploy, by hand as ADR-110 C-05): adopt the five names
   (dry run first), read back the Mislabel profile (id 4), then delete profile 3, remove tag 31 from series 1061 and
   delete tag 31, reading back each step. No writer deletes a Sonarr profile or tag.
+
+#### Off-Season Check (proposed ADR-126, OP1011, 2026-12-05)
+
+The Off-Season Check (T-346) starts with a staff dry run. Coordinator reads at 2026-12-05T00:41Z showed Sonarr series 549
+"Pokémon", TVDB 76703, with `useSceneNumbering: true`. Alternate titles include
+`Pokemon Horizons`, `Pokemon Horizons The Series`, `Pocket Monsters Horizons` and
+`Pocket Monsters (2023)`, each with `sceneSeasonNumber: 25`. Horizons is library Season 20.
+Parse responses identify the series and return episode IDs, slots and scene seasons.
+
+| Posted title | Destination |
+|---|---|
+| `Pokemon.Horizons.The.Series.S03E34.1080p.NF.WEB-DL.AAC2.0.H.264.MULTi-Emmid` | S03E34, id 49232 (wrong) |
+| `Pokemon.Horizons.S03E16.Riding.the.Waves.1080p.iP.WEB-DL.AAC2.0.x264-AndreMor` | S03E16, id 49214 (wrong) |
+| `Pokemon.Horizons.The.Series.S03E32.1080p.NF.WEB-DL.AAC2.0.H.264.MULTi-Emmid` | Imported on original S03E32 |
+| `Pokemon.Horizons.The.Series.S03E33.1080p.NF.WEB-DL.AAC2.0.H.264.MULTi-Emmid` | Imported on original S03E33 |
+| `Pokemon.Horizons.The.Series.S01E01.1080p.NF.WEB-DL.AAC2.0.H.264.MULTi-Emmid` | S20E01, id 50301 (right) |
+| `Pokemon.Horizons.S01E16.Quaxly.We.Can.Do.It.1080p.iP.WEB-DL.AAC2.0.x264-AndreMor` | S20E16, id 50316 (right) |
+| `Pokemon.Horizons.The.Series.S25E01.1080p.WEB-DL-GRP` | S20E01 (right) |
+| `Pokemon.S03E34.Hour.of.the.Houndour.DUBBED.480p.WEBRip.AAC.2.0.x264-SRS` | S03E34, id 49232 (right) |
+
+Match the alias to the requested series's alternate titles by spelling, ignoring case.
+Prove one Home Season (T-347) with two distinct controls carrying posted S01 and the alias's scene
+season. Each must resolve to one episode on the requested series, and both library seasons must agree.
+For each listed Posted Season (T-345), require at least one exact `--observed` title. Parse every such
+title for that alias and season plus one synthesized title per distinct episode number from the matching
+library season. For both home controls and season probes, each parsed episode's `seriesId`, when present,
+must equal the requested series. Its ID must exist in the requested series's episode inventory with the
+same season and episode number.
+The cap is 100 synthesized episode probes per season. An empty list or one above the cap leaves that
+season unproved.
+
+`block` requires every expected season probe to resolve to this series with episodes exclusively outside
+the Home Season. The CANDIDATE Off-Season Term (T-348) starts with the exact alias words joined by ASCII
+separators, then requires the posted season and one of the synthesized probe episode numbers. Both
+numbers accept zero padding. A dashed range can match on its first episode number even when the second
+number is outside the set. The short alias stops at its own season token, so the long spelling needs its
+own check and term. Both home controls and all supplied `--control` titles are protected from matches.
+
+A CANDIDATE is proved only for the probe table's titles, with any other names it matches (including
+different suffixes or release naming) still unproved, so collision checks and native Sonarr evaluation
+are required before any apply.
+
+`no_action` prints a reason and omits the season's term. `alias_not_listed` and
+`alias_without_scene_season` mean the alias or its scene season is absent. `home_season_unproved`
+means the controls or alias binding fail to prove one destination. `missing_probe` includes missing
+observed releases and incomplete episode coverage. `unknown_mapping` includes missing series or
+episodes, a failed parse read, a missing or unknown episode ID, or an episode slot that disagrees with
+the inventory. `different_series` covers a foreign series ID in the response or in any of its episodes.
+`contradictory` means one probe maps both inside and outside home. `control_matched` means the
+candidate matches a protected title and is omitted.
+Good answers that span both destinations across different probes yield `partial_correction`.
+Answers all inside home yield `fully_corrected`.
+
+**Open next step**
+
+- Add storage and a single-writer apply path with profile read-back.
+- Revalidate and retire each posted season independently, including when its exact observed releases move.
+- Coordinate migration ordering with open PRs #1079, #1084 and #1086. At merge, use a timestamp and
+  index after the migrations on main. Land older-stamped entries first so incremental upgrades apply them.
+- Q-14: Can the deployed Sonarr version evaluate a proposed term with its native release-profile evaluator
+  without writing a profile, searching or grabbing? Establish and run native evaluation before any apply.
 
 **P4 decisions (2026-10-13, PLAN-077 P4).** What the build of D-04 and D-05 settled, with the reads behind it:
 
