@@ -1,6 +1,7 @@
 // Read-surface tests: every D-03 read endpoint parses its recorded fixture through the
 // D-02 zod subset, offline, via the injected fetch stub (DESIGN-005 test strategy).
 import { describe, expect, it } from 'vitest';
+import { ArrParseError } from '../src/errors';
 import { LidarrClient, RadarrClient, SeerrClient, SonarrClient } from '../src/read';
 import { fixture, stubFetch, TEST_OPTS } from './helpers';
 
@@ -69,6 +70,71 @@ describe('SonarrClient (v3)', () => {
     expect(series.id).toBe(1);
     expect(series.rootFolderPath).toBe('/data/haynestower/Media/TV Shows');
     expect(calls[0]?.url.pathname).toBe('/api/v3/series/1');
+  });
+
+  it('keeps the alternate title scene season from the series resource', async () => {
+    const { client } = sonarr([
+      {
+        path: '/api/v3/series/549',
+        body: {
+          ...fixture<Record<string, unknown>>('sonarr.series-byid'),
+          id: 549,
+          title: 'Pokémon',
+          tvdbId: 76703,
+          useSceneNumbering: true,
+          alternateTitles: [
+            'Pokemon Horizons',
+            'Pokemon Horizons The Series',
+            'Pocket Monsters Horizons',
+            'Pocket Monsters (2023)',
+          ].map((title) => ({ title, sceneSeasonNumber: 25 })),
+        },
+      },
+    ]);
+    expect((await client.getSeriesById(549)).alternateTitles).toEqual([
+      { title: 'Pokemon Horizons', sceneSeasonNumber: 25 },
+      { title: 'Pokemon Horizons The Series', sceneSeasonNumber: 25 },
+      { title: 'Pocket Monsters Horizons', sceneSeasonNumber: 25 },
+      { title: 'Pocket Monsters (2023)', sceneSeasonNumber: 25 },
+    ]);
+  });
+
+  it('reads and validates the destination for the exact release title', async () => {
+    const title = 'Pokemon.Horizons.The.Series.S03E34.1080p.NF.WEB-DL.AAC2.0.H.264.MULTi-Emmid';
+    const episode = { id: 49232, seasonNumber: 3, episodeNumber: 34, sceneSeasonNumber: 3 };
+    const { client, calls } = sonarr([
+      {
+        path: '/api/v3/parse',
+        body: {
+          title,
+          series: { id: 549, title: 'Pokémon', tvdbId: 76703 },
+          episodes: [{ ...episode, hasFile: true }],
+        },
+      },
+    ]);
+    expect(await client.parseReleaseTitle(title)).toEqual({ series: { id: 549 }, episodes: [episode] });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ method: 'GET', body: undefined });
+    expect(calls[0]?.url.pathname).toBe('/api/v3/parse');
+    expect(calls[0]?.url.searchParams.get('title')).toBe(title);
+  });
+
+  it('preserves an unmapped parse and handles a parse 404', async () => {
+    const body = { series: null, episodes: [] };
+    const unmapped = sonarr([{ path: '/api/v3/parse', body }]);
+    const missing = sonarr([{ path: '/api/v3/parse', status: 404 }]);
+    await expect(unmapped.client.parseReleaseTitle('Unknown & (2023).S01E01')).resolves.toEqual(body);
+    expect(unmapped.calls[0]?.url.searchParams.get('title')).toBe('Unknown & (2023).S01E01');
+    await expect(missing.client.parseReleaseTitle('Unknown.S01E01')).resolves.toBeNull();
+  });
+
+  it.each([
+    { series: { id: '549' }, episodes: [] },
+    { series: { id: 549 }, episodes: [{ id: 49232, seasonNumber: '03', episodeNumber: 34 }] },
+    { unexpected: true },
+  ])('rejects a malformed parse response (%j)', async (body) => {
+    const { client } = sonarr([{ path: '/api/v3/parse', body }]);
+    await expect(client.parseReleaseTitle('Pokemon.Horizons.S03E16')).rejects.toBeInstanceOf(ArrParseError);
   });
 
   it('parses quality profiles, root folders, and tags', async () => {
