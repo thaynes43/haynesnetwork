@@ -8,8 +8,8 @@
 // The term is series-scoped by its own text (release-terms.ts `renderMislabelTerm`), so the profile has no tags.
 //
 // Single writer: this module, under `pg_advisory_xact_lock('mislabel-block:sonarr')`. A `mislabel_block_terms` row is
-// inserted only in the transaction of the profile write and its read-back, so an `active` row is a term Sonarr
-// confirmed. A write that cannot be read back answers "not saved" and records the attempt as a `removed` row
+// inserted before the profile write and committed after read-back, so an `active` row is a term Sonarr confirmed.
+// A write that cannot be read back answers "not saved" and records the attempt as a `removed` row
 // (`ended_reason` `write_failed` or `read_back_failed`); a term it may have left in the profile is drift, which the
 // hourly upkeep removes. Terms live 365 days (`expired`, `ended_reason` `expired`) and at most 500 are active; staff
 // remove one with an audit row (`removed`, `staff_removed`, ADR-110 C-08). The adoption of Case A's hand-made
@@ -26,6 +26,7 @@
 // double-episode token and the series anchor (`S01E13E14`); `alias`, an alternate title Sonarr lists for the series
 // ("Regular Show Die verlorenen Videos"). Staff add them with the in-cluster tool (origin `staff`) and the adoption moves
 // Case A's hand-made ones in (origin `adoption`), through the same `saveTerm`: lock, cap, 365 days, write and read-back.
+// ADR-126 adds `alias_off_season`, a mapping-verified Off-Season Alias, through the same staff writer.
 // No person is offered a name term; the re-map's group offer is unchanged.
 //
 // Hard rule 4 (amended by ADR-110 C-04 and ADR-113): this profile is a write-back through `@hnet/arr/write` from this
@@ -37,11 +38,12 @@ import {
   repairRequests,
   users,
   type DbClient,
+  type MislabelMappingReceipt,
   type MislabelTermKind,
   type MislabelTermOrigin,
   type MislabelTermState,
 } from '@hnet/db';
-import { ARR_CLUSTER_URL_DEFAULTS, ArrConfigError } from '@hnet/arr';
+import { ARR_CLUSTER_URL_DEFAULTS, ArrConfigError, type SonarrParse } from '@hnet/arr';
 import { SonarrClient } from '@hnet/arr/read';
 import { SonarrWriteClient } from '@hnet/arr/write';
 import { and, asc, count, desc, eq, gt, isNull, lte, ne, sql } from 'drizzle-orm';
@@ -50,6 +52,7 @@ import { consoleDomainLogger, type DomainLogger } from './domain-logger';
 import { hasUnwritableWord } from './janitor-release-block';
 import {
   isMislabelNameTerm,
+  isMislabelSeason,
   isMislabelTerm,
   mergeTermWords,
   mislabelNameKindOf,
@@ -110,10 +113,19 @@ export interface MislabelReleaseProfileClient {
   updateReleaseProfile(body: MislabelReleaseProfileBody & { id: number }): Promise<unknown>;
 }
 
-/** Sonarr's series reads (`SonarrClient.findSeries`, `listEpisodes`): the adoption confirms the series; a mislabelled
- *  name reads its alternate titles (an `alias`) and its episode titles (a `pair`, ADR-113). */
+interface MislabelSeries {
+  title: string;
+  year?: number;
+  alternateTitles?: ReadonlyArray<{ title: string; sceneSeasonNumber?: number | null }> | null;
+  seasons?: ReadonlyArray<{ seasonNumber: number }> | null;
+}
+
+/** The series-detail read supports adoption, `alias` and `pair`. The series list includes other series' alternate
+ *  titles for the global `alias_off_season` collision check. */
 export interface MislabelSeriesReader {
-  findSeries(id: number): Promise<{ title: string; alternateTitles?: ReadonlyArray<{ title: string }> | null } | null>;
+  findSeries(id: number): Promise<MislabelSeries | null>;
+  listSeries(): Promise<ReadonlyArray<MislabelSeries & { id: number }>>;
+  parseReleaseTitle(title: string): Promise<SonarrParse>;
   listEpisodes(
     seriesId: number,
   ): Promise<ReadonlyArray<{ seasonNumber: number; episodeNumber: number; title: string | null }>>;
@@ -174,7 +186,12 @@ export type MislabelTermRefusal =
   | 'alias_is_title'
   | 'alias_not_listed'
   | 'name_too_broad'
-  | 'name_is_correct';
+  | 'name_is_correct'
+  | 'alias_scene_unverified'
+  | 'probe_scope_unverified'
+  | 'parse_evidence_missing'
+  | 'home_mapping_changed'
+  | 'off_season_maps_home';
 
 export type MislabelTerm = { term: string } | { refused: MislabelTermRefusal; otherSeries?: string };
 
@@ -248,21 +265,22 @@ export function deriveMislabelTerm(input: {
 export type ParsedMislabelName =
   | { kind: 'pair'; nameToken: string; season: number; episode: number; title: string }
   | { kind: 'double'; nameToken: string; season: number; episode: number; lastEpisode: number }
-  | { kind: 'alias'; nameToken: string; alias: string };
+  | { kind: 'alias' | 'alias_off_season'; nameToken: string; alias: string };
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
-const episodeLabel = (season: number, episode: number) => `S${pad2(season)}E${pad2(episode)}`;
+const seasonLabel = (season: number) => `S${pad2(season)}`;
+const episodeLabel = (season: number, episode: number) => `${seasonLabel(season)}E${pad2(episode)}`;
 
 /**
- * ADR-113 — read a mislabelled name as staff give it, or null when it is none of the three: a `pair` is an `SxxEyy`
+ * ADR-113 / ADR-126 — read a mislabelled name as staff give it: a `pair` is an `SxxEyy`
  * token then the title words (`S01E11 Secret Menu`), a `double` is `SxxEyyEzz` with z after y (`S01E13E14`,
  * `S01E13-E14`), an `alias` is a title. Season 0..999, episodes 1..9999; title words must be writable
- * (`hasUnwritableWord`). The display text (`nameToken`) is `S01E11 Secret Menu`, `S01E13E14`, or the title as given.
+ * (`hasUnwritableWord`). The Off-Season Alias takes its scene season from Sonarr separately.
  */
 export function parseMislabelName(kind: MislabelNameKind, raw: string): ParsedMislabelName | null {
   const value = raw.normalize('NFC').trim().replace(/\s+/g, ' ');
   if (value.length === 0 || value.length > 200) return null;
-  if (kind === 'alias') {
+  if (kind === 'alias' || kind === 'alias_off_season') {
     if (releaseTokens(value).length === 0 || hasUnwritableWord(value)) return null;
     return { kind, nameToken: value, alias: value };
   }
@@ -289,7 +307,7 @@ export type MislabelNameTerm =
  * none. Built only from the D-12 grammar (`renderMislabelNameTerm`: the series title's words and the name's, with their
  * apostrophes, accented letters and `&`), then checked before it may be written:
  *  - `mislabelNameKindOf` (exactly that kind's template, and it compiles);
- *  - it matches the mislabelled name in a release title of the series, raw and dotted, as Sonarr tests it;
+ *  - it matches the mislabelled name in a release title of the series, raw and dotted, in local JavaScript probes;
  *  - it matches no ordinary release name of the series (`name_too_broad`): the title with every ordinary tag; a pair's
  *    words under the next or previous episode or season, or a tag in place of its words (`S01E11 1080p` would block the
  *    whole episode); a double's two episodes alone, or the doubles beside it; for an alias, any release of the series
@@ -301,13 +319,17 @@ export type MislabelNameTerm =
  */
 export function deriveMislabelNameTerm(input: {
   seriesTitle: string | null | undefined;
+  /** Sonarr's series year, used for ordinary title-year probes for `alias_off_season`. */
+  seriesYear?: number;
   kind: MislabelNameKind;
   name: string;
-  /** Sonarr's alternate titles for the series (an `alias` must be one of them). */
+  /** The scene season from Sonarr, required for `alias_off_season`. */
+  sceneSeason?: number;
+  /** Sonarr's alternate titles for the series. */
   alternateTitles?: readonly string[];
   /** Sonarr's episodes of the series (a `pair` must not name its own episode's title). */
   episodes?: ReadonlyArray<{ seasonNumber: number; episodeNumber: number; title: string | null }>;
-  /** The library's other Sonarr series titles (the writer passes them; pure callers may leave it out). */
+  /** Other series' canonical titles, plus their alternate titles for `alias_off_season`. */
   otherSeriesTitles?: readonly string[];
 }): MislabelNameTerm {
   const title = (input.seriesTitle ?? '').normalize('NFC').trim();
@@ -328,6 +350,7 @@ export function deriveMislabelNameTerm(input: {
   let broad: string[];
   let correct: string[] = [];
   let otherProbes: (other: string) => string[];
+  let aliasSeasonKey: string | undefined;
   try {
     if (parsed.kind === 'pair') {
       const { season, episode, title: words } = parsed;
@@ -370,22 +393,52 @@ export function deriveMislabelNameTerm(input: {
     } else {
       const wanted = releaseTokens(parsed.alias).join(' ');
       if (wanted === tokens.join(' ')) return { refused: 'alias_is_title' };
-      const listed = (input.alternateTitles ?? [])
+      const aliases = (input.alternateTitles ?? [])
         .map((a) => a.normalize('NFC').trim())
-        .find((a) => releaseTokens(a).join(' ') === wanted);
+        .filter((a) => releaseTokens(a).join(' ') === wanted);
+      const [listed] = aliases;
       if (listed === undefined) return { refused: 'alias_not_listed' };
       if (hasUnwritableWord(listed)) return { refused: 'name_unwritable' };
-      term = renderMislabelNameTerm({
-        kind: 'alias',
-        alias: mergeTermWords(termWords(listed), termWords(parsed.alias)),
-      });
-      nameToken = listed;
-      named = [...new Set([listed, parsed.alias])].flatMap((a) => [
-        `${a} S01E01 ${tail}`,
-        `${dotted(a)}.S01E01.${dottedTail}`,
-      ]);
-      broad = ordinary;
-      otherProbes = (other) => [`${other} S01E01 ${tail}`, `${dotted(other)}.S01E01.${dottedTail}`];
+      const at = (show: string, token: string) => [`${show} ${token} ${tail}`, `${dotted(show)}.${token}.${dottedTail}`];
+      const words = mergeTermWords(termWords(listed), termWords(parsed.alias));
+      if (parsed.kind === 'alias') {
+        term = renderMislabelNameTerm({ kind: 'alias', alias: words });
+        nameToken = listed;
+        named = [...new Set([listed, parsed.alias])].flatMap((a) => at(a, 'S01E01'));
+        broad = ordinary;
+        otherProbes = (other) => at(other, 'S01E01');
+      } else {
+        const { sceneSeason } = input;
+        if (!isMislabelSeason(sceneSeason)) return { refused: 'alias_scene_unverified' };
+        const season = sceneSeason === 2 ? 3 : 2;
+        aliasSeasonKey = wanted;
+        const seasonToken = seasonLabel(season);
+        const episodeToken = episodeLabel(season, 1);
+        const spellings = [...new Set(aliases)];
+        if (spellings.some(hasUnwritableWord)) return { refused: 'name_unwritable' };
+        const aliasWords = spellings.slice(1).reduce(
+          (merged, spelling) => mergeTermWords(merged, termWords(spelling)),
+          termWords(listed),
+        );
+        term = renderMislabelNameTerm({ kind: 'alias_off_season', alias: aliasWords, sceneSeason });
+        nameToken = listed;
+        named = spellings.flatMap((a) =>
+          [seasonToken, episodeToken, `${episodeToken}E02`, episodeLabel(season, 9999)].flatMap((token) => at(a, token)),
+        );
+        const homeTokens = [...new Set(['1', String(sceneSeason)])].flatMap((n) =>
+          [`S${n}E01`, `S0${n}E01`, `S00${n}E01`],
+        );
+        const negative = [...at(title, episodeToken), ...spellings.flatMap((a) => homeTokens.flatMap((t) => at(a, t)))];
+        // A year probe can collide only if the anchored alias itself contains that year.
+        const years = new Set(releaseTokens(parsed.alias).filter((word) => /^(?:19|20)[0-9]{2}$/.test(word)));
+        if (input.seriesYear !== undefined && input.seriesYear > 0) years.add(String(input.seriesYear));
+        broad = [
+          ...ordinary,
+          ...negative,
+          ...[...ORDINARY_TAGS, ...years].flatMap((tag) => at(`${title} ${tag}`, episodeToken)),
+        ];
+        otherProbes = (other) => [other, dotted(other), ...at(other, episodeToken), ...at(other, seasonToken)];
+      }
     }
   } catch {
     return { refused: 'grammar' };
@@ -395,8 +448,12 @@ export function deriveMislabelNameTerm(input: {
   if (broad.some((n) => termMatchesRaw(term, n))) return { refused: 'name_too_broad' };
   if (correct.some((n) => termMatchesRaw(term, n))) return { refused: 'name_is_correct' };
   for (const other of input.otherSeriesTitles ?? []) {
-    if (releaseTokens(other).length === 0) continue;
-    if (otherProbes(other.normalize('NFC')).some((n) => termMatchesRaw(term, n))) {
+    const otherTokens = releaseTokens(other);
+    if (otherTokens.length === 0) continue;
+    if (
+      otherTokens.join(' ') === aliasSeasonKey ||
+      otherProbes(other.normalize('NFC')).some((n) => termMatchesRaw(term, n))
+    ) {
       return { refused: 'names_other_series', otherSeries: other };
     }
   }
@@ -518,10 +575,16 @@ async function writeProfile(client: MislabelReleaseProfileClient, desired: reado
 }
 
 /** The active terms whose life has not run out, oldest first. */
-async function readActiveTerms(exec: DbClient, now: Date): Promise<Array<{ id: string; term: string }>> {
+async function readActiveTerms(exec: DbClient, now: Date) {
   const t = mislabelBlockTerms;
   return resolveDb(exec)
-    .select({ id: t.id, term: t.term })
+    .select({
+      id: t.id,
+      term: t.term,
+      seriesId: t.seriesId,
+      seriesTitle: t.seriesTitle,
+      mappingReceipt: t.mappingReceipt,
+    })
     .from(t)
     .where(and(eq(t.instance, 'sonarr'), eq(t.state, 'active'), gt(t.expiresAt, now)))
     .orderBy(asc(t.createdAt), asc(t.id));
@@ -563,6 +626,7 @@ export type MislabelSaveRefusal =
   | 'group_not_offered'
   | 'too_few_files'
   | 'not_a_series'
+  | 'term_differs'
   | 'cap_reached';
 
 /** The plain words a person sees for each refusal (the owner's copy rules: no names, no dashes, friendly). */
@@ -581,6 +645,11 @@ export const MISLABEL_REFUSAL_TEXT: Record<MislabelSaveRefusal, string> = {
   alias_not_listed: "That title is not one of the show's other titles in Sonarr, so nothing was saved.",
   name_too_broad: 'That name also appears in ordinary release names of this show, so blocking it would stop good downloads.',
   name_is_correct: 'That episode really has that title, so blocking it would stop the right release.',
+  alias_scene_unverified: 'Sonarr does not list a unique scene season for that alternate title.',
+  probe_scope_unverified: 'Give at least one off-season probe and stay within the probe limit.',
+  parse_evidence_missing: 'Sonarr did not return a destination for every probe.',
+  home_mapping_changed: 'The control probes do not land in the same verified Home Season.',
+  off_season_maps_home: 'An off-season probe lands in the Home Season.',
   not_found: 'That repair could not be found.',
   not_remap: 'Only an episode re-map can block a release group.',
   not_completed: 'The re-map has not finished, so nothing was saved.',
@@ -590,6 +659,7 @@ export const MISLABEL_REFUSAL_TEXT: Record<MislabelSaveRefusal, string> = {
   group_not_offered: 'That release group was not part of this re-map.',
   too_few_files: 'A block needs at least two files from that group on this show.',
   not_a_series: 'That show could not be found in Sonarr.',
+  term_differs: 'Remove the active term before saving the newly derived term.',
   cap_reached: 'The block list is full. Ask staff to clear old entries.',
   invalid_terms: 'The block list holds an entry that fails its safety check, so nothing was saved. Ask staff to check it.',
   duplicate_profile: 'Sonarr holds a copy of the block list, so nothing was saved. Ask staff to remove the copy.',
@@ -607,14 +677,18 @@ export interface MislabelSaved {
   /** ADR-113 — a mislabelled-name term's kind and display text (absent for a group term). */
   kind?: MislabelNameKind;
   nameToken?: string;
+  mappingReceipt?: MislabelMappingReceipt;
 }
 
 export interface MislabelRefused {
   saved: false;
   reason: MislabelSaveRefusal;
   message: string;
-  /** `names_other_series`: the library series the term would also block. */
+  /** `names_other_series`: the other series' title or alternate title that collides. */
   otherSeries?: string;
+  /** `term_differs`: the active term and the newly derived term. */
+  storedTerm?: string;
+  derivedTerm?: string;
 }
 
 export type MislabelSaveResult = MislabelSaved | MislabelRefused;
@@ -625,6 +699,26 @@ const refusal = (reason: MislabelSaveRefusal, otherSeries?: string): MislabelRef
   message: MISLABEL_REFUSAL_TEXT[reason],
   ...(otherSeries !== undefined ? { otherSeries } : {}),
 });
+
+const termDiffers = (storedTerm: string, derivedTerm: string): MislabelRefused => ({
+  ...refusal('term_differs'),
+  storedTerm,
+  derivedTerm,
+});
+
+function termScopeDiffers(
+  existing: { term: string; mappingReceipt: MislabelMappingReceipt | null },
+  term: string,
+  receipt: MislabelMappingReceipt | null,
+): boolean {
+  if (existing.term !== term) return true;
+  const prior = existing.mappingReceipt;
+  if (prior === null || receipt === null) return prior !== receipt;
+  return prior.sceneSeason !== receipt.sceneSeason ||
+    prior.homeSeason !== receipt.homeSeason ||
+    prior.probes.length !== receipt.probes.length ||
+    prior.probes.some((probe, index) => probe.title !== receipt.probes[index]?.title);
+}
 
 const STEP_REASON: Record<MislabelBlockStep, MislabelWriteRefusal> = {
   validate: 'invalid_terms',
@@ -650,17 +744,17 @@ export type MislabelTermKey =
   | { kind: 'group'; releaseGroup: string }
   | { kind: MislabelNameKind; nameToken: string };
 
-/** The active row for (series, group), or (series, kind, name token), whose life has not run out; the group or the
- *  name compared case-insensitively. */
+/** The unexpired active row for the key. Off-Season Aliases use the same fold as Sonarr title validation.
+ *  Other names and groups retain their case-insensitive comparison. */
 async function activeRowFor(
   exec: DbClient,
   seriesId: number,
   key: MislabelTermKey,
   now: Date,
-): Promise<{ id: string; term: string } | undefined> {
+): Promise<{ id: string; term: string; mappingReceipt: MislabelMappingReceipt | null } | undefined> {
   const t = mislabelBlockTerms;
-  const [row] = await resolveDb(exec)
-    .select({ id: t.id, term: t.term })
+  const rows = resolveDb(exec)
+    .select({ id: t.id, term: t.term, nameToken: t.nameToken, mappingReceipt: t.mappingReceipt })
     .from(t)
     .where(
       and(
@@ -671,10 +765,14 @@ async function activeRowFor(
         gt(t.expiresAt, now),
         key.kind === 'group'
           ? sql`lower(${t.releaseGroup}) = lower(${key.releaseGroup})`
-          : sql`lower(${t.nameToken}) = lower(${key.nameToken})`,
+          : key.kind === 'alias_off_season' ? undefined : sql`lower(${t.nameToken}) = lower(${key.nameToken})`,
       ),
-    )
-    .limit(1);
+    );
+  if (key.kind === 'alias_off_season') {
+    const foldedKey = releaseTokens(key.nameToken).join(' ');
+    return (await rows).find((row) => row.nameToken !== null && releaseTokens(row.nameToken).join(' ') === foldedKey);
+  }
+  const [row] = await rows.limit(1);
   return row;
 }
 
@@ -684,10 +782,10 @@ async function activeRowWithTerm(
   seriesId: number,
   term: string,
   now: Date,
-): Promise<{ id: string; term: string } | undefined> {
+): Promise<{ id: string; term: string; mappingReceipt: MislabelMappingReceipt | null } | undefined> {
   const t = mislabelBlockTerms;
   const [row] = await resolveDb(exec)
-    .select({ id: t.id, term: t.term })
+    .select({ id: t.id, term: t.term, mappingReceipt: t.mappingReceipt })
     .from(t)
     .where(
       and(
@@ -712,6 +810,7 @@ interface SaveTermInput {
   /** The term: a group's is derived under the lock (`deriveMislabelTerm`); a name's before it, from Sonarr's reads
    *  (`deriveMislabelNameTerm`, ADR-113). */
   derive: () => MislabelTerm;
+  verifyMapping?: () => Promise<MappingProof>;
   origin: MislabelTermOrigin;
   repairRequestId: string | null;
   createdBy: string | null;
@@ -721,11 +820,10 @@ interface SaveTermInput {
 
 /**
  * The one path that adds a term, group or name, under the lock in one transaction: an active term for the same key
- * (series and group, or series, kind and name) answers saved (idempotent, nothing written); else the term is derived,
- * an active row holding the same term text answers saved too, the cap is checked, terms past their life turn
- * `expired`, the profile is written with every active term plus this one and read back (`writeProfile`), and only
- * then the row inserted. A refusal changes nothing; a write or read-back failure rolls the transaction back (expiry
- * included) and records the attempt as one `removed` row.
+ * (series and group, or series, kind and name) answers saved. If the regex for an active name changes, refuse it.
+ * An active row holding the same term text also answers saved. After the cap and expiry checks, the row is inserted
+ * before writing Sonarr so the database can reject it first. The transaction commits after profile read-back.
+ * A profile write or read-back failure rolls the transaction back and records the attempt as one `removed` row.
  */
 async function saveTerm(input: SaveTermInput): Promise<MislabelSaveResult> {
   const t = mislabelBlockTerms;
@@ -737,25 +835,44 @@ async function saveTerm(input: SaveTermInput): Promise<MislabelSaveResult> {
     key.kind === 'group'
       ? { kind: key.kind, releaseGroup: key.releaseGroup, nameToken: null }
       : { kind: key.kind, releaseGroup: null, nameToken: key.nameToken };
-  const named = key.kind === 'group' ? {} : { kind: key.kind, nameToken: key.nameToken };
+  let mappingReceipt: MislabelMappingReceipt | null = null;
   const meta =
     key.kind === 'group'
       ? { seriesId: input.seriesId, releaseGroup: key.releaseGroup, origin: input.origin }
       : { seriesId: input.seriesId, kind: key.kind, nameToken: key.nameToken, origin: input.origin };
   // The term sent to Sonarr, once one is (set inside the transaction's callback, read by the failure path).
-  const attempt: { term: string | null } = { term: null };
+  const attempt: { term: string | null; confirmed: boolean } = { term: null, confirmed: false };
   try {
     return await inTransaction(input.db, async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${LOCK_KEY})`);
       const existing = await activeRowFor(tx, input.seriesId, key, input.now);
-      if (existing) return { saved: true, term: existing.term, termId: existing.id, alreadyActive: true, ...named };
+      if (existing && key.kind === 'group') {
+        return { saved: true, term: existing.term, termId: existing.id, alreadyActive: true };
+      }
       const derived = input.derive();
       if ('refused' in derived) {
         input.logger.info('[mislabel-block] refused', { ...meta, reason: derived.refused });
         return refusal(derived.refused, derived.otherSeries);
       }
+      if (input.verifyMapping) {
+        const proof = await input.verifyMapping();
+        if ('refused' in proof) return refusal(proof.refused);
+        mappingReceipt = proof.receipt;
+      }
+      const named = key.kind === 'group' ? {} : {
+        kind: key.kind,
+        nameToken: key.nameToken,
+        ...(mappingReceipt === null ? {} : { mappingReceipt }),
+      };
+      if (existing) {
+        if (termScopeDiffers(existing, derived.term, mappingReceipt)) return termDiffers(existing.term, derived.term);
+        return { saved: true, term: existing.term, termId: existing.id, alreadyActive: true, ...named };
+      }
       const same = await activeRowWithTerm(tx, input.seriesId, derived.term, input.now);
-      if (same) return { saved: true, term: same.term, termId: same.id, alreadyActive: true, ...named };
+      if (same) {
+        if (termScopeDiffers(same, derived.term, mappingReceipt)) return termDiffers(same.term, derived.term);
+        return { saved: true, term: same.term, termId: same.id, alreadyActive: true, ...named };
+      }
       const active = await readActiveTerms(tx, input.now);
       if (active.length >= MISLABEL_TERM_CAP) {
         input.logger.warn('[mislabel-block] refused', { ...meta, reason: 'cap_reached' });
@@ -763,8 +880,6 @@ async function saveTerm(input: SaveTermInput): Promise<MislabelSaveResult> {
       }
       // A term past its life leaves with this write (and frees its (series, group) for the new row).
       await expireDue(tx, input.now);
-      attempt.term = derived.term;
-      await writeProfile(input.sonarr.write, desiredOf([...active.map((a) => a.term), derived.term]));
       const [row] = await tx
         .insert(t)
         .values({
@@ -773,6 +888,7 @@ async function saveTerm(input: SaveTermInput): Promise<MislabelSaveResult> {
           mediaItemId: input.mediaItemId,
           seriesTitle: input.seriesTitle,
           ...fields,
+          mappingReceipt,
           term: derived.term,
           state: 'active',
           origin: input.origin,
@@ -782,10 +898,28 @@ async function saveTerm(input: SaveTermInput): Promise<MislabelSaveResult> {
           expiresAt: new Date(input.now.getTime() + MISLABEL_TERM_LIFETIME_DAYS * DAY_MS),
         })
         .returning({ id: t.id });
+      if (row === undefined) throw new Error('Mislabel Block ledger insert returned no row');
+      attempt.term = derived.term;
+      await writeProfile(input.sonarr.write, desiredOf([...active.map((a) => a.term), derived.term]));
+      attempt.confirmed = true;
       input.logger.info('[mislabel-block] term_added', { ...meta, term: derived.term, total: active.length + 1 });
-      return { saved: true, term: derived.term, termId: row!.id, alreadyActive: false, ...named };
+      return { saved: true, term: derived.term, termId: row.id, alreadyActive: false, ...named };
     });
   } catch (error) {
+    if (attempt.confirmed) {
+      try {
+        await inTransaction(input.db, async (tx) => {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(${LOCK_KEY})`);
+          const active = await readActiveTerms(tx, input.now);
+          // A COMMIT response can be lost, or another writer can register the term once our lock is released.
+          if (active.some((row) => row.term === attempt.term)) return;
+          await writeProfile(input.sonarr.write, desiredOf(active.map((row) => row.term)));
+        });
+      } catch (cause) {
+        throw new AggregateError([error, cause], 'Mislabel Block ledger transaction and profile rollback failed');
+      }
+      throw error;
+    }
     if (!(error instanceof MislabelBlockError)) throw error;
     input.logger.warn('[mislabel-block] write_failed', { ...meta, step: error.step });
     const reason = STEP_REASON[error.step];
@@ -800,6 +934,7 @@ async function saveTerm(input: SaveTermInput): Promise<MislabelSaveResult> {
           mediaItemId: input.mediaItemId,
           seriesTitle: input.seriesTitle,
           ...fields,
+          mappingReceipt,
           term: attempt.term,
           state: 'removed',
           origin: input.origin,
@@ -931,6 +1066,7 @@ export interface MislabelAdoptPreview {
   /** ADR-113 — a mislabelled-name term's kind and display text (absent for a group term). */
   kind?: MislabelNameKind;
   nameToken?: string;
+  mappingReceipt?: MislabelMappingReceipt;
 }
 
 export type MislabelAdoptResult = MislabelSaveResult | MislabelAdoptPreview;
@@ -996,15 +1132,98 @@ export async function adoptMislabelTerm(input: {
   });
 }
 
+// ADR-126 — an Off-Season Alias requires a distinct, bounded batch of native parse evidence.
+const MAX_OFF_SEASON_PROBES = 52;
+type ProbeName = Pick<MislabelMappingReceipt['probes'][number], 'title' | 'postedSeason'>;
+type MappingRefusal =
+  | 'alias_not_listed'
+  | 'alias_scene_unverified'
+  | 'probe_scope_unverified'
+  | 'parse_evidence_missing'
+  | 'home_mapping_changed'
+  | 'off_season_maps_home'
+  | 'sonarr_unavailable';
+type MappingProof = { receipt: MislabelMappingReceipt } | {
+  refused: MappingRefusal;
+  evidence?: MislabelMappingReceipt['probes'];
+};
+
+function offSeasonBinding(series: MislabelSeries, alias: string):
+  | { sceneSeason: number; alias: string; spellings: string[] }
+  | { refused: 'alias_not_listed' | 'alias_scene_unverified' } {
+  const folded = releaseTokens(alias).join(' ');
+  const aliases = (series.alternateTitles ?? []).filter((a) => releaseTokens(a.title).join(' ') === folded);
+  if (aliases.length === 0) return { refused: 'alias_not_listed' };
+  const sceneSeason = aliases[0]?.sceneSeasonNumber ?? undefined;
+  if (!isMislabelSeason(sceneSeason) || aliases.some((a) => a.sceneSeasonNumber !== sceneSeason)) {
+    return { refused: 'alias_scene_unverified' };
+  }
+  const spellings = [...new Set(aliases.map((a) => a.title.normalize('NFC').trim()))].sort();
+  return { sceneSeason, alias: spellings[0]!, spellings };
+}
+
+const isHomeControl = (season: number, sceneSeason: number) => season === 1 || season === sceneSeason;
+
+function offSeasonProbeNames(spellings: readonly string[], sceneSeason: number, seasons: readonly number[]): ProbeName[] {
+  const posted = [...new Set([1, sceneSeason, ...seasons])].sort((a, b) => a - b);
+  return spellings.flatMap((alias) => posted.map((postedSeason) => ({
+    postedSeason,
+    title: `${alias.replace(/ +/g, '.')}.${episodeLabel(postedSeason, 1)}.1080p.WEB-DL-GRP`,
+  })));
+}
+
+async function verifyOffSeasonMapping(input: {
+  read: MislabelSeriesReader;
+  seriesId: number;
+  alias: string;
+  sceneSeason: number;
+  names: readonly ProbeName[];
+  homeSeason?: number;
+}): Promise<MappingProof> {
+  const { read, seriesId, alias, sceneSeason, names } = input;
+  const probes: MislabelMappingReceipt['probes'] = [];
+  let unavailable = false;
+  for (const { postedSeason, title } of names) {
+    let parsed: SonarrParse;
+    try {
+      parsed = await read.parseReleaseTitle(title);
+    } catch {
+      unavailable = true;
+      break;
+    }
+    if (parsed?.series?.id !== seriesId || !parsed.episodes?.length) continue;
+    probes.push({
+      postedSeason,
+      title,
+      episodes: parsed.episodes.map((episode) => ({ ...episode, sceneSeasonNumber: episode.sceneSeasonNumber ?? null })),
+    });
+  }
+  const controls = probes.filter((probe) => isHomeControl(probe.postedSeason, sceneSeason));
+  const homeSeason = input.homeSeason ?? controls[0]?.episodes[0]?.seasonNumber;
+  if (homeSeason !== undefined) {
+    const mapsOutside = controls.some((probe) =>
+      probe.episodes.some((episode) => episode.seasonNumber !== homeSeason ||
+        (episode.sceneSeasonNumber !== null && episode.sceneSeasonNumber !== sceneSeason)),
+    );
+    if (mapsOutside) return { refused: 'home_mapping_changed', evidence: probes };
+    const mapsHome = probes.some((probe) => !isHomeControl(probe.postedSeason, sceneSeason) &&
+      probe.episodes.some((episode) => episode.seasonNumber === homeSeason));
+    if (mapsHome) return { refused: 'off_season_maps_home', evidence: probes };
+  }
+  if (unavailable) return { refused: 'sonarr_unavailable' };
+  if (homeSeason === undefined || probes.length !== names.length ||
+    controls.some((probe) => probe.episodes.some((episode) => episode.sceneSeasonNumber === null))) {
+    return { refused: 'parse_evidence_missing' };
+  }
+  return { receipt: { alias, sceneSeason, homeSeason, probes } };
+}
+
 /**
- * ADR-113 / DESIGN-055 Q-10 ruling — add one MISLABELLED-NAME term (`pair`, `double` or `alias`) for a series: staff
+ * ADR-113 / ADR-126 — add one MISLABELLED-NAME term for a series: staff
  * from the in-cluster tool (origin `staff`), or the adoption of a hand-made block (origin `adoption`, Case A's five).
- * No Repair Request, no creator, no person-facing offer. The series must exist in Sonarr (`findSeries`, which also gives
- * an alias's alternate titles; a pair reads the series' episodes for `name_is_correct`); its title is the ledger's
- * (`media_items`), else Sonarr's. The term is derived before the lock (`deriveMislabelNameTerm`, with the library's
- * other series), then `saveTerm` writes it as it does a group term: idempotent per (series, kind, name), the 500 cap,
- * the write and read-back, the row (365 days) in the read-back's transaction. `dryRun` derives and reports only (no
- * lock, no write). Never throws for a refusal or a failed write.
+ * The Off-Season Alias is staff-only and needs Sonarr's live binding, collision check and parse evidence.
+ * A pair reads episode titles. Other name terms use the ledger title when present.
+ * `saveTerm` maintains the cap, profile read-back and 365-day ledger record. `dryRun` only derives and reports.
  */
 export async function addMislabelNameTerm(input: {
   db?: DbClient;
@@ -1013,6 +1232,7 @@ export async function addMislabelNameTerm(input: {
   kind: MislabelNameKind;
   /** The name as staff give it: `S01E11 Secret Menu` (pair), `S01E13E14` (double), or an alternate title (alias). */
   name: string;
+  probeSeasons?: readonly number[];
   origin: Extract<MislabelTermOrigin, 'staff' | 'adoption'>;
   dryRun?: boolean;
   now?: Date;
@@ -1021,10 +1241,18 @@ export async function addMislabelNameTerm(input: {
   const db = resolveDb(input.db);
   const now = input.now ?? new Date();
   const logger = input.logger ?? consoleDomainLogger;
-  let live: Awaited<ReturnType<MislabelSeriesReader['findSeries']>>;
+  const offSeason = input.kind === 'alias_off_season';
+  if (offSeason && input.origin !== 'staff') return refusal('name_unwritable');
+  let live: MislabelSeries | null;
   let episodes: Awaited<ReturnType<MislabelSeriesReader['listEpisodes']>> = [];
+  let otherLiveTitles: string[] = [];
   try {
     live = await input.sonarr.read.findSeries(input.seriesId);
+    if (live !== null && offSeason) {
+      otherLiveTitles = (await input.sonarr.read.listSeries())
+        .filter((item) => item.id !== input.seriesId)
+        .flatMap((item) => [item.title, ...(item.alternateTitles ?? []).map((alias) => alias.title)]);
+    }
     if (live !== null && input.kind === 'pair') episodes = await input.sonarr.read.listEpisodes(input.seriesId);
   } catch {
     return refusal('sonarr_unavailable');
@@ -1041,31 +1269,72 @@ export async function addMislabelNameTerm(input: {
       ),
     )
     .limit(1);
-  const seriesTitle = item?.title ?? live.title;
+  const seriesTitle = offSeason ? live.title : item?.title ?? live.title;
+  if (offSeason && releaseTokens(input.name).join(' ') === releaseTokens(seriesTitle).join(' ')) {
+    return refusal('alias_is_title');
+  }
+  const binding = offSeason ? offSeasonBinding(live, input.name) : undefined;
+  if (binding && 'refused' in binding) return refusal(binding.refused);
   const derived = deriveMislabelNameTerm({
     seriesTitle,
+    seriesYear: live.year,
     kind: input.kind,
     name: input.name,
-    alternateTitles: (live.alternateTitles ?? []).map((a) => a.title),
+    sceneSeason: binding?.sceneSeason,
+    alternateTitles: binding?.spellings ?? (live.alternateTitles ?? []).map((a) => a.title),
     episodes,
-    otherSeriesTitles: await otherSeriesTitles(db, input.seriesId),
+    otherSeriesTitles: [...(await otherSeriesTitles(db, input.seriesId)), ...otherLiveTitles],
   });
   if ('refused' in derived) {
     logger.info('[mislabel-block] refused', { seriesId: input.seriesId, kind: input.kind, reason: derived.refused });
     return refusal(derived.refused, derived.otherSeries);
   }
   const key: MislabelTermKey = { kind: input.kind, nameToken: derived.nameToken };
+  let verifyMapping: (() => Promise<MappingProof>) | undefined;
+  if (binding) {
+    verifyMapping = async () => {
+      // Apply checks the binding again under the writer lock, before any profile or ledger change.
+      let current: MislabelSeries | null;
+      try {
+        current = input.dryRun ? live : await input.sonarr.read.findSeries(input.seriesId);
+      } catch {
+        return { refused: 'sonarr_unavailable' };
+      }
+      if (current === null) return { refused: 'alias_not_listed' };
+      const verified = offSeasonBinding(current, binding.alias);
+      if ('refused' in verified) return { refused: verified.refused };
+      if (verified.sceneSeason !== binding.sceneSeason || verified.spellings.join('\n') !== binding.spellings.join('\n')) {
+        return { refused: 'alias_scene_unverified' };
+      }
+      const scope = input.probeSeasons ?? current.seasons?.map((season) => season.seasonNumber) ?? [];
+      const outside = [...new Set(scope)].filter((season) => !isHomeControl(season, binding.sceneSeason));
+      if (!outside.length || !outside.every(isMislabelSeason)) {
+        return { refused: 'probe_scope_unverified' };
+      }
+      const names = offSeasonProbeNames(binding.spellings, binding.sceneSeason, outside);
+      if (names.length > MAX_OFF_SEASON_PROBES) return { refused: 'probe_scope_unverified' };
+      return verifyOffSeasonMapping({ read: input.sonarr.read, seriesId: input.seriesId, ...binding, names });
+    };
+  }
   if (input.dryRun) {
+    const proof = await verifyMapping?.();
+    if (proof && 'refused' in proof) return refusal(proof.refused);
+    const mappingReceipt = proof?.receipt ?? null;
     const existing =
       (await activeRowFor(db, input.seriesId, key, now)) ?? (await activeRowWithTerm(db, input.seriesId, derived.term, now));
+    if (existing && termScopeDiffers(existing, derived.term, mappingReceipt)) {
+      return termDiffers(existing.term, derived.term);
+    }
+    const term = existing?.term ?? derived.term;
     return {
       saved: false,
       dryRun: true,
       seriesTitle,
-      term: existing?.term ?? derived.term,
+      term,
       alreadyActive: existing !== undefined,
       kind: input.kind,
       nameToken: derived.nameToken,
+      ...(mappingReceipt === null ? {} : { mappingReceipt }),
     };
   }
   return saveTerm({
@@ -1076,6 +1345,7 @@ export async function addMislabelNameTerm(input: {
     seriesTitle,
     key,
     derive: () => ({ term: derived.term }),
+    verifyMapping,
     origin: input.origin,
     repairRequestId: null,
     createdBy: null,
@@ -1088,11 +1358,35 @@ export async function addMislabelNameTerm(input: {
 // Reconcile (expiry and drift repair) and the hourly upkeep
 // ---------------------------------------------------------------------------
 
+async function recheckOffSeasonAlias(
+  read: MislabelSeriesReader,
+  seriesId: number,
+  receipt: MislabelMappingReceipt,
+): Promise<MappingProof> {
+  let series: MislabelSeries | null;
+  try {
+    series = await read.findSeries(seriesId);
+  } catch {
+    return { refused: 'sonarr_unavailable' };
+  }
+  if (series === null) return { refused: 'alias_not_listed' };
+  const binding = offSeasonBinding(series, receipt.alias);
+  if ('refused' in binding) return binding;
+  const names = offSeasonProbeNames(binding.spellings, binding.sceneSeason, receipt.probes.map((probe) => probe.postedSeason));
+  if (binding.sceneSeason !== receipt.sceneSeason || names.length !== receipt.probes.length ||
+    names.some((name, index) => name.title !== receipt.probes[index]?.title)) {
+    return { refused: 'alias_scene_unverified' };
+  }
+  return verifyOffSeasonMapping({ read, seriesId, ...receipt, names });
+}
+
 export interface MislabelBlockReconcileReport {
   /** Active terms after the reconcile. */
   total: number;
   /** Terms that expired in this run (in a dry run: that would). */
   expired: number;
+  /** Verified mapping changes that retire Off-Season Aliases (in a dry run: that would). */
+  retiredMappings?: number;
   /** How the profile differed before the write (null: it matched). */
   drift: MislabelBlockDriftReason | null;
   /** Terms the write added to, and removed from, the profile (the sentinel not counted). */
@@ -1104,7 +1398,8 @@ export interface MislabelBlockReconcileReport {
 
 /**
  * D-05 — `reconcileMislabelBlock`, the drift repair, under the lock in one transaction: active terms past `expires_at`
- * turn `expired` (`ended_reason` `expired`); desired = the sentinel + the remaining active terms; every term must pass
+ * turn `expired` (`ended_reason` `expired`) and contradicted Off-Season Aliases are retired; desired = the sentinel +
+ * the remaining active terms; every term must pass
  * the grammar; the profile is found by name and written only when it drifted (missing while a term is active,
  * disabled, hand-edited required terms, indexer or tags, terms that differ), then read back. A copy of the profile
  * throws `duplicate_profile` and writes nothing. Throws MislabelBlockError and rolls the expiry back on any failure, so
@@ -1112,7 +1407,7 @@ export interface MislabelBlockReconcileReport {
  */
 export async function reconcileMislabelBlock(input: {
   db?: DbClient;
-  sonarr: MislabelBlockWriter;
+  sonarr: MislabelBlockSonarr;
   now?: Date;
   dryRun?: boolean;
   logger?: DomainLogger;
@@ -1129,7 +1424,41 @@ export async function reconcileMislabelBlock(input: {
         ? Number((await tx.select({ n: count() }).from(t).where(due))[0]?.n ?? 0)
         : await expireDue(tx, now);
       const active = await readActiveTerms(tx, now);
-      const desired = desiredOf(active.map((a) => a.term));
+      const retired = new Set<string>();
+      for (const row of active) {
+        if (row.mappingReceipt === null) continue;
+        const proof = await recheckOffSeasonAlias(input.sonarr.read, row.seriesId, row.mappingReceipt);
+        if (!('refused' in proof)) continue;
+        const { refused: reason } = proof;
+        if (reason === 'sonarr_unavailable' || reason === 'parse_evidence_missing') {
+          logger.warn('[mislabel-block] mapping_recheck_incomplete', { termId: row.id, seriesId: row.seriesId, reason });
+          continue;
+        }
+        retired.add(row.id);
+        if (dryRun) continue;
+        await tx.update(t).set({ state: 'removed', endedAt: now, endedReason: reason }).where(eq(t.id, row.id));
+        await tx.insert(permissionAudit).values({
+          actorId: null,
+          action: 'remove_mislabel_term',
+          detail: {
+            termId: row.id,
+            seriesId: row.seriesId,
+            seriesTitle: row.seriesTitle,
+            kind: 'alias_off_season',
+            nameToken: row.mappingReceipt.alias,
+            term: row.term,
+            source: 'mapping_recheck',
+            reason,
+            ...(proof.evidence === undefined ? {} : { probes: proof.evidence }),
+          },
+        });
+      }
+      const desired = desiredOf(active.filter((row) => !retired.has(row.id)).map((row) => row.term));
+      const counts = {
+        total: active.length - retired.size,
+        expired,
+        ...(retired.size === 0 ? {} : { retiredMappings: retired.size }),
+      };
       let report: MislabelBlockReconcileReport;
       if (dryRun) {
         if (!desired.every(isMislabelBlockTerm)) throw new MislabelBlockError('validate');
@@ -1143,8 +1472,7 @@ export async function reconcileMislabelBlock(input: {
         const have = new Set(profiles.filter(isOurs)[0]?.ignored ?? []);
         const want = new Set(desired);
         report = {
-          total: active.length,
-          expired,
+          ...counts,
           drift: drift?.reason ?? null,
           added: [...want].filter((x) => !have.has(x) && x !== MISLABEL_BLOCK_SENTINEL).length,
           removed: [...have].filter((x) => !want.has(x) && x !== MISLABEL_BLOCK_SENTINEL).length,
@@ -1154,8 +1482,7 @@ export async function reconcileMislabelBlock(input: {
       } else {
         const write = await writeProfile(input.sonarr.write, desired);
         report = {
-          total: active.length,
-          expired,
+          ...counts,
           drift: write.drift?.reason ?? null,
           added: write.added,
           removed: write.removed,
@@ -1183,13 +1510,13 @@ export interface MislabelBlockUpkeep {
 
 /**
  * D-05 — the hourly upkeep the `title-check` sync mode runs: once the block has ever held a term, one
- * `GET /releaseprofile` compares the profile with the active terms, and an expiring term or a drift (logged
- * `[mislabel-block] drift`, warn) runs `reconcileMislabelBlock`. Nothing is read or created before the first term.
+ * `GET /releaseprofile` compares the profile with the active terms. Expiry, drift or a mapping receipt runs
+ * `reconcileMislabelBlock`. Nothing is read or created before the first term.
  * Best effort: a failure is `[mislabel-block] upkeep_failed` (warn) and `error`, never the run's failure.
  */
 export async function mislabelBlockUpkeep(input: {
   db?: DbClient;
-  sonarr: MislabelBlockWriter;
+  sonarr: MislabelBlockSonarr;
   now?: Date;
   logger?: DomainLogger;
 }): Promise<MislabelBlockUpkeep> {
@@ -1219,7 +1546,7 @@ export async function mislabelBlockUpkeep(input: {
         extraTerms: drift.extraTerms,
       });
     }
-    if (out.expiring > 0 || out.drift !== null) {
+    if (out.expiring > 0 || out.drift !== null || active.some((row) => row.mappingReceipt !== null)) {
       out.report = await reconcileMislabelBlock({ db, sonarr: input.sonarr, now, logger });
     }
   } catch (error) {
@@ -1339,12 +1666,13 @@ export interface MislabelTermView {
   seriesId: number;
   mediaItemId: string | null;
   seriesTitle: string;
-  /** What the term names (ADR-113): a release group, or a mislabelled name (`pair`, `double`, `alias`). */
+  /** What the term names, from ADR-110, ADR-113 and ADR-126. */
   kind: MislabelTermKind;
   /** The group of a `group` term; null for a mislabelled name. */
   releaseGroup: string | null;
   /** A mislabelled name's display text (`S01E11 Secret Menu`, `S01E13E14`, an alternate title); null for a group. */
   nameToken: string | null;
+  mappingReceipt: MislabelMappingReceipt | null;
   term: string;
   state: MislabelTermState;
   origin: MislabelTermOrigin;
@@ -1377,6 +1705,7 @@ async function readTerms(
       kind: t.kind,
       releaseGroup: t.releaseGroup,
       nameToken: t.nameToken,
+      mappingReceipt: t.mappingReceipt,
       term: t.term,
       state: t.state,
       origin: t.origin,

@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, integer, timestamp, check, index, uniqueIndex } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, integer, timestamp, jsonb, check, index, uniqueIndex } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { users } from './users';
 import { mediaItems } from './media-items';
@@ -13,6 +13,22 @@ import {
 } from './enums';
 
 const sqlList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(',');
+
+export interface MislabelMappingReceipt {
+  alias: string;
+  sceneSeason: number;
+  homeSeason: number;
+  probes: Array<{
+    postedSeason: number;
+    title: string;
+    episodes: Array<{
+      id: number;
+      seasonNumber: number;
+      episodeNumber: number;
+      sceneSeasonNumber: number | null;
+    }>;
+  }>;
+}
 
 /**
  * ADR-110 C-04, C-05 / DESIGN-055 D-05 (PLAN-077 P4, migration 0101) — the Mislabel Block's terms (T-310): one row per
@@ -30,6 +46,7 @@ const sqlList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(
  * `name_token` its display text and `release_group` null. A group term has `kind` `group`, its group, and no
  * `name_token`. A name term comes only from staff (`origin` `staff`, the in-cluster tool) or the adoption; a group term
  * only from a confirmed re-map or the adoption. One live term per (series, kind, group or name token).
+ * ADR-126 adds the staff-only `alias_off_season`, whose mapping receipt supplies its verified scope.
  */
 export const mislabelBlockTerms = pgTable(
   'mislabel_block_terms',
@@ -42,8 +59,9 @@ export const mislabelBlockTerms = pgTable(
     kind: text('kind').$type<MislabelTermKind>().notNull().default('group'),
     /** The release group (kind `group`); null for a mislabelled-name term. */
     releaseGroup: text('release_group'),
-    /** A mislabelled name's display text (kinds `pair`, `double`, `alias`); null for a group term. */
+    /** A mislabelled name's display text. A group term stores null here. */
     nameToken: text('name_token'),
+    mappingReceipt: jsonb('mapping_receipt').$type<MislabelMappingReceipt>(),
     term: text('term').notNull(),
     state: text('state').$type<MislabelTermState>().notNull().default('active'),
     origin: text('origin').$type<MislabelTermOrigin>().notNull(),
@@ -72,6 +90,10 @@ export const mislabelBlockTerms = pgTable(
     check(
       'mislabel_block_terms_kind_origin',
       sql`(${t.kind} = 'group' AND ${t.origin} IN ('remap','adoption')) OR (${t.kind} <> 'group' AND ${t.origin} IN ('staff','adoption'))`,
+    ),
+    check(
+      'mislabel_block_terms_mapping_iff_off_season',
+      sql`(${t.kind} = 'alias_off_season') = (${t.mappingReceipt} IS NOT NULL) AND (${t.kind} <> 'alias_off_season' OR (${t.origin} = 'staff' AND jsonb_typeof(${t.mappingReceipt}) = 'object'))`,
     ),
     // One live term per (series, kind, group or name token).
     uniqueIndex('mislabel_block_terms_active_uq')
