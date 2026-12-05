@@ -601,7 +601,7 @@ then a pack imported once, the age rail, the cap and a failed import, the check 
 The post-grab queue proposal raced imports as short as 50 seconds and could re-grab after its
 removal budget ran out. A replica replay classified 66 of 70 grabs as correctly placed and four
 as misfiled. ADR-126 chooses the mapping-verified pre-grab Mislabel Block term in
-[DESIGN-055 D-05](055-self-service-media-repair.md#d-05--mislabel-block). Recycle-bin Q-10 remains open.
+[DESIGN-055 D-05](055-self-service-media-repair.md#d-05-title-evidence-the-title-check-and-the-mislabel-block-adr-110). Recycle-bin Q-10 remains open.
 
 ## Alternatives considered
 

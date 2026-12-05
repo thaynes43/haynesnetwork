@@ -558,20 +558,20 @@ export function isMislabelTerm(term: string): boolean {
 }
 
 /**
- * ADR-113 / ADR-125 — the MISLABELLED-NAME kinds of a Mislabel Block term (beside the group term
+ * ADR-113 / ADR-126 — the MISLABELLED-NAME kinds of a Mislabel Block term (beside the group term
  * above): a release name that files a series wrong whoever posts it.
  *
  *   pair     /^(?=.*(?<![a-z0-9]){series words}(?![a-z0-9]))(?=.*(?<![a-z0-9])s0*{S}e0*{E}SEP*{title words}(?![a-z0-9]))/i
  *   double   /^(?=.*(?<![a-z0-9]){series words}(?![a-z0-9]))(?=.*(?<![a-z0-9])s0*{S}e0*{E}SEP*e0*{F}(?![a-z0-9]))/i
  *   alias    /^(?=.*(?<![a-z0-9]){alias words}(?![a-z0-9]))/i
- *   alias_season  /^{alias title words}ASCII_SEP+s0*{S}(?:e0*[1-9][0-9]{0,3})*(?![a-z0-9\u0080-\uFFFF])/i
+ *   alias_off_season  /^{alias title words}ASCII_SEP+s(?!0*(?:1|{N})(?![0-9]))[0-9]+(?:e0*[1-9][0-9]{0,3})*(?![a-z0-9\u0080-\uFFFF])/i
  *
  * SEP is `[^a-z0-9]`; the words are the exact form's (`termWords`: apostrophes, accented letters, `&`), joined by SEP*.
  * The episode token is the show template's `s0*` form, so `S01E11`, `S1E11` and `S01E011` match and no other number
  * does (a digit after the number is neither a separator nor the next letter). S is 0..999, E and F 1..9999, F > E. A
  * pair and a double carry the series anchor, since the profile has no tags; an alias is an alternate title of the
- * series, which names the series by itself. A season-qualified alias starts the release name, uses only ASCII
- * non-alphanumerics as separators, and requires the selected season token immediately after the title's separator.
+ * series, which names the series by itself. An Off-Season Alias starts the release name, uses only ASCII
+ * non-alphanumerics as separators, and accepts a season token other than 1 or the alias's scene season N.
  * Throws outside the grammar.
  */
 export type MislabelNameParts =
@@ -590,20 +590,20 @@ export type MislabelNameParts =
       lastEpisode: number;
     }
   | { kind: 'alias'; alias: readonly TermToken[] }
-  | { kind: 'alias_season'; alias: readonly TermToken[]; season: number };
+  | { kind: 'alias_off_season'; alias: readonly TermToken[]; sceneSeason: number };
 
 export type MislabelNameKind = MislabelNameParts['kind'];
 
 export const isMislabelSeason = (n: number | undefined): n is number =>
   typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 999;
 const okEpisode = (n: number) => Number.isInteger(n) && n >= 1 && n <= 9999;
-const ALIAS_SEASON_EPISODES = '(?:e0*[1-9][0-9]{0,3})*';
+const OFF_SEASON_EPISODES = '(?:e0*[1-9][0-9]{0,3})*';
 // Exclude all non-ASCII UTF-16 code units from gaps and the token boundary. Both engines support these ranges.
-const ALIAS_SEASON_NON_SEPARATOR = 'a-z0-9\\u0080-\\uFFFF';
-const ALIAS_SEASON_SEP = `[^${ALIAS_SEASON_NON_SEPARATOR}]`;
-const ALIAS_SEASON_BOUNDARY = `(?![${ALIAS_SEASON_NON_SEPARATOR}])`;
-const ALIAS_SEASON_AND = `(?:(?:and|amp)${ALIAS_SEASON_SEP}+)?`;
-const ALIAS_SEASON_JOIN = `(?:${ALIAS_SEASON_SEP}|${APOS_ENTITY})?`;
+const OFF_SEASON_NON_SEPARATOR = 'a-z0-9\\u0080-\\uFFFF';
+const OFF_SEASON_SEP = `[^${OFF_SEASON_NON_SEPARATOR}]`;
+const OFF_SEASON_BOUNDARY = `(?![${OFF_SEASON_NON_SEPARATOR}])`;
+const OFF_SEASON_AND = `(?:(?:and|amp)${OFF_SEASON_SEP}+)?`;
+const OFF_SEASON_JOIN = `(?:${OFF_SEASON_SEP}|${APOS_ENTITY})?`;
 
 export function renderMislabelNameTerm(parts: MislabelNameParts): string {
   const words = (w: readonly TermToken[]) => {
@@ -631,12 +631,12 @@ export function renderMislabelNameTerm(parts: MislabelNameParts): string {
     }
     case 'alias':
       return `/^${look(words(parts.alias))}/i`;
-    case 'alias_season': {
-      if (!isMislabelSeason(parts.season)) throw new Error('term: bad season');
+    case 'alias_off_season': {
+      if (!isMislabelSeason(parts.sceneSeason)) throw new Error('term: bad season');
       if (parts.alias.length === 0 || !parts.alias.every(okWord)) throw new Error('term: bad tokens');
-      const separator = `${ALIAS_SEASON_SEP}+`;
-      const alias = renderWords(parts.alias, separator, ALIAS_SEASON_JOIN, ALIAS_SEASON_AND);
-      return `/^${alias}${separator}s0*${parts.season}${ALIAS_SEASON_EPISODES}${ALIAS_SEASON_BOUNDARY}/i`;
+      const separator = `${OFF_SEASON_SEP}+`;
+      const alias = renderWords(parts.alias, separator, OFF_SEASON_JOIN, OFF_SEASON_AND);
+      return `/^${alias}${separator}s(?!0*(?:1|${parts.sceneSeason})(?![0-9]))[0-9]+${OFF_SEASON_EPISODES}${OFF_SEASON_BOUNDARY}/i`;
     }
   }
 }
@@ -656,11 +656,11 @@ const DOUBLE_META = new RegExp(
     `${LOOK_CLOSE_META}${esc('/i')}$`,
 );
 const ALIAS_META = new RegExp(`^${esc('/^')}${SERIES_LOOK_META}${esc('/i')}$`);
-const ALIAS_SEASON_WORD_META = `${PART_META}(?:${esc(ALIAS_SEASON_JOIN)}${PART_META})*`;
-const ALIAS_SEASON_META = new RegExp(
-  `^${esc('/^')}${ALIAS_SEASON_WORD_META}` +
-    `(?:${esc(`${ALIAS_SEASON_SEP}+`)}(?:${esc(ALIAS_SEASON_AND)})?${ALIAS_SEASON_WORD_META})*` +
-    `${esc(`${ALIAS_SEASON_SEP}+`)}${SEASON_TOKEN_META}${esc(`${ALIAS_SEASON_EPISODES}${ALIAS_SEASON_BOUNDARY}/i`)}$`,
+const OFF_SEASON_WORD_META = `${PART_META}(?:${esc(OFF_SEASON_JOIN)}${PART_META})*`;
+const OFF_SEASON_META = new RegExp(
+  `^${esc('/^')}${OFF_SEASON_WORD_META}` +
+    `(?:${esc(`${OFF_SEASON_SEP}+`)}(?:${esc(OFF_SEASON_AND)})?${OFF_SEASON_WORD_META})*` +
+    `${esc(`${OFF_SEASON_SEP}+s(?!0*(?:1|`)}(?:0|[1-9][0-9]{0,2})${esc(`)(?![0-9]))[0-9]+${OFF_SEASON_EPISODES}${OFF_SEASON_BOUNDARY}/i`)}$`,
 );
 
 /** Identify the exact mislabelled-name template and check that it compiles. */
@@ -672,8 +672,8 @@ export function mislabelNameKindOf(term: string): MislabelNameKind | null {
       ? 'double'
       : ALIAS_META.test(term)
         ? 'alias'
-        : ALIAS_SEASON_META.test(term)
-          ? 'alias_season'
+        : OFF_SEASON_META.test(term)
+          ? 'alias_off_season'
           : null;
   return kind !== null && compileTerm(term) !== null ? kind : null;
 }

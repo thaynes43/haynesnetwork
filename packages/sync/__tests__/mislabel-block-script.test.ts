@@ -18,7 +18,7 @@ describe('mislabel-block.ts arguments', () => {
     ).toEqual({ command: 'offer', repairRequestId: 'c6975011-b638-4eb9-8822-79da4606be84', group: 'ROWSDOWER' });
     expect(() => parseMislabelBlockArgs(['offer', '--group', 'X'])).toThrow(/offer needs --repair and --group/);
     expect(() => parseMislabelBlockArgs(['offer', '--repair', 'nope', '--group', 'X'])).toThrow(/repair request id/);
-    expect(() => parseMislabelBlockArgs(['reconcile', '--repair', 'c6975011-b638-4eb9-8822-79da4606be84'])).toThrow(/only --dry-run/);
+    expect(() => parseMislabelBlockArgs(['reconcile', '--repair', 'c6975011-b638-4eb9-8822-79da4606be84'])).toThrow(/takes no --repair/);
   });
 
   it('adds a mislabelled name as staff, or adopts one from the hand profile (ADR-113)', () => {
@@ -47,38 +47,43 @@ describe('mislabel-block.ts arguments', () => {
     // `adopt --group` is unchanged.
     expect(parseMislabelBlockArgs(['adopt', '--series', '1061', '--group', 'BiOMA'])).toMatchObject({ command: 'adopt', group: 'BiOMA' });
     expect(() => parseMislabelBlockArgs(['add-name', '--series', '1061'])).toThrow(/add-name needs one of --pair, --double, --alias/);
-    expect(() => parseMislabelBlockArgs(['add-name', '--series', '1061', '--group', 'BiOMA'])).toThrow(/add-name needs one of/);
+    expect(() => parseMislabelBlockArgs(['add-name', '--series', '1061', '--group', 'BiOMA'])).toThrow(/takes no --group/);
     expect(() => parseMislabelBlockArgs(['add-name', '--pair', 'S01E11 Secret Menu'])).toThrow(/add-name needs --series/);
     expect(() => parseMislabelBlockArgs(['adopt', '--series', '1061', '--group', 'BiOMA', '--pair', 'S01E11 X'])).toThrow(
       /adopt needs one of --group, --pair, --double, --alias/,
     );
-    expect(() => parseMislabelBlockArgs(['add-name', '--series', '1061', '--pair', 'S01E11 X', '--alias', 'Y'])).toThrow(/give one of/);
+    expect(() => parseMislabelBlockArgs(['add-name', '--series', '1061', '--pair', 'S01E11 X', '--alias', 'Y'])).toThrow(/give one name flag/);
     expect(() => parseMislabelBlockArgs(['add-name', '--series', '1061', '--pair', '--dry-run'])).toThrow(/--pair needs the name/);
-    expect(() => parseMislabelBlockArgs(['list', '--alias', 'Y'])).toThrow(/list takes only --state/);
-    expect(() => parseMislabelBlockArgs(['reconcile', '--double', 'S01E13E14'])).toThrow(/takes no name flags/);
+    expect(() => parseMislabelBlockArgs(['list', '--alias', 'Y'])).toThrow(/list takes no --alias/);
+    expect(() => parseMislabelBlockArgs(['reconcile', '--double', 'S01E13E14'])).toThrow(/takes no --double/);
   });
 
-  it('takes a separate posted season with --alias-season for staff and adoption', () => {
-    const flags = ['--series', '549', '--alias-season', 'Pokemon Horizons The Series', '--season', '03'];
+  it('reads the scene season from Sonarr and accepts an optional posted-season probe scope', () => {
+    const flags = ['--series', '549', '--alias-off-season', 'Pokemon Horizons The Series'];
     expect(parseMislabelBlockArgs(['add-name', ...flags, '--dry-run'])).toEqual({
       command: 'add-name',
       seriesId: 549,
-      kind: 'alias_season',
+      kind: 'alias_off_season',
       name: 'Pokemon Horizons The Series',
-      season: 3,
       origin: 'staff',
       dryRun: true,
     });
-    expect(parseMislabelBlockArgs(['adopt', ...flags])).toMatchObject({ kind: 'alias_season', season: 3, origin: 'adoption' });
-    expect(parseMislabelBlockArgs(['add-name', ...flags.slice(0, -1), '0'])).toMatchObject({ season: 0 });
-    expect(() => parseMislabelBlockArgs(['add-name', ...flags.slice(0, -2)])).toThrow(/--alias-season needs --season/);
-    for (const season of ['-1', '1.5', '1000', '']) {
-      expect(() => parseMislabelBlockArgs(['add-name', ...flags.slice(0, -1), season])).toThrow(/0 to 999/);
+    expect(parseMislabelBlockArgs(['add-name', ...flags, '--probe-seasons', '0,03,20'])).toMatchObject({
+      probeSeasons: [0, 3, 20],
+    });
+    expect(() => parseMislabelBlockArgs(['adopt', ...flags])).toThrow(/takes no --alias-off-season/);
+    expect(() => parseMislabelBlockArgs(['add-name', ...flags, '--season', '25'])).toThrow(/takes no --season/);
+    expect(() => parseMislabelBlockArgs(['add-name', '--series', '549', '--alias-season', 'Pokemon Horizons']))
+      .toThrow(/takes no --alias-season/);
+    for (const seasons of ['-1', '1.5', '1000', '', '3,', ',3', '3,,4']) {
+      expect(() => parseMislabelBlockArgs(['add-name', ...flags, '--probe-seasons', seasons])).toThrow(/0 to 999/);
     }
-    expect(() => parseMislabelBlockArgs(['add-name', ...flags, '--season', '4'])).toThrow(/give --season once/);
     expect(() => parseMislabelBlockArgs(['add-name', ...flags, '--state', 'removed'])).toThrow(/takes no --state/);
     expect(() => parseMislabelBlockArgs(['add-name', ...flags, '--series', '1061'])).toThrow(/give --series once/);
-    expect(() => parseMislabelBlockArgs(['add-name', '--series', '549', '--alias', 'Other Title', '--season', '3']))
-      .toThrow(/--season requires --alias-season/);
+    expect(() => parseMislabelBlockArgs(['add-name', ...flags, '--dry-run', '--dry-run'])).toThrow(/give --dry-run once/);
+    expect(() => parseMislabelBlockArgs(['add-name', '--series', '549', '--alias', 'Other Title', '--probe-seasons', '3']))
+      .toThrow(/--probe-seasons requires --alias-off-season/);
+    expect(() => parseMislabelBlockArgs(['list', '--repair', 'c6975011-b638-4eb9-8822-79da4606be84']))
+      .toThrow(/takes no --repair/);
   });
 });

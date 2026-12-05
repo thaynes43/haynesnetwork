@@ -290,8 +290,8 @@ aliases include `Pokemon The Johto Journeys` (3), `Pokemon Sun and Moon` (20) an
   list and the ledger for collisions with another series' titles, including Sonarr's alternate titles. Keep the
   ordinary title, title-year and tag probes for the globally evaluated profile. A series' own folded title is refused.
 - Use the read-only `GET /api/v3/parse?title=` with names built from the alias. Probe posted seasons 1 and N, plus
-  each season staff select or by default every positive season in Sonarr's series season list, capped at 50
-  additional seasons. Use E01 for these probes. Both control results must identify this series and land in one
+  each season staff select or by default every numbered season in Sonarr's series season list, capped at 52 total
+  probes. Use E01 for these probes. Both control results must identify this series and land in one
   library Home Season H, with scene season N. Each other result must identify this series with episodes outside H.
   Missing or ambiguous evidence, a failed control and an off-season probe landing in H each deny enrollment.
 - Anchor the alias at the beginning, join its words with ASCII separators and require the season token immediately
@@ -308,7 +308,9 @@ aliases include `Pokemon The Johto Journeys` (3), `Pokemon Sun and Moon` (20) an
   audited reason and profile read-back. A transient read failure retains the current term for retry. Keep 365 days as
   an upper bound so abandoned or persistently unreadable terms do not stay indefinitely. Other drift is repaired by
   the existing writer. A correct release can be denied for up to one upkeep interval after a mapping change when
-  reads succeed. Failed upkeep can extend that interval.
+  reads succeed and the recorded probes reflect the change. Failed upkeep can extend that interval. The probes
+  sample E01 rather than every release and episode, so an episode-specific remapping can require separate staff
+  review and audited removal.
 - OP1002 notes 11152 and 11172 require the bad name to be rejected while Sonarr files it on original Pokémon and
   eligible again when it files on Horizons, the correct SRS original to remain accepted, and Horizons S01/S25 forms
   to remain eligible. Fixture checks cover the grammar, profile and ledger read-back, and removal after remapping.

@@ -1,12 +1,12 @@
-// ADR-110 C-04, C-05, ADR-113 / DESIGN-055 D-05, Q-10 ruling (PLAN-077 P4) — the Mislabel Block's in-cluster tool (not
+// ADR-110 C-04, C-05, ADR-113, ADR-126 / DESIGN-055 D-05, Q-10 ruling (PLAN-077 P4) — the Mislabel Block's in-cluster tool (not
 // a sync mode):
 //
 //   tsx mislabel-block.ts list [--state active|expired|removed|all]
 //   tsx mislabel-block.ts adopt --series <sonarr series id> (--group <g> | --pair "<SxxEyy title>" | --double <SxxEyyEzz>
-//                               | --alias "<alternate title>" | --alias-season "<alternate title>" --season <n>)
+//                               | --alias "<alternate title>")
 //                               [--dry-run]
 //   tsx mislabel-block.ts add-name --series <sonarr series id> (--pair ... | --double ... | --alias ...
-//                                  | --alias-season "<alternate title>" --season <n>) [--dry-run]
+//                                  | --alias-off-season "<alternate title>") [--probe-seasons <comma-separated numbers>] [--dry-run]
 //   tsx mislabel-block.ts reconcile [--dry-run]
 //   tsx mislabel-block.ts offer --repair <repair request id> --group <release group>
 //
@@ -14,8 +14,8 @@
 // ADR-110 C-05: a block of Case A's hand-made per-series profile becomes one Mislabel Block term (origin `adoption`),
 // written and read back by the domain's single writer; a group with `--group`, a mislabelled name (ADR-113) with
 // the name flags. `add-name` adds one mislabelled-name term (origin `staff`). `--dry-run` prints the term either would
-// write, plus match probes for the ADR-125 season-qualified alias. The hand-made profile and its tag are then removed
-// by hand with a read-back (PLAN-077 P4). `reconcile` expires terms past their 365 days and repairs the profile's drift,
+// write, plus the native parse receipt for an Off-Season Alias. The hand-made profile and its tag are then removed
+// by hand with a read-back (PLAN-077 P4). `reconcile` expires terms past their 365 days, revalidates Off-Season Aliases and repairs the profile's drift,
 // as the hourly `title-check` upkeep does; `--dry-run` reports the drift and writes nothing.
 //
 // Env: DATABASE_URL, SONARR_API_KEY (SONARR_URL defaults in-cluster). `list` needs only DATABASE_URL.
@@ -24,7 +24,6 @@ import {
   addMislabelNameTerm,
   addMislabelTermFromRemap,
   adoptMislabelTerm,
-  isMislabelSeason,
   listMislabelTerms,
   mislabelBlockSonarrFromEnv,
   reconcileMislabelBlock,
@@ -35,19 +34,19 @@ import { createConsoleLogger } from '../logger';
 const USAGE = `Usage:
   mislabel-block.ts list [--state active|expired|removed|all]
   mislabel-block.ts adopt --series <sonarr series id> (--group <release group> | --pair "<SxxEyy title words>"
-                          | --double <SxxEyyEzz> | --alias "<alternate title>"
-                          | --alias-season "<alternate title>" --season <0-999>) [--dry-run]
+                          | --double <SxxEyyEzz> | --alias "<alternate title>") [--dry-run]
   mislabel-block.ts add-name --series <sonarr series id> (--pair "<SxxEyy title words>" | --double <SxxEyyEzz>
-                             | --alias "<alternate title>" | --alias-season "<alternate title>" --season <0-999>)
-                             [--dry-run]
+                             | --alias "<alternate title>" | --alias-off-season "<alternate title>")
+                             [--probe-seasons <comma-separated numbers>] [--dry-run]
   mislabel-block.ts reconcile [--dry-run]
   mislabel-block.ts offer --repair <repair request id> --group <release group>
 
 list only reads. adopt, add-name and reconcile write Sonarr's "mislabelled releases" profile (read back) unless
 --dry-run. adopt moves one block of a hand-made profile in (origin adoption); add-name adds a mislabelled name as staff
 (origin staff): --pair "S01E11 Secret Menu" (a number with another episode's title), --double S01E13E14, or --alias
-with one of the show's alternate titles in Sonarr. --alias-season limits a listed alternate title to one posted
-season. Its dry run includes the match probes.
+with one of the show's alternate titles in Sonarr. --alias-off-season reads the listed scene season, verifies
+it with Sonarr parse and prints the destination receipt. --probe-seasons selects the posted seasons to verify
+in addition to the controls. By default Sonarr's series seasons are checked.
 offer accepts the Mislabel offer of a completed shift re-map (a staff remap-run prints its mislabelGroups), as staff.`;
 
 export type MislabelBlockArgs =
@@ -58,7 +57,7 @@ export type MislabelBlockArgs =
       seriesId: number;
       kind: MislabelNameKind;
       name: string;
-      season?: number;
+      probeSeasons?: number[];
       /** `adoption` for `adopt` with a name flag, `staff` for `add-name`. */
       origin: 'staff' | 'adoption';
       dryRun: boolean;
@@ -70,9 +69,16 @@ const NAME_FLAGS = {
   '--pair': 'pair',
   '--double': 'double',
   '--alias': 'alias',
-  '--alias-season': 'alias_season',
+  '--alias-off-season': 'alias_off_season',
 } as const satisfies Record<string, MislabelNameKind>;
-const NAME_OPTIONS = '--pair, --double, --alias or --alias-season';
+const NAME_OPTIONS = '--pair, --double, --alias';
+const FLAGS = {
+  list: ['--state'],
+  adopt: ['--series', '--group', '--dry-run', '--pair', '--double', '--alias'],
+  'add-name': ['--series', '--dry-run', '--probe-seasons', ...Object.keys(NAME_FLAGS)],
+  reconcile: ['--dry-run'],
+  offer: ['--repair', '--group'],
+} satisfies Record<MislabelBlockArgs['command'], string[]>;
 
 /** Parse the command line (exported for a unit test). */
 export function parseMislabelBlockArgs(argv: readonly string[]): MislabelBlockArgs | 'help' {
@@ -91,15 +97,18 @@ export function parseMislabelBlockArgs(argv: readonly string[]): MislabelBlockAr
   let seriesId: number | undefined;
   let group: string | undefined;
   let name: { kind: MislabelNameKind; name: string } | undefined;
-  let season: number | undefined;
+  let probeSeasons: number[] | undefined;
+  const seen = new Set<string>();
   let dryRun = false;
   let repairRequestId: string | undefined;
   for (let i = 0; i < rest.length; i += 1) {
     const flag = rest[i]!;
+    if (!FLAGS[command].includes(flag)) throw new Error(`${command} takes no ${flag}`);
+    if (seen.has(flag)) throw new Error(`give ${flag} once`);
+    seen.add(flag);
     const value = rest[i + 1];
     switch (flag) {
       case '--state':
-        if (command === 'add-name') throw new Error('add-name takes no --state');
         if (value !== 'all' && !(MISLABEL_TERM_STATES as readonly string[]).includes(value ?? '')) {
           throw new Error('--state needs active, expired, removed or all');
         }
@@ -107,13 +116,14 @@ export function parseMislabelBlockArgs(argv: readonly string[]): MislabelBlockAr
         i += 1;
         break;
       case '--series':
-        if (seriesId !== undefined) throw new Error('give --series once');
-        if (value === undefined || !/^\d+$/.test(value)) throw new Error('--series needs the Sonarr series id');
+        if (value === undefined || !/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 2_147_483_647) {
+          throw new Error('--series needs the Sonarr series id');
+        }
         seriesId = Number(value);
         i += 1;
         break;
       case '--group':
-        if (!value || value.trim().length === 0) throw new Error('--group needs the release group');
+        if (!value || value.trim().length === 0 || value.startsWith('--')) throw new Error('--group needs the release group');
         group = value.trim();
         i += 1;
         break;
@@ -128,46 +138,37 @@ export function parseMislabelBlockArgs(argv: readonly string[]): MislabelBlockAr
       case '--pair':
       case '--double':
       case '--alias':
-      case '--alias-season':
+      case '--alias-off-season':
         if (!value || value.trim().length === 0 || value.startsWith('--')) {
           throw new Error(`${flag} needs the name, quoted`);
         }
-        if (name !== undefined) throw new Error(`give one of ${NAME_OPTIONS}`);
+        if (name !== undefined) throw new Error('give one name flag');
         name = { kind: NAME_FLAGS[flag], name: value.trim() };
         i += 1;
         break;
-      case '--season':
-        if (season !== undefined) throw new Error('give --season once');
-        if (value === undefined || !/^\d{1,3}$/.test(value) || !isMislabelSeason(Number(value))) {
-          throw new Error('--season needs a number from 0 to 999');
+      case '--probe-seasons':
+        if (!value || !/^\d{1,3}(?:,\d{1,3})*$/.test(value)) {
+          throw new Error('--probe-seasons needs comma-separated numbers from 0 to 999');
         }
-        season = Number(value);
+        probeSeasons = value.split(',').map(Number);
         i += 1;
         break;
       default:
         throw new Error(`unknown argument "${flag}"`);
     }
   }
-  if (name?.kind === 'alias_season') {
-    if (season === undefined) throw new Error('--alias-season needs --season');
-  } else if (season !== undefined) {
-    throw new Error('--season requires --alias-season');
+  if (probeSeasons !== undefined && name?.kind !== 'alias_off_season') {
+    throw new Error('--probe-seasons requires --alias-off-season');
   }
-  if (command === 'list') {
-    if (seriesId !== undefined || group !== undefined || name !== undefined || dryRun) {
-      throw new Error('list takes only --state');
-    }
-    return { command, state };
-  }
+  if (command === 'list') return { command, state };
   if (command === 'adopt' || command === 'add-name') {
-    if (repairRequestId !== undefined) throw new Error(`${command} takes no --repair`);
     if (seriesId === undefined) throw new Error(`${command} needs --series`);
     if (command === 'adopt' && group !== undefined && name === undefined) return { command, seriesId, group, dryRun };
     if (group !== undefined || name === undefined) {
       throw new Error(
         command === 'adopt'
           ? `adopt needs one of --group, ${NAME_OPTIONS}`
-          : `add-name needs one of ${NAME_OPTIONS}`,
+          : `add-name needs one of ${NAME_OPTIONS} or --alias-off-season`,
       );
     }
     return {
@@ -175,20 +176,16 @@ export function parseMislabelBlockArgs(argv: readonly string[]): MislabelBlockAr
       seriesId,
       kind: name.kind,
       name: name.name,
-      ...(season === undefined ? {} : { season }),
+      ...(probeSeasons === undefined ? {} : { probeSeasons }),
       origin: command === 'adopt' ? 'adoption' : 'staff',
       dryRun,
     };
   }
-  if (name !== undefined) throw new Error(`${command} takes no name flags`);
   if (command === 'offer') {
-    if (repairRequestId === undefined || group === undefined || seriesId !== undefined || dryRun) {
+    if (repairRequestId === undefined || group === undefined) {
       throw new Error('offer needs --repair and --group (and nothing else)');
     }
     return { command, repairRequestId, group };
-  }
-  if (seriesId !== undefined || group !== undefined || repairRequestId !== undefined) {
-    throw new Error('reconcile takes only --dry-run');
   }
   return { command, dryRun };
 }
@@ -238,7 +235,7 @@ async function main(): Promise<number> {
       seriesId: args.seriesId,
       kind: args.kind,
       name: args.name,
-      ...(args.season === undefined ? {} : { season: args.season }),
+      ...(args.probeSeasons === undefined ? {} : { probeSeasons: args.probeSeasons }),
       origin: args.origin,
       dryRun: args.dryRun,
       logger,

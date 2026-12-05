@@ -4,7 +4,7 @@
 - **Date:** 2026-12-05
 - **Deciders:** Tom Haynes, with the implementation decision delegated to the Fable coordinator
 - **Extends:** [ADR-113](113-mislabelled-name-terms-in-the-mislabel-block.md)
-- **Design:** [DESIGN-055 D-05](../designs/055-self-service-media-repair.md#d-05--mislabel-block)
+- **Design:** [DESIGN-055 D-05](../designs/055-self-service-media-repair.md#d-05-title-evidence-the-title-check-and-the-mislabel-block-adr-110)
 
 ## Context and problem statement
 

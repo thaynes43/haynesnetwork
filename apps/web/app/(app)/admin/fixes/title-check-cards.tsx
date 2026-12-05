@@ -3,8 +3,7 @@
 // ADR-110 C-03, C-04, C-08, ADR-113 / DESIGN-055 D-04 rule 10, D-05 (PLAN-077 P4) — two cards on /admin/fixes:
 //   • the Mislabel Block: every term the app keeps in Sonarr's "mislabelled releases" profile (one per series and release
 //     group, or per series and mislabelled name), the series linked to its title page, with an inline two-step
-//     Remove (hard rule 8: the @hnet/ui
-//     ConfirmButton, never window.confirm). Remove writes the profile without the term and reads it back first;
+//     Remove (hard rule 8: the @hnet/ui ConfirmButton). Remove writes the profile without the term and reads it back first;
 //   • the Title Check census: how imported file names compared with their episodes, the open flags, and the newest of
 //     them linked to the title page, where the live flag names both episodes.
 // Reflow-safe (hard rule 9): each row's action cell reserves the armed label's width, and a remove's answer replaces the
@@ -31,7 +30,7 @@ const KIND_LABELS: Record<string, string> = {
   pair: 'episode with the wrong title',
   double: 'double episode',
   alias: 'other title of the show',
-  alias_season: 'other title of the show for this season',
+  alias_off_season: 'off-season alternate title',
 };
 
 const ORIGIN_LABELS: Record<string, string> = { adoption: 'added by hand', staff: 'added by staff' };

@@ -76,11 +76,12 @@ describe('runSync — title-check mode (DESIGN-055 D-05)', () => {
       titleCheck: {
         sonarr: { getImportHistorySince: async () => [], listEpisodes: async () => EPISODES },
         mislabelBlock: {
+          read: { findSeries: never, listSeries: never, listEpisodes: never, parseReleaseTitle: never },
           write: {
             listReleaseProfiles: async () => (profileReads.push('profiles'), []),
             createReleaseProfile: never,
             updateReleaseProfile: never,
-          } as never,
+          },
         },
       },
       db: t.db,

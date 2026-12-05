@@ -126,7 +126,7 @@ import {
   runTitleCheck,
   mislabelBlockUpkeep,
   type MislabelBlockUpkeep,
-  type MislabelBlockWriter,
+  type MislabelBlockSonarr,
   type TitleCheckRunResult,
   type TitleCheckSonarrReader,
 } from '@hnet/domain';
@@ -282,8 +282,8 @@ export interface RunSyncOptions {
    *  Required only for that mode; tests inject a stub. */
   titleCheck?: {
     sonarr: Pick<TitleCheckSonarrReader, 'getImportHistorySince' | 'listEpisodes'>;
-    /** ADR-110 C-04 — the Mislabel Block's profile reader and writer for its hourly upkeep (absent ⇒ no upkeep). */
-    mislabelBlock?: MislabelBlockWriter | null;
+    /** ADR-110 C-04 — the Mislabel Block's Sonarr reads and profile writer for its hourly upkeep (absent ⇒ no upkeep). */
+    mislabelBlock?: MislabelBlockSonarr | null;
   };
   /** ADR-046 / DESIGN-024 — the read-only Kavita + Audiobookshelf clients + public deep-link bases the
    *  `books-sync` mode pages. Required only for that mode; tests inject fetch-stubbed clients. */

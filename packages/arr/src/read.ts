@@ -35,12 +35,14 @@ import {
   sonarrEpisodeSchema,
   sonarrHistoryRecordSchema,
   sonarrLookupSchema,
+  sonarrParseSchema,
   sonarrQueueRecordSchema,
   sonarrSeriesSchema,
   type SonarrEpisode,
   type SonarrEpisodeFile,
   type SonarrHistoryRecord,
   type SonarrLookup,
+  type SonarrParse,
   type SonarrQueueRecord,
   type SonarrSeries,
 } from './schemas/sonarr';
@@ -340,6 +342,10 @@ export class SonarrClient extends ArrReadClientBase {
 
   getSeriesById(id: number): Promise<SonarrSeries> {
     return this.http.requestJson('GET', `series/${id}`, sonarrSeriesSchema);
+  }
+
+  parseReleaseTitle(title: string): Promise<SonarrParse> {
+    return orNullOn404(() => this.http.requestJson('GET', 'parse', sonarrParseSchema, { query: { title } }));
   }
 
   /**

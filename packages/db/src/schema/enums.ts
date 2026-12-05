@@ -1027,9 +1027,9 @@ export type MislabelTermOrigin = (typeof MISLABEL_TERM_ORIGINS)[number];
  * ADR-113 / DESIGN-055 Q-10 ruling (migration 0102) — what a Mislabel Block term names: `group` (a series and a release
  * group, ADR-110 C-04; origin `remap` or `adoption`) or a mislabelled name (origin `staff` or `adoption`):
  * `pair` (an episode number with another episode's title), `double` (a double-episode token), `alias` (an alternate
- * title of the series) or `alias_season` (an alternate title qualified by one posted season, ADR-125).
+ * title of the series) or `alias_off_season` (a Sonarr alias with a verified off-season mapping, ADR-126).
  */
-export const MISLABEL_TERM_KINDS = ['group', 'pair', 'double', 'alias', 'alias_season'] as const;
+export const MISLABEL_TERM_KINDS = ['group', 'pair', 'double', 'alias', 'alias_off_season'] as const;
 export type MislabelTermKind = (typeof MISLABEL_TERM_KINDS)[number];
 
 // ADR-111 C-01 / DESIGN-055 D-10 (PLAN-077 P3) — the Seerr Issue mirror's status (Seerr's 1 open, 2 resolved) and

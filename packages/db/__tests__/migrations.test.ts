@@ -3259,7 +3259,7 @@ describe('migrations against embedded Postgres 16', () => {
         );
         const kind = await client.query(`SELECT kind, name_token FROM mislabel_block_terms WHERE series_id = 9102000`);
         expect(kind.rows).toEqual([{ kind: 'group', name_token: null }]);
-        for (const k of MISLABEL_TERM_KINDS.filter((x) => x !== 'group')) {
+        for (const k of MISLABEL_TERM_KINDS.filter((x) => x === 'pair' || x === 'double' || x === 'alias')) {
           for (const origin of ['staff', 'adoption']) await insert(9_102_001, { kind: k, name_token: `${k} ${origin}`, origin });
         }
         expect(MISLABEL_TERM_ORIGINS).toContain('staff');
@@ -3287,6 +3287,29 @@ describe('migrations against embedded Postgres 16', () => {
         expect(nullable.rows[0].is_nullable).toBe('YES');
       } finally {
         await client.query(`DELETE FROM mislabel_block_terms WHERE series_id BETWEEN 9102000 AND 9102099`);
+      }
+    });
+  });
+
+  describe('0116 Off-Season Alias mapping receipt (ADR-126)', () => {
+    it('requires one receipt on the new staff-only kind and rejects it on earlier kinds', async () => {
+      const receipt = { alias: 'Pokemon Horizons', sceneSeason: 25, homeSeason: 20, probes: [] };
+      const insert = (kind: string, mappingReceipt: unknown, origin = 'staff') =>
+        client.query(
+          `INSERT INTO mislabel_block_terms (series_id, series_title, kind, name_token, mapping_receipt, term, origin, expires_at)
+           VALUES (9116000, 'Pokémon', $1, 'Pokemon Horizons', $2, '/x/i', $3, now() + interval '365 days')
+           RETURNING mapping_receipt`,
+          [kind, mappingReceipt, origin],
+        );
+      try {
+        expect(MISLABEL_TERM_KINDS).toContain('alias_off_season');
+        await expect(insert('alias_off_season', null)).rejects.toMatchObject({ code: '23514' });
+        await expect(insert('alias_off_season', '[]')).rejects.toMatchObject({ code: '23514' });
+        await expect(insert('alias_off_season', receipt, 'adoption')).rejects.toMatchObject({ code: '23514' });
+        await expect(insert('alias', receipt)).rejects.toMatchObject({ code: '23514' });
+        expect((await insert('alias_off_season', receipt)).rows).toEqual([{ mapping_receipt: receipt }]);
+      } finally {
+        await client.query('DELETE FROM mislabel_block_terms WHERE series_id = 9116000');
       }
     });
   });
@@ -4143,6 +4166,16 @@ describe('migration journal integrity (_journal.json — the incremental-apply i
       expect(sqlText).toContain(reason);
     }
     expect(sqlText).toContain("'media_request'");
+  });
+
+  it('lists 0116_mislabel_off_season_alias immediately after 0111_trash_request_keep', () => {
+    const entry = journal.entries.find((e) => e.tag === '0116_mislabel_off_season_alias');
+    const prev = journal.entries.find((e) => e.tag === '0111_trash_request_keep');
+    expect(entry?.idx).toBe(110);
+    expect(entry!.idx).toBe(prev!.idx + 1);
+    expect(entry!.when).toBeGreaterThan(prev!.when);
+    expect(readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, '0116_mislabel_off_season_alias.sql'), 'utf8'))
+      .toContain('ADD COLUMN "mapping_receipt" jsonb');
   });
 
   // PLAN-077 P5 gate — the Release Pick's lists are journaled (idx 102), after 0102.
