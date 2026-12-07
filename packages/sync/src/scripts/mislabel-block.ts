@@ -7,6 +7,7 @@
 //   tsx mislabel-block.ts add-name --series <sonarr series id> (--pair ... | --double ... | --alias ...) [--dry-run]
 //   tsx mislabel-block.ts reconcile [--dry-run]
 //   tsx mislabel-block.ts offer --repair <repair request id> --group <release group>
+//   tsx mislabel-block.ts off-season-check --series <id> --alias "<alternate title>" --seasons <3,5,...> --observed "<title>"
 //
 // `list` prints the terms (default: active), each with its `kind` (`group`, `pair`, `double`, `alias`). `adopt` is
 // ADR-110 C-05: a block of Case A's hand-made per-series profile becomes one Mislabel Block term (origin `adoption`),
@@ -16,18 +17,17 @@
 // by hand with a read-back (PLAN-077 P4). `reconcile` expires terms past their 365 days and repairs the profile's drift,
 // as the hourly `title-check` upkeep does; `--dry-run` reports the drift and writes nothing.
 //
-// Env: DATABASE_URL, SONARR_API_KEY (SONARR_URL defaults in-cluster). `list` needs only DATABASE_URL.
+// Env: DATABASE_URL, SONARR_API_KEY (SONARR_URL defaults in-cluster). List only needs DATABASE_URL.
+// Off-season-check only needs the Sonarr configuration and does read-only mapping probes.
 import { MISLABEL_TERM_STATES, db, getPool, type MislabelTermState } from '@hnet/db';
-import {
-  addMislabelNameTerm,
-  addMislabelTermFromRemap,
-  adoptMislabelTerm,
-  listMislabelTerms,
-  mislabelBlockSonarrFromEnv,
-  reconcileMislabelBlock,
-  type MislabelNameKind,
-} from '@hnet/domain';
+import type { MislabelNameKind } from '@hnet/domain';
 import { createConsoleLogger } from '../logger';
+import {
+  offSeasonSonarrFromEnv,
+  parseOffSeasonArgs,
+  runOffSeasonCheck,
+  type OffSeasonArgs,
+} from './mislabel-off-season-check';
 
 const USAGE = `Usage:
   mislabel-block.ts list [--state active|expired|removed|all]
@@ -37,14 +37,19 @@ const USAGE = `Usage:
                              | --alias "<alternate title>") [--dry-run]
   mislabel-block.ts reconcile [--dry-run]
   mislabel-block.ts offer --repair <repair request id> --group <release group>
+  mislabel-block.ts off-season-check --series <id> --alias "<alternate title>" --seasons <3,5,...>
+                               --observed "<exact release title>" [--observed ...] [--control "<title>"]
+                               [--home-s01 "<title>"] [--home-scene "<title>"]
 
 list only reads. adopt, add-name and reconcile write Sonarr's "mislabelled releases" profile (read back) unless
 --dry-run. adopt moves one block of a hand-made profile in (origin adoption); add-name adds a mislabelled name as staff
 (origin staff): --pair "S01E11 Secret Menu" (a number with another episode's title), --double S01E13E14, or --alias
 with one of the show's alternate titles in Sonarr.
-offer accepts the Mislabel offer of a completed shift re-map (a staff remap-run prints its mislabelGroups), as staff.`;
+offer accepts the Mislabel offer of a completed shift re-map (a staff remap-run prints its mislabelGroups), as staff.
+off-season-check is always a dry run. Exit 0 if all listed seasons block, 1 for no action, 2 for an error.`;
 
 export type MislabelBlockArgs =
+  | OffSeasonArgs
   | { command: 'list'; state: MislabelTermState | 'all' }
   | { command: 'adopt'; seriesId: number; group: string; dryRun: boolean }
   | {
@@ -65,6 +70,7 @@ const NAME_FLAGS: Record<string, MislabelNameKind> = { '--pair': 'pair', '--doub
 export function parseMislabelBlockArgs(argv: readonly string[]): MislabelBlockArgs | 'help' {
   const [command, ...rest] = argv;
   if (command === undefined || command === '--help' || command === '-h') return 'help';
+  if (command === 'off-season-check') return parseOffSeasonArgs(rest);
   if (
     command !== 'list' &&
     command !== 'adopt' &&
@@ -162,10 +168,10 @@ export function parseMislabelBlockArgs(argv: readonly string[]): MislabelBlockAr
   return { command, dryRun };
 }
 
-async function main(): Promise<number> {
+export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
   let args: MislabelBlockArgs | 'help';
   try {
-    args = parseMislabelBlockArgs(process.argv.slice(2));
+    args = parseMislabelBlockArgs(argv);
   } catch (error) {
     console.error(`mislabel-block: ${(error as Error).message}\n\n${USAGE}`);
     return 2;
@@ -174,10 +180,36 @@ async function main(): Promise<number> {
     console.log(USAGE);
     return 0;
   }
+  if (args.command === 'off-season-check') {
+    try {
+      const report = await runOffSeasonCheck(args, offSeasonSonarrFromEnv());
+      console.log(report.output);
+      return report.exitCode;
+    } catch (error) {
+      console.error('mislabel-block: ' + (error instanceof Error ? error.message : String(error)));
+      return 2;
+    }
+  }
   if (!process.env.DATABASE_URL) {
     console.error('mislabel-block: DATABASE_URL is required');
     return 2;
   }
+  try {
+    return await runLegacyCommand(args);
+  } finally {
+    await getPool().end().catch(() => {});
+  }
+}
+
+async function runLegacyCommand(args: Exclude<MislabelBlockArgs, OffSeasonArgs>): Promise<number> {
+  const {
+    addMislabelNameTerm,
+    addMislabelTermFromRemap,
+    adoptMislabelTerm,
+    listMislabelTerms,
+    mislabelBlockSonarrFromEnv,
+    reconcileMislabelBlock,
+  } = await import('@hnet/domain');
   const logger = createConsoleLogger();
 
   if (args.command === 'list') {
@@ -237,19 +269,13 @@ async function main(): Promise<number> {
 // Run only as a script (a test may import parseMislabelBlockArgs).
 if (process.argv[1]?.endsWith('mislabel-block.ts')) {
   main()
-    .then(async (code) => {
-      await getPool()
-        .end()
-        .catch(() => {});
+    .then((code) => {
       // Exit only once stdout has drained: a large JSON report piped through `kubectl exec` was cut at 64 KiB when
       // process.exit ran with the write still queued.
       process.stdout.write('', () => process.exit(code));
     })
-    .catch(async (error: unknown) => {
+    .catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : String(error));
-      await getPool()
-        .end()
-        .catch(() => {});
       process.stdout.write('', () => process.exit(1));
     });
 }

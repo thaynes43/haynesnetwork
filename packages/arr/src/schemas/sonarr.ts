@@ -75,13 +75,39 @@ export const sonarrSeriesSchema = z.object({
   // ADR-113 (DESIGN-055 Q-10 ruling) — the series' alternate titles (scene and translated titles; `seasonNumber` -1 for
   // every season). The Mislabel Block writes an `alias` term only for one of these.
   alternateTitles: z
-    .array(z.object({ title: z.string(), seasonNumber: z.number().int().nullish() }))
+    .array(
+      z.object({
+        title: z.string(),
+        seasonNumber: z.number().int().nullish(),
+        sceneSeasonNumber: z.number().int().nullish(),
+      }),
+    )
     .nullish(),
   // ADR-109 C-07 / DESIGN-055 D-08 (PLAN-077 P6) — the series' original language (`{id, name}`, e.g. `{1, "English"}`).
   // Wrong language sets Plex's preferred audio language only when the wanted language is this one (Q-03 ruling).
   originalLanguage: z.object({ id: z.number().int().nullish(), name: z.string().nullish() }).nullish(),
 });
 export type SonarrSeries = z.infer<typeof sonarrSeriesSchema>;
+
+/** ADR-126 — Sonarr's parse can return a series, episodes, or no mapping. */
+export const sonarrParseSchema = z
+  .object({
+    series: z.object({ id: z.number().int().positive() }).nullish(),
+    episodes: z
+      .array(
+        z.object({
+          id: z.number().int().positive().nullish(),
+          seriesId: z.number().int().optional(),
+          seasonNumber: z.number().int().nonnegative(),
+          episodeNumber: z.number().int().nonnegative(),
+          sceneSeasonNumber: z.number().int().nullish(),
+        }),
+      )
+      .nullish(),
+  })
+  .refine((response) => response.series !== undefined || response.episodes !== undefined, 'missing parse fields')
+  .nullable();
+export type SonarrParse = z.infer<typeof sonarrParseSchema>;
 
 /** `GET /series/lookup?term=tvdb:{id}` element (DESIGN-008 D-05) — tombstoned metadata path. */
 export const sonarrLookupSchema = z.object({
