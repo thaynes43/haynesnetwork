@@ -168,10 +168,10 @@ export function parseMislabelBlockArgs(argv: readonly string[]): MislabelBlockAr
   return { command, dryRun };
 }
 
-async function main(): Promise<number> {
+export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
   let args: MislabelBlockArgs | 'help';
   try {
-    args = parseMislabelBlockArgs(process.argv.slice(2));
+    args = parseMislabelBlockArgs(argv);
   } catch (error) {
     console.error(`mislabel-block: ${(error as Error).message}\n\n${USAGE}`);
     return 2;

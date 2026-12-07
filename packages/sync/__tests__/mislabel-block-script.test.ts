@@ -2,7 +2,7 @@
 // in-cluster tool. The ADR-126 dry run is tested with read stubs.
 import { ArrParseError, type SonarrEpisode, type SonarrParse, type SonarrSeries } from '@hnet/arr';
 import { describe, expect, it, vi } from 'vitest';
-import { parseMislabelBlockArgs } from '../src/scripts/mislabel-block';
+import { main as runMislabelBlock, parseMislabelBlockArgs } from '../src/scripts/mislabel-block';
 import { runOffSeasonCheck } from '../src/scripts/mislabel-off-season-check';
 
 describe('mislabel-block.ts arguments', () => {
@@ -89,7 +89,7 @@ const offSeasonArgs = [
   offSeasonOriginal,
 ];
 
-function offSeasonReaders() {
+function offSeasonReaders(otherOutsideTitles: readonly string[] = []) {
   const series: SonarrSeries = {
     id: 549,
     title: 'Pokémon',
@@ -136,7 +136,9 @@ function offSeasonReaders() {
     [generated30, home],
     [observed30, home],
   ]);
+  for (const title of otherOutsideTitles) mappings.set(title, outside);
   return {
+    episode,
     home,
     reader: {
       getSeriesById: vi.fn(async () => series),
@@ -218,13 +220,106 @@ describe('mislabel-block.ts off-season-check', () => {
     expect(result.output).toContain(offSeasonScene + '\t549\tS20E01\tinside');
     expect(result.output).toContain('Posted season\tVerdict\tReason\tCANDIDATE');
     expect(result.output).toContain(
-      "A CANDIDATE is proved only for the probe table's titles, with any other names it matches (including different suffixes or release naming) still unproved, so collision checks and native Sonarr evaluation are required before any apply.",
+      'Sonarr mapping is known only for the resolved probe strings. ' +
+        'Raw candidate matching was checked in JavaScript only.',
     );
-    expect(result.output).toMatch(/3\tblock\tall_outside_home\t\/\^Pokemon[^\n]+s0\*3e0\*34/);
+    expect(result.output).toContain(
+      'Native .NET evaluation (DESIGN-055 Q-14) and Sonarr parser behaviour with trailing text remain unresolved.',
+    );
+    expect(result.output).toMatch(/3\tblock\tall_outside_home\t\/\^Pokemon[^\n]+s0\?3e0\?34/);
     expect(result.output).toContain('observed\t' + offSeasonObserved + '\tS3');
     expect(result.output).toContain('home_s01\t' + offSeasonHome + '\tno match');
     expect(result.output).toContain('home_scene\t' + offSeasonScene + '\tno match');
     expect(result.output).toContain('control\t' + offSeasonOriginal + '\tno match');
+    expect(result.output).not.toContain('WARNING');
+  });
+
+  it('exits 2 before parse reads or candidate output for conflicting episode IDs', async () => {
+    const { episode, reader } = offSeasonReaders();
+    const series = await reader.getSeriesById();
+    const rows = [episode(10, 3, 35), episode(10, 3, 34), episode(20, 20, 1)];
+    const observed = 'Alias.S03E34.Actual';
+    const home = { series: { id: 549 }, episodes: [rows[2]] };
+    const outside = { series: { id: 549 }, episodes: [rows[1]] };
+    const parses = new Map([
+      ['Alias.S01E01.1080p.WEB-DL-GRP', home],
+      ['Alias.S25E01.1080p.WEB-DL-GRP', home],
+      ['Alias.S03E35.1080p.WEB-DL-GRP', home],
+      ['Alias.S03E34.1080p.WEB-DL-GRP', outside],
+      [observed, outside],
+    ]);
+    const fetch = vi.fn(async (href: string) => {
+      const url = new URL(href);
+      if (url.pathname === '/api/v3/series/549') {
+        return Response.json({
+          ...series,
+          alternateTitles: [{ title: 'Alias', sceneSeasonNumber: 25 }],
+        });
+      }
+      if (url.pathname === '/api/v3/episode') return Response.json(rows);
+      const parse = parses.get(url.searchParams.get('title') ?? '');
+      if (url.pathname === '/api/v3/parse' && parse) return Response.json(parse);
+      throw new Error('unexpected Sonarr read ' + url.pathname);
+    });
+    vi.stubGlobal('fetch', fetch);
+    vi.stubEnv('SONARR_URL', 'http://sonarr.test');
+    vi.stubEnv('SONARR_API_KEY', 'offline-fixture');
+    const stdout = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        runMislabelBlock([
+          'off-season-check',
+          '--series', '549',
+          '--alias', 'Alias',
+          '--seasons', '3',
+          '--observed', observed,
+        ]),
+      ).resolves.toBe(2);
+      expect(stderr).toHaveBeenCalledExactlyOnceWith(
+        'mislabel-block: Sonarr episode inventory conflict for episode ID 10 in S3E35 and S3E34',
+      );
+      expect(stdout).not.toHaveBeenCalled();
+      expect(fetch.mock.calls.map(([href]) => new URL(href).pathname)).toEqual([
+        '/api/v3/series/549',
+        '/api/v3/episode',
+      ]);
+    } finally {
+      stderr.mockRestore();
+      stdout.mockRestore();
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('warns for every observed name the printed candidate leaves unmatched', async () => {
+    const unlistedEpisode = offSeasonObserved.replace('S03E34', 'S03E999');
+    const longPadding = offSeasonObserved.replace('S03E34', 'S003E34');
+    const args = parseMislabelBlockArgs([
+      ...offSeasonArgs,
+      '--observed', unlistedEpisode,
+      '--observed', longPadding,
+    ]);
+    if (args === 'help' || args.command !== 'off-season-check')
+      throw new Error('expected dry run args');
+    const { reader } = offSeasonReaders([unlistedEpisode, longPadding]);
+    const result = await runOffSeasonCheck(args, reader);
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('3\tblock\tall_outside_home\t/^Pokemon');
+    expect(result.output).toContain(
+      'An observed name whose posted episode is absent from that library season can pass its mapping check. ' +
+        'The candidate leaves that name unmatched.',
+    );
+    const warnings = result.output.split('\n').filter((line) => line.startsWith('WARNING'));
+    expect(warnings).toEqual(
+      [unlistedEpisode, longPadding].map(
+        (title) => 'WARNING S3 candidate leaves this observed title unmatched in JavaScript\t' + title,
+      ),
+    );
+    for (const title of [unlistedEpisode, longPadding]) {
+      expect(result.output).toContain(title + '\t549\tS03E34\toutside\t-');
+      expect(result.output).toContain('observed\t' + title + '\tno match');
+    }
   });
 
   it('omits a candidate that matches a supplied protected release name', async () => {

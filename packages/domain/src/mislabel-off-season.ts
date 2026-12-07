@@ -1,6 +1,12 @@
 // ADR-126 / DESIGN-055 D-05 — the staff dry run's probe plan and verdict.
 import type { SonarrEpisode, SonarrParse, SonarrSeries } from '@hnet/arr';
-import { offSeasonProbePattern, renderOffSeasonTerm, termMatchesRaw } from './release-terms';
+import {
+  MAX_OFF_SEASON_TERM_EPISODE,
+  MAX_OFF_SEASON_TERM_SEASON,
+  offSeasonProbePattern,
+  renderOffSeasonTerm,
+  termMatchesRaw,
+} from './release-terms';
 
 export { termMatchesRaw } from './release-terms';
 
@@ -31,6 +37,7 @@ type NoActionReason =
   | 'control_matched';
 
 type EpisodeSlot = Pick<SonarrEpisode, 'seasonNumber' | 'episodeNumber'>;
+type EpisodeRow = Pick<SonarrEpisode, 'id' | 'seriesId' | 'seasonNumber' | 'episodeNumber'>;
 
 interface OffSeasonPlan {
   seriesId: number;
@@ -49,7 +56,7 @@ interface OffSeasonInput {
   alias: string;
   postedSeasons: readonly number[];
   series: Pick<SonarrSeries, 'id' | 'alternateTitles'>;
-  episodeInventory: ReadonlyMap<number, EpisodeSlot>;
+  episodes: readonly EpisodeRow[];
   observed: readonly string[];
   controls: readonly string[];
   homeS01?: string;
@@ -101,7 +108,37 @@ function syntheticTitle(aliasWords: readonly string[], season: number, episode: 
   return aliasWords.join('.') + '.S' + s + 'E' + e + '.1080p.WEB-DL-GRP';
 }
 
+function validateEpisodeInventory(rows: readonly EpisodeRow[], seriesId: number) {
+  const byId = new Map<number, EpisodeSlot>();
+  const idBySlot = new Map<string, number>();
+  for (const { id, seriesId: episodeSeriesId, seasonNumber, episodeNumber } of rows) {
+    if (episodeSeriesId !== seriesId) {
+      throw new Error('Sonarr episode list contains a different series');
+    }
+    const slot = `S${seasonNumber}E${episodeNumber}`;
+    const previous = byId.get(id);
+    if (previous) {
+      if (previous.seasonNumber !== seasonNumber || previous.episodeNumber !== episodeNumber) {
+        throw new Error(
+          `Sonarr episode inventory conflict for episode ID ${id} in S${previous.seasonNumber}E${previous.episodeNumber} and ${slot}`,
+        );
+      }
+      continue;
+    }
+    const previousId = idBySlot.get(slot);
+    if (previousId !== undefined) {
+      throw new Error(
+        `Sonarr episode inventory conflict for slot ${slot} with IDs ${previousId} and ${id}`,
+      );
+    }
+    byId.set(id, { seasonNumber, episodeNumber });
+    idBySlot.set(slot, id);
+  }
+  return byId;
+}
+
 export function planOffSeasonCheck(input: OffSeasonInput): OffSeasonPlan {
+  const episodeInventory = validateEpisodeInventory(input.episodes, input.seriesId);
   const aliasWords = input.alias.split(/[\x20-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]+/).filter(Boolean);
   // Validate the alias and the non-empty list even when the series metadata precludes a verdict.
   offSeasonProbePattern(aliasWords, input.postedSeasons);
@@ -119,7 +156,7 @@ export function planOffSeasonCheck(input: OffSeasonInput): OffSeasonPlan {
     aliasWords,
     sceneSeason,
     bindingFailure,
-    episodeInventory: input.episodeInventory,
+    episodeInventory,
     controls: input.controls,
     homeProbes: [],
     seasons: seasonPlans,
@@ -164,18 +201,27 @@ export function planOffSeasonCheck(input: OffSeasonInput): OffSeasonPlan {
     }
   }
 
-  const episodeSlots = [...input.episodeInventory.values()];
+  const episodeSlots = [...episodeInventory.values()];
   for (const season of seasonPlans) {
     if (season.probes.length === 0) continue;
-    const numbers = episodeSlots
+    if (season.postedSeason > MAX_OFF_SEASON_TERM_SEASON) {
+      season.coverageIssue =
+        `posted season ${season.postedSeason} exceeds the candidate limit of ${MAX_OFF_SEASON_TERM_SEASON}`;
+      continue;
+    }
+    const episodes = episodeSlots
       .filter(({ seasonNumber }) => seasonNumber === season.postedSeason)
-      .map(({ episodeNumber }) => episodeNumber);
-    const episodes = [...new Set(numbers)].sort((a, b) => a - b);
+      .map(({ episodeNumber }) => episodeNumber)
+      .sort((a, b) => a - b);
+    const unrenderableEpisode = episodes.find((episode) => episode > MAX_OFF_SEASON_TERM_EPISODE);
     if (
       episodes.length === 0 ||
       episodes.some((episode) => !Number.isSafeInteger(episode) || episode < 0)
     ) {
       season.coverageIssue = 'library episode numbers are missing or invalid';
+    } else if (unrenderableEpisode !== undefined) {
+      season.coverageIssue =
+        `library episode ${unrenderableEpisode} exceeds the candidate limit of ${MAX_OFF_SEASON_TERM_EPISODE}`;
     } else if (episodes.length > MAX_OFF_SEASON_EPISODES) {
       season.coverageIssue =
         String(episodes.length) +

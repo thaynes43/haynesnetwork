@@ -597,42 +597,56 @@ const okEpisode = (n: number) => Number.isInteger(n) && n >= 1 && n <= 9999;
 const OFF_SEASON_SEPARATOR = '[^a-z0-9\\x00-\\x1f\\x7f-\\uFFFF]';
 const OFF_SEASON_BOUNDARY = '(?![a-z0-9\\u0080-\\uFFFF])';
 const OFF_SEASON_WORD = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}]*$/u;
+export const MAX_OFF_SEASON_TERM_SEASON = 99;
+export const MAX_OFF_SEASON_TERM_EPISODE = 999;
 
-function offSeasonNumbers(numbers: readonly number[]): string {
-  const values = [...new Set(numbers)].sort((a, b) => a - b);
-  return values.length === 1 ? String(values[0]) : `(?:${values.join('|')})`;
+function offSeasonNumbers(numbers: readonly number[], minDigits?: 1 | 2): string {
+  const values = [...new Set(numbers)].sort((a, b) => a - b).map((number) => {
+    const digits = String(number).padStart(minDigits ?? 0, '0');
+    return digits.length === minDigits ? `0?${digits}` : digits;
+  });
+  return values.length === 1 ? values[0]! : `(?:${values.join('|')})`;
 }
 
-function offSeasonTitlePrefix(aliasWords: readonly string[], seasons: readonly number[]): string {
+function offSeasonTitlePrefix(aliasWords: readonly string[]): string {
   if (aliasWords.length === 0 || !aliasWords.every((word) => OFF_SEASON_WORD.test(word))) {
     throw new Error('off-season term needs complete alias words');
   }
-  if (seasons.length === 0 || !seasons.every(okSeason)) {
-    throw new Error('off-season term needs explicit seasons from 0 to 999');
-  }
   const separator = OFF_SEASON_SEPARATOR + '+';
-  return `^${aliasWords.join(separator)}${separator}s0*${offSeasonNumbers(seasons)}e`;
+  return `^${aliasWords.join(separator)}${separator}`;
 }
 
-/** Identify which posted season an input title probes, including titles outside the candidate's episode set. */
+/** Identify which posted season an input title probes, including titles outside the candidate's match set. */
 export function offSeasonProbePattern(
   aliasWords: readonly string[],
   seasons: readonly number[],
 ): RegExp {
-  return new RegExp(`${offSeasonTitlePrefix(aliasWords, seasons)}[0-9]+${OFF_SEASON_BOUNDARY}`, 'i');
+  if (seasons.length === 0 || !seasons.every(okSeason)) {
+    throw new Error('off-season term needs explicit seasons from 0 to 999');
+  }
+  const prefix = offSeasonTitlePrefix(aliasWords);
+  return new RegExp(`${prefix}s0*${offSeasonNumbers(seasons)}e[0-9]+${OFF_SEASON_BOUNDARY}`, 'i');
 }
 
-/** A candidate bounded to the proved library episode numbers. Dashed ranges match on the first number. */
+/** Sonarr's standard parser pattern supplies the digit widths. Dashed ranges match on the first number. */
 export function renderOffSeasonTerm(
   aliasWords: readonly string[],
   seasons: readonly number[],
   episodes: readonly number[],
 ): string {
-  const prefix = offSeasonTitlePrefix(aliasWords, seasons);
-  if (episodes.length === 0 || !episodes.every((n) => Number.isSafeInteger(n) && n >= 0)) {
-    throw new Error('off-season term needs explicit episode numbers');
+  const prefix = offSeasonTitlePrefix(aliasWords);
+  if (seasons.length === 0 || !seasons.every((n) => okSeason(n) && n <= MAX_OFF_SEASON_TERM_SEASON)) {
+    throw new Error(`off-season term needs explicit seasons from 0 to ${MAX_OFF_SEASON_TERM_SEASON}`);
   }
-  return `/${prefix}0*${offSeasonNumbers(episodes)}${OFF_SEASON_BOUNDARY}/i`;
+  if (
+    episodes.length === 0 ||
+    !episodes.every((n) => Number.isSafeInteger(n) && n >= 0 && n <= MAX_OFF_SEASON_TERM_EPISODE)
+  ) {
+    throw new Error(
+      `off-season term needs explicit episode numbers from 0 to ${MAX_OFF_SEASON_TERM_EPISODE}`,
+    );
+  }
+  return `/${prefix}s${offSeasonNumbers(seasons, 1)}e${offSeasonNumbers(episodes, 2)}${OFF_SEASON_BOUNDARY}/i`;
 }
 
 export function renderMislabelNameTerm(parts: MislabelNameParts): string {

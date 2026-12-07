@@ -111,13 +111,7 @@ function slot(season: number, episode: number): string {
 export async function runOffSeasonCheck(args: OffSeasonArgs, sonarr: OffSeasonReader) {
   const series = await sonarr.getSeriesById(args.seriesId);
   const episodes = await sonarr.listEpisodes(args.seriesId);
-  if (episodes.some((episode) => episode.seriesId !== args.seriesId)) {
-    throw new Error('Sonarr episode list contains a different series');
-  }
-  const episodeInventory = new Map(
-    episodes.map(({ id, seasonNumber, episodeNumber }) => [id, { seasonNumber, episodeNumber }]),
-  );
-  const plan = planOffSeasonCheck({ ...args, series, episodeInventory });
+  const plan = planOffSeasonCheck({ ...args, series, episodes });
 
   const answers = new Map<string, SonarrParse>();
   const errors = new Map<string, string>();
@@ -169,7 +163,13 @@ export async function runOffSeasonCheck(args: OffSeasonArgs, sonarr: OffSeasonRe
 
   lines.push(
     '',
-    "A CANDIDATE is proved only for the probe table's titles, with any other names it matches (including different suffixes or release naming) still unproved, so collision checks and native Sonarr evaluation are required before any apply.",
+    'Sonarr mapping is known only for the resolved probe strings. ' +
+      'Raw candidate matching was checked in JavaScript only. ' +
+      'An observed name whose posted episode is absent from that library season can pass its mapping check. ' +
+      'The candidate leaves that name unmatched. ' +
+      "The digit limits follow Sonarr's standard parser pattern. " +
+      'Native .NET evaluation (DESIGN-055 Q-14) and Sonarr parser behaviour with trailing text remain unresolved. ' +
+      'Collision checks and native Sonarr evaluation are required before any apply.',
     'Posted season\tVerdict\tReason\tCANDIDATE',
   );
   const terms = new Map<number, string>();
@@ -206,6 +206,16 @@ export async function runOffSeasonCheck(args: OffSeasonArgs, sonarr: OffSeasonRe
   if (homeS01) describeMatches('home_s01', homeS01);
   if (homeScene) describeMatches('home_scene', homeScene);
   for (const control of new Set(args.controls)) describeMatches('control', control);
+
+  for (const { source, postedSeason, title } of report.probes) {
+    if (source !== 'observed') continue;
+    const term = terms.get(postedSeason);
+    if (term !== undefined && !termMatchesRaw(term, title)) {
+      lines.push(
+        `WARNING S${postedSeason} candidate leaves this observed title unmatched in JavaScript\t${title}`,
+      );
+    }
+  }
 
   const exitCode =
     errors.size > 0 ? 2 : report.seasons.some((season) => season.verdict === 'no_action') ? 1 : 0;

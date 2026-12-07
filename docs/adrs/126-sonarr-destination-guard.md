@@ -33,14 +33,21 @@ Evaluate each listed Posted Season (T-345) independently using Sonarr's read-onl
 season requires at least one exact observed release name and a synthesized probe for every
 episode number in that library season. Prove the Home Season (T-347) with both the alias's
 posted S01 and its listed scene season. Verify that every mapped episode belongs to the series
-and that its ID and slot agree with the episode inventory. A season is eligible only when every
-required season probe maps exclusively outside the Home Season.
+and that its ID and slot agree with the episode inventory. Identical ID and slot pairs are
+collapsed. A conflicting ID or multiple IDs for one slot invalidate the inventory and stop
+the entire check. A season is eligible only when every required season probe maps exclusively
+outside the Home Season.
 
 An Off-Season Term (T-348) is a CANDIDATE bounded to the synthesized probe episode numbers.
-Both home controls and all supplied `--control` titles must be unmatched. A CANDIDATE is proved
-only for the probe table's titles, with any other names it matches (including different suffixes
-or release naming) still unproved, so collision checks and native Sonarr evaluation are required
-before any apply.
+It uses one or two season digits and two or three episode digits, following the numeric forms in
+Sonarr's standard parser pattern. A season above 99 or a library episode above 999 precludes a
+candidate for that season. Both home controls and all supplied `--control` titles must be unmatched.
+
+Sonarr mapping is known only for the resolved probe strings. Raw candidate matching was checked in
+JavaScript only. An observed name whose posted episode is absent from that library season can pass
+its mapping check. The candidate leaves that name unmatched and the dry run warns. Native .NET
+evaluation (DESIGN-055 Q-14) and Sonarr parser behaviour with trailing text remain unresolved.
+Collision checks and native Sonarr evaluation are required before any apply.
 
 | ID | Consequence |
 |----|-------------|

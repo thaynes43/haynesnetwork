@@ -291,20 +291,26 @@ For each listed Posted Season (T-345), require at least one exact `--observed` t
 title for that alias and season plus one synthesized title per distinct episode number from the matching
 library season. For both home controls and season probes, each parsed episode's `seriesId`, when present,
 must equal the requested series. Its ID must exist in the requested series's episode inventory with the
-same season and episode number.
+same season and episode number. Identical ID and slot pairs are collapsed. A conflicting ID or
+multiple IDs for one slot fail the whole inventory with exit 2 before any parse probes.
 The cap is 100 synthesized episode probes per season. An empty list or one above the cap leaves that
 season unproved.
 
 `block` requires every expected season probe to resolve to this series with episodes exclusively outside
 the Home Season. The CANDIDATE Off-Season Term (T-348) starts with the exact alias words joined by ASCII
 separators, then requires the posted season and one of the synthesized probe episode numbers. Both
-numbers accept zero padding. A dashed range can match on its first episode number even when the second
-number is outside the set. The short alias stops at its own season token, so the long spelling needs its
-own check and term. Both home controls and all supplied `--control` titles are protected from matches.
+numbers accept zero padding within the numeric forms in Sonarr's standard parser pattern. The season
+uses one or two digits and the episode uses two or three. A season above 99 or a library episode above
+999 leaves the season without a candidate. A dashed range can match on its first episode number even
+when the second number is outside the set. The short alias stops at its own season token, so the long
+spelling needs its own check and term. Both home controls and all supplied `--control` titles are
+protected from matches.
 
-A CANDIDATE is proved only for the probe table's titles, with any other names it matches (including
-different suffixes or release naming) still unproved, so collision checks and native Sonarr evaluation
-are required before any apply.
+Sonarr mapping is known only for the resolved probe strings. Raw candidate matching was checked in
+JavaScript only. An observed name whose posted episode is absent from that library season can pass
+its mapping check. The candidate leaves that name unmatched and the dry run warns. Native .NET
+evaluation (Q-14) and Sonarr parser behaviour with trailing text remain unresolved. Collision checks
+and native Sonarr evaluation are required before any apply.
 
 `no_action` prints a reason and omits the season's term. `alias_not_listed` and
 `alias_without_scene_season` mean the alias or its scene season is absent. `home_season_unproved`
