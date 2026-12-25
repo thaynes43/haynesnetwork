@@ -138,6 +138,7 @@ describe('stub Radarr and Sonarr — one release profile each (D-25da)', () => {
       stubAuthentikBaseUrl: 'http://stub.invalid',
       stubBooksBaseUrl: 'http://stub.invalid',
       stubGoodreadsBaseUrl: 'http://stub.invalid',
+      stubOpenLibraryBaseUrl: 'http://stub.invalid',
       stubLazyLibrarianBaseUrl: 'http://stub.invalid',
       stubSabnzbdBaseUrl: 'http://stub.invalid',
       stubKapowarrBaseUrl: 'http://stub.invalid',
