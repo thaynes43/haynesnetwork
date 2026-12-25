@@ -3,8 +3,8 @@
 // implied edit), the link flow (vanity/URL resolve + public-shelf probe via the injected Goodreads client),
 // and the manual re-search ownership check.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { GbVolume, GoodreadsRssClient, GoodreadsShelfItem, GoogleBooksClient } from '@hnet/goodreads';
-import { syncBooks, type LazyLibrarianClientBundle } from '@hnet/domain';
+import { GoodreadsRssClient, type GbVolume, type GoodreadsShelfItem, type GoogleBooksClient } from '@hnet/goodreads';
+import { linkIntegration, syncBooks, type LazyLibrarianClientBundle } from '@hnet/domain';
 import { bootMigratedDb, caller, createUser, makeCtx, sessionUser, type TestDb } from './helpers';
 import type { TRPCContext } from '../src/trpc';
 
@@ -71,15 +71,25 @@ describe('integrations router — section gate', () => {
 });
 
 describe('integrations router — link + shelf', () => {
-  it('resolves the profile, probes the shelf, links, and reports coverage', async () => {
+  it('resolves a vanity profile, links valid empty RSS, and reports coverage', async () => {
     const admin = await createUser(t.db, { admin: true });
-    const ctx: TRPCContext = { ...makeCtx(t.db, sessionUser(admin)), goodreads: stubGoodreads() };
+    const ctx: TRPCContext = {
+      ...makeCtx(t.db, sessionUser(admin)),
+      goodreads: new GoodreadsRssClient({
+        baseUrl: 'https://example.test',
+        fetchImpl: async (url) => String(url) === 'https://example.test/fixture'
+          ? new Response(null, { status: 302, headers: { location: '/user/show/42-fixture' } })
+          : new Response('<rss version="2.0"><channel/></rss>'),
+      }),
+      googleBooks: stubGoogleBooks(null),
+      lazylibrarian: stubLazyLibrarian(),
+    };
 
     const linked = await caller(ctx).integrations.link({
-      profileRef: 'https://www.goodreads.com/haynesnetwork',
+      profileRef: 'https://www.goodreads.com/fixture',
     });
     expect(linked.integration.linked).toBe(true);
-    expect(linked.integration.externalUserId).toBe('202652880');
+    expect(linked.integration.externalUserId).toBe('42');
 
     const status = await caller(ctx).integrations.status();
     expect(status.integration.linked).toBe(true);
@@ -163,19 +173,54 @@ describe('integrations router — link + shelf', () => {
     await caller(ctx).integrations.unlink();
   });
 
-  it('rejects an unreadable/private shelf with UNPROCESSABLE_CONTENT', async () => {
+  it.each([
+    [404, '<html>fixture page</html>', /retired.*RSS.*October 2026/i],
+    [410, '', /retired.*RSS/i],
+    [403, '<html>fixture page</html>', /denied access/i],
+    [503, '', /unavailable/i],
+    [200, '<html>fixture page</html>', /retired.*RSS/i],
+    [200, '<rss><channel>', /retired.*RSS/i],
+    [200, '', /retired.*RSS/i],
+  ] as const)('rejects an unavailable shelf (HTTP %i, case %#) before linking', async (status, body, expected) => {
     const admin = await createUser(t.db, { admin: true });
-    const ctx: TRPCContext = {
+    const probes: string[] = [];
+    const api = caller({
       ...makeCtx(t.db, sessionUser(admin)),
-      goodreads: stubGoodreads({
-        fetchShelf: async () => {
-          throw new Error('403 private');
+      goodreads: new GoodreadsRssClient({
+        baseUrl: 'https://example.test',
+        retries: 0,
+        fetchImpl: async (url) => {
+          probes.push(String(url));
+          return new Response(body, { status });
         },
       }),
-    };
-    expect(
-      await codeOf(() => caller(ctx).integrations.link({ profileRef: '202652880' })),
-    ).toBe('UNPROCESSABLE_CONTENT');
+    }).integrations;
+    const result = api.link({ profileRef: 'https://www.goodreads.com/user/show/42-fixture' });
+    await expect(result).rejects.toMatchObject({
+      code: 'UNPROCESSABLE_CONTENT',
+      message: expect.stringMatching(expected),
+    });
+    await expect(result).rejects.not.toThrow(/public|private|privacy|found your profile|fixture|example\.test/i);
+    expect(probes).toEqual(['https://example.test/review/list_rss/42?shelf=to-read']);
+    expect((await api.status()).integration).toMatchObject({ status: 'unlinked', externalUserId: null });
+  });
+
+  it('leaves a saved link intact when a replacement profile returns HTML', async () => {
+    const admin = await createUser(t.db, { admin: true });
+    await linkIntegration({
+      db: t.db, userId: admin.id, actorId: admin.id, provider: 'goodreads',
+      externalUserId: '41', profileRef: '41', shelves: ['read'],
+    });
+    const api = caller({
+      ...makeCtx(t.db, sessionUser(admin)),
+      goodreads: new GoodreadsRssClient({
+        baseUrl: 'https://example.test',
+        fetchImpl: async () => new Response('<html>Sign in</html>'),
+      }),
+    }).integrations;
+    const before = await api.status();
+    await expect(api.link({ profileRef: '42' })).rejects.toMatchObject({ code: 'UNPROCESSABLE_CONTENT' });
+    expect(await api.status()).toEqual(before);
   });
 
   it('rejects an unresolvable profile with UNPROCESSABLE_CONTENT', async () => {
@@ -188,8 +233,9 @@ describe('integrations router — link + shelf', () => {
         },
       }),
     };
-    expect(
-      await codeOf(() => caller(ctx).integrations.link({ profileRef: 'https://x/nope' })),
-    ).toBe('UNPROCESSABLE_CONTENT');
+    await expect(caller(ctx).integrations.link({ profileRef: 'https://x/nope' })).rejects.toMatchObject({
+      code: 'UNPROCESSABLE_CONTENT',
+      message: expect.stringContaining('Could not find a Goodreads user'),
+    });
   });
 });

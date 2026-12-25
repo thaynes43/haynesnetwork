@@ -1,10 +1,7 @@
-// ADR-055 / DESIGN-028 (PLAN-044) — the read-only Goodreads shelf-RSS client. A Goodreads shelf RSS lives
-// at `{base}/review/list_rss/{userId}?shelf={shelf}` (PUBLIC — the shelf must be public; no OAuth, no key;
-// the durable path since the Goodreads API was retired 2020 — see the books-list-sources research §0/§1).
-// Each <item> carries flat, non-namespaced custom tags (book_id, author_name, isbn, book_image_url,
-// user_date_added). The parser tolerates the feed's sparseness (any field may be missing/blank) and
-// CDATA-wrapped text (titles/descriptions). feedparser semantics, hand-rolled to avoid an XML dependency.
-import { GoodreadsHttpError } from './errors';
+// ADR-055 / DESIGN-028 D-03 — read-only shelf client. Goodreads retired public RSS in October
+// 2026. Only a complete feed can authorize a link or replace a previously synced shelf.
+import { SaxesParser } from 'saxes';
+import { GoodreadsError, GoodreadsHttpError } from './errors';
 import { getText, type GetOptions } from './http';
 
 /** One book read off a shelf RSS <item>. Fields the feed omits come back null (sparseness-tolerant). */
@@ -21,65 +18,89 @@ export interface GoodreadsShelfItem {
   shelvedAt: Date | null;
 }
 
-const ENTITIES: Record<string, string> = {
-  '&amp;': '&',
-  '&lt;': '<',
-  '&gt;': '>',
-  '&quot;': '"',
-  '&apos;': "'",
-  '&#39;': "'",
-};
-
-function decodeEntities(s: string): string {
-  return s.replace(/&(amp|lt|gt|quot|apos|#39);/g, (m) => ENTITIES[m] ?? m);
-}
-
-/** Read one tag's text out of an <item> block, unwrapping CDATA and decoding entities. */
-function tag(block: string, name: string): string | null {
-  const re = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`, 'i');
-  const m = re.exec(block);
-  if (!m) return null;
-  let inner = (m[1] ?? '').trim();
-  const cdata = /^<!\[CDATA\[([\s\S]*?)\]\]>$/.exec(inner);
-  if (cdata) inner = (cdata[1] ?? '').trim();
-  else inner = decodeEntities(inner);
-  return inner.length > 0 ? inner : null;
-}
-
 const toDate = (v: string | null): Date | null => {
   if (!v) return null;
   const d = new Date(v);
   return Number.isNaN(d.getTime()) ? null : d;
 };
 
-/**
- * Parse a Goodreads shelf RSS document into items. Exported for unit tests (fixture feeds incl. sparse
- * entries). Items without a <book_id> are skipped (nothing to key on).
- */
+function shelfItem(fields: Map<string, string>): GoodreadsShelfItem | null {
+  const externalBookId = fields.get('book_id') ?? fields.get('guid');
+  if (!externalBookId) return null;
+  return {
+    externalBookId,
+    title: fields.get('title') ?? '(untitled)',
+    author: fields.get('author_name') ?? null,
+    isbn: normalizeIsbn(fields.get('isbn13')) ?? normalizeIsbn(fields.get('isbn')),
+    coverUrl: fields.get('book_large_image_url') ?? fields.get('book_image_url') ?? null,
+    shelvedAt: toDate(fields.get('user_date_added') ?? fields.get('pubDate') ?? null),
+  };
+}
+
+function invalidFeed(): never {
+  // Parser diagnostics can contain upstream text. Only this fixed message reaches sync history.
+  throw new GoodreadsError('Goodreads did not return a valid shelf RSS feed.');
+}
+
+// RSS 2.0 channel metadata and namespaced extensions may accompany an empty shelf.
+// An error page or misspelled item element inside a channel must not count as one.
+const CHANNEL_METADATA = new Set([
+  'title', 'link', 'description', 'language', 'copyright', 'managingEditor', 'webMaster',
+  'pubDate', 'lastBuildDate', 'category', 'generator', 'docs', 'cloud', 'ttl', 'image',
+  'rating', 'textInput', 'skipHours', 'skipDays',
+]);
+
+/** Validate through EOF, even after the last item. A partial snapshot could remove saved books. */
 export function parseShelfRss(xml: string): GoodreadsShelfItem[] {
+  const parser = new SaxesParser({ xmlns: true });
   const items: GoodreadsShelfItem[] = [];
-  const itemRe = /<item>([\s\S]*?)<\/item>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = itemRe.exec(xml)) !== null) {
-    const block = match[1] ?? '';
-    const externalBookId = tag(block, 'book_id') ?? tag(block, 'guid');
-    if (!externalBookId) continue;
-    const isbn13 = tag(block, 'isbn13');
-    const isbn = isbn13 && isbn13 !== 'nan' ? isbn13 : normalizeIsbn(tag(block, 'isbn'));
-    items.push({
-      externalBookId,
-      title: tag(block, 'title') ?? '(untitled)',
-      author: tag(block, 'author_name'),
-      isbn,
-      coverUrl: tag(block, 'book_large_image_url') ?? tag(block, 'book_image_url'),
-      shelvedAt: toDate(tag(block, 'user_date_added') ?? tag(block, 'pubDate')),
-    });
-  }
+  let depth = 0;
+  let sawChannel = false;
+  let sawItem = false;
+  let fields: Map<string, string> | undefined;
+  let text = '';
+
+  parser.on('error', invalidFeed);
+  parser.on('doctype', invalidFeed);
+  parser.on('opentag', ({ name, uri }) => {
+    depth += 1;
+    if (depth === 1 && (name !== 'rss' || uri)) invalidFeed();
+    if (depth === 2) {
+      if (name !== 'channel' || uri || sawChannel) invalidFeed();
+      sawChannel = true;
+    }
+    if (name === 'item') {
+      if (depth !== 3 || uri) invalidFeed();
+      sawItem = true;
+      fields = new Map();
+    } else if (depth === 3 && !uri && !CHANNEL_METADATA.has(name)) {
+      invalidFeed();
+    }
+    if (depth === 4 && fields) text = '';
+  });
+  const readText = (chunk: string) => {
+    if (depth === 4 && fields) text += chunk;
+    else if ((depth <= 2 || (depth === 3 && fields)) && chunk.trim()) invalidFeed();
+  };
+  parser.on('text', readText);
+  parser.on('cdata', readText);
+  parser.on('closetag', ({ name, uri }) => {
+    if (depth === 4 && fields && !uri && text.trim()) fields.set(name, text.trim());
+    if (depth === 3 && fields) {
+      const item = shelfItem(fields);
+      if (item) items.push(item);
+      fields = undefined;
+    }
+    depth -= 1;
+  });
+  parser.write(xml).close();
+  // Keep skipping sparse, keyless entries in a usable feed. Only a real zero-item channel is empty.
+  if (!sawChannel || (sawItem && items.length === 0)) invalidFeed();
   return items;
 }
 
 /** Goodreads writes 'nan' / blank for missing ISBNs — normalize those to null. */
-function normalizeIsbn(v: string | null): string | null {
+function normalizeIsbn(v: string | undefined): string | null {
   if (!v) return null;
   const t = v.trim();
   return t.length > 0 && t.toLowerCase() !== 'nan' ? t : null;
@@ -130,7 +151,7 @@ export function resolveStartUrl(ref: string, baseUrl: string): string {
 
 /**
  * The three BUILT-IN Goodreads exclusive shelves — they exist on every account (even empty), so a fetch
- * failure on one of them means "private / unreachable / transient", never "the shelf does not exist".
+ * failure on one of them means the feed is unavailable, never that the shelf is empty.
  */
 export const GOODREADS_BUILTIN_SHELVES = ['to-read', 'currently-reading', 'read'] as const;
 
@@ -138,8 +159,7 @@ export const GOODREADS_BUILTIN_SHELVES = ['to-read', 'currently-reading', 'read'
  * ADR-057 / PLAN-045 A3 — is this fetch failure "a CUSTOM shelf that simply doesn't exist"? Goodreads
  * 404s the shelf RSS for a slug the account never created (e.g. 'did-not-finish', which is a conventional
  * custom shelf, not a built-in). The sync treats that as an EMPTY shelf (zero items, still synced), NOT an
- * integration error. A built-in shelf is never "absent" — a 404 there means the profile went private /
- * unreachable, which must surface as the integration error it is (and must NOT tombstone the mirror).
+ * integration error. A built-in shelf 404 includes the retired endpoint and must preserve the mirror.
  */
 export function isAbsentCustomShelfError(shelf: string, error: unknown): boolean {
   if ((GOODREADS_BUILTIN_SHELVES as readonly string[]).includes(shelf)) return false;
@@ -217,6 +237,7 @@ export class GoodreadsRssClient {
     const xml = await getText(this.shelfUrl(userId, shelf), {
       ...this.opts,
       accept: 'application/rss+xml, text/xml, application/xml, */*',
+      omitErrorBody: true,
     });
     return parseShelfRss(xml);
   }

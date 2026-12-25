@@ -1,0 +1,76 @@
+// DESIGN-028 D-03 — render the real linking guidance against synthetic query results.
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AboutContent } from '../../app/(app)/about/about-content';
+import { GoodreadsClient } from '../../app/(app)/integrations/goodreads/goodreads-client';
+import { IntegrationsClient } from '../../app/(app)/integrations/integrations-client';
+
+const { query, link } = vi.hoisted(() => ({ query: vi.fn(), link: vi.fn() }));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({}),
+  useSearchParams: () => new URLSearchParams(),
+  usePathname: () => '/integrations/goodreads',
+}));
+vi.mock('@/lib/trpc-client', () => ({
+  trpc: {
+    useUtils: () => ({}),
+    integrations: {
+      status: { useQuery: query },
+      overview: { useQuery: query },
+      items: { useQuery: () => ({}) },
+      link: { useMutation: link },
+      unlink: { useMutation: () => ({}) },
+    },
+  },
+}));
+
+describe('Goodreads shelf availability', () => {
+  beforeEach(() => {
+    query.mockReturnValue({ data: { integration: { linked: false, status: 'unlinked' }, shelves: [] } });
+    link.mockReturnValue({ isError: false });
+  });
+
+  it('explains retirement across the hub, profile form and help without suggesting public shelves', () => {
+    const hub = renderToStaticMarkup(createElement(IntegrationsClient));
+    const form = renderToStaticMarkup(createElement(GoodreadsClient));
+    const help = renderToStaticMarkup(createElement(AboutContent, { trashWindowDays: 7 }));
+    for (const markup of [hub, form, help]) {
+      expect(markup).toMatch(/retired.*RSS feeds/);
+      expect(markup).not.toMatch(/public (shelves|Goodreads)|shelves must be|Settings → Privacy/i);
+    }
+    expect(form).toContain('profile URL or numeric ID');
+  });
+
+  it('shows just the probe error in place of the initial hint', () => {
+    link.mockReturnValue({ isError: true, error: { message: 'Feed unavailable.' } });
+    const form = renderToStaticMarkup(createElement(GoodreadsClient));
+    expect(form).toContain('role="alert"');
+    expect(form).toContain('Feed unavailable.');
+    expect(form).not.toMatch(/field-hint|public|privacy/i);
+  });
+
+  it('shows saved coverage after a failed sync without displaying the raw sync error', () => {
+    query.mockReturnValue({
+      data: {
+        integration: {
+          linked: false,
+          status: 'error',
+          shelves: ['to-read'],
+          profileRef: '42',
+          lastSyncError: 'upstream fixture text',
+          lastSyncedAt: '2026-09-01T00:00:00Z',
+        },
+        shelves: [],
+        headline: { total: 2, covered: 1, pct: 50 },
+      },
+    });
+    const overview = renderToStaticMarkup(createElement(GoodreadsClient));
+    expect(overview).toContain('50%');
+    expect(overview).toContain('Your link is still saved');
+    for (const markup of [overview, renderToStaticMarkup(createElement(IntegrationsClient))]) {
+      expect(markup).toContain('Sync unavailable');
+      expect(markup).not.toMatch(/Not linked|First sync in progress|upstream fixture text/);
+    }
+  });
+});

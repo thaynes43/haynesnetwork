@@ -218,10 +218,8 @@ export function AboutContent({ trashWindowDays }: { trashWindowDays: number }) {
           you add to your Plex Watchlist gets picked up by Seerr as well.
         </p>
         <p>
-          Books work differently: there is no request form. Your Goodreads shelf is the request
-          form. Head over to the{' '}
-          <Link href="/integrations/goodreads">Goodreads integration</Link> to get started, and
-          see the Goodreads section below for how it works.
+          Book requests from Goodreads shelves are unavailable. See the{' '}
+          <Link href="/integrations/goodreads">Goodreads integration</Link> for your saved shelves.
         </p>
       </AboutSection>
 
@@ -231,21 +229,16 @@ export function AboutContent({ trashWindowDays }: { trashWindowDays: number }) {
         glyph={<GoodreadsGlyph {...GLYPH} />}
       >
         <p>
-          Head to <strong>user menu &rarr; Integrations &rarr;</strong>{' '}
-          <strong>
-            <Link href="/integrations/goodreads">Goodreads</Link>
-          </strong>{' '}
-          and paste your public Goodreads profile URL. One per person, and your shelves must be
-          public (Goodreads <strong>Settings &rarr; Privacy</strong>).
+          Goodreads{' '}
+          <a href="https://www.goodreads.com/blog/show/20-more-rss-feeds" {...EXT}>
+            retired its RSS feeds
+          </a>{' '}
+          in October 2026. We used those feeds to link profiles
+          and check for new books. Changing your privacy settings won&rsquo;t restore the feeds.
         </p>
         <p>
-          From there the backend works to fill the library with everything on your shelves. The
-          sync runs hourly and retries automatically. Popular titles land fast; obscure ones can
-          take days to track down.
-        </p>
-        <p>
-          There is no need to worry about which format to ask for: we always search for{' '}
-          <strong>both the ebook and the audiobook</strong> of everything you shelve.
+          If you linked before, you can still see your last synced shelves under{' '}
+          <Link href="/integrations/goodreads">Integrations &rarr; Goodreads</Link>.
         </p>
       </AboutSection>
 

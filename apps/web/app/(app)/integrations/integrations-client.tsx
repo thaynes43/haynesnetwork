@@ -46,6 +46,8 @@ function GoodreadsCard() {
         </span>
         {checking ? (
           <span className="badge badge--muted">Checking…</span>
+        ) : data?.integration.status === 'error' ? (
+          <span className="badge badge--warn">Sync unavailable</span>
         ) : linked ? (
           <span className="badge badge--ok">Linked</span>
         ) : (
@@ -57,7 +59,7 @@ function GoodreadsCard() {
       <span className="hub-card__stats">
         {checking ? null : !linked ? (
           <span className="hub-card__hint">
-            Link your public shelves and we&rsquo;ll request the books you don&rsquo;t have yet.
+            Goodreads retired the RSS feeds used to link and update shelves.
           </span>
         ) : pending ? (
           <span className="hub-card__hint" data-testid="hub-card-pending">
@@ -92,8 +94,7 @@ export function IntegrationsClient() {
     <div className="integrations-page">
       <h1 className="page-title">Integrations</h1>
       <p className="muted integrations-intro">
-        Link your reading and watching accounts so we can be your source. Each provider gets its own
-        page with stats and your shelved items.
+        Check your connections and view previously synced items.
       </p>
       <div className="hub-cards" data-testid="integrations-hub">
         <GoodreadsCard />

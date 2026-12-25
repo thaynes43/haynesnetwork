@@ -27,7 +27,13 @@ import {
   type EnrichedShelfItem,
   type ShelfWallItem,
 } from '@hnet/domain';
-import { isAbsentCustomShelfError, isComicText, type GoodreadsShelfItem } from '@hnet/goodreads';
+import {
+  classifyGoodreadsFailure,
+  GoodreadsHttpError,
+  isAbsentCustomShelfError,
+  isComicText,
+  type GoodreadsShelfItem,
+} from '@hnet/goodreads';
 import { booksCoverUrlFor } from '../books-query';
 import type { UserIntegrationRow } from '@hnet/db';
 import { router } from '../trpc';
@@ -42,6 +48,16 @@ import {
 import { integrationsProcedure } from '../middleware/role';
 
 const PROVIDER = 'goodreads' as const;
+
+function shelfProbeMessage(error: unknown): string {
+  if (error instanceof GoodreadsHttpError && (error.status === 401 || error.status === 403)) {
+    return 'Goodreads denied access to the shelf feed. We couldn’t link your shelves.';
+  }
+  if (classifyGoodreadsFailure(error) === 'transient') {
+    return 'The Goodreads shelf feed is unavailable right now. We couldn’t link your shelves.';
+  }
+  return 'Goodreads retired its RSS feeds in October 2026. Without a readable shelf feed, we can’t link your shelves.';
+}
 
 /**
  * Fresh-link fast path (PLAN-044 live-acceptance fix): run the FIRST shelf sync for a just-linked integration
@@ -79,7 +95,7 @@ async function runFirstGoodreadsSync(
   const syncedShelves: string[] = [];
   for (const shelf of integration.shelves) {
     // ADR-057 / A3 — an absent CUSTOM shelf (404 on e.g. 'did-not-finish') reads as EMPTY, not an error;
-    // a built-in shelf failure still throws (private/unreachable — the sync-error path).
+    // a built-in shelf failure still throws (unavailable feed — the sync-error path).
     let items: GoodreadsShelfItem[];
     try {
       items = await rss.fetchShelf(integration.externalUserId, shelf);
@@ -222,9 +238,8 @@ export const integrationsRouter = router({
   }),
 
   /**
-   * Link (or re-link) the caller's PUBLIC Goodreads profile. Resolves a vanity URL → numeric id (following
-   * the redirect server-side) and PROBES the public want shelf is reachable BEFORE persisting — so a
-   * private / mistyped profile is rejected with an actionable message, not linked into a broken state.
+   * Resolving a reference identifies a candidate id only. Require readable shelf RSS before writing
+   * a new link or replacing a saved one (DESIGN-028 D-03).
    */
   link: integrationsProcedure
     .input(z.object({ profileRef: z.string().trim().min(1).max(500) }))
@@ -240,14 +255,10 @@ export const integrationsRouter = router({
               '(e.g. https://www.goodreads.com/haynesnetwork or .../user/show/12345-name) or your numeric id.',
           );
         }
-        // Reachability probe: the want shelf RSS must be PUBLIC + parseable.
         try {
           await rss.fetchShelf(externalUserId, 'to-read');
-        } catch {
-          throw new InvalidGoodreadsProfileError(
-            'We found your profile but could not read your "to-read" shelf. Make sure your Goodreads ' +
-              'shelves are PUBLIC (Settings → Privacy), then try linking again.',
-          );
+        } catch (error) {
+          throw new InvalidGoodreadsProfileError(shelfProbeMessage(error));
         }
         const { integration } = await linkIntegration({
           db: ctx.db,

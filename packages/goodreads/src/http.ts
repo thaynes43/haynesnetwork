@@ -69,7 +69,7 @@ export function redactKey(url: string): string {
   return url.replace(/([?&])key=[^&]*/i, '$1key=REDACTED');
 }
 
-export async function getText(url: string, options: GetOptions = {}): Promise<string> {
+export async function getText(url: string, options: GetOptions & { omitErrorBody?: boolean } = {}): Promise<string> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const retries = options.retries ?? DEFAULT_RETRIES;
   const backoffMs = options.backoffMs ?? DEFAULT_BACKOFF_MS;
@@ -121,7 +121,8 @@ export async function getText(url: string, options: GetOptions = {}): Promise<st
         await sleepImpl(nextBackoffMs(backoffMs, attempt, response.headers.get('retry-after')));
         continue;
       }
-      throw new GoodreadsHttpError(response.status, redacted, snippet || undefined);
+      // Google Books needs the quota detail. Shelf errors go to sync history and must omit page content.
+      throw new GoodreadsHttpError(response.status, redacted, options.omitErrorBody ? undefined : snippet || undefined);
     }
     return response.text();
   }
