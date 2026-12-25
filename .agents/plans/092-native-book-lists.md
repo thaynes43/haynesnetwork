@@ -10,4 +10,4 @@
 | S3 | D-06 to D-08: router, pages, hub card, e2e | S1, S2 merged |
 | S4 | Independent review of S1 to S3, release, GitOps image bump, live read-only check | S3 |
 
-S1 and S2 merge dark: nothing reaches the new code until S3. Open PRs hold migrations 0112, 0115 and 0116; Drizzle skips an entry whose `when` is older than the last one applied, so whichever merges after S2 must refresh its journal `when`.
+S1 and S2 merge dark: nothing reaches the new code until S3. Open PRs hold migrations 0112, 0115 and 0116; Drizzle skips an entry whose `when` is older than the last one applied, so any PR with a migration, S1 and S2 included, must rebase and set its journal `when` later than every entry on main just before it merges. The coordinator merges S1 and S2 one at a time and checks this on the second.
