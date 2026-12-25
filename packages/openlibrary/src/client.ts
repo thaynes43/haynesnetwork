@@ -6,7 +6,13 @@ import {
   OpenLibraryTimeoutError,
 } from './errors';
 import { normalizeIsbn } from './isbn';
-import { searchResponseSchema, type BookCandidate, type BookSearchQuery } from './schemas';
+import {
+  searchEditionSchema,
+  searchWorkSchema,
+  searchResponseSchema,
+  type BookCandidate,
+  type BookSearchQuery,
+} from './schemas';
 
 export const OPENLIBRARY_SEARCH_FIELDS = [
   'key',
@@ -27,7 +33,8 @@ export function normalizeBookSearchQuery(query: BookSearchQuery): BookSearchQuer
   if (query.mode === 'isbn') return { mode: 'isbn', isbn: normalizeIsbn(query.isbn) };
   if (query.mode === 'any') {
     const text = clean(query.text);
-    if (!text) throw new OpenLibraryInputError('Enter search words');
+    if ([...text].length < 3)
+      throw new OpenLibraryInputError('Enter at least 3 characters, or search by title.');
     return { mode: 'any', text };
   }
   const title = clean(query.title);
@@ -85,6 +92,13 @@ export class OpenLibraryClient {
         throw new OpenLibraryNetworkError();
       }
       if (!response.ok) {
+        if (response.status === 422 && query.mode !== 'isbn') {
+          throw new OpenLibraryInputError(
+            query.mode === 'title'
+              ? 'Try a longer title or add the author.'
+              : 'Try a longer search, or search by title.',
+          );
+        }
         const retry = Number(response.headers.get('retry-after'));
         throw new OpenLibraryHttpError(
           response.status,
@@ -101,8 +115,21 @@ export class OpenLibraryClient {
       const parsed = searchResponseSchema.safeParse(body);
       if (!parsed.success) throw new OpenLibraryBodyError();
       const works = new Map<string, BookCandidate>();
-      for (const doc of parsed.data.docs) {
-        const editions = (doc.editions?.docs ?? []).map((edition) => {
+      for (const raw of parsed.data.docs) {
+        const parsedDoc = searchWorkSchema.safeParse(raw);
+        if (!parsedDoc.success) continue;
+        const doc = parsedDoc.data;
+        const rawEditions =
+          doc.editions &&
+          typeof doc.editions === 'object' &&
+          'docs' in doc.editions &&
+          Array.isArray(doc.editions.docs)
+            ? doc.editions.docs
+            : [];
+        const editions = rawEditions.flatMap((raw: unknown) => {
+          const parsedEdition = searchEditionSchema.safeParse(raw);
+          if (!parsedEdition.success) return [];
+          const edition = parsedEdition.data;
           const isbns = (edition.isbn ?? []).flatMap((isbn) => {
             try {
               return [normalizeIsbn(isbn)];
@@ -110,7 +137,7 @@ export class OpenLibraryClient {
               return [];
             }
           });
-          return { edition, isbns };
+          return [{ edition, isbns }];
         });
         const matched =
           query.mode === 'isbn'
@@ -136,6 +163,7 @@ export class OpenLibraryClient {
         const previous = works.get(workKey);
         if (!previous || (!previous.edition && candidate.edition)) works.set(workKey, candidate);
       }
+      if (parsed.data.docs.length > 0 && works.size === 0) throw new OpenLibraryBodyError();
       return [...works.values()].slice(0, 20);
     } finally {
       clearTimeout(timer);

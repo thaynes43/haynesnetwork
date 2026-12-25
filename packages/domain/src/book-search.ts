@@ -4,6 +4,7 @@ import {
   bookCandidateSchema,
   normalizeBookSearchQuery,
   OpenLibraryHttpError,
+  OpenLibraryInputError,
   type BookCandidate,
   type BookSearchQuery,
   type OpenLibraryClient,
@@ -83,6 +84,7 @@ export async function searchBooks(input: {
     try {
       found = await input.client.search(query);
     } catch (error) {
+      if (error instanceof OpenLibraryInputError) throw error;
       return failure(error instanceof OpenLibraryHttpError ? error.retryAfterSeconds : 1);
     }
     const fetchedAt = clock();

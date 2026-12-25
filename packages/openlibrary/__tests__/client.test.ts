@@ -97,7 +97,7 @@ describe('anonymous Open Library search', () => {
     const client = new OpenLibraryClient({
       fetchImpl: async () => response([{ key: 'OL1W', title: 'A / B / C' }]),
     });
-    expect(await client.search({ mode: 'any', text: 'A' })).toEqual([
+    expect(await client.search({ mode: 'any', text: 'Alpha' })).toEqual([
       {
         workKey: 'OL1W',
         title: 'A / B / C',
@@ -119,6 +119,87 @@ describe('anonymous Open Library search', () => {
       expect(fetchImpl).not.toHaveBeenCalled();
     },
   );
+  it.each(['it', '', '  x  '])(
+    'refuses short free-text query %j before a call, with title guidance',
+    async (text) => {
+      const fetchImpl = vi.fn<typeof fetch>();
+      await expect(
+        new OpenLibraryClient({ fetchImpl }).search({ mode: 'any', text }),
+      ).rejects.toThrow('at least 3 characters, or search by title');
+      expect(fetchImpl).not.toHaveBeenCalled();
+    },
+  );
+  it('allows a two-character title search', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => response([]));
+    expect(
+      await new OpenLibraryClient({ fetchImpl }).search({ mode: 'title', title: 'It' }),
+    ).toEqual([]);
+    expect(new URL(String(fetchImpl.mock.calls[0]?.[0])).searchParams.get('title')).toBe('it');
+  });
+  it.each([
+    { mode: 'title', title: 'It' },
+    { mode: 'any', text: 'valid words' },
+  ] as const)('reports an upstream 422 as input guidance for %j', async (query) => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () => new Response('private upstream body', { status: 422 }),
+    );
+    await expect(new OpenLibraryClient({ fetchImpl }).search(query)).rejects.toBeInstanceOf(
+      OpenLibraryInputError,
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+  it('keeps good works and editions beside bad records and treats optional nulls as absent', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      response([
+        null,
+        { key: '/authors/OL1A', title: 'Bad key' },
+        { key: 'OL5W' },
+        {
+          ...work,
+          author_name: null,
+          first_publish_year: null,
+          cover_i: null,
+          language: null,
+          editions: { docs: [null, { key: 'OL9M' }, { ...edition, isbn: null, language: null }] },
+        },
+        { key: 'OL6W', title: 'Another', editions: null },
+      ]),
+    );
+    expect(
+      await new OpenLibraryClient({ fetchImpl }).search({ mode: 'any', text: 'alpha' }),
+    ).toEqual([
+      {
+        workKey: 'OL1W',
+        title: 'A',
+        authors: [],
+        firstPublishYear: null,
+        coverId: null,
+        languages: [],
+        edition: { key: 'OL11M', title: 'A', isbn13: null, language: null },
+      },
+      {
+        workKey: 'OL6W',
+        title: 'Another',
+        authors: [],
+        firstPublishYear: null,
+        coverId: null,
+        languages: [],
+        edition: null,
+      },
+    ]);
+  });
+  it('an entirely unusable nonempty answer is malformed, while a valid work survives bad editions', async () => {
+    await expect(
+      new OpenLibraryClient({
+        fetchImpl: async () => response([null, { key: 'OL1W', title: '' }]),
+      }).search({ mode: 'any', text: 'alpha' }),
+    ).rejects.toBeInstanceOf(OpenLibraryBodyError);
+    expect(
+      await new OpenLibraryClient({
+        fetchImpl: async () => response([{ ...work, editions: { docs: [null] } }]),
+      }).search({ mode: 'any', text: 'alpha' }),
+    ).toMatchObject([{ workKey: 'OL1W', edition: null }]);
+  });
   it('handles ISBN X and ISBN-13 check digits and cover ids', () => {
     expect(normalizeIsbn('0-8044-2957-X')).toBe('9780804429573');
     expect(normalizeIsbn('9780306406157')).toBe('9780306406157');
@@ -131,7 +212,7 @@ describe('anonymous Open Library search', () => {
       async () => new Response('{}', { status: 429, headers: { 'retry-after': '12' } }),
     );
     await expect(
-      new OpenLibraryClient({ fetchImpl }).search({ mode: 'any', text: 'A' }),
+      new OpenLibraryClient({ fetchImpl }).search({ mode: 'any', text: 'Alpha' }),
     ).rejects.toMatchObject({ status: 429, retryAfterSeconds: 12 });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
@@ -139,7 +220,7 @@ describe('anonymous Open Library search', () => {
     await expect(
       new OpenLibraryClient({ fetchImpl: async () => new Response('', { status: 503 }) }).search({
         mode: 'any',
-        text: 'A',
+        text: 'Alpha',
       }),
     ).rejects.toBeInstanceOf(OpenLibraryHttpError);
   });
@@ -152,7 +233,7 @@ describe('anonymous Open Library search', () => {
     const client = new OpenLibraryClient({
       fetchImpl: async () => new Response(JSON.stringify(body)),
     });
-    await expect(client.search({ mode: 'any', text: 'A' })).rejects.toBeInstanceOf(
+    await expect(client.search({ mode: 'any', text: 'Alpha' })).rejects.toBeInstanceOf(
       OpenLibraryBodyError,
     );
   });
@@ -186,7 +267,7 @@ describe('anonymous Open Library search', () => {
             });
           }),
       );
-      const pending = new OpenLibraryClient({ fetchImpl }).search({ mode: 'any', text: 'A' });
+      const pending = new OpenLibraryClient({ fetchImpl }).search({ mode: 'any', text: 'Alpha' });
       const assertion = expect(pending).rejects.toBeInstanceOf(OpenLibraryTimeoutError);
       await vi.advanceTimersByTimeAsync(7_999);
       expect(fetchImpl.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);

@@ -3,7 +3,10 @@
 Read-only Open Library search for [DESIGN-056 D-01/D-02](../../docs/designs/056-native-book-lists.md)
 and ADR-127. `OpenLibraryClient` uses one anonymous request, selected search fields, a 20-work limit
 and an 8-second deadline. It validates responses, keeps the matched edition, and validates/converts
-ISBNs. Errors contain neither queries nor upstream bodies. It never calls Google Books or an
+ISBNs. Free-text searches need at least three characters; title mode accepts shorter titles.
+An upstream 422 is an input error with guidance. The envelope must contain a docs array; invalid
+individual works/editions are skipped and optional nulls treated as absent. A nonempty answer with no
+usable works is malformed. Errors contain neither queries nor upstream bodies. It never calls Google Books or an
 acquisition service.
 
 Call `searchBooks` from `@hnet/domain` for app searches: that entry point owns the shared PostgreSQL

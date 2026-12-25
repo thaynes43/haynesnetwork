@@ -72,13 +72,14 @@ describe('searchBooks, embedded PostgreSQL cache and shared limiter', () => {
       retryAfterSeconds: 1,
     });
   });
-  it.each(['429', 'timeout', 'malformed'] as const)(
+  it.each(['429', 'timeout', 'malformed', 'allbad'] as const)(
     '%s is unavailable, never cached',
     async (mode) => {
       const fetchImpl = vi.fn<typeof fetch>(async (_url, options) => {
         if (mode === '429')
           return new Response('{}', { status: 429, headers: { 'retry-after': '10' } });
         if (mode === 'malformed') return new Response('{"docs":"wrong shape"}');
+        if (mode === 'allbad') return new Response('{"docs":[null,{}]}');
         return new Promise<Response>((_resolve, reject) => {
           options?.signal?.addEventListener('abort', () => reject(new Error('aborted')), {
             once: true,
@@ -166,6 +167,38 @@ describe('searchBooks, embedded PostgreSQL cache and shared limiter', () => {
     expect(sleep).toHaveBeenCalledTimes(3);
     expect(search).not.toHaveBeenCalled();
     expect(await t.db.select().from(bookSearchCache)).toEqual([]);
+  });
+  it('short free-text input and upstream title validation remain input errors, never cached', async () => {
+    const search = vi.fn();
+    await expect(
+      searchBooks({ db: t.db, client: { search }, query: { mode: 'any', text: 'it' }, now }),
+    ).rejects.toThrow('search by title');
+    expect(search).not.toHaveBeenCalled();
+    expect(await t.db.select().from(rateLimit)).toEqual([]);
+    const client = new OpenLibraryClient({
+      fetchImpl: async () => new Response('', { status: 422 }),
+    });
+    await expect(
+      searchBooks({ db: t.db, client, query: { mode: 'title', title: 'It' }, now }),
+    ).rejects.toThrow('longer title or add the author');
+    expect(await t.db.select().from(bookSearchCache)).toEqual([]);
+  });
+  it('caches the usable works from a mixed upstream answer', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({ docs: [null, {}, { key: 'OL1W', title: 'The Moon', language: null }] }),
+        ),
+    );
+    const client = new OpenLibraryClient({ fetchImpl });
+    const first = await searchBooks({ db: t.db, client, query, now });
+    expect(first).toMatchObject({
+      outcome: 'ok',
+      stale: false,
+      books: [{ workKey: 'OL1W', title: 'The Moon', languages: [] }],
+    });
+    expect(await searchBooks({ db: t.db, client, query, now })).toEqual(first);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
   it('rejects a bad ISBN before querying the cache or consuming a token', async () => {
     const search = vi.fn();

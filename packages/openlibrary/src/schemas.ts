@@ -23,22 +23,21 @@ export const bookCandidateSchema = z.object({
 });
 export type BookCandidate = z.infer<typeof bookCandidateSchema>;
 
-const editionSchema = z.object({
+// Validate the envelope strictly and individual records independently: an odd edition or work
+// must not discard its usable neighbours. Null optional upstream fields mean "not supplied".
+export const searchEditionSchema = z.object({
   key: z.string().regex(/^(?:\/books\/)?OL\d+M$/),
-  title: z.string(),
-  isbn: z.array(z.string()).optional(),
-  language: z.array(z.string()).optional(),
+  title: z.string().trim().min(1),
+  isbn: z.array(z.string()).nullish(),
+  language: z.array(z.string()).nullish(),
 });
-export const searchResponseSchema = z.object({
-  docs: z.array(
-    z.object({
-      key: z.string().regex(/^(?:\/works\/)?OL\d+W$/),
-      title: z.string(),
-      author_name: z.array(z.string()).optional(),
-      first_publish_year: z.number().int().optional(),
-      cover_i: z.number().int().optional(),
-      language: z.array(z.string()).optional(),
-      editions: z.object({ docs: z.array(editionSchema) }).optional(),
-    }),
-  ),
+export const searchWorkSchema = z.object({
+  key: z.string().regex(/^(?:\/works\/)?OL\d+W$/),
+  title: z.string().trim().min(1),
+  author_name: z.array(z.string()).nullish(),
+  first_publish_year: z.number().int().nullish(),
+  cover_i: z.number().int().nullish(),
+  language: z.array(z.string()).nullish(),
+  editions: z.unknown().optional(),
 });
+export const searchResponseSchema = z.object({ docs: z.array(z.unknown()) });
