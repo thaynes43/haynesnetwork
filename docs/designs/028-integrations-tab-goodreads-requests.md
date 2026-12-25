@@ -51,6 +51,21 @@ the http layer redacts the apikey in errors and RETRIES with backoff on 5xx/429/
 
 ### D-03 — The read-only Goodreads source (`@hnet/goodreads`)
 
+**RSS retirement (2026-12-25, R-178/R-179, D-03 through D-06 and DESIGN-029 D-04/D-05).**
+Goodreads [retired RSS in October 2026](https://www.goodreads.com/blog/show/20-more-rss-feeds).
+Both a control and the reported built-in shelf returned HTTP 404 with HTML. Parsing a numeric
+profile reference establishes only the ID. A failed probe gives no evidence about account privacy.
+
+- Before linking or syncing, parse the full XML document. Require an RSS root with one channel.
+  A channel with no items is a successful empty read. Reject HTML, blank or malformed responses
+  and item lists with no usable book key. Retain sparse fields, CDATA and the GUID fallback.
+- Keep reference errors distinct from unreadable feeds. A failed `to-read` probe returns 422 with
+  safe guidance before any link write or first sync. Never echo response text. A failed sync
+  keeps the previous mirror and success timestamp. ADR-057's custom-shelf 404 exception and
+  retry rules still apply.
+- Explain retirement on the hub, link card and About page. Avoid privacy instructions and promises
+  of new requests. A saved link with a sync error can still show its last successful snapshot.
+
 `GoodreadsRssClient`: `resolveUserId(ref)` (a bare id / `/user/show/<id>` URL is parsed directly; a
 **vanity URL** like `.../haynesnetwork` is resolved by following the redirect to `/user/show/<id>`),
 `fetchShelf(userId, shelf)` → parses the shelf RSS (CDATA-aware, sparseness-tolerant, isbn13

@@ -32,9 +32,11 @@
 
 ## Hard facts the saga is built on (from `.agents/context/2026-07-11-books-list-sources-research.md`)
 
-- **The Goodreads API is dead (retired 2020, no new keys).** The durable access path is
-  **public per-shelf RSS** (one of only three low-fragility list sources found). Shelves must be
-  PUBLIC; linking = profile/user-id, no OAuth, no secrets.
+- **Goodreads retired its API in 2020 and public shelf RSS in October 2026.** The original
+  integration requires readable RSS. For the retirement fix (DESIGN-028 D-03, 2026-12-25),
+  validate XML before accepting a snapshot, correct probe errors and update linking guidance.
+  Verify with synthetic populated, empty, unavailable and malformed feeds, including failed
+  re-link and sync preservation. Keep the read-only boundary and existing sync policy.
 - **Goodreads is pull-only** (no write API) — saga point 3's "sync our states against them" is
   one-directional for Goodreads: we ingest; we never push.
 - **LL-native wishlists exist but are ruled OUT as the integration path** (owner ruling
