@@ -131,6 +131,7 @@ export interface RuntimeEnv {
   STUB_LAZYLIBRARIAN_URL: string;
   GOODREADS_BASE_URL: string;
   GOOGLE_BOOKS_URL: string;
+  OPENLIBRARY_BASE_URL: string;
   GOOGLE_BOOKS_API_KEY: string;
   LAZYLIBRARIAN_URL: string;
   LAZYLIBRARIAN_API_KEY: string;
@@ -199,6 +200,7 @@ export function composeRuntimeEnv(opts: {
   stubAuthentikBaseUrl: string;
   stubBooksBaseUrl: string;
   stubGoodreadsBaseUrl: string;
+  stubOpenLibraryBaseUrl: string;
   stubLazyLibrarianBaseUrl: string;
   stubSabnzbdBaseUrl: string;
   stubKapowarrBaseUrl: string;
@@ -278,6 +280,7 @@ export function composeRuntimeEnv(opts: {
     STUB_GOODREADS_URL: opts.stubGoodreadsBaseUrl,
     STUB_LAZYLIBRARIAN_URL: opts.stubLazyLibrarianBaseUrl,
     GOODREADS_BASE_URL: opts.stubGoodreadsBaseUrl,
+    OPENLIBRARY_BASE_URL: opts.stubOpenLibraryBaseUrl,
     GOOGLE_BOOKS_URL: `${opts.stubGoodreadsBaseUrl}/books/v1`,
     GOOGLE_BOOKS_API_KEY: STUB_GOOGLE_BOOKS_API_KEY,
     LAZYLIBRARIAN_URL: opts.stubLazyLibrarianBaseUrl,

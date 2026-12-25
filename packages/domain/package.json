@@ -25,6 +25,7 @@
     "@hnet/lazylibrarian": "workspace:*",
     "@hnet/libretto": "workspace:*",
     "@hnet/oauth": "workspace:*",
+    "@hnet/openlibrary": "workspace:*",
     "@hnet/openwebui": "workspace:*",
     "@hnet/plex": "workspace:*",
     "@hnet/watch": "workspace:*",

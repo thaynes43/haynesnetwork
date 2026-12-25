@@ -26,6 +26,7 @@ import { startStubOpenWebUi, type StubOpenWebUiServer } from './stub-openwebui';
 import { startStubAuthentik, type StubAuthentikServer } from './stub-authentik';
 import { startStubBooks, type StubBooksServer } from './stub-books';
 import { startStubGoodreads, type StubGoodreadsServer } from './stub-goodreads';
+import { startStubOpenLibrary, type StubOpenLibraryServer } from './stub-openlibrary';
 import { startStubLazyLibrarian, type StubLazyLibrarianServer } from './stub-lazylibrarian';
 import { startStubSabnzbd, type StubSabnzbdServer } from './stub-sabnzbd';
 import { startStubKapowarr, type StubKapowarrServer } from './stub-kapowarr';
@@ -85,6 +86,7 @@ export interface RunningStack {
   books: StubBooksServer;
   /** Stub Goodreads (RSS + vanity redirect + Google Books) — Integrations e2e layer (ADR-055 / DESIGN-028). */
   goodreads: StubGoodreadsServer;
+  openlibrary: StubOpenLibraryServer;
   /** Stub LazyLibrarian (command API + call recorder) — Integrations e2e layer (ADR-055 / DESIGN-028). */
   lazylibrarian: StubLazyLibrarianServer;
   /** Stub SABnzbd (queue/history + recorder) — the Activity books adapter's usenet leg (ADR-059 / PLAN-048). */
@@ -279,6 +281,7 @@ export async function startStack(options: StackOptions = {}): Promise<RunningSta
   let authentik: StubAuthentikServer | undefined;
   let books: StubBooksServer | undefined;
   let goodreads: StubGoodreadsServer | undefined;
+  let openlibrary: StubOpenLibraryServer | undefined;
   let lazylibrarian: StubLazyLibrarianServer | undefined;
   let sabnzbd: StubSabnzbdServer | undefined;
   let kapowarr: StubKapowarrServer | undefined;
@@ -322,6 +325,7 @@ export async function startStack(options: StackOptions = {}): Promise<RunningSta
     authentik = await startStubAuthentik();
     books = await startStubBooks();
     goodreads = await startStubGoodreads();
+    openlibrary = await startStubOpenLibrary();
     lazylibrarian = await startStubLazyLibrarian();
     sabnzbd = await startStubSabnzbd();
     kapowarr = await startStubKapowarr();
@@ -343,6 +347,7 @@ export async function startStack(options: StackOptions = {}): Promise<RunningSta
       stubAuthentikBaseUrl: authentik.baseUrl,
       stubBooksBaseUrl: books.baseUrl,
       stubGoodreadsBaseUrl: goodreads.baseUrl,
+      stubOpenLibraryBaseUrl: openlibrary.baseUrl,
       stubLazyLibrarianBaseUrl: lazylibrarian.baseUrl,
       stubSabnzbdBaseUrl: sabnzbd.baseUrl,
       stubKapowarrBaseUrl: kapowarr.baseUrl,
@@ -475,6 +480,7 @@ export async function startStack(options: StackOptions = {}): Promise<RunningSta
     const runningAuthentik = authentik;
     const runningBooks = books;
     const runningGoodreads = goodreads;
+    const runningOpenLibrary = openlibrary;
     const runningLazyLibrarian = lazylibrarian;
     const runningSabnzbd = sabnzbd;
     const runningKapowarr = kapowarr;
@@ -496,6 +502,7 @@ export async function startStack(options: StackOptions = {}): Promise<RunningSta
       authentik: runningAuthentik,
       books: runningBooks,
       goodreads: runningGoodreads,
+      openlibrary: runningOpenLibrary,
       lazylibrarian: runningLazyLibrarian,
       sabnzbd: runningSabnzbd,
       kapowarr: runningKapowarr,
@@ -513,6 +520,7 @@ export async function startStack(options: StackOptions = {}): Promise<RunningSta
         await runningKapowarr.stop().catch(() => undefined);
         await runningSabnzbd.stop().catch(() => undefined);
         await runningLazyLibrarian.stop().catch(() => undefined);
+        await runningOpenLibrary.stop().catch(() => undefined);
         await runningGoodreads.stop().catch(() => undefined);
         await runningBooks.stop().catch(() => undefined);
         await runningAuthentik.stop().catch(() => undefined);
@@ -537,6 +545,7 @@ export async function startStack(options: StackOptions = {}): Promise<RunningSta
     if (kapowarr) await kapowarr.stop().catch(() => undefined);
     if (sabnzbd) await sabnzbd.stop().catch(() => undefined);
     if (lazylibrarian) await lazylibrarian.stop().catch(() => undefined);
+    if (openlibrary) await openlibrary.stop().catch(() => undefined);
     if (goodreads) await goodreads.stop().catch(() => undefined);
     if (books) await books.stop().catch(() => undefined);
     if (authentik) await authentik.stop().catch(() => undefined);

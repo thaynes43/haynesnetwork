@@ -28,6 +28,7 @@ COPY packages/db/package.json packages/db/package.json
 COPY packages/domain/package.json packages/domain/package.json
 COPY packages/downloads/package.json packages/downloads/package.json
 COPY packages/goodreads/package.json packages/goodreads/package.json
+COPY packages/openlibrary/package.json packages/openlibrary/package.json
 COPY packages/haynesops/package.json packages/haynesops/package.json
 COPY packages/kapowarr/package.json packages/kapowarr/package.json
 COPY packages/lazylibrarian/package.json packages/lazylibrarian/package.json
