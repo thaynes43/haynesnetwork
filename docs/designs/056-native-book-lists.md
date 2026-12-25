@@ -1,0 +1,80 @@
+# DESIGN-056: Native book lists and requests
+
+- **Status:** Accepted
+- **Last updated:** 2026-12-25
+- **Satisfies:** PRD-001 R-273; governed by ADR-127, ADR-055, ADR-101
+
+## Overview
+
+Find a book, save it to a personal list, and separately ask for its ebook or audiobook. The app keeps the lists. The existing LazyLibrarian path does the looking.
+
+## Detailed design
+
+### D-01 Search (`@hnet/openlibrary`, `packages/domain/src/book-search.ts`)
+
+`GET https://openlibrary.org/search.json` with `fields=` naming only what is used, including `editions` and its subfields, `limit=20`. Three modes: any words (`q`), title and author (`title`, `author`), ISBN (`q=isbn:<13>`; a valid ISBN-10 is converted, a bad check digit is refused before any call). The search runs on submit, never per keystroke.
+
+- **Client:** 8 s timeout, one attempt, zod-validated, no key. `User-Agent: book-list-app/1.0`. It carries no name, address or project name, so the anonymous limit of 1 request a second applies.
+- **Limit:** one call a second across all replicas, through `consumeRateLimit` (`openlibrary:search`, 1 s, max 1). A caller that misses waits for the next window, at most 3 times, then gets `unavailable`.
+- **Cache:** `book_search_cache` (key = mode and normalised query, payload, `fetched_at`). Under 24 hours old it answers with no call. After a failure, an entry up to 30 days old answers with `stale: true`. Rows over 30 days old are deleted when a search writes.
+- **Result:** `{ outcome: 'ok', stale, books }` or `{ outcome: 'unavailable', retryAfterSeconds }`. An empty `books` means Open Library answered and had nothing. A malformed body is `unavailable`. Failures are never cached.
+- **Privacy:** query text is not logged and is not stored with a user id.
+
+### D-02 Work and edition
+
+`BookCandidate`: `workKey` (`OL…W`), `title`, `authors[]`, `firstPublishYear`, `coverId`, `languages[]`, and `edition` (`key`, `title`, `isbn13`, `language`), which is the edition Open Library matched, or null. Results are one per work. An ISBN search keeps the edition with that ISBN. Open Library does not reliably say whether an edition is audio, so format is the person's choice at request time and never inferred.
+
+### D-03 Lists (`packages/domain/src/book-lists.ts`, the single writer)
+
+- `book_lists`: `id`, `user_id` (cascade), `name` (1 to 80 characters, unique per user ignoring case), timestamps.
+- `book_list_items`: `id`, `list_id` (cascade), `work_key`, the D-02 snapshot, `added_at`; unique (`list_id`, `work_key`).
+
+Create, rename and delete a list; add and remove a book. Adding with no list creates "Want to read". Adding twice returns the existing item. Every call takes the acting user's id, and another person's list or item answers `NOT_FOUND`. An admin has no special access to lists.
+
+### D-04 Requests (origin `list`)
+
+Migration 0117 adds `list_user_id` (cascade), `list_work_key`, `list_format` (`ebook` or `audiobook`) and `list_isbn13` to `book_requests`, adds `list` to the origin enum and coherence checks, and adds a partial unique index on the first three. As with pairing and collection wants, the format that was not asked for sits `landed` in its status column. No reader may show that as held: a list request's state comes only from `list_format`.
+
+`requestListBook` inserts, or returns the existing row. It needs the book on one of the caller's lists. It refuses a work whose known languages do not include English (the F10 rule), with the reason in words. It makes no outside call, so an outage cannot lose or double a request.
+
+Every place that branches on origin is reviewed for `list`: LazyLibrarian Release (`llAcquiredFormats` returns the one format), the gone rule, the English-edition pass, wrong-volume repair, format pairing, the Wanted wall and detail, and Request Events. **A list request never asks LazyLibrarian for the other format.**
+
+### D-05 The hand-off pass (`packages/domain/src/book-list-requests.ts`)
+
+Hosted in the hourly `goodreads-sync` run, after the integrations and before the Release drain, whether or not any integration exists. For each open list request:
+
+1. **Library first.** A live `books_items` row of the wanted media kind, matched by full title key and agreeing authors, lands it. The other kind never does.
+2. **Resolve.** With no `ll_book_id`: `guardedGbResolve` by ISBN then title and author, on the `goodreads` budget slice. The volume must be English, not a comic, not an omnibus, and pass `llBookMismatch` and `llBookAuthorMismatch`. A miss uses the existing Mint Backoff (1, 3, 7, 30 days). A quota or network failure is not a miss and leaves the request as it was.
+3. **Push** the one format: `addBook` only when LazyLibrarian lacks the book, then `queueBook`, then one `searchBook`, with the existing held, downloading, language and mismatch guards and the recent-search rule. The run's `searchCoverage` map is shared.
+4. **Reconcile** from one `getAllBooks` snapshot, with the existing helpers.
+
+One failing request never stops the rest.
+
+### D-06 What a person sees, per format
+
+| Label | When |
+|---|---|
+| In your library | the mirror holds this work in this format (links to it) |
+| Arriving | LazyLibrarian holds it and the mirror does not yet |
+| Downloading | `grabbed` |
+| Looking for it | `requested` or `wanted` |
+| Not found yet | `missing`, or the last lookup found no match |
+| (Request button) | none of these |
+
+"Not found yet" is a statement about a request. "Search is unavailable" is a statement about Open Library. They never share wording.
+
+### D-07 API (`bookLists` router, every procedure `integrationsProcedure`)
+
+`search`, `lists`, `list`, `createList`, `renameList`, `deleteList`, `addItem`, `removeItem`, `request`, `requests`. The user id always comes from the session.
+
+### D-08 Pages
+
+`/integrations/book-lists`, reached from a card on the Integrations hub: **Find**, **My lists** and **My requests**. My requests shows every list request, including those whose book left the list. Delete uses `ConfirmButton`. Buttons reserve their width (hard rule 9). Covers come from `covers.openlibrary.org` by cover id, with the existing placeholder on failure. "Find it elsewhere" links to Open Library, WorldCat, OverDrive and Bookshop.org searches, in a new tab with `rel="noopener noreferrer"`.
+
+### D-09 Tests
+
+Fixtures only; no test calls Open Library, Google Books or LazyLibrarian. Required: two users cannot see or change each other's lists or requests; lists read and edit during an outage; 429, timeout and a malformed body read `unavailable` and are not cached; two concurrent presses and a retry leave one request; book one or an ebook in the library or in LazyLibrarian never satisfies book two's audiobook; an ebook-only request never queues audio; removing the item or list keeps the request; existing Goodreads, pairing and collection rows are unchanged by the migration.
+
+## Not in this version
+
+CSV import, provider sync, shared lists, comics, non-English requests, cancelling a request, and opening the page to roles without the `integrations` section.
