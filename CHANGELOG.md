@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.127.2](https://github.com/thaynes43/haynesnetwork/compare/v0.127.1...v0.127.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **goodreads:** explain RSS retirement and protect saved shelves from invalid feeds ([#1093](https://github.com/thaynes43/haynesnetwork/issues/1093)) ([32de89e](https://github.com/thaynes43/haynesnetwork/commit/32de89eef772fa4bc9a39c90b9a6c545e47b354e))
+
 ## [0.127.1](https://github.com/thaynes43/haynesnetwork/compare/v0.127.0...v0.127.1) (2026-11-30)
 
 
