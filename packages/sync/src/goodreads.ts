@@ -8,6 +8,7 @@ import type { DbClient } from '@hnet/db';
 import {
   drainLlReleases,
   runListBookRequests,
+  bookListFailureCode,
   type ListBookRequestsReport,
   guardedGbResolve,
   listIntegrationsForSync,
@@ -423,8 +424,8 @@ export async function runGoodreadsSync(input: {
         ...(input.meter ? { meter: input.meter } : {}),
         ...(input.now ? { now: input.now } : {}), logger,
       });
-    } catch {
-      logger.error('goodreads-sync: list hand-off unavailable; requests retained');
+    } catch (error) {
+      logger.error('goodreads-sync: list hand-off unavailable; requests retained', { failure: bookListFailureCode(error) });
     }
   }
 

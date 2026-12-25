@@ -666,3 +666,8 @@ export function isPostgresUniqueViolation(err: unknown): boolean {
 export function isPostgresForeignKeyViolation(err: unknown): boolean {
   return pgErrorCode(err) === '23503';
 }
+
+/** DESIGN-056: a normal list/request input refusal, suitable for a BAD_REQUEST response. */
+export class BookListRefusedError extends Error {
+  readonly code = 'BOOK_LIST_REFUSED' as const;
+}

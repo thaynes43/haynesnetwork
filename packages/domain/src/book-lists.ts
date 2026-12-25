@@ -1,14 +1,15 @@
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { bookListItems, bookLists, type BookListCandidate, type DbClient } from '@hnet/db';
 import { resolveDb } from './db-client';
-import { NotFoundError } from './errors';
+import { BookListRefusedError, NotFoundError } from './errors';
 
 export type { BookListCandidate } from '@hnet/db';
 type Owner = { db?: DbClient; userId: string };
 
 function listName(name: string): string {
   const value = name.trim();
-  if (!value || [...value].length > 80) throw new Error('List names must be 1 to 80 characters.');
+  if (!value || [...value].length > 80)
+    throw new BookListRefusedError('List names must be 1 to 80 characters.');
   return value;
 }
 
@@ -65,7 +66,7 @@ export async function addBookListItem(
   input: Owner & { listId?: string | null; book: BookListCandidate },
 ) {
   if (!/^OL\d+W$/.test(input.book.workKey) || !input.book.title.trim())
-    throw new Error('Invalid book');
+    throw new BookListRefusedError('Invalid book');
   const db = resolveDb(input.db);
   return db.transaction(async (tx) => {
     let listId = input.listId;
