@@ -68,6 +68,8 @@ describe('Goodreads shelf availability', () => {
     const overview = renderToStaticMarkup(createElement(GoodreadsClient));
     expect(overview).toContain('50%');
     expect(overview).toContain('Your link is still saved');
+    expect(overview).toContain('integrations-profile-input');
+    expect(overview).not.toContain('integrations-unlink-btn');
     for (const markup of [overview, renderToStaticMarkup(createElement(IntegrationsClient))]) {
       expect(markup).toContain('Sync unavailable');
       expect(markup).not.toMatch(/Not linked|First sync in progress|upstream fixture text/);

@@ -186,18 +186,15 @@ function LinkCard() {
         )}
       </header>
 
-      {checking ? null : (linked || syncFailed) && integration ? (
+      {checking ? null : linked && integration ? (
         <div className="integrations-linked-state">
           <p className="integrations-linked-state__ref">
             {integration.profileRef ?? `Goodreads user ${integration.externalUserId}`}
           </p>
           <p className="muted integrations-linked-state__sub">
             Shelves: {integration.shelves.map(shelfLabel).join(' · ')}
-            {syncFailed || integration.lastSyncError ? (
-              <span className="integrations-error">
-                {' '}— The last sync was incomplete. Goodreads retired its RSS feeds in October 2026.
-                Your link is still saved.
-              </span>
+            {integration.lastSyncError ? (
+              <span className="integrations-error"> — The last sync was incomplete.</span>
             ) : null}
           </p>
           {/* Unlink is destructive-ish → the two-step confirm (hard rule 8 / ADR-014); reserved
@@ -215,6 +212,11 @@ function LinkCard() {
         </div>
       ) : (
         <form className="integrations-link-form" onSubmit={onSubmit}>
+          {syncFailed ? (
+            <p className="integrations-linked-state__sub">
+              Your link is still saved. Checking another profile only replaces it if the feed works.
+            </p>
+          ) : null}
           <label className="field">
             <span className="field__label">Goodreads profile URL or numeric ID</span>
             <input
@@ -619,7 +621,7 @@ function ItemsTab({ items, pending }: { items: ItemWire[]; pending: boolean }) {
         <PosterGridSkeleton count={8} testId="gr-items-skeleton" />
       ) : items.length === 0 ? (
         <section className="card empty-state" data-testid="gr-items-empty">
-          <p>No books in the last shelf sync.</p>
+          <p>No synced books to show.</p>
         </section>
       ) : visible.length === 0 ? (
         <section className="card empty-state" data-testid="gr-items-none">
@@ -736,7 +738,8 @@ export function GoodreadsClient() {
 
       <LinkCard />
 
-      {showShelves ? (
+      {/* A saved snapshot still loading after a failure is never a pending first sync. */}
+      {showShelves && (linked || overviewQ.data) ? (
         <>
           <div className="library-tabs" role="tablist" aria-label="Goodreads views">
             {TABS.map((t, index) => (
