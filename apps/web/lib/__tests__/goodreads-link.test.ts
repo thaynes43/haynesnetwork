@@ -6,19 +6,22 @@ import { AboutContent } from '../../app/(app)/about/about-content';
 import { GoodreadsClient } from '../../app/(app)/integrations/goodreads/goodreads-client';
 import { IntegrationsClient } from '../../app/(app)/integrations/integrations-client';
 
-const { query, link } = vi.hoisted(() => ({ query: vi.fn(), link: vi.fn() }));
+const { query, link, overviewQuery, params } = vi.hoisted(() => ({
+  query: vi.fn(), link: vi.fn(), overviewQuery: vi.fn(), params: new URLSearchParams(),
+}));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({}),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => params,
   usePathname: () => '/integrations/goodreads',
 }));
 vi.mock('@/lib/trpc-client', () => ({
   trpc: {
     useUtils: () => ({}),
+    activity: { wallStages: { useQuery: () => ({}) } },
     integrations: {
       status: { useQuery: query },
-      overview: { useQuery: query },
-      items: { useQuery: () => ({}) },
+      overview: { useQuery: overviewQuery },
+      items: { useQuery: () => ({ data: { items: [] } }) },
       link: { useMutation: link },
       unlink: { useMutation: () => ({}) },
     },
@@ -29,6 +32,8 @@ describe('Goodreads shelf availability', () => {
   beforeEach(() => {
     query.mockReturnValue({ data: { integration: { linked: false, status: 'unlinked' }, shelves: [] } });
     link.mockReturnValue({ isError: false });
+    params.delete('tab');
+    overviewQuery.mockImplementation(() => query());
   });
 
   it('explains retirement across the hub, profile form and help without suggesting public shelves', () => {
@@ -49,6 +54,16 @@ describe('Goodreads shelf availability', () => {
     expect(form).toContain('role="alert"');
     expect(form).toContain('Feed unavailable.');
     expect(form).not.toMatch(/field-hint|public|privacy/i);
+  });
+
+  it('keeps saved Items available when Overview fails', () => {
+    query.mockReturnValue({ data: { integration: {
+      status: 'error', linked: false, shelves: ['to-read'], lastSyncedAt: '2026-09-01T00:00:00Z',
+    } } });
+    overviewQuery.mockReturnValue({ isError: true });
+    expect(renderToStaticMarkup(createElement(GoodreadsClient))).toContain('Overview unavailable.');
+    params.set('tab', 'items');
+    expect(renderToStaticMarkup(createElement(GoodreadsClient))).toContain('gr-items-empty');
   });
 
   it('shows saved coverage after a failed sync without displaying the raw sync error', () => {

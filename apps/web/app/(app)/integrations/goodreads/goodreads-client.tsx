@@ -739,8 +739,7 @@ export function GoodreadsClient() {
 
       <LinkCard />
 
-      {/* A saved snapshot still loading after a failure is never a pending first sync. */}
-      {showShelves && (linked || overviewQ.data) ? (
+      {showShelves ? (
         <>
           <div className="library-tabs" role="tablist" aria-label="Goodreads views">
             {TABS.map((t, index) => (
@@ -765,7 +764,9 @@ export function GoodreadsClient() {
           </div>
 
           <div id="gr-panel" role="tabpanel" aria-labelledby={`grtab-${active}`}>
-            {active === 'overview' ? (
+            {active === 'overview' && !overviewQ.data && !pending ? (
+              <p role="status">{overviewQ.isError ? 'Overview unavailable.' : 'Loading overview…'}</p>
+            ) : active === 'overview' ? (
               <OverviewTab
                 overview={overviewQ.data}
                 pending={pending}

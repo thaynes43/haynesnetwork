@@ -63,6 +63,11 @@ profile reference establishes only the ID. A failed probe gives no evidence abou
   safe guidance before any link write or first sync. Never echo response text. A failed sync
   keeps the previous mirror and success timestamp. ADR-057's custom-shelf 404 exception and
   retry rules still apply.
+- Reject unsupported namespaced item elements before interpreting an empty channel. Before
+  switching profile IDs, read the full set of replacement shelves and reuse those reads for
+  first sync. A failed read leaves the previous link intact. The success timestamp belongs to
+  the profile that synced. Reset it on an ID change and withhold the old mirror from shelf views
+  until a successful sync. Keep Items accessible independently of an Overview query failure.
 - Explain retirement on the hub, link card and About page. Avoid privacy instructions and promises
   of new requests. A saved link with a sync error still shows its last successful snapshot.
   Keep the two-step Unlink control available alongside the separate profile check. Unlinking

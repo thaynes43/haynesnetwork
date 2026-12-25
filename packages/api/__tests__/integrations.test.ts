@@ -4,7 +4,7 @@
 // and the manual re-search ownership check.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GoodreadsRssClient, type GbVolume, type GoodreadsShelfItem, type GoogleBooksClient } from '@hnet/goodreads';
-import { linkIntegration, syncBooks, type LazyLibrarianClientBundle } from '@hnet/domain';
+import { linkIntegration, markIntegrationSynced, syncBooks, type LazyLibrarianClientBundle } from '@hnet/domain';
 import { bootMigratedDb, caller, createUser, makeCtx, sessionUser, type TestDb } from './helpers';
 import type { TRPCContext } from '../src/trpc';
 
@@ -221,6 +221,44 @@ describe('integrations router — link + shelf', () => {
     const before = await api.status();
     await expect(api.link({ profileRef: '42' })).rejects.toMatchObject({ code: 'UNPROCESSABLE_CONTENT' });
     expect(await api.status()).toEqual(before);
+  });
+
+  it('keeps the saved profile when a later replacement shelf fails after a valid probe', async () => {
+    const admin = await createUser(t.db, { admin: true });
+    const saved = {
+      db: t.db, userId: admin.id, actorId: admin.id, provider: 'goodreads' as const,
+      externalUserId: '41', profileRef: '41',
+    };
+    const { integration } = await linkIntegration(saved);
+    const stamp = { db: t.db, integrationId: integration.id };
+    await markIntegrationSynced(stamp);
+    await markIntegrationSynced({ ...stamp, error: 'fixture' });
+    const probes: string[] = [];
+    const api = caller({
+      ...makeCtx(t.db, sessionUser(admin)),
+      goodreads: new GoodreadsRssClient({
+        baseUrl: 'https://example.test',
+        fetchImpl: async (url) => {
+          const shelf = new URL(String(url)).searchParams.get('shelf') ?? '';
+          probes.push(shelf);
+          return new Response(shelf === 'currently-reading' ? '<html/>' : '<rss><channel/></rss>');
+        },
+      }),
+      googleBooks: stubGoogleBooks(null),
+      lazylibrarian: stubLazyLibrarian(),
+    }).integrations;
+    const before = await api.status();
+    expect(before.integration.lastSyncedAt).not.toBeNull();
+    await expect(api.link({ profileRef: '42' })).rejects.toMatchObject({ code: 'UNPROCESSABLE_CONTENT' });
+    expect(probes).toEqual(['to-read', 'currently-reading']);
+    expect(await api.status()).toEqual(before);
+
+    // Recovery of the same profile retains its snapshot. A different profile starts pending.
+    expect((await linkIntegration(saved)).integration.lastSyncedAt?.toISOString())
+      .toBe(before.integration.lastSyncedAt);
+    const switched = await linkIntegration({ ...saved, externalUserId: '42', profileRef: '42' });
+    expect(switched.integration.lastSyncedAt).toBeNull();
+    expect((await api.overview()).integration).toMatchObject({ externalUserId: '42', lastSyncedAt: null });
   });
 
   it('rejects an unresolvable profile with UNPROCESSABLE_CONTENT', async () => {

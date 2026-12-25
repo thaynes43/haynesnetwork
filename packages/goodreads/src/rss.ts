@@ -62,15 +62,15 @@ export function parseShelfRss(xml: string): GoodreadsShelfItem[] {
 
   parser.on('error', invalidFeed);
   parser.on('doctype', invalidFeed);
-  parser.on('opentag', ({ name, uri }) => {
+  parser.on('opentag', ({ name, local, uri }) => {
     depth += 1;
     if (depth === 1 && (name !== 'rss' || uri)) invalidFeed();
     if (depth === 2) {
       if (name !== 'channel' || uri || sawChannel) invalidFeed();
       sawChannel = true;
     }
-    if (name === 'item') {
-      if (depth !== 3 || uri) invalidFeed();
+    if (local === 'item') {
+      if (depth !== 3 || uri || name !== 'item') invalidFeed();
       sawItem = true;
       fields = new Map();
     } else if (depth === 3 && !uri && !CHANNEL_METADATA.has(name)) {

@@ -295,6 +295,7 @@ describe('runGoodreadsSync — transient shelf blip keeps the link (ADR-057 amen
 
   it.each([
     '<html><body>fixture page</body></html>',
+    '<rss xmlns:g="urn:fixture"><channel><g:item><book_id>17</book_id></g:item></channel></rss>',
     '<rss><channel><item><book_id>partial</book_id></item>',
   ])('a 200 response with invalid RSS preserves the last complete sync (%#)', async (body) => {
     const integrationId = await linkTwoShelfIntegration('46', ['to-read']);

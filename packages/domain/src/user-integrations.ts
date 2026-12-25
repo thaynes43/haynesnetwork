@@ -15,7 +15,7 @@ import {
   type IntegrationStatus,
   type UserIntegrationRow,
 } from '@hnet/db';
-import { and, eq, isNotNull, isNull, lt, ne, or } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { InvalidGoodreadsProfileError, NotFoundError } from './errors';
 import { inTransaction, resolveDb } from './db-client';
 import { llQueuedFormats, recordLlReleases } from './ll-release-record';
@@ -104,6 +104,9 @@ export async function linkIntegration(input: LinkIntegrationInput): Promise<Link
           profileRef: input.profileRef.trim(),
           status: 'linked',
           shelves,
+          // A different profile cannot inherit the previous shelf snapshot's success marker.
+          lastSyncedAt: sql`case when ${userIntegrations.externalUserId} = ${externalUserId}
+            then ${userIntegrations.lastSyncedAt} else null end`,
           lastSyncError: null,
           updatedAt: new Date(),
         },
