@@ -8,7 +8,7 @@ import {
   booksItems,
   type BookListCandidate,
 } from '@hnet/db';
-import type { GbVolume } from '@hnet/goodreads';
+import { GoogleBooksClient, type GbVolume } from '@hnet/goodreads';
 import type { LlBookStatus } from '@hnet/lazylibrarian/read';
 import {
   addBookListItem,
@@ -76,7 +76,12 @@ function llBook(overrides: Partial<LlBookStatus> = {}): LlBookStatus {
   };
 }
 function fixture(initial: LlBookStatus[] = [llBook()]) {
-  const snapshot = new Map(initial.map((b) => [b.bookId, b]));
+  const snapshot = new Map(
+    [
+      llBook({ bookId: 'filler', title: 'Unrelated fixture', author: 'Fixture Author' }),
+      ...initial,
+    ].map((b) => [b.bookId, b]),
+  );
   // All calls are fixture stubs; accidental HTTP fails immediately.
   const ll = buildLazyLibrarianBundle({
     baseUrl: 'http://fixture.invalid',
@@ -101,8 +106,14 @@ function fixture(initial: LlBookStatus[] = [llBook()]) {
     return 'ok';
   });
   const search = vi.spyOn(ll.write, 'searchBook').mockResolvedValue('ok');
-  const gb = { resolveVolume: vi.fn(async () => volume as GbVolume | null) };
-  return { ll, gb, snapshot, get, add, queue, search };
+  const gb = {
+    resolveVolume: vi.fn(
+      async (_query: Parameters<GoogleBooksClient['resolveVolume']>[0]) =>
+        volume as GbVolume | null,
+    ),
+  };
+  const pacer = vi.fn(async (_index: number) => {});
+  return { ll, gb, snapshot, get, add, queue, search, pacer };
 }
 async function save(format: 'ebook' | 'audiobook' = 'audiobook') {
   await addBookListItem({ db: t.db, userId, book });
@@ -316,7 +327,6 @@ describe('library and resolve identity (#693)', () => {
       isbn: book.edition!.isbn13,
       title: book.title,
       author: book.authors[0],
-      language: 'en',
     });
   });
 });
@@ -525,4 +535,183 @@ it('0117 leaves seeded Goodreads, pairing and collection rows byte-for-byte unch
     ).toEqual(before.rows);
     await tx.execute(sql.raw('DROP SCHEMA migration_fixture CASCADE'));
   });
+});
+
+it('empty or failed LL snapshots permit library/resolve work but no writes or gone settling', async () => {
+  const row = await save();
+  const f = fixture();
+  f.get.mockResolvedValue(new Map());
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect((await request()).llBookId).toBe(volume.volumeId);
+  expect((await request()).audioStatus).toBe('requested');
+  expect(f.add).not.toHaveBeenCalled();
+  expect(f.queue).not.toHaveBeenCalled();
+  expect(f.search).not.toHaveBeenCalled();
+  await library();
+  f.get.mockRejectedValue(new Error('offline'));
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect((await request()).audioStatus).toBe('landed');
+  expect((await request()).id).toBe(row.id);
+});
+
+it('an unusable post-add snapshot stops queueing and backs off further addBook calls', async () => {
+  await save();
+  const f = fixture([]);
+  f.get.mockResolvedValueOnce(new Map(f.snapshot)).mockResolvedValue(new Map());
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect((await request()).mintBackoffCount).toBe(1);
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect(f.add).toHaveBeenCalledTimes(1);
+  expect(f.queue).not.toHaveBeenCalled();
+});
+
+it('an addBook that never lists the book uses Mint Backoff', async () => {
+  await save();
+  const f = fixture([]);
+  f.add.mockResolvedValue('ok');
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect((await request()).mintBackoffUntil).toEqual(new Date(now.getTime() + 86400000));
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect(f.add).toHaveBeenCalledTimes(1);
+});
+
+it('an open GB breaker blocks addBook for an already-resolved request', async () => {
+  const row = await save();
+  const f = fixture([]);
+  const { updateBookRequests } = await import('../src/book-request-events');
+  const { tripGbQuotaBreaker } = await import('../src/gb-quota-breaker');
+  await t.db.transaction((tx) =>
+    updateBookRequests(
+      tx,
+      { writer: 'fixture', reason: 'list_want_resolved' },
+      eq(bookRequests.id, row.id),
+      { llBookId: volume.volumeId },
+    ),
+  );
+  await tripGbQuotaBreaker({ db: t.db, kind: 'daily', now });
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect(f.add).not.toHaveBeenCalled();
+  expect((await request()).audioStatus).toBe('requested');
+});
+
+it('an omnibus ISBN falls through to a guarded English title lookup', async () => {
+  const candidate = { ...book, title: 'Mistborn', authors: ['Brandon Sanderson'] };
+  await addBookListItem({ db: t.db, userId, book: candidate });
+  await requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'ebook' });
+  const f = fixture([llBook({ title: 'Mistborn', author: 'Brandon Sanderson' })]);
+  f.gb.resolveVolume
+    .mockResolvedValueOnce({ ...volume, title: 'Mistborn Trilogy', authors: candidate.authors })
+    .mockResolvedValue({ ...volume, title: 'Mistborn', authors: candidate.authors });
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect(f.gb.resolveVolume.mock.calls.map(([query]) => query)).toEqual([
+    { isbn: book.edition!.isbn13, title: 'Mistborn', author: 'Brandon Sanderson' },
+    { title: 'Mistborn', author: 'Brandon Sanderson', language: 'en' },
+  ]);
+  expect(f.queue).toHaveBeenCalledExactlyOnceWith(volume.volumeId, 'ebook');
+});
+
+it('checks the budget again before English fallback without counting budget exhaustion as a miss', async () => {
+  const prior = await save();
+  const f = fixture();
+  f.gb.resolveVolume.mockResolvedValue(null);
+  const budget = {
+    consumer: 'goodreads' as const,
+    canSpend: vi.fn().mockReturnValueOnce(true).mockReturnValue(false),
+    spend: vi.fn(async () => {}),
+    used: () => 999,
+  };
+  await runListBookRequests({ db: t.db, ...f, now, budget });
+  expect(f.gb.resolveVolume).toHaveBeenCalledTimes(1);
+  expect(await request()).toEqual(prior);
+});
+
+it('the real GB client uses ISBN and full comic confirmation and never falls through from a comic', async () => {
+  await save();
+  const f = fixture();
+  const paths: string[] = [];
+  const client = new GoogleBooksClient({
+    baseUrl: 'http://fixture.invalid',
+    apiKey: 'fixture',
+    fetchImpl: async (input) => {
+      const url = new URL(String(input));
+      paths.push(url.pathname + url.search);
+      const hit = {
+        id: volume.volumeId,
+        volumeInfo: {
+          title: book.title,
+          authors: book.authors,
+          language: 'en',
+          categories: url.pathname.endsWith(volume.volumeId)
+            ? ['Comics & Graphic Novels']
+            : ['Fiction'],
+        },
+      };
+      return new Response(
+        JSON.stringify(url.pathname.endsWith(volume.volumeId) ? hit : { items: [hit] }),
+        { status: 200 },
+      );
+    },
+  });
+  await runListBookRequests({ db: t.db, ...f, gb: client, now });
+  expect(paths).toHaveLength(2);
+  expect(decodeURIComponent(paths[0]!)).toContain('isbn:');
+  expect(paths[1]).toContain('/volumes/' + volume.volumeId);
+  expect((await request()).mintBackoffCount).toBe(1);
+  expect(f.queue).not.toHaveBeenCalled();
+});
+
+it('paces each LL write and logs only counts or request id and a reason', async () => {
+  await save();
+  const f = fixture([]);
+  const info = vi.fn();
+  await runListBookRequests({ db: t.db, ...f, now, logger: { info } });
+  expect(f.pacer.mock.calls.map(([index]) => index)).toEqual([0, 1, 2]);
+  expect(info).toHaveBeenLastCalledWith('goodreads-sync: list hand-off complete', {
+    examined: 1,
+    landed: 0,
+    resolved: 1,
+    pushed: 1,
+    failed: 0,
+  });
+  await runListBookRequests({ db: t.db, ...f, now, logger: { info } });
+  expect(info).toHaveBeenCalledWith('goodreads-sync: list request held back', {
+    requestId: (await request()).id,
+    reason: 'search_already_claimed',
+  });
+  expect(JSON.stringify(info.mock.calls)).not.toContain(book.title);
+  expect(JSON.stringify(info.mock.calls)).not.toContain(userId);
+});
+
+it('format, language and invalid-list-input refusals carry a typed domain code', async () => {
+  await expect(
+    requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'comic' as 'ebook' }),
+  ).rejects.toMatchObject({ code: 'BOOK_LIST_REFUSED' });
+  await addBookListItem({ db: t.db, userId, book: { ...book, languages: ['fre'] } });
+  await expect(
+    requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'ebook' }),
+  ).rejects.toMatchObject({ code: 'BOOK_LIST_REFUSED' });
+  await expect(createBookList({ db: t.db, userId, name: '' })).rejects.toMatchObject({
+    code: 'BOOK_LIST_REFUSED',
+  });
+});
+
+it('empty batched states return without resolving a database or reading the library', async () => {
+  expect(await getListBookStates({ userId, works: [] })).toEqual({});
+});
+
+it('failure logs retain safe cause codes without provider messages, titles or user ids', async () => {
+  await save();
+  const f = fixture();
+  const error = vi.fn();
+  f.gb.resolveVolume.mockRejectedValue(
+    Object.assign(new Error(book.title + userId), { status: 503 }),
+  );
+  await runListBookRequests({ db: t.db, ...f, now, logger: { error } });
+  expect(error).toHaveBeenCalledWith(expect.any(String), {
+    requestId: (await request()).id,
+    reason: 'upstream_or_write_failure',
+    failure: 'http_503',
+  });
+  expect(JSON.stringify(error.mock.calls)).not.toContain(book.title);
+  expect(JSON.stringify(error.mock.calls)).not.toContain(userId);
 });

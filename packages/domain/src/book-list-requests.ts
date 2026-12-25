@@ -10,11 +10,11 @@ import {
   type BookRequestStatus,
   type DbClient,
 } from '@hnet/db';
-import { gbLanguageMatches, type GbVolume } from '@hnet/goodreads';
+import { gbIsOmnibusVolume, gbLanguageMatches, type GbVolume } from '@hnet/goodreads';
 import { resolveDb } from './db-client';
-import { NotFoundError } from './errors';
+import { BookListRefusedError, NotFoundError } from './errors';
 import { insertBookRequest, updateBookRequests } from './book-request-events';
-import { guardedGbResolve, type GbQuotaGuardedResolver } from './gb-quota-breaker';
+import { guardedGbResolve, peekGbQuotaGate, type GbQuotaGuardedResolver } from './gb-quota-breaker';
 import { gbBudgetCanStart, type GbBudgetTracker, type GbCallMeter } from './gb-call-budget';
 import { mintBackoffKey, mintBackoffUntil, pairingBooksItemIdentity } from './format-pairing';
 import { pairingCreditsAgree, pairingTitleKey } from './pairing-work-identity';
@@ -27,7 +27,7 @@ import {
   llReconcileStatus,
   recentlySearchedLlBookIds,
 } from './book-requests';
-import { decideLlGoneWant, LlRekeyIndex } from './ll-gone';
+import { decideLlGoneWant, llSnapshotUsable, LlRekeyIndex } from './ll-gone';
 import type { LazyLibrarianClientBundle } from './lazylibrarian-clients';
 import type { LlSearchCoverage } from './goodreads-sync';
 
@@ -39,7 +39,7 @@ const statusOf = (row: BookRequestRow) =>
 /** No network call. The partial unique index arbitrates truly concurrent presses. */
 export async function requestListBook(input: Owner & { workKey: string; format: ListBookFormat }) {
   if (input.format !== 'ebook' && input.format !== 'audiobook')
-    throw new Error('Choose ebook or audiobook.');
+    throw new BookListRefusedError('Choose ebook or audiobook.');
   const db = resolveDb(input.db);
   return db.transaction(async (tx) => {
     const where = and(
@@ -61,7 +61,7 @@ export async function requestListBook(input: Owner & { workKey: string; format: 
     if (!item) throw new NotFoundError('Book not found on your lists');
     const book = item.snapshot;
     if (book.languages.length > 0 && !book.languages.some((l) => /^(en|eng|english)(-|$)/i.test(l)))
-      throw new Error(
+      throw new BookListRefusedError(
         'Only English books can be requested. This work has no known English edition.',
       );
     const row = await insertBookRequest(
@@ -105,24 +105,41 @@ export async function getListRequests(input: Owner) {
     .orderBy(asc(bookRequests.createdAt), asc(bookRequests.id));
 }
 
-/** #693: no subtitle truncation, aggregate series, other kind or merely overlapping author. */
+/** #693: full physical work identity, indexed once per batch, never aggregate series titles. */
+function listLibraryIndex(items: readonly (typeof booksItems.$inferSelect)[]) {
+  const byTitle = new Map<
+    string,
+    Array<{
+      item: typeof booksItems.$inferSelect;
+      identity: { title: string; author: string | null; authors?: readonly string[] };
+    }>
+  >();
+  for (const item of items) {
+    if (item.deletedAt !== null || (item.mediaKind !== 'book' && item.mediaKind !== 'audiobook'))
+      continue;
+    const identity = pairingBooksItemIdentity(item);
+    if (identity.kind !== 'one') continue;
+    const key = `${item.mediaKind}:${pairingTitleKey(identity.title)}`;
+    const bucket = byTitle.get(key) ?? [];
+    bucket.push({ item, identity });
+    byTitle.set(key, bucket);
+  }
+  return (book: Pick<BookListCandidate, 'title' | 'authors'>, format: ListBookFormat) => {
+    const key = `${format === 'ebook' ? 'book' : 'audiobook'}:${pairingTitleKey(book.title)}`;
+    return (
+      (byTitle.get(key) ?? []).find(({ identity }) =>
+        pairingCreditsAgree({ author: book.authors.join(', '), authors: book.authors }, identity),
+      )?.item ?? null
+    );
+  };
+}
+
 export function listLibraryMatch(
   book: Pick<BookListCandidate, 'title' | 'authors'>,
   format: ListBookFormat,
   items: readonly (typeof booksItems.$inferSelect)[],
 ) {
-  return (
-    items.find((item) => {
-      if (item.deletedAt !== null || item.mediaKind !== (format === 'ebook' ? 'book' : 'audiobook'))
-        return false;
-      const identity = pairingBooksItemIdentity(item);
-      return (
-        identity.kind === 'one' &&
-        pairingTitleKey(book.title) === pairingTitleKey(identity.title) &&
-        pairingCreditsAgree({ author: book.authors.join(', '), authors: book.authors }, identity)
-      );
-    }) ?? null
-  );
+  return listLibraryIndex(items)(book, format);
 }
 
 export type ListBookState = {
@@ -133,8 +150,13 @@ export type ListBookState = {
 
 /** D-06, batched and user-scoped. `landed` on the unasked side is never read. */
 export async function getListBookStates(input: Owner & { works: readonly BookListCandidate[] }) {
+  if (input.works.length === 0) return {};
   const db = resolveDb(input.db);
-  const items = await db.select().from(booksItems).where(isNull(booksItems.deletedAt));
+  const items = await db
+    .select()
+    .from(booksItems)
+    .where(and(isNull(booksItems.deletedAt), inArray(booksItems.mediaKind, ['book', 'audiobook'])));
+  const matchLibrary = listLibraryIndex(items);
   const requests = input.works.length
     ? await db
         .select()
@@ -153,7 +175,7 @@ export async function getListBookStates(input: Owner & { works: readonly BookLis
   const out: Record<string, Record<ListBookFormat, ListBookState>> = {};
   for (const book of input.works) {
     const state = (format: ListBookFormat): ListBookState => {
-      const held = listLibraryMatch(book, format, items);
+      const held = matchLibrary(book, format);
       const request = requests.find(
         (r) => r.listWorkKey === book.workKey && r.listFormat === format,
       );
@@ -187,6 +209,7 @@ export function listBookIdentityMatches(
   return (
     Boolean(want.author?.trim() && book.title?.trim() && book.author?.trim()) &&
     !packaged([book.title, book.subtitle].join(' ')) &&
+    !gbIsOmnibusVolume({ title: book.title ?? undefined, subtitle: book.subtitle ?? undefined }) &&
     !llBookMismatch(want, book) &&
     !llBookAuthorMismatch(want.author, book)
   );
@@ -230,7 +253,11 @@ export async function runListBookRequests(input: {
   meter?: GbCallMeter;
   searchCoverage?: LlSearchCoverage;
   now?: Date;
-  logger?: { error?: (message: string, fields?: Record<string, unknown>) => void };
+  pacer?: (index: number) => Promise<void>;
+  logger?: {
+    info?: (message: string, fields?: Record<string, unknown>) => void;
+    error?: (message: string, fields?: Record<string, unknown>) => void;
+  };
 }): Promise<ListBookRequestsReport> {
   const db = resolveDb(input.db),
     now = input.now ?? new Date();
@@ -246,8 +273,15 @@ export async function runListBookRequests(input: {
     .from(bookRequests)
     .where(eq(bookRequests.origin, 'list'))
     .orderBy(asc(bookRequests.createdAt), asc(bookRequests.id));
-  if (rows.length === 0) return report;
-  const items = await db.select().from(booksItems).where(isNull(booksItems.deletedAt));
+  if (rows.length === 0) {
+    input.logger?.info?.('goodreads-sync: list hand-off complete', { ...report });
+    return report;
+  }
+  const items = await db
+    .select()
+    .from(booksItems)
+    .where(and(isNull(booksItems.deletedAt), inArray(booksItems.mediaKind, ['book', 'audiobook'])));
+  const matchLibrary = listLibraryIndex(items);
   // The mint's immutable detail preserves complete coauthor boundaries after list/item deletion.
   const mints = rows.length
     ? await db
@@ -273,7 +307,30 @@ export async function runListBookRequests(input: {
     ]),
   );
   // A failed snapshot is not evidence of absence: never add or settle from it.
-  const snapshot = await input.ll.read.getAllBookStatuses();
+  const snapshot = await input.ll.read.getAllBookStatuses().catch(() => new Map());
+  let snapshotUsable = llSnapshotUsable(snapshot);
+  let writeIndex = 0;
+  const pace = () =>
+    (
+      input.pacer ??
+      ((index: number) =>
+        index === 0 ? Promise.resolve() : new Promise<void>((resolve) => setTimeout(resolve, 250)))
+    )(writeIndex++);
+  const note = (row: BookRequestRow, reason: string) =>
+    input.logger?.info?.('goodreads-sync: list request held back', { requestId: row.id, reason });
+  const miss = async (row: BookRequestRow, reason: string) => {
+    await changeRequest(input.db, row, 'list_lookup_missed', {
+      mintBackoffCount: row.mintBackoffCount + 1,
+      mintBackoffUntil: mintBackoffUntil(row.mintBackoffCount + 1, now),
+      mintBackoffKey: mintBackoffKey({
+        title: row.title,
+        author: row.author,
+        isbn: row.listIsbn13,
+      }),
+      updatedAt: now,
+    });
+    note(row, reason);
+  };
   const recent = await recentlySearchedLlBookIds(input.db, now);
   const coverage = input.searchCoverage ?? new Map();
   for (let row of rows) {
@@ -282,10 +339,9 @@ export async function runListBookRequests(input: {
     const statusSet = (status: BookRequestStatus) =>
       format === 'ebook' ? { ebookStatus: status } : { audioStatus: status };
     try {
-      const held = listLibraryMatch(
+      const held = matchLibrary(
         { title: row.title, authors: authorsOf.get(row.id) ?? (row.author ? [row.author] : []) },
         format,
-        items,
       );
       if (held) {
         await changeRequest(input.db, row, 'll_reconciled', {
@@ -295,6 +351,7 @@ export async function runListBookRequests(input: {
           updatedAt: now,
         });
         report.landed++;
+        note(row, 'library_held');
         continue;
       }
       if (row.matchedBooksItemId) {
@@ -304,40 +361,57 @@ export async function runListBookRequests(input: {
           updatedAt: now,
         });
       }
+      if (row.mintBackoffUntil && row.mintBackoffUntil > now) {
+        note(row, 'mint_backoff');
+        continue;
+      }
       if (!row.llBookId) {
-        if (row.mintBackoffUntil && row.mintBackoffUntil > now) continue;
-        if (input.budget && !(await gbBudgetCanStart(input.budget))) continue;
-        const before = input.meter?.taken() ?? 0;
-        let result;
-        try {
-          result = await guardedGbResolve({
-            db: input.db,
-            gb: input.gb,
-            consumer: 'goodreads',
-            now,
-            query: { isbn: row.listIsbn13, title: row.title, author: row.author, language: 'en' },
-          });
-        } finally {
-          if (input.budget) await input.budget.spend((input.meter?.taken() ?? 0) - before);
+        const lookup = async (english: boolean) => {
+          if (input.budget && !(await gbBudgetCanStart(input.budget))) {
+            note(row, 'budget');
+            return null;
+          }
+          const before = input.meter?.taken() ?? 0;
+          try {
+            return await guardedGbResolve({
+              db: input.db,
+              gb: input.gb,
+              consumer: 'goodreads',
+              now,
+              query: english
+                ? { title: row.title, author: row.author, language: 'en' }
+                : { isbn: row.listIsbn13, title: row.title, author: row.author },
+            });
+          } finally {
+            if (input.budget) await input.budget.spend((input.meter?.taken() ?? 0) - before);
+          }
+        };
+        const usable = (volume: GbVolume | null) =>
+          volume &&
+          !volume.isComic &&
+          gbLanguageMatches(volume.language, 'en') &&
+          listBookIdentityMatches(row, { ...volume, author: volume.authors?.join(', ') });
+        let result = await lookup(false);
+        if (!result || (result.outcome !== 'resolved' && result.outcome !== 'no_match')) {
+          note(row, 'lookup_unavailable');
+          continue;
         }
-        if (result.outcome !== 'resolved' && result.outcome !== 'no_match') continue;
-        const volume = result.outcome === 'resolved' ? result.volume : null;
-        if (
-          !volume ||
-          volume.isComic ||
-          !gbLanguageMatches(volume.language, 'en') ||
-          !listBookIdentityMatches(row, { ...volume, author: volume.authors?.join(', ') })
-        ) {
-          await changeRequest(input.db, row, 'list_lookup_missed', {
-            mintBackoffCount: row.mintBackoffCount + 1,
-            mintBackoffUntil: mintBackoffUntil(row.mintBackoffCount + 1, now),
-            mintBackoffKey: mintBackoffKey({
-              title: row.title,
-              author: row.author,
-              isbn: row.listIsbn13,
-            }),
-            updatedAt: now,
-          });
+        let volume = result.outcome === 'resolved' ? result.volume : null;
+        // The plain resolver performs ISBN, title/author and its comic-confirm leg. A comic never falls through.
+        if (volume?.isComic) {
+          await miss(row, 'comic');
+          continue;
+        }
+        if (!usable(volume)) {
+          result = await lookup(true);
+          if (!result || (result.outcome !== 'resolved' && result.outcome !== 'no_match')) {
+            note(row, 'english_lookup_unavailable');
+            continue;
+          }
+          volume = result.outcome === 'resolved' ? result.volume : null;
+        }
+        if (!volume || !usable(volume)) {
+          await miss(row, 'no_matching_english_edition');
           continue;
         }
         const [resolved] = await changeRequest(input.db, row, 'list_want_resolved', {
@@ -351,6 +425,10 @@ export async function runListBookRequests(input: {
         });
         row = resolved!;
         report.resolved++;
+      }
+      if (!snapshotUsable) {
+        note(row, 'll_snapshot_unusable');
+        continue;
       }
       let book = snapshot.get(row.llBookId!);
       if (!book && row.lastReconciledAt) {
@@ -378,14 +456,30 @@ export async function runListBookRequests(input: {
           });
           row = rekeyed!;
           book = candidate;
-        } else continue;
+        } else {
+          note(row, 'll_absence_grace');
+          continue;
+        }
       }
       if (!book) {
+        if ((await peekGbQuotaGate({ db: input.db, now })).open) {
+          note(row, 'quota_blocks_add');
+          continue;
+        }
+        await pace();
         await input.ll.write.addBook(row.llBookId!);
         // addBook may seat another volume/author or a foreign edition. Verify before any queue.
         const fresh = await input.ll.read.getAllBookStatuses();
+        if (!llSnapshotUsable(fresh)) {
+          snapshotUsable = false;
+          await miss(row, 'll_add_unacknowledged_snapshot');
+          continue;
+        }
         book = fresh.get(row.llBookId!);
-        if (!book) continue;
+        if (!book) {
+          await miss(row, 'll_add_not_listed');
+          continue;
+        }
         snapshot.set(row.llBookId!, book);
       }
       if (!listBookIdentityMatches(row, book)) {
@@ -398,11 +492,23 @@ export async function runListBookRequests(input: {
           mintBackoffUntil: mintBackoffUntil(row.mintBackoffCount + 1, now),
           updatedAt: now,
         });
+        note(row, 'll_identity_mismatch');
         continue;
       }
-      if (isForeignLanguage(book.language) || row.unroutableReason) continue;
+      if (isForeignLanguage(book.language) || row.unroutableReason) {
+        note(row, 'foreign_or_parked');
+        continue;
+      }
+      if (row.mintBackoffCount > 0)
+        await changeRequest(input.db, row, 'll_reconciled', {
+          mintBackoffCount: 0,
+          mintBackoffUntil: null,
+          mintBackoffKey: null,
+          updatedAt: now,
+        });
       const llStatus = llReconcileStatus(book, format);
       if (llFormatAlreadyHeld(book, format) || llFormatDownloading(book, format)) {
+        note(row, llFormatAlreadyHeld(book, format) ? 'll_held' : 'll_downloading');
         await changeRequest(input.db, row, 'll_reconciled', {
           ...statusSet(llStatus ?? 'requested'),
           lastReconciledAt: now,
@@ -422,6 +528,7 @@ export async function runListBookRequests(input: {
       const wanted = raw?.trim().toLowerCase() === 'wanted';
       // A previous dispatch remains uncertain: no replay, even after the recent-search window.
       if (wanted && row.lastSearchedAt) {
+        note(row, 'search_already_claimed');
         await changeRequest(input.db, row, 'll_reconciled', {
           ...statusSet('wanted'),
           lastReconciledAt: now,
@@ -431,6 +538,7 @@ export async function runListBookRequests(input: {
       }
       const beforeQueue = book;
       if (!wanted) {
+        await pace();
         await input.ll.write.queueBook(row.llBookId!, format);
         if (format === 'ebook') book = { ...book, ebookStatus: 'Wanted' };
         else book = { ...book, audioStatus: 'Wanted' };
@@ -461,18 +569,36 @@ export async function runListBookRequests(input: {
         ),
       );
       if (claimed.length && !covered) {
+        await pace();
         await input.ll.write.searchBook(row.llBookId!, format);
         const formats = coverage.get(row.llBookId!) ?? new Set<ListBookFormat>();
         formats.add(format);
         coverage.set(row.llBookId!, formats);
       }
       report.pushed += claimed.length;
-    } catch {
+    } catch (error) {
       report.failed++;
       input.logger?.error?.('goodreads-sync: list request failed; retained for the next run', {
         requestId: row.id,
+        reason: 'upstream_or_write_failure',
+        failure: bookListFailureCode(error),
       });
     }
   }
+  input.logger?.info?.('goodreads-sync: list hand-off complete', { ...report });
   return report;
+}
+
+/** Safe diagnostics: upstream messages may embed query text, provider URLs or credentials. */
+export function bookListFailureCode(error: unknown): string {
+  const status =
+    typeof error === 'object' && error !== null && 'status' in error ? error.status : null;
+  if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599)
+    return `http_${status}`;
+  if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'))
+    return 'timeout';
+  if (error instanceof TypeError) return 'network';
+  const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : null;
+  if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return `database_${code}`;
+  return 'unexpected';
 }
