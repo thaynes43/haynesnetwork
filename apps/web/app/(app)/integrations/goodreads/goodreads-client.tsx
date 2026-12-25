@@ -123,7 +123,7 @@ function inFlightForItem(item: ItemWire, wallStages: WallStagesData | undefined)
 }
 
 // ---------------------------------------------------------------------------
-// The link card — the PR #258 UX, moved verbatim from the v0.49.0 flat page.
+// The link card — a failed sync leaves the saved link in place.
 // ---------------------------------------------------------------------------
 
 function LinkCard() {
@@ -149,13 +149,14 @@ function LinkCard() {
 
   const integration = statusQ.data?.integration;
   const linked = integration?.linked ?? false;
+  const syncFailed = integration?.status === 'error';
   // Until the status query answers, the card claims neither state: defaulting to "Not linked" flashed the link
   // form at a LINKED user, and a click on it landed on a form about to be replaced (issue #812).
   const checking = statusQ.isPending;
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (profileRef.trim().length === 0) return;
+    if (link.isPending || unlink.isPending || profileRef.trim().length === 0) return;
     link.mutate({ profileRef: profileRef.trim() });
   };
 
@@ -174,6 +175,8 @@ function LinkCard() {
         </span>
         {checking ? (
           <span className="badge badge--muted">Checking…</span>
+        ) : syncFailed ? (
+          <span className="badge badge--warn">Sync unavailable</span>
         ) : linked ? (
           <span className="badge badge--ok" data-testid="integrations-linked">
             Linked
@@ -183,15 +186,15 @@ function LinkCard() {
         )}
       </header>
 
-      {checking ? null : linked && integration ? (
+      {!checking && (linked || syncFailed) && integration ? (
         <div className="integrations-linked-state">
           <p className="integrations-linked-state__ref">
             {integration.profileRef ?? `Goodreads user ${integration.externalUserId}`}
           </p>
           <p className="muted integrations-linked-state__sub">
-            Syncing shelves: {integration.shelves.map(shelfLabel).join(' · ')}
+            Shelves: {integration.shelves.map(shelfLabel).join(' · ')}
             {integration.lastSyncError ? (
-              <span className="integrations-error"> — last sync: {integration.lastSyncError}</span>
+              <span className="integrations-error"> — The last sync was incomplete.</span>
             ) : null}
           </p>
           {/* Unlink is destructive-ish → the two-step confirm (hard rule 8 / ADR-014); reserved
@@ -199,7 +202,7 @@ function LinkCard() {
           <ConfirmButton
             className="btn sm danger"
             data-testid="integrations-unlink-btn"
-            disabled={unlink.isPending}
+            disabled={unlink.isPending || link.isPending}
             label={unlink.isPending ? 'Unlinking…' : 'Unlink'}
             confirmLabel="Confirm unlink?"
             restingAriaLabel="Unlink your Goodreads account — click twice to confirm"
@@ -207,10 +210,16 @@ function LinkCard() {
             onConfirm={() => unlink.mutate()}
           />
         </div>
-      ) : (
+      ) : null}
+      {!checking && !linked ? (
         <form className="integrations-link-form" onSubmit={onSubmit}>
+          {syncFailed ? (
+            <p className="integrations-linked-state__sub">
+              Your link is still saved. Checking another profile only replaces it if the feed works.
+            </p>
+          ) : null}
           <label className="field">
-            <span className="field__label">Your public Goodreads profile</span>
+            <span className="field__label">Goodreads profile URL or numeric ID</span>
             <input
               type="text"
               inputMode="url"
@@ -221,9 +230,11 @@ function LinkCard() {
               aria-invalid={link.isError || undefined}
               data-testid="integrations-profile-input"
             />
-            <span className="field-hint">
-              Paste your profile URL or numeric id. Your shelves must be PUBLIC (Settings → Privacy).
-            </span>
+            {!link.isError ? (
+              <span className="field-hint">
+                Goodreads retired its RSS feeds in October 2026. Linking requires a working shelf feed.
+              </span>
+            ) : null}
           </label>
           {link.isError ? (
             <p className="field-error" role="alert" data-testid="integrations-link-error">
@@ -235,13 +246,13 @@ function LinkCard() {
               type="submit"
               className="btn primary"
               data-testid="integrations-link-btn"
-              disabled={link.isPending || profileRef.trim().length === 0}
+              disabled={link.isPending || unlink.isPending || profileRef.trim().length === 0}
             >
-              {link.isPending ? 'Linking…' : 'Link Goodreads'}
+              {link.isPending ? 'Checking…' : 'Check feed and link'}
             </button>
           </div>
         </form>
-      )}
+      ) : null}
     </section>
   );
 }
@@ -611,11 +622,7 @@ function ItemsTab({ items, pending }: { items: ItemWire[]; pending: boolean }) {
         <PosterGridSkeleton count={8} testId="gr-items-skeleton" />
       ) : items.length === 0 ? (
         <section className="card empty-state" data-testid="gr-items-empty">
-          <p>No shelved books yet.</p>
-          <p className="muted">
-            Add books to your Goodreads shelves; the next sync brings them in — and requests the ones
-            we don’t have.
-          </p>
+          <p>No synced books to show.</p>
         </section>
       ) : visible.length === 0 ? (
         <section className="card empty-state" data-testid="gr-items-none">
@@ -685,13 +692,14 @@ export function GoodreadsClient() {
   const integration = statusQ.data?.integration;
   const linked = integration?.linked ?? false;
   const pending = isFirstSyncPending(linked, integration?.lastSyncedAt ?? null);
+  const showShelves = linked || (integration?.status === 'error' && !!integration.lastSyncedAt);
 
   const overviewQ = trpc.integrations.overview.useQuery(undefined, {
-    enabled: linked,
+    enabled: showShelves,
     refetchInterval: pending ? PENDING_POLL_MS : false,
   });
   const itemsQ = trpc.integrations.items.useQuery(undefined, {
-    enabled: linked,
+    enabled: showShelves,
     refetchInterval: pending ? PENDING_POLL_MS : false,
     placeholderData: (prev) => prev,
   });
@@ -731,7 +739,7 @@ export function GoodreadsClient() {
 
       <LinkCard />
 
-      {linked ? (
+      {showShelves ? (
         <>
           <div className="library-tabs" role="tablist" aria-label="Goodreads views">
             {TABS.map((t, index) => (
@@ -756,7 +764,9 @@ export function GoodreadsClient() {
           </div>
 
           <div id="gr-panel" role="tabpanel" aria-labelledby={`grtab-${active}`}>
-            {active === 'overview' ? (
+            {active === 'overview' && !overviewQ.data && !pending ? (
+              <p role="status">{overviewQ.isError ? 'Overview unavailable.' : 'Loading overview…'}</p>
+            ) : active === 'overview' ? (
               <OverviewTab
                 overview={overviewQ.data}
                 pending={pending}

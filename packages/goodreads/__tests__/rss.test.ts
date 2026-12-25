@@ -34,6 +34,46 @@ const FEED = `<?xml version="1.0" encoding="UTF-8"?>
 </channel></rss>`;
 
 describe('parseShelfRss', () => {
+  it.each([
+    '<rss><channel/></rss>',
+    '<rss version="2.0"><channel></channel></rss>',
+    `<?xml version="1.0"?><rss xmlns:atom="urn:atom"><channel>
+      <title>Empty</title><atom:link href="https://example.test/feed"/>
+      <description><![CDATA[<item><book_id>fake</book_id></item>]]></description>
+      <!-- <item><book_id>fake</book_id></item> -->
+    </channel></rss>`,
+  ])('accepts an empty channel without inventing items from text or comments (%#)', (xml) => {
+    expect(parseShelfRss(xml)).toEqual([]);
+  });
+
+  it('reads sparse items with a GUID and keeps CDATA separate from XML entities', () => {
+    expect(parseShelfRss(`<rss><channel><item>
+      <guid isPermaLink="false">fixture-1</guid>
+      <title><![CDATA[A & B]]> &#38; C</title>
+    </item></channel></rss>`)).toMatchObject([
+      { externalBookId: 'fixture-1', title: 'A & B & C', author: null },
+    ]);
+  });
+
+  it.each([
+    '',
+    '   ',
+    '<html><body>Sign in</body></html>',
+    '<html><rss><channel/></rss></html>',
+    '<!DOCTYPE rss><rss><channel/></rss>',
+    '<rss/>',
+    '<rss><channel/><channel/></rss>',
+    '<rss><channel><error>unavailable</error></channel></rss>',
+    '<rss><channel>unavailable</channel></rss>',
+    '<rss><channel><item><title>Missing key</title></item></channel></rss>',
+    '<rss><channel><item></channel></rss>',
+    '<rss><channel><item><book_id>1</book_id></item>',
+    '<rss><channel><title>&invalid;</title></channel></rss>',
+    '<rss><channel/></rss>trailing junk',
+  ])('rejects invalid snapshots without exposing response text (%#)', (xml) => {
+    expect(() => parseShelfRss(xml)).toThrow(/^Goodreads did not return a valid shelf RSS feed\.$/);
+  });
+
   it('parses items, CDATA, entities, ISBN preference, and skips id-less items', () => {
     const items = parseShelfRss(FEED);
     expect(items).toHaveLength(2); // the id-less item is skipped
@@ -82,6 +122,18 @@ describe('GoodreadsRssClient.resolveUserId', () => {
     const client = new GoodreadsRssClient({ baseUrl: 'https://www.goodreads.com', fetchImpl });
     const items = await client.fetchShelf('202652880', 'to-read');
     expect(items).toHaveLength(2);
+  });
+
+  it('keeps the HTTP status but drops the error page from shelf diagnostics', async () => {
+    const client = new GoodreadsRssClient({
+      baseUrl: 'https://example.test',
+      fetchImpl: async () => new Response('<html>fixture page</html>', { status: 404 }),
+    });
+    await expect(client.fetchShelf('42', 'to-read')).rejects.toMatchObject({
+      status: 404,
+      bodySnippet: undefined,
+      message: expect.not.stringContaining('fixture page'),
+    });
   });
 });
 

@@ -11,7 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { booksItems, integrationShelfItems, permissionAudit, userIntegrations } from '@hnet/db';
 import { linkIntegration, markIntegrationSynced, syncBooks } from '@hnet/domain';
-import { GoodreadsHttpError, type GoodreadsRssClient, type GoogleBooksClient } from '@hnet/goodreads';
+import { GoodreadsHttpError, GoodreadsRssClient, type GoogleBooksClient } from '@hnet/goodreads';
 import { runGoodreadsSync } from '../src/goodreads';
 import { bootMigratedDb, createUser, type TestDb } from './helpers';
 
@@ -293,7 +293,46 @@ describe('runGoodreadsSync — transient shelf blip keeps the link (ADR-057 amen
     expect(row2!.updatedAt.getTime()).toBe(T.getTime()); // untouched by the skipped (non-)run
   });
 
-  it('a PERMANENT failure (a built-in shelf 404 — profile private/deleted) still flips to "error"', async () => {
+  it.each([
+    '<html><body>fixture page</body></html>',
+    '<rss xmlns:g="urn:fixture"><channel><g:item><book_id>17</book_id></g:item></channel></rss>',
+    '<rss><channel><item><book_id>partial</book_id></item>',
+  ])('a 200 response with invalid RSS preserves the last complete sync (%#)', async (body) => {
+    const integrationId = await linkTwoShelfIntegration('46', ['to-read']);
+    await runGoodreadsSync({
+      db: t.db,
+      now: T0,
+      goodreads: {
+        rss: stubRss({ 'to-read': { items: [{ id: 'saved', title: 'Fixture' }] } }),
+        googleBooks: gbNoMatch,
+      },
+    });
+    const before = await t.db.select().from(integrationShelfItems);
+    expect(before).toHaveLength(1);
+
+    const report = await runGoodreadsSync({
+      db: t.db,
+      now: T1,
+      goodreads: {
+        rss: new GoodreadsRssClient({
+          baseUrl: 'https://example.test',
+          fetchImpl: async () => new Response(body),
+        }),
+        googleBooks: gbNoMatch,
+      },
+    });
+    expect(report).toMatchObject({ failed: 1, synced: 0 });
+    const [row] = await t.db.select().from(userIntegrations).where(eq(userIntegrations.id, integrationId));
+    expect(row).toMatchObject({
+      externalUserId: '46',
+      status: 'error',
+      lastSyncedAt: T0,
+      lastSyncError: 'Goodreads did not return a valid shelf RSS feed.',
+    });
+    expect(await t.db.select().from(integrationShelfItems)).toEqual(before);
+  });
+
+  it('a PERMANENT failure (built-in shelf 404) still flips to "error"', async () => {
     const integrationId = await linkTwoShelfIntegration('45', ['to-read', 'read']);
 
     const report = await runGoodreadsSync({
@@ -312,7 +351,7 @@ describe('runGoodreadsSync — transient shelf blip keeps the link (ADR-057 amen
       .select()
       .from(userIntegrations)
       .where(eq(userIntegrations.id, integrationId));
-    expect(row!.status).toBe('error'); // genuinely broken profile still surfaces
+    expect(row!.status).toBe('error');
     expect(row!.lastSyncError).toContain('404');
     expect(row!.lastSyncedAt).toBeNull(); // never advanced — we threw before the orchestrator
     expect(report.failed).toBe(1);

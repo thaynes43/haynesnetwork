@@ -422,6 +422,10 @@ T-129..T-135.)
 
 ### Integrations tab — Goodreads requests MVP (PLAN-044 — ADR-055 / DESIGN-028)
 
+**Availability update (2026-12-25, R-178/R-179).** Goodreads [retired RSS feeds](https://www.goodreads.com/blog/show/20-more-rss-feeds)
+in October 2026. Linking and updates require a readable shelf feed. Explain the provider limitation
+without asking users to change privacy settings. Preserve the saved link and shelf data on read failure.
+
 | ID | Requirement | Priority |
 | --- | --- | --- |
 | R-178 | **Link an external account per-user with NO secret (owner ruling R1/R2).** A user links a **public Goodreads profile** — a profile URL, a vanity URL (`goodreads.com/<name>`, resolved server-side to the numeric id by following the redirect), or a bare numeric id. No OAuth, no token; the shelves must be PUBLIC. Linking is per-user (`user_integrations`, one row per (user, provider)); link/unlink are audited (`permission_audit`). The owner links first; the sister + members link after screenshot review. | Must |

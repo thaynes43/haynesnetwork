@@ -27,9 +27,15 @@ import {
   type EnrichedShelfItem,
   type ShelfWallItem,
 } from '@hnet/domain';
-import { isAbsentCustomShelfError, isComicText, type GoodreadsShelfItem } from '@hnet/goodreads';
+import {
+  classifyGoodreadsFailure,
+  GoodreadsHttpError,
+  isAbsentCustomShelfError,
+  isComicText,
+  type GoodreadsShelfItem,
+} from '@hnet/goodreads';
 import { booksCoverUrlFor } from '../books-query';
-import type { UserIntegrationRow } from '@hnet/db';
+import { GOODREADS_SHELVES, type UserIntegrationRow } from '@hnet/db';
 import { router } from '../trpc';
 import {
   mapDomainErrors,
@@ -43,6 +49,30 @@ import { integrationsProcedure } from '../middleware/role';
 
 const PROVIDER = 'goodreads' as const;
 
+function shelfProbeMessage(error: unknown): string {
+  if (error instanceof GoodreadsHttpError && (error.status === 401 || error.status === 403)) {
+    return 'Goodreads denied access to the shelf feed. We couldn’t link your shelves.';
+  }
+  if (classifyGoodreadsFailure(error) === 'transient') {
+    return 'The Goodreads shelf feed is unavailable right now. We couldn’t link your shelves.';
+  }
+  return 'Goodreads retired its RSS feeds in October 2026. Without a readable shelf feed, we can’t link your shelves.';
+}
+
+async function readLinkShelf(
+  rss: ReturnType<typeof resolveGoodreadsRssClient>,
+  externalUserId: string,
+  shelf: string,
+): Promise<GoodreadsShelfItem[]> {
+  try {
+    return await rss.fetchShelf(externalUserId, shelf);
+  } catch (error) {
+    // ADR-057 A3 treats only a missing custom shelf as empty.
+    if (isAbsentCustomShelfError(shelf, error)) return [];
+    throw error;
+  }
+}
+
 /**
  * Fresh-link fast path (PLAN-044 live-acceptance fix): run the FIRST shelf sync for a just-linked integration
  * inline so the coverage card shows real data (or a pending state) instead of a "0% / 0 of 0 / not synced
@@ -55,6 +85,7 @@ const PROVIDER = 'goodreads' as const;
 async function runFirstGoodreadsSync(
   ctx: TRPCContext,
   integration: UserIntegrationRow,
+  checked: ReadonlyMap<string, GoodreadsShelfItem[]>,
 ): Promise<void> {
   const rss = resolveGoodreadsRssClient(ctx);
   const googleBooks = resolveGoogleBooksClient(ctx);
@@ -78,15 +109,7 @@ async function runFirstGoodreadsSync(
   const enriched: EnrichedShelfItem[] = [];
   const syncedShelves: string[] = [];
   for (const shelf of integration.shelves) {
-    // ADR-057 / A3 — an absent CUSTOM shelf (404 on e.g. 'did-not-finish') reads as EMPTY, not an error;
-    // a built-in shelf failure still throws (private/unreachable — the sync-error path).
-    let items: GoodreadsShelfItem[];
-    try {
-      items = await rss.fetchShelf(integration.externalUserId, shelf);
-    } catch (error) {
-      if (!isAbsentCustomShelfError(shelf, error)) throw error;
-      items = [];
-    }
+    const items = checked.get(shelf) ?? await readLinkShelf(rss, integration.externalUserId, shelf);
     for (const item of items) {
       const gb = await googleBooks
         .resolveVolume({ isbn: item.isbn, title: item.title, author: item.author })
@@ -222,9 +245,8 @@ export const integrationsRouter = router({
   }),
 
   /**
-   * Link (or re-link) the caller's PUBLIC Goodreads profile. Resolves a vanity URL → numeric id (following
-   * the redirect server-side) and PROBES the public want shelf is reachable BEFORE persisting — so a
-   * private / mistyped profile is rejected with an actionable message, not linked into a broken state.
+   * Resolving a reference identifies a candidate id only. Require readable shelf RSS before writing
+   * a new link or replacing a saved one (DESIGN-028 D-03).
    */
   link: integrationsProcedure
     .input(z.object({ profileRef: z.string().trim().min(1).max(500) }))
@@ -240,14 +262,16 @@ export const integrationsRouter = router({
               '(e.g. https://www.goodreads.com/haynesnetwork or .../user/show/12345-name) or your numeric id.',
           );
         }
-        // Reachability probe: the want shelf RSS must be PUBLIC + parseable.
+        const saved = await getUserIntegration({ db: ctx.db, userId: ctx.user.id, provider: PROVIDER });
+        // Switching IDs reuses the same storage. Verify the entire replacement before committing it.
+        const shelves = saved && saved.externalUserId !== externalUserId ? GOODREADS_SHELVES : ['to-read'];
+        const checked = new Map<string, GoodreadsShelfItem[]>();
         try {
-          await rss.fetchShelf(externalUserId, 'to-read');
-        } catch {
-          throw new InvalidGoodreadsProfileError(
-            'We found your profile but could not read your "to-read" shelf. Make sure your Goodreads ' +
-              'shelves are PUBLIC (Settings → Privacy), then try linking again.',
-          );
+          for (const shelf of shelves) {
+            checked.set(shelf, await readLinkShelf(rss, externalUserId, shelf));
+          }
+        } catch (error) {
+          throw new InvalidGoodreadsProfileError(shelfProbeMessage(error));
         }
         const { integration } = await linkIntegration({
           db: ctx.db,
@@ -261,7 +285,7 @@ export const integrationsRouter = router({
         // sync in progress" pending state — D-06) rather than a "0% / 0 of 0" dead-end until the hourly
         // CronJob. Fire-and-forget: the link is already committed, the response returns immediately, and the
         // pending UI + CronJob cover any failure. A floating promise is fine on the persistent Next server.
-        void runFirstGoodreadsSync(ctx, integration).catch((error: unknown) => {
+        void runFirstGoodreadsSync(ctx, integration, checked).catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
           console.error('integrations.link: first sync failed (CronJob will retry)', {
             integrationId: integration.id,
@@ -298,7 +322,7 @@ export const integrationsRouter = router({
    */
   overview: integrationsProcedure.query(async ({ ctx }) => {
     const row = await getUserIntegration({ db: ctx.db, userId: ctx.user.id, provider: PROVIDER });
-    if (!row || row.status === 'unlinked') {
+    if (!row?.lastSyncedAt || row.status === 'unlinked') {
       return {
         integration: toIntegrationWire(row && row.status !== 'unlinked' ? row : null),
         headline: { total: 0, covered: 0, pct: 0 },
@@ -325,7 +349,7 @@ export const integrationsRouter = router({
    */
   items: integrationsProcedure.query(async ({ ctx }) => {
     const row = await getUserIntegration({ db: ctx.db, userId: ctx.user.id, provider: PROVIDER });
-    if (!row || row.status === 'unlinked') return { items: [] as ReturnType<typeof toItemWire>[] };
+    if (!row?.lastSyncedAt || row.status === 'unlinked') return { items: [] as ReturnType<typeof toItemWire>[] };
     const items = await getShelfWallItems({ db: ctx.db, integrationId: row.id });
     return { items: items.map(toItemWire) };
   }),
@@ -333,8 +357,8 @@ export const integrationsRouter = router({
   /** The shelf summary + coverage % for the caller's integration. */
   shelf: integrationsProcedure.query(async ({ ctx }) => {
     const row = await getUserIntegration({ db: ctx.db, userId: ctx.user.id, provider: PROVIDER });
-    if (!row) {
-      return { integration: toIntegrationWire(null), coverage: { total: 0, covered: 0, pct: 0 } };
+    if (!row?.lastSyncedAt || row.status === 'unlinked') {
+      return { integration: toIntegrationWire(row), coverage: { total: 0, covered: 0, pct: 0 } };
     }
     const coverage = await computeCoverage({ db: ctx.db, integrationId: row.id });
     return { integration: toIntegrationWire(row), coverage };
