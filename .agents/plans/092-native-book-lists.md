@@ -1,6 +1,6 @@
 # PLAN-092: Native book lists (OP1504)
 
-- **Status:** In progress
+- **Status:** Paused 2026-12-25 by the owner (OP1504, OP950). No merge, release or new worker until he resumes it.
 - **Design:** ADR-127, DESIGN-056. Coordinator: `haynesnetwork-1225-134723`. The tracker item is OP1504; progress and evidence live there.
 
 | Slice | Scope | Depends on |
@@ -11,3 +11,38 @@
 | S4 | Independent review of S1 to S3, release, GitOps image bump, live read-only check | S3 |
 
 S1 and S2 merge dark: nothing reaches the new code until S3. Open PRs hold migrations 0112, 0115 and 0116; Drizzle skips an entry whose `when` is older than the last one applied, so any PR with a migration, S1 and S2 included, must rebase and set its journal `when` later than every entry on main just before it merges. The coordinator merges S1 and S2 one at a time and checks this on the second.
+
+## State at the pause
+
+| Slice | State |
+|---|---|
+| Contract | Merged, #1095 |
+| S1 search | Merged, #1096 (`a2e6ed13`). Nothing calls it. The next release of main carries it and its empty cache table. |
+| S2 lists, requests, hand-off | #1097, held draft, head `80a66a43`. An independent review at `0eea7ee3` asked for changes; the triage (items A to J) is on the PR, and the worker reports all fixed. That head has not been reviewed. |
+| S3 pages | Not started. Brief below. |
+
+Nothing is released, installed or accepted.
+
+## To resume
+
+1. On #1097: confirm the required checks, review `7d694b82..80a66a43`, rebase, refresh the journal `when`, merge.
+2. Release and deploy #1097 alone. The version before it mishandles `list` rows (its Release drain can unqueue them and its detail page can show them), so it must be gone before a request can exist.
+3. Build S3, review it, then release and deploy it.
+4. Check live with a signed-in person: search, save, reload, request one format, and see it handed off after the hourly run.
+
+Owner decision, not blocking: the pages sit behind the `integrations` section, so only roles that have it will see them.
+
+## S3 brief
+
+Router, pages, hub card and e2e (D-06, D-07, D-08). Check their real signatures in @hnet/domain before you start. As announced:
+- searchBooks({db,client,query,now?,sleep?}), openLibraryCoverUrl; client from @hnet/openlibrary, resolved in the tRPC context like the other clients.
+- getBookLists, getBookList, createBookList, renameBookList, deleteBookList, addBookListItem, removeBookListItem, requestListBook({userId,workKey,format}), getListRequests, getListBookStates({userId,works}) -> per work {ebook,audiobook}, each {label,libraryItemId,requestId}.
+- The e2e stack exposes openlibrary.baseUrl with POST /_stub/state (ok|empty|429|timeout|malformed, optional docs), /_stub/reset, /_stub/calls.
+Points to get right:
+- My requests must show the D-06 label for the requested format, including for a book that is no longer on any list. Never show the unasked format's status column. If the reads cannot do this, extend them in @hnet/domain with tests.
+- Take the user id only from the session. Another person's list, item or request id answers NOT_FOUND, for an admin too.
+- Add and request are separate controls with separate words. The search result and list rows show state per format. The page says that requests are picked up within about an hour.
+- "Search is unavailable right now" and "No books found" are different states; saved lists stay usable in the first one. A stale answer says so.
+- A double click, a retry after a lost response, and a slow network leave one request and a truthful button.
+- Accessible names, keyboard use, phone width, light and dark. Tokens only, ConfirmButton for deletes, no layout shift on interaction. Plain, short copy; look at neighbouring pages for tone and components.
+e2e (Playwright, against the local stack): search by title and by ISBN, add, reload and still there, request the audiobook only and see only that format change, double click makes one request, remove the item and the request stays, outage by 429 and by timeout with lists still working, a second user sees none of it, and a role without the integrations section is refused. Put phone and desktop screenshots, light and dark, in the PR for review.
