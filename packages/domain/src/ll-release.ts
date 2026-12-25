@@ -86,6 +86,7 @@ export async function liveLlFormatOwners(
   const rows = await resolveDb(db)
     .select({
       origin: bookRequests.origin,
+      listFormat: bookRequests.listFormat,
       llBookId: bookRequests.llBookId,
       comicStatus: bookRequests.comicStatus,
       anchorKind: booksItems.mediaKind,
@@ -111,7 +112,7 @@ export async function liveLlFormatOwners(
     if (r.origin === 'pairing' && (!r.anchorId || r.anchorDeletedAt !== null)) continue;
     if (r.origin === 'goodreads' && (r.shelfDeletedAt !== null || r.integrationStatus === 'unlinked')) continue;
     const formats = llAcquiredFormats(
-      { origin: r.origin, comicStatus: r.comicStatus },
+      { origin: r.origin, comicStatus: r.comicStatus, listFormat: r.listFormat },
       { anchorKind: r.anchorKind, collectionSource: r.collectionSource },
     );
     if (formats.length === 0) continue;
@@ -463,6 +464,7 @@ export async function findGrabbedNotSnatched(input: {
     .select({
       id: bookRequests.id,
       origin: bookRequests.origin,
+      listFormat: bookRequests.listFormat,
       llBookId: bookRequests.llBookId,
       comicStatus: bookRequests.comicStatus,
       ebookStatus: bookRequests.ebookStatus,
@@ -483,7 +485,7 @@ export async function findGrabbedNotSnatched(input: {
     if (r.origin === 'goodreads' && (r.shelfDeletedAt !== null || r.integrationStatus === 'unlinked')) continue;
     const book = snapshot.get(r.llBookId!);
     for (const format of llAcquiredFormats(
-      { origin: r.origin, comicStatus: r.comicStatus },
+      { origin: r.origin, comicStatus: r.comicStatus, listFormat: r.listFormat },
       { anchorKind: r.anchorKind, collectionSource: r.collectionSource },
     )) {
       if ((format === 'ebook' ? r.ebookStatus : r.audioStatus) !== 'grabbed') continue;

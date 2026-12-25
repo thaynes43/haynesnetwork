@@ -212,3 +212,5 @@ export * from './release-pick-lists';
 // and its append-only mark audit. Guarded single-writer tables.
 export * from './watch-carries';
 export * from './book-search-cache';
+
+export * from './book-lists';

@@ -23,7 +23,7 @@ import {
   type DbClient,
   type Transaction,
 } from '@hnet/db';
-import { and, eq, gte, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, ne, eq, gte, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import type { KapowarrSearchCandidate, KapowarrVolume } from '@hnet/kapowarr/read';
 import { NotFoundError } from './errors';
 import type { LazyLibrarianClientBundle } from './lazylibrarian-clients';
@@ -1126,6 +1126,8 @@ export async function getBookRequestDetail(input: {
     .where(
       and(
         eq(bookRequests.id, input.requestId),
+        ne(bookRequests.origin, 'list'),
+        // List requests are private and read through getListRequests/getListBookStates.
         // A system want (pairing / collection) has no shelf item; a goodreads want still requires its
         // LIVE shelf item (a tombstoned goodreads want stays NOT_FOUND).
         or(
@@ -2087,7 +2089,8 @@ export async function switchRequestToEnglishEdition(input: {
         // A collection want's gone-book grace runs from its `last_searched_at` (nothing else marks it handed to
         // LazyLibrarian): left as it was, the English id (which LazyLibrarian cannot hold yet) would read as a book
         // LazyLibrarian lost and settle `missing` before the force-search ever adds it. NULL = never handed over.
-        ...(row.origin === 'collection' ? { lastSearchedAt: null } : {}),
+        ...(row.origin === 'collection' || row.origin === 'list' ? { lastSearchedAt: null } : {}),
+        ...(row.origin === 'list' ? { lastReconciledAt: null } : {}),
         updatedAt: now,
       },
     );

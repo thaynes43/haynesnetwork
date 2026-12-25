@@ -53,6 +53,10 @@ import { collectionFormatForSource } from './ll-release-record';
  */
 export const REQUEST_EVENT_FIELDS = [
   'origin',
+  'listUserId',
+  'listWorkKey',
+  'listFormat',
+  'listIsbn13',
   'integrationId',
   'shelfItemId',
   'pairingBooksItemId',
@@ -377,6 +381,7 @@ export interface RequestEventRefs {
 export interface RequestEventWant {
   origin: BookRequestOrigin | null;
   collectionFormat: 'ebook' | 'audiobook' | null;
+  listFormat?: 'ebook' | 'audiobook' | null;
 }
 
 const ITEM_REF_COLUMNS = ['matched_books_item_id', 'pairing_books_item_id'] as const;
@@ -490,12 +495,14 @@ async function requestEventWant(
 ): Promise<RequestEventWant> {
   let origin: string | null = null;
   let collectionId: string | null = null;
+  let listFormat: BookRequestRow['listFormat'] = null;
   const [live] = await db
-    .select({ origin: bookRequests.origin, collectionId: bookRequests.collectionId })
+    .select({ origin: bookRequests.origin, collectionId: bookRequests.collectionId, listFormat: bookRequests.listFormat })
     .from(bookRequests)
     .where(eq(bookRequests.id, requestId));
   if (live) {
     origin = live.origin;
+    listFormat = live.listFormat;
     collectionId = live.collectionId;
   } else {
     // A deleted want: its mint (or its delete) holds every recorded field, the origin and collection among them.
@@ -514,6 +521,7 @@ async function requestEventWant(
       )
       .limit(1);
     const values = snap ? (snap.kind === 'mint' ? snap.after : snap.before) : {};
+    listFormat = values.list_format === 'ebook' || values.list_format === 'audiobook' ? values.list_format : null;
     origin = typeof values.origin === 'string' ? values.origin : null;
     collectionId =
       typeof values.collection_id === 'string' && UUID_RE.test(values.collection_id)
@@ -531,5 +539,6 @@ async function requestEventWant(
   return {
     origin: origin === null ? null : (origin as BookRequestOrigin),
     collectionFormat,
+    ...(origin === 'list' ? { listFormat } : {}),
   };
 }

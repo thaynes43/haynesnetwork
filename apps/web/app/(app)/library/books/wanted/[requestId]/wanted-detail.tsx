@@ -45,7 +45,7 @@ import {
   BOOK_REQUEST_STATUS_LABEL as STATUS_LABEL,
   COLLECTION_DOWNLOADED_LABEL,
 } from '@/lib/request-events';
-import type { BookRequestStatus } from '@hnet/db';
+import type { BookRequestOrigin, BookRequestStatus } from '@hnet/db';
 
 type WantedDetailWire = RouterOutputs['books']['wantedDetail'];
 type FormatRow = WantedDetailWire['formats'][number];
@@ -140,7 +140,7 @@ function FormatSearchSlot({
   /** ADR-065 / DESIGN-038 D-13 — picks the endpoint: a goodreads want fires the owner-gated
    *  `integrations.search`; a SYSTEM want (pairing OR collection) fires the books-gated
    *  `books.searchPairingWant`. */
-  origin: 'goodreads' | 'pairing' | 'collection';
+  origin: BookRequestOrigin;
   onFired: () => void;
 }) {
   const isSystemWant = origin === 'pairing' || origin === 'collection';
@@ -240,7 +240,7 @@ function FormatDetailRow({
 }: {
   requestId: string;
   row: FormatRow;
-  origin: 'goodreads' | 'pairing' | 'collection';
+  origin: BookRequestOrigin;
   activityId: string | null;
   /** This format's live status (polled by the parent, so the hero + row read ONE source of truth). */
   live: ActivityLiveStatus;
