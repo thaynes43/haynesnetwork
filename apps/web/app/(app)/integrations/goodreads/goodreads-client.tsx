@@ -156,7 +156,7 @@ function LinkCard() {
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (profileRef.trim().length === 0) return;
+    if (link.isPending || unlink.isPending || profileRef.trim().length === 0) return;
     link.mutate({ profileRef: profileRef.trim() });
   };
 
@@ -186,7 +186,7 @@ function LinkCard() {
         )}
       </header>
 
-      {checking ? null : linked && integration ? (
+      {!checking && (linked || syncFailed) && integration ? (
         <div className="integrations-linked-state">
           <p className="integrations-linked-state__ref">
             {integration.profileRef ?? `Goodreads user ${integration.externalUserId}`}
@@ -202,7 +202,7 @@ function LinkCard() {
           <ConfirmButton
             className="btn sm danger"
             data-testid="integrations-unlink-btn"
-            disabled={unlink.isPending}
+            disabled={unlink.isPending || link.isPending}
             label={unlink.isPending ? 'Unlinking…' : 'Unlink'}
             confirmLabel="Confirm unlink?"
             restingAriaLabel="Unlink your Goodreads account — click twice to confirm"
@@ -210,7 +210,8 @@ function LinkCard() {
             onConfirm={() => unlink.mutate()}
           />
         </div>
-      ) : (
+      ) : null}
+      {!checking && !linked ? (
         <form className="integrations-link-form" onSubmit={onSubmit}>
           {syncFailed ? (
             <p className="integrations-linked-state__sub">
@@ -245,13 +246,13 @@ function LinkCard() {
               type="submit"
               className="btn primary"
               data-testid="integrations-link-btn"
-              disabled={link.isPending || profileRef.trim().length === 0}
+              disabled={link.isPending || unlink.isPending || profileRef.trim().length === 0}
             >
               {link.isPending ? 'Checking…' : 'Check feed and link'}
             </button>
           </div>
         </form>
-      )}
+      ) : null}
     </section>
   );
 }

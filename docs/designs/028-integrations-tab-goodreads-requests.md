@@ -64,7 +64,9 @@ profile reference establishes only the ID. A failed probe gives no evidence abou
   keeps the previous mirror and success timestamp. ADR-057's custom-shelf 404 exception and
   retry rules still apply.
 - Explain retirement on the hub, link card and About page. Avoid privacy instructions and promises
-  of new requests. A saved link with a sync error can still show its last successful snapshot.
+  of new requests. A saved link with a sync error still shows its last successful snapshot.
+  Keep the two-step Unlink control available alongside the separate profile check. Unlinking
+  needs no working feed. Block simultaneous link and unlink requests on the card.
 
 `GoodreadsRssClient`: `resolveUserId(ref)` (a bare id / `/user/show/<id>` URL is parsed directly; a
 **vanity URL** like `.../haynesnetwork` is resolved by following the redirect to `/user/show/<id>`),

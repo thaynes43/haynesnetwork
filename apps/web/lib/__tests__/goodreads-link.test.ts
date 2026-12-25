@@ -40,6 +40,7 @@ describe('Goodreads shelf availability', () => {
       expect(markup).not.toMatch(/public (shelves|Goodreads)|shelves must be|Settings → Privacy/i);
     }
     expect(form).toContain('profile URL or numeric ID');
+    expect(form).not.toContain('integrations-unlink-btn');
   });
 
   it('shows just the probe error in place of the initial hint', () => {
@@ -69,7 +70,9 @@ describe('Goodreads shelf availability', () => {
     expect(overview).toContain('50%');
     expect(overview).toContain('Your link is still saved');
     expect(overview).toContain('integrations-profile-input');
-    expect(overview).not.toContain('integrations-unlink-btn');
+    expect(overview).toContain('integrations-unlink-btn');
+    expect(overview).toContain('Unlink your Goodreads account — click twice to confirm');
+    expect(overview.indexOf('integrations-unlink-btn')).toBeLessThan(overview.indexOf('<form'));
     for (const markup of [overview, renderToStaticMarkup(createElement(IntegrationsClient))]) {
       expect(markup).toContain('Sync unavailable');
       expect(markup).not.toMatch(/Not linked|First sync in progress|upstream fixture text/);
