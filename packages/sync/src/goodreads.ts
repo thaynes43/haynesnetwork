@@ -7,6 +7,8 @@
 import type { DbClient } from '@hnet/db';
 import {
   drainLlReleases,
+  runListBookRequests,
+  type ListBookRequestsReport,
   guardedGbResolve,
   listIntegrationsForSync,
   makeGbBudgetTracker,
@@ -105,6 +107,7 @@ export interface GoodreadsSyncReport {
    * a live request still asks for them (absent when LazyLibrarian is).
    */
   llReleases?: LlReleaseTally;
+  listRequests?: ListBookRequestsReport;
   perIntegration: Array<{
     integrationId: string;
     userId: string;
@@ -410,6 +413,21 @@ export async function runGoodreadsSync(input: {
     }
   }
 
+  // DESIGN-056 D-05: list requests run even when there are no integrations.
+  let listRequests: ListBookRequestsReport | undefined;
+  if (input.ll) {
+    try {
+      listRequests = await runListBookRequests({
+        db: input.db, ll: input.ll, gb: input.goodreads.googleBooks, searchCoverage,
+        ...(enrichmentBudget ? { budget: enrichmentBudget } : {}),
+        ...(input.meter ? { meter: input.meter } : {}),
+        ...(input.now ? { now: input.now } : {}), logger,
+      });
+    } catch {
+      logger.error('goodreads-sync: list hand-off unavailable; requests retained');
+    }
+  }
+
   // Issue #735 — once per run, after every integration: the formats a want gave up this run (a shelf removal, an
   // English-edition park or switch) are unqueued in LazyLibrarian unless a live request still asks for them. The
   // format-pairing run drains too; whichever runs first takes them. Never fails the run.
@@ -439,6 +457,7 @@ export async function runGoodreadsSync(input: {
     ...(englishEditions !== undefined ? { englishEditions } : {}),
     ...(fixRetries !== undefined ? { fixRetries } : {}),
     ...(llReleases !== undefined ? { llReleases } : {}),
+    ...(listRequests !== undefined ? { listRequests } : {}),
     perIntegration,
   };
 }

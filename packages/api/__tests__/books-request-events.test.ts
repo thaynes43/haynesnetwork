@@ -7,6 +7,8 @@
 //   • a malformed cursor is BAD_REQUEST; an unknown (or deleted) want is an empty page, not NOT_FOUND.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  addBookListItem,
+  requestListBook,
   linkIntegration,
   syncBooks,
   syncGoodreadsIntegration,
@@ -214,4 +216,12 @@ describe('books.requestEvents — paging and odd input', () => {
       nextCursor: null,
     });
   });
+});
+
+it('legacy admin history refuses private native-list snapshots', async () => {
+  const owner = await createUser(t.db);
+  const book = { workKey: 'OL123W', title: 'Private book', authors: ['Private Writer'], firstPublishYear: null, coverId: null, languages: ['eng'], edition: null };
+  await addBookListItem({ db: t.db, userId: owner.id, book });
+  const request = await requestListBook({ db: t.db, userId: owner.id, workKey: book.workKey, format: 'ebook' });
+  expect(await codeOf(() => adminCaller.books.requestEvents({ requestId: request.id }))).toBe('NOT_FOUND');
 });
