@@ -139,6 +139,20 @@ describe('searchBooks, embedded PostgreSQL cache and shared limiter', () => {
     expect(calls).toHaveLength(2);
     expect(calls[1]! - calls[0]!).toBeGreaterThanOrEqual(1_000);
   });
+  it('concurrent same-query callers use the fresh cache filled while they waited', async () => {
+    const search = vi.fn(async () => {
+      // Give every caller time to read the initial empty cache before the first answer is written.
+      await new Promise<void>((resolve) => setTimeout(resolve, 30));
+      return [candidate];
+    });
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => searchBooks({ db: t.db, client: { search }, query })),
+    );
+    expect(results).toEqual(
+      Array.from({ length: 5 }, () => ({ outcome: 'ok', stale: false, books: [candidate] })),
+    );
+    expect(search).toHaveBeenCalledTimes(1);
+  });
   it('stops after three waits without calling upstream if other replicas consume every window', async () => {
     // An injected frozen clock models contended windows without a slow test.
     await t.db

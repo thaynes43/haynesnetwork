@@ -34,18 +34,35 @@ export async function searchBooks(input: {
   const limitClock = () =>
     input.now instanceof Date ? new Date(input.now.getTime() + Date.now() - started) : clock();
   const now = clock();
-  const [cached] = await input.db
-    .select()
-    .from(bookSearchCache)
-    .where(eq(bookSearchCache.key, key));
-  const payload = bookCandidateSchema.array().safeParse(cached?.payload);
-  const books = payload.success ? payload.data : null;
-  const age = cached ? now.getTime() - cached.fetchedAt.getTime() : Infinity;
-  if (books && age >= 0 && age < DAY) return { outcome: 'ok', stale: false, books };
-  const failure = (retryAfterSeconds = 1): BookSearchResult =>
-    books && age >= 0 && age <= 30 * DAY
-      ? { outcome: 'ok', stale: true, books }
+  const readCache = async () => {
+    const [cached] = await input.db
+      .select()
+      .from(bookSearchCache)
+      .where(eq(bookSearchCache.key, key));
+    const payload = bookCandidateSchema.array().safeParse(cached?.payload);
+    return {
+      books: payload.success ? payload.data : null,
+      fetchedAt: cached?.fetchedAt,
+    };
+  };
+  const cached = await readCache();
+  const age = cached.fetchedAt ? now.getTime() - cached.fetchedAt.getTime() : Infinity;
+  if (cached.books && age >= 0 && age < DAY)
+    return { outcome: 'ok', stale: false, books: cached.books };
+  const failure = (retryAfterSeconds = 1): BookSearchResult => {
+    const age = cached.fetchedAt ? clock().getTime() - cached.fetchedAt.getTime() : Infinity;
+    return cached.books && age >= 0 && age <= 30 * DAY
+      ? { outcome: 'ok', stale: true, books: cached.books }
       : { outcome: 'unavailable', retryAfterSeconds };
+  };
+  // A different replica may have filled the shared cache while this caller waited for its slot.
+  const freshAnswer = async (): Promise<BookSearchResult | null> => {
+    const cached = await readCache();
+    const age = cached.fetchedAt ? clock().getTime() - cached.fetchedAt.getTime() : Infinity;
+    return cached.books && age >= 0 && age < DAY
+      ? { outcome: 'ok', stale: false, books: cached.books }
+      : null;
+  };
   const sleep = input.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   for (let attempt = 0; attempt <= 3; attempt++) {
     const limit = await consumeRateLimit({
@@ -56,8 +73,10 @@ export async function searchBooks(input: {
       now: limitClock(),
     });
     if (!limit.allowed) {
-      if (attempt === 3) return failure(limit.retryAfterSeconds);
+      if (attempt === 3) return (await freshAnswer()) ?? failure(limit.retryAfterSeconds);
       await sleep(limit.retryAfterSeconds * 1000);
+      const fresh = await freshAnswer();
+      if (fresh) return fresh;
       continue;
     }
     let found: BookCandidate[];
