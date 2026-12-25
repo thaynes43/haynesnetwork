@@ -246,6 +246,7 @@ export async function runListBookRequests(input: {
     .from(bookRequests)
     .where(eq(bookRequests.origin, 'list'))
     .orderBy(asc(bookRequests.createdAt), asc(bookRequests.id));
+  if (rows.length === 0) return report;
   const items = await db.select().from(booksItems).where(isNull(booksItems.deletedAt));
   // The mint's immutable detail preserves complete coauthor boundaries after list/item deletion.
   const mints = rows.length
