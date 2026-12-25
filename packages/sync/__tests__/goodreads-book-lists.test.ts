@@ -56,7 +56,12 @@ it('hands off a list ebook with no integrations and never fetches a shelf or que
       ],
     ]),
   );
-  const queue = vi.spyOn(ll.write, 'queueBook').mockResolvedValue('ok');
+  const queue = vi.spyOn(ll.write, 'queueBook').mockImplementation(async (id, format) => {
+    const snapshot = await ll.read.getAllBookStatuses();
+    const item = snapshot.get(id)!;
+    if (format === 'ebook') item.ebookStatus = 'Wanted'; else item.audioStatus = 'Wanted';
+    return 'ok';
+  });
   const search = vi.spyOn(ll.write, 'searchBook').mockResolvedValue('ok');
   const fetchShelf = vi.fn(async () => {
     throw new Error('No Goodreads calls');
@@ -69,6 +74,7 @@ it('hands off a list ebook with no integrations and never fetches a shelf or que
     isbn13: null,
     categories: [],
     isComic: false,
+    comicChecked: true,
   }));
   const report = await runGoodreadsSync({
     db: t.db,

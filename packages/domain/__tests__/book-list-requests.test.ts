@@ -5,6 +5,7 @@ import {
   bookLists,
   bookRequestEvents,
   bookRequests,
+  llFormatReleases,
   booksItems,
   type BookListCandidate,
 } from '@hnet/db';
@@ -59,6 +60,7 @@ const volume: GbVolume = {
   language: 'en',
   categories: [],
   isComic: false,
+  comicChecked: true,
 };
 function llBook(overrides: Partial<LlBookStatus> = {}): LlBookStatus {
   return {
@@ -149,6 +151,7 @@ afterAll(async () => {
   await t?.stop();
 });
 beforeEach(async () => {
+  await t.db.delete(llFormatReleases);
   await t.db.delete(bookRequestEvents);
   await t.db.delete(bookRequests);
   await t.db.delete(bookLists);
@@ -327,6 +330,7 @@ describe('library and resolve identity (#693)', () => {
       isbn: book.edition!.isbn13,
       title: book.title,
       author: book.authors[0],
+      confirmComic: true,
     });
   });
 });
@@ -557,7 +561,10 @@ it('empty or failed LL snapshots permit library/resolve work but no writes or go
 it('an unusable post-add snapshot stops queueing and backs off further addBook calls', async () => {
   await save();
   const f = fixture([]);
-  f.get.mockResolvedValueOnce(new Map(f.snapshot)).mockResolvedValue(new Map());
+  f.get
+    .mockResolvedValueOnce(new Map(f.snapshot))
+    .mockResolvedValueOnce(new Map(f.snapshot))
+    .mockResolvedValue(new Map());
   await runListBookRequests({ db: t.db, ...f, now });
   expect((await request()).mintBackoffCount).toBe(1);
   await runListBookRequests({ db: t.db, ...f, now });
@@ -604,8 +611,13 @@ it('an omnibus ISBN falls through to a guarded English title lookup', async () =
     .mockResolvedValue({ ...volume, title: 'Mistborn', authors: candidate.authors });
   await runListBookRequests({ db: t.db, ...f, now });
   expect(f.gb.resolveVolume.mock.calls.map(([query]) => query)).toEqual([
-    { isbn: book.edition!.isbn13, title: 'Mistborn', author: 'Brandon Sanderson' },
-    { title: 'Mistborn', author: 'Brandon Sanderson', language: 'en' },
+    {
+      isbn: book.edition!.isbn13,
+      title: 'Mistborn',
+      author: 'Brandon Sanderson',
+      confirmComic: true,
+    },
+    { title: 'Mistborn', author: 'Brandon Sanderson', language: 'en', confirmComic: true },
   ]);
   expect(f.queue).toHaveBeenCalledExactlyOnceWith(volume.volumeId, 'ebook');
 });
@@ -714,4 +726,383 @@ it('failure logs retain safe cause codes without provider messages, titles or us
   });
   expect(JSON.stringify(error.mock.calls)).not.toContain(book.title);
   expect(JSON.stringify(error.mock.calls)).not.toContain(userId);
+});
+
+async function mutateRequest(
+  set: Parameters<typeof import('../src/book-request-events').updateBookRequests>[3],
+) {
+  const row = await request();
+  const { updateBookRequests } = await import('../src/book-request-events');
+  await t.db.transaction((tx) =>
+    updateBookRequests(
+      tx,
+      { writer: 'fixture', reason: 'll_reconciled' },
+      eq(bookRequests.id, row.id),
+      set,
+    ),
+  );
+}
+
+it.each([
+  ['Dune', 'Frank Herbert', 'Dune Messiah', 'Frank Herbert', undefined],
+  [book.title, 'Sarah J. Maas', book.title, 'Susan Maas', undefined],
+  ['Mistborn', 'Brandon Sanderson', 'Mistborn', 'Brandon Sanderson', 'The Well of Ascension'],
+  [
+    'Mistborn (Mistborn, Book 1)',
+    'Brandon Sanderson',
+    'Mistborn',
+    'Brandon Sanderson',
+    'Book 2 of Mistborn',
+  ],
+])(
+  'strict list identity refuses %s / %s vs %s / %s',
+  (title, author, foundTitle, foundAuthor, subtitle) => {
+    expect(
+      listBookIdentityMatches(
+        { title, author },
+        { title: foundTitle, author: foundAuthor, subtitle },
+      ),
+    ).toBe(false);
+  },
+);
+
+it.each([
+  ['The Hobbit', 'J.R.R. Tolkien', 'The Hobbit', 'J. R. R. Tolkien', 'A Novel'],
+  ['The Hobbit', 'J. R. R. Tolkien', 'The Hobbit', 'J.R.R. Tolkien', undefined],
+  ['Four: The Traitor', 'Veronica Roth', 'Four. The Traitor', 'Veronica Roth', undefined],
+  [
+    'The Way of Kings',
+    'Brandon Sanderson',
+    'The Way of Kings',
+    'Brandon Sanderson',
+    'Book One of the Stormlight Archive',
+  ],
+])(
+  'keeps normal LL title and author spellings for %s',
+  (title, author, foundTitle, foundAuthor, subtitle) => {
+    expect(
+      listBookIdentityMatches(
+        { title, author },
+        { title: foundTitle, author: foundAuthor, subtitle },
+      ),
+    ).toBe(true);
+  },
+);
+
+it('a boxed-set mirror cannot satisfy its single ebook even when its one exposed chapter has that title', async () => {
+  const item = await library({
+    source: 'kavita',
+    mediaKind: 'book',
+    title: book.title + ' Boxed Set',
+    attrs: { heldBooks: [{ title: book.title, author: book.authors[0], isbn: null }] },
+  });
+  expect(listLibraryMatch(book, 'ebook', [item])).toBeNull();
+});
+
+it.each(['de', 'German'])(
+  'a stated %s audiobook cannot satisfy an English request',
+  async (language) => {
+    const item = await library({ attrs: { language } });
+    expect(listLibraryMatch(book, 'audiobook', [item])).toBeNull();
+  },
+);
+
+it('a mirror with no stated language remains eligible', async () => {
+  const item = await library({ attrs: {} });
+  expect(listLibraryMatch(book, 'audiobook', [item])?.id).toBe(item.id);
+});
+
+it('a comic box-set ISBN still falls through to the requested prose work', async () => {
+  await save();
+  const f = fixture();
+  f.gb.resolveVolume
+    .mockResolvedValueOnce({ ...volume, title: book.title + ' Box Set', isComic: true })
+    .mockResolvedValue(volume);
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect(f.gb.resolveVolume).toHaveBeenCalledTimes(2);
+  expect(f.queue).toHaveBeenCalledTimes(1);
+});
+
+it('a request never accepts an unconfirmed non-comic claim', async () => {
+  await save();
+  const f = fixture();
+  f.gb.resolveVolume.mockResolvedValue({ ...volume, comicChecked: false });
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect((await request()).llBookId).toBeNull();
+  expect(f.queue).not.toHaveBeenCalled();
+});
+
+function englishComicClient(paths: string[]) {
+  return new GoogleBooksClient({
+    baseUrl: 'http://fixture.invalid',
+    apiKey: 'fixture',
+    retries: 0,
+    fetchImpl: async (input) => {
+      const url = new URL(String(input));
+      paths.push(url.pathname + url.search);
+      const isFull = /\/volumes\/[^/]+$/.test(url.pathname);
+      const english =
+        url.searchParams.get('langRestrict') === 'en' || url.pathname.endsWith('/english');
+      const id = english ? 'english' : 'foreign';
+      const hit = {
+        id,
+        volumeInfo: {
+          title: book.title,
+          authors: book.authors,
+          language: english ? 'en' : 'fr',
+          categories: isFull && english ? ['Comics & Graphic Novels'] : ['Fiction'],
+        },
+      };
+      return new Response(JSON.stringify(isFull ? hit : { items: [hit] }), { status: 200 });
+    },
+  });
+}
+
+it('the English fallback performs a completed comic check and refuses truncated comic categories', async () => {
+  await save();
+  const f = fixture();
+  const paths: string[] = [];
+  await runListBookRequests({ db: t.db, ...f, gb: englishComicClient(paths), now });
+  expect(paths.some((path) => path.includes('langRestrict=en'))).toBe(true);
+  expect(paths.some((path) => path.includes('/volumes/english'))).toBe(true);
+  expect((await request()).llBookId).toBeNull();
+  expect(f.queue).not.toHaveBeenCalled();
+});
+
+it('the shared English-edition pass verifies native editions for comics before switching', async () => {
+  await save();
+  await mutateRequest({ llBookId: 'foreign' });
+  const paths: string[] = [];
+  const { runEnglishEditionPass } = await import('../src/english-edition');
+  const report = await runEnglishEditionPass({
+    db: t.db,
+    now,
+    snapshot: new Map([['foreign', llBook({ bookId: 'foreign', language: 'fr' })]]),
+    resolver: { gb: englishComicClient(paths), consumer: 'goodreads' },
+  });
+  expect(report.switched).toBe(0);
+  expect((await request()).llBookId).toBe('foreign');
+  expect(paths.some((path) => path.includes('/volumes/english'))).toBe(true);
+});
+
+it('parked list rows cannot reach addBook', async () => {
+  await save();
+  await mutateRequest({ llBookId: volume.volumeId, unroutableReason: 'wrong_volume' });
+  const f = fixture([]);
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect(f.add).not.toHaveBeenCalled();
+  expect(f.queue).not.toHaveBeenCalled();
+  expect(f.search).not.toHaveBeenCalled();
+});
+
+it('queues both requested formats before a single book search and records both formats covered', async () => {
+  await save();
+  await requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'ebook' });
+  const f = fixture();
+  const coverage = new Map<string, Set<'ebook' | 'audiobook'>>();
+  await runListBookRequests({ db: t.db, ...f, now, searchCoverage: coverage });
+  expect(f.queue).toHaveBeenCalledTimes(2);
+  expect(f.search).toHaveBeenCalledTimes(1);
+  expect(Math.max(...f.queue.mock.invocationCallOrder)).toBeLessThan(
+    f.search.mock.invocationCallOrder[0]!,
+  );
+  expect([...(coverage.get(volume.volumeId) ?? [])].sort()).toEqual(['audiobook', 'ebook']);
+});
+
+it('records every already-Wanted format covered by the search, including another request origin', async () => {
+  await save();
+  const f = fixture([llBook({ ebookStatus: 'Wanted' })]);
+  const coverage = new Map<string, Set<'ebook' | 'audiobook'>>();
+  await runListBookRequests({ db: t.db, ...f, now, searchCoverage: coverage });
+  expect(f.queue).toHaveBeenCalledExactlyOnceWith(volume.volumeId, 'audiobook');
+  expect([...(coverage.get(volume.volumeId) ?? [])].sort()).toEqual(['audiobook', 'ebook']);
+});
+
+it('Mint Backoff does not block reconciliation when LL already has the book', async () => {
+  await save();
+  await mutateRequest({
+    llBookId: volume.volumeId,
+    mintBackoffCount: 1,
+    mintBackoffUntil: new Date(now.getTime() + 86400000),
+  });
+  const f = fixture([llBook({ audioStatus: 'Open' })]);
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect((await request()).audioStatus).toBe('landed');
+  expect((await request()).mintBackoffCount).toBe(0);
+  expect(f.gb.resolveVolume).not.toHaveBeenCalled();
+  expect(f.add).not.toHaveBeenCalled();
+});
+
+it('a book seated by another job before addBook is reread and never reset', async () => {
+  await save();
+  const f = fixture([]);
+  const initial = new Map(f.snapshot);
+  f.get.mockResolvedValueOnce(initial).mockImplementationOnce(async () => {
+    f.snapshot.set(volume.volumeId, llBook({ audioStatus: 'Open' }));
+    return new Map(f.snapshot);
+  });
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect(f.add).not.toHaveBeenCalled();
+  expect(f.queue).not.toHaveBeenCalled();
+  expect((await request()).audioStatus).toBe('landed');
+});
+
+it('relinquishes only its queued format atomically when its LL pointer names another work', async () => {
+  await save();
+  const f = fixture();
+  await runListBookRequests({ db: t.db, ...f, now });
+  f.snapshot.set(volume.volumeId, llBook({ title: 'Dune Messiah', audioStatus: 'Wanted' }));
+  await runListBookRequests({ db: t.db, ...f, now });
+  const releases = await t.db.select().from(llFormatReleases);
+  expect(releases).toHaveLength(1);
+  expect(releases[0]).toMatchObject({
+    llBookId: volume.volumeId,
+    format: 'audiobook',
+    requestId: (await request()).id,
+  });
+  expect((await request()).llBookId).toBeNull();
+});
+
+it('a library-satisfied list request releases its queued format and is no longer a live LL owner', async () => {
+  await save();
+  const f = fixture();
+  await runListBookRequests({ db: t.db, ...f, now });
+  await library();
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect((await liveLlFormatOwners(t.db)).has(volume.volumeId)).toBe(false);
+  expect((await t.db.select().from(llFormatReleases)).map((r) => r.format)).toEqual(['audiobook']);
+});
+
+it('a lost LL book gets one scoped re-request, with no second search and no endless add loop', async () => {
+  await save();
+  const f = fixture();
+  await runListBookRequests({ db: t.db, ...f, now });
+  f.snapshot.delete(volume.volumeId);
+  const later = new Date(now.getTime() + 2 * 86400000);
+  await runListBookRequests({ db: t.db, ...f, now: later });
+  expect(f.add).toHaveBeenCalledTimes(1);
+  expect(f.search).toHaveBeenCalledTimes(1);
+  expect((await request()).llRerequestedAt).toEqual(later);
+  expect((await request()).audioStatus).toBe('wanted');
+  f.snapshot.delete(volume.volumeId);
+  await runListBookRequests({ db: t.db, ...f, now: new Date(later.getTime() + 2 * 86400000) });
+  expect(f.add).toHaveBeenCalledTimes(1);
+  expect((await request()).audioStatus).toBe('missing');
+});
+
+it('recovers once when both the mirror and previously queued LL book disappear', async () => {
+  await save();
+  const f = fixture();
+  await runListBookRequests({ db: t.db, ...f, now });
+  const held = await library();
+  await runListBookRequests({ db: t.db, ...f, now });
+  await t.db.update(booksItems).set({ deletedAt: now }).where(eq(booksItems.id, held.id));
+  f.snapshot.delete(volume.volumeId);
+  await runListBookRequests({ db: t.db, ...f, now: new Date(now.getTime() + 2 * 86400000) });
+  expect((await request()).matchedBooksItemId).toBeNull();
+  expect((await request()).audioStatus).toBe('wanted');
+  expect((await request()).llRerequestedAt).not.toBeNull();
+  expect(f.add).toHaveBeenCalledTimes(1);
+  expect(f.search).toHaveBeenCalledTimes(1);
+});
+
+it('activity does not reveal private request ids through LL links', async () => {
+  await save();
+  await mutateRequest({ llBookId: volume.volumeId });
+  const { resolveActivityHrefs } = await import('../src/activity/aggregate');
+  const items: import('../src/activity/contract').ActivityItem[] = [
+    {
+      id: 'books:ll:' + volume.volumeId + ':audiobook',
+      kind: 'audiobook',
+      section: 'books',
+      wall: 'audiobooks',
+      title: book.title,
+      year: null,
+      sourceApp: 'lazylibrarian',
+      stage: 'searching',
+      progress: null,
+      failureReason: null,
+      failureKind: null,
+      updatedAt: now.toISOString(),
+      posterUrl: null,
+      href: null,
+      downstreamUrl: null,
+      actions: [],
+    },
+  ];
+  await resolveActivityHrefs(t.db, items);
+  expect(items[0]!.href).toBeNull();
+});
+
+it('a newer native request cannot hide a working legacy Force Search identity', async () => {
+  const item = await library();
+  const { insertBookRequest } = await import('../src/book-request-events');
+  await t.db.transaction((tx) =>
+    insertBookRequest(
+      tx,
+      { writer: 'fixture', reason: 'pairing_want_minted' },
+      {
+        origin: 'pairing',
+        pairingBooksItemId: item.id,
+        matchedBooksItemId: item.id,
+        title: book.title,
+        author: book.authors[0],
+        llBookId: 'legacy-id',
+        ebookStatus: 'landed',
+        audioStatus: 'landed',
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+      },
+    ),
+  );
+  await save();
+  await mutateRequest({ matchedBooksItemId: item.id });
+  const f = fixture([llBook({ bookId: 'legacy-id' })]);
+  const { runBookItemForceSearch } = await import('../src/book-force-search');
+  expect(
+    await runBookItemForceSearch({
+      db: t.db,
+      booksItemId: item.id,
+      requesterId: userId,
+      requesterIsAdmin: true,
+      ll: f.ll,
+      now,
+    }),
+  ).toMatchObject({ searched: true });
+  expect(f.search).toHaveBeenCalledExactlyOnceWith('legacy-id', 'audiobook');
+});
+
+it('wrong LL identities escalate Mint Backoff even when GB resolves the same id each time', async () => {
+  await save();
+  const f = fixture([llBook({ title: 'Dune Messiah' })]);
+  let at = now;
+  for (const days of [1, 3, 7, 30]) {
+    await runListBookRequests({ db: t.db, ...f, now: at });
+    const row = await request();
+    expect(row.mintBackoffUntil!.getTime() - at.getTime()).toBe(days * 86400000);
+    at = row.mintBackoffUntil!;
+  }
+  expect(f.queue).not.toHaveBeenCalled();
+});
+
+it('a tombstoned library match no longer removes a native request from live LL ownership', async () => {
+  await save();
+  const f = fixture();
+  await runListBookRequests({ db: t.db, ...f, now });
+  const held = await library();
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect((await liveLlFormatOwners(t.db)).has(volume.volumeId)).toBe(false);
+  await t.db.update(booksItems).set({ deletedAt: now }).where(eq(booksItems.id, held.id));
+  expect([...(await liveLlFormatOwners(t.db)).get(volume.volumeId)!]).toEqual(['audiobook']);
+});
+
+it('a format already downloading at the final read does not search another Wanted format', async () => {
+  await save();
+  const f = fixture([llBook({ ebookStatus: 'Wanted' })]);
+  f.queue.mockImplementation(async (id) => {
+    f.snapshot.set(id, llBook({ ebookStatus: 'Wanted', audioStatus: 'Snatched' }));
+    return 'ok';
+  });
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect(f.search).not.toHaveBeenCalled();
+  expect((await request()).audioStatus).toBe('grabbed');
 });

@@ -10,7 +10,7 @@ import {
   type BookRequestStatus,
   type DbClient,
 } from '@hnet/db';
-import { gbIsOmnibusVolume, gbLanguageMatches, type GbVolume } from '@hnet/goodreads';
+import { gbLanguageMatches, type GbVolume } from '@hnet/goodreads';
 import { resolveDb } from './db-client';
 import { BookListRefusedError, NotFoundError } from './errors';
 import { insertBookRequest, updateBookRequests } from './book-request-events';
@@ -18,8 +18,10 @@ import { guardedGbResolve, peekGbQuotaGate, type GbQuotaGuardedResolver } from '
 import { gbBudgetCanStart, type GbBudgetTracker, type GbCallMeter } from './gb-call-budget';
 import { mintBackoffKey, mintBackoffUntil, pairingBooksItemIdentity } from './format-pairing';
 import { pairingCreditsAgree, pairingTitleKey } from './pairing-work-identity';
-import { llBookAuthorMismatch, llBookMismatch, type LlBookNaming } from './ll-book-check';
-import { isForeignLanguage } from './book-language';
+import { listBookIdentityMatches, listBookIsPackaged } from './book-list-identity';
+export { listBookIdentityMatches } from './book-list-identity';
+import { recordLlReleases, llQueuedFormats } from './ll-release-record';
+import { isForeignLanguage, readItemLanguage } from './book-language';
 import {
   llFormatAlreadyHeld,
   llFormatDownloading,
@@ -27,7 +29,8 @@ import {
   llReconcileStatus,
   recentlySearchedLlBookIds,
 } from './book-requests';
-import { decideLlGoneWant, llSnapshotUsable, LlRekeyIndex } from './ll-gone';
+import { decideLlGoneWant, planLlRerequest, llSnapshotUsable, LlRekeyIndex } from './ll-gone';
+import type { LlBookStatus } from '@hnet/lazylibrarian/read';
 import type { LazyLibrarianClientBundle } from './lazylibrarian-clients';
 import type { LlSearchCoverage } from './goodreads-sync';
 
@@ -118,7 +121,13 @@ function listLibraryIndex(items: readonly (typeof booksItems.$inferSelect)[]) {
     if (item.deletedAt !== null || (item.mediaKind !== 'book' && item.mediaKind !== 'audiobook'))
       continue;
     const identity = pairingBooksItemIdentity(item);
-    if (identity.kind !== 'one') continue;
+    if (
+      identity.kind !== 'one' ||
+      isForeignLanguage(readItemLanguage(item.attrs)) ||
+      listBookIsPackaged(item) ||
+      listBookIsPackaged(identity)
+    )
+      continue;
     const key = `${item.mediaKind}:${pairingTitleKey(identity.title)}`;
     const bucket = byTitle.get(key) ?? [];
     bucket.push({ item, identity });
@@ -198,23 +207,6 @@ export async function getListBookStates(input: Owner & { works: readonly BookLis
   return out;
 }
 
-const packaged = (value: string) =>
-  /\b(?:box(?:ed)?\s*set|omnibus|bundle|books\s+\d+\s*[-–]\s*\d+)\b|#\s*\d+\s*[-–]\s*\d+/i.test(
-    value,
-  );
-export function listBookIdentityMatches(
-  want: { title: string; author: string | null },
-  book: LlBookNaming,
-): boolean {
-  return (
-    Boolean(want.author?.trim() && book.title?.trim() && book.author?.trim()) &&
-    !packaged([book.title, book.subtitle].join(' ')) &&
-    !gbIsOmnibusVolume({ title: book.title ?? undefined, subtitle: book.subtitle ?? undefined }) &&
-    !llBookMismatch(want, book) &&
-    !llBookAuthorMismatch(want.author, book)
-  );
-}
-
 async function changeRequest(
   db: DbClient | undefined,
   row: BookRequestRow,
@@ -223,17 +215,30 @@ async function changeRequest(
     | 'list_lookup_missed'
     | 'll_pushed'
     | 'll_reconciled'
-    | 'll_book_gone_settled',
+    | 'll_book_gone_settled'
+    | 'll_rerequest',
   set: Parameters<typeof updateBookRequests>[3],
 ) {
-  return resolveDb(db).transaction(async (tx) =>
-    updateBookRequests(
+  return resolveDb(db).transaction(async (tx) => {
+    // Give up only formats this request actually queued, together with its pointer/state change.
+    const relinquished =
+      (set.llBookId !== undefined && set.llBookId !== row.llBookId) ||
+      set.matchedBooksItemId != null ||
+      reason === 'll_book_gone_settled';
+    if (relinquished && row.llBookId)
+      await recordLlReleases(tx, {
+        llBookId: row.llBookId,
+        formats: llQueuedFormats(row, [row.listFormat!]),
+        requestId: row.id,
+        reason: set.matchedBooksItemId != null ? 'library_held' : 'reidentified',
+      });
+    return updateBookRequests(
       tx,
       { writer: 'runListBookRequests', reason, site: 'goodreads-sync.list-requests' },
       and(eq(bookRequests.id, row.id), eq(bookRequests.origin, 'list'))!,
       set,
-    ),
-  );
+    );
+  });
 }
 
 export interface ListBookRequestsReport {
@@ -307,7 +312,9 @@ export async function runListBookRequests(input: {
     ]),
   );
   // A failed snapshot is not evidence of absence: never add or settle from it.
-  const snapshot = await input.ll.read.getAllBookStatuses().catch(() => new Map());
+  const snapshot = await input.ll.read
+    .getAllBookStatuses()
+    .catch(() => new Map<string, LlBookStatus>());
   let snapshotUsable = llSnapshotUsable(snapshot);
   let writeIndex = 0;
   const pace = () =>
@@ -318,10 +325,15 @@ export async function runListBookRequests(input: {
     )(writeIndex++);
   const note = (row: BookRequestRow, reason: string) =>
     input.logger?.info?.('goodreads-sync: list request held back', { requestId: row.id, reason });
-  const miss = async (row: BookRequestRow, reason: string) => {
+  const miss = async (
+    row: BookRequestRow,
+    reason: string,
+    previousCount = row.mintBackoffCount,
+  ) => {
+    const count = Math.max(previousCount, row.mintBackoffCount) + 1;
     await changeRequest(input.db, row, 'list_lookup_missed', {
-      mintBackoffCount: row.mintBackoffCount + 1,
-      mintBackoffUntil: mintBackoffUntil(row.mintBackoffCount + 1, now),
+      mintBackoffCount: count,
+      mintBackoffUntil: mintBackoffUntil(count, now),
       mintBackoffKey: mintBackoffKey({
         title: row.title,
         author: row.author,
@@ -332,10 +344,22 @@ export async function runListBookRequests(input: {
     note(row, reason);
   };
   const recent = await recentlySearchedLlBookIds(input.db, now);
-  const coverage = input.searchCoverage ?? new Map();
+  const coverage = input.searchCoverage ?? new Map<string, Set<ListBookFormat>>();
+  const pending = new Map<
+    string,
+    Array<{ row: BookRequestRow; format: ListBookFormat; beforeQueue: LlBookStatus }>
+  >();
   for (let row of rows) {
     report.examined++;
     const format = row.listFormat!;
+    const identity = {
+      title: row.title,
+      author: row.author,
+      authors: authorsOf.get(row.id) ?? undefined,
+    };
+    let recovering = false;
+    let viaAdd = false;
+    const previousMisses = row.mintBackoffCount;
     const statusSet = (status: BookRequestStatus) =>
       format === 'ebook' ? { ebookStatus: status } : { audioStatus: status };
     try {
@@ -355,17 +379,22 @@ export async function runListBookRequests(input: {
         continue;
       }
       if (row.matchedBooksItemId) {
-        await changeRequest(input.db, row, 'll_reconciled', {
+        const [opened] = await changeRequest(input.db, row, 'll_reconciled', {
           matchedBooksItemId: null,
-          ...statusSet('requested'),
+          ...statusSet(row.llBookId ? 'missing' : 'requested'),
           updatedAt: now,
         });
+        row = opened!;
       }
-      if (row.mintBackoffUntil && row.mintBackoffUntil > now) {
-        note(row, 'mint_backoff');
+      if (row.unroutableReason) {
+        note(row, 'parked');
         continue;
       }
       if (!row.llBookId) {
+        if (row.mintBackoffUntil && row.mintBackoffUntil > now) {
+          note(row, 'mint_backoff');
+          continue;
+        }
         const lookup = async (english: boolean) => {
           if (input.budget && !(await gbBudgetCanStart(input.budget))) {
             note(row, 'budget');
@@ -379,8 +408,13 @@ export async function runListBookRequests(input: {
               consumer: 'goodreads',
               now,
               query: english
-                ? { title: row.title, author: row.author, language: 'en' }
-                : { isbn: row.listIsbn13, title: row.title, author: row.author },
+                ? { title: row.title, author: row.author, language: 'en', confirmComic: true }
+                : {
+                    isbn: row.listIsbn13,
+                    title: row.title,
+                    author: row.author,
+                    confirmComic: true,
+                  },
             });
           } finally {
             if (input.budget) await input.budget.spend((input.meter?.taken() ?? 0) - before);
@@ -389,16 +423,20 @@ export async function runListBookRequests(input: {
         const usable = (volume: GbVolume | null) =>
           volume &&
           !volume.isComic &&
+          volume.comicChecked === true &&
           gbLanguageMatches(volume.language, 'en') &&
-          listBookIdentityMatches(row, { ...volume, author: volume.authors?.join(', ') });
+          listBookIdentityMatches(identity, { ...volume, author: volume.authors?.join(', ') });
         let result = await lookup(false);
         if (!result || (result.outcome !== 'resolved' && result.outcome !== 'no_match')) {
           note(row, 'lookup_unavailable');
           continue;
         }
         let volume = result.outcome === 'resolved' ? result.volume : null;
-        // The plain resolver performs ISBN, title/author and its comic-confirm leg. A comic never falls through.
-        if (volume?.isComic) {
+        // A comic of the wanted work stops; another work (including a comic box set) still gets a title lookup.
+        if (
+          volume?.isComic &&
+          listBookIdentityMatches(identity, { ...volume, author: volume.authors?.join(', ') })
+        ) {
           await miss(row, 'comic');
           continue;
         }
@@ -441,15 +479,15 @@ export async function runListBookRequests(input: {
           includeLanded: true,
         });
         if (decision.kind === 'settle') {
-          await changeRequest(input.db, row, 'll_book_gone_settled', {
+          const [settled] = await changeRequest(input.db, row, 'll_book_gone_settled', {
             ...statusSet('missing'),
             updatedAt: now,
           });
-          continue;
+          row = settled!;
         }
         if (decision.kind === 'rekey') {
           const candidate = snapshot.get(decision.toLlBookId);
-          if (!candidate || !listBookIdentityMatches(row, candidate)) continue;
+          if (!candidate || !listBookIdentityMatches(identity, candidate)) continue;
           const [rekeyed] = await changeRequest(input.db, row, 'list_want_resolved', {
             llBookId: decision.toLlBookId,
             updatedAt: now,
@@ -457,39 +495,79 @@ export async function runListBookRequests(input: {
           row = rekeyed!;
           book = candidate;
         } else {
-          note(row, 'll_absence_grace');
-          continue;
+          const recovery = planLlRerequest({
+            want: row,
+            snapshot,
+            index: new LlRekeyIndex(snapshot),
+            formats: [format],
+          });
+          if (recovery.kind === 'skip') {
+            note(row, 'll_absence_grace_or_settled');
+            continue;
+          }
+          recovering = true;
+          if (recovery.toLlBookId !== row.llBookId) {
+            const candidate = snapshot.get(recovery.toLlBookId);
+            if (!candidate || !listBookIdentityMatches(identity, candidate)) continue;
+            const [rekeyed] = await changeRequest(input.db, row, 'list_want_resolved', {
+              llBookId: recovery.toLlBookId,
+              updatedAt: now,
+            });
+            row = rekeyed!;
+            book = candidate;
+          }
         }
       }
       if (!book) {
+        if (row.mintBackoffUntil && row.mintBackoffUntil > now) {
+          note(row, 'mint_backoff');
+          continue;
+        }
         if ((await peekGbQuotaGate({ db: input.db, now })).open) {
           note(row, 'quota_blocks_add');
           continue;
         }
         await pace();
-        await input.ll.write.addBook(row.llBookId!);
-        // addBook may seat another volume/author or a foreign edition. Verify before any queue.
-        const fresh = await input.ll.read.getAllBookStatuses();
-        if (!llSnapshotUsable(fresh)) {
+        // Another job may have seated/held it since this run's initial snapshot. Never reset that book.
+        const beforeAdd = await input.ll.read.getAllBookStatuses();
+        if (!llSnapshotUsable(beforeAdd)) {
           snapshotUsable = false;
-          await miss(row, 'll_add_unacknowledged_snapshot');
+          note(row, 'll_pre_add_snapshot_unusable');
           continue;
         }
-        book = fresh.get(row.llBookId!);
+        book = beforeAdd.get(row.llBookId!);
         if (!book) {
-          await miss(row, 'll_add_not_listed');
-          continue;
+          await input.ll.write.addBook(row.llBookId!);
+          viaAdd = true;
+          const fresh = await input.ll.read.getAllBookStatuses();
+          if (!llSnapshotUsable(fresh)) {
+            snapshotUsable = false;
+            await miss(row, 'll_add_unacknowledged_snapshot', previousMisses);
+            continue;
+          }
+          book = fresh.get(row.llBookId!);
+          if (!book) {
+            await miss(row, 'll_add_not_listed', previousMisses);
+            if (recovering)
+              await changeRequest(input.db, row, 'll_rerequest', {
+                llRerequestFailures: row.llRerequestFailures + 1,
+                llRerequestFailedAt: now,
+                ...(row.llRerequestFailures + 1 >= 3 ? { llRerequestedAt: now } : {}),
+                updatedAt: now,
+              });
+            continue;
+          }
         }
         snapshot.set(row.llBookId!, book);
       }
-      if (!listBookIdentityMatches(row, book)) {
+      if (!listBookIdentityMatches(identity, book)) {
         await changeRequest(input.db, row, 'll_reconciled', {
           ...statusSet('missing'),
           llBookId: null,
           lastSearchedAt: null,
           lastReconciledAt: null,
-          mintBackoffCount: row.mintBackoffCount + 1,
-          mintBackoffUntil: mintBackoffUntil(row.mintBackoffCount + 1, now),
+          mintBackoffCount: previousMisses + 1,
+          mintBackoffUntil: mintBackoffUntil(previousMisses + 1, now),
           updatedAt: now,
         });
         note(row, 'll_identity_mismatch');
@@ -511,6 +589,9 @@ export async function runListBookRequests(input: {
         note(row, llFormatAlreadyHeld(book, format) ? 'll_held' : 'll_downloading');
         await changeRequest(input.db, row, 'll_reconciled', {
           ...statusSet(llStatus ?? 'requested'),
+          ...(recovering
+            ? { llRerequestedAt: now, ...(viaAdd ? { llRerequestAddedAt: now } : {}) }
+            : {}),
           lastReconciledAt: now,
           updatedAt: now,
         });
@@ -529,8 +610,11 @@ export async function runListBookRequests(input: {
       // A previous dispatch remains uncertain: no replay, even after the recent-search window.
       if (wanted && row.lastSearchedAt) {
         note(row, 'search_already_claimed');
-        await changeRequest(input.db, row, 'll_reconciled', {
+        await changeRequest(input.db, row, recovering ? 'll_rerequest' : 'll_reconciled', {
           ...statusSet('wanted'),
+          ...(recovering
+            ? { llRerequestedAt: now, ...(viaAdd ? { llRerequestAddedAt: now } : {}) }
+            : {}),
           lastReconciledAt: now,
           updatedAt: now,
         });
@@ -544,6 +628,16 @@ export async function runListBookRequests(input: {
         else book = { ...book, audioStatus: 'Wanted' };
         snapshot.set(row.llBookId!, book);
       }
+      if (recovering) {
+        await changeRequest(input.db, row, 'll_rerequest', {
+          ...statusSet('wanted'),
+          llRerequestedAt: now,
+          ...(viaAdd ? { llRerequestAddedAt: now } : {}),
+          lastReconciledAt: now,
+          updatedAt: now,
+        });
+        continue;
+      }
       if (row.lastSearchedAt) {
         await changeRequest(input.db, row, 'll_reconciled', {
           ...statusSet('wanted'),
@@ -552,30 +646,14 @@ export async function runListBookRequests(input: {
         });
         continue;
       }
-      const covered =
-        coverage.get(row.llBookId!)?.has(format) ||
-        llRecentSearchCovers(recent, row.llBookId!, beforeQueue, [format]);
-      // Atomic claim before dispatch; two hourly workers cannot search the same request twice.
-      const claimed = await db.transaction(async (tx) =>
-        updateBookRequests(
-          tx,
-          {
-            writer: 'runListBookRequests',
-            reason: 'll_pushed',
-            site: 'goodreads-sync.list-requests',
-          },
-          and(eq(bookRequests.id, row.id), isNull(bookRequests.lastSearchedAt))!,
-          { ...statusSet('wanted'), lastSearchedAt: now, lastReconciledAt: now, updatedAt: now },
-        ),
-      );
-      if (claimed.length && !covered) {
-        await pace();
-        await input.ll.write.searchBook(row.llBookId!, format);
-        const formats = coverage.get(row.llBookId!) ?? new Set<ListBookFormat>();
-        formats.add(format);
-        coverage.set(row.llBookId!, formats);
-      }
-      report.pushed += claimed.length;
+      await changeRequest(input.db, row, 'll_pushed', {
+        ...statusSet('wanted'),
+        lastReconciledAt: now,
+        updatedAt: now,
+      });
+      const group = pending.get(row.llBookId!) ?? [];
+      group.push({ row, format, beforeQueue });
+      pending.set(row.llBookId!, group);
     } catch (error) {
       report.failed++;
       input.logger?.error?.('goodreads-sync: list request failed; retained for the next run', {
@@ -583,6 +661,117 @@ export async function runListBookRequests(input: {
         reason: 'upstream_or_write_failure',
         failure: bookListFailureCode(error),
       });
+    }
+  }
+  // Queue every requested format first: LL ignores the search's format argument.
+  for (const [id, entries] of pending) {
+    let group = entries;
+    try {
+      const fresh = await input.ll.read.getAllBookStatuses();
+      if (!llSnapshotUsable(fresh)) {
+        for (const entry of group) note(entry.row, 'll_search_snapshot_unusable');
+        continue;
+      }
+      const book = fresh.get(id);
+      if (
+        !book ||
+        isForeignLanguage(book.language) ||
+        group.some(
+          ({ row }) =>
+            !listBookIdentityMatches({ ...row, authors: authorsOf.get(row.id) ?? undefined }, book),
+        )
+      ) {
+        for (const entry of group) {
+          note(entry.row, 'll_search_identity_changed');
+          if (
+            book &&
+            !listBookIdentityMatches(
+              { ...entry.row, authors: authorsOf.get(entry.row.id) ?? undefined },
+              book,
+            )
+          ) {
+            const [current] = await db
+              .select()
+              .from(bookRequests)
+              .where(eq(bookRequests.id, entry.row.id));
+            if (current)
+              await changeRequest(input.db, current, 'll_reconciled', {
+                llBookId: null,
+                lastSearchedAt: null,
+                lastReconciledAt: null,
+                ...(entry.format === 'ebook'
+                  ? { ebookStatus: 'missing' }
+                  : { audioStatus: 'missing' }),
+                mintBackoffCount: current.mintBackoffCount + 1,
+                mintBackoffUntil: mintBackoffUntil(current.mintBackoffCount + 1, now),
+                updatedAt: now,
+              });
+          }
+        }
+        continue;
+      }
+      const waiting = group.filter(
+        ({ format }) =>
+          (format === 'ebook' ? book.ebookStatus : book.audioStatus)?.trim().toLowerCase() ===
+            'wanted' &&
+          !llFormatAlreadyHeld(book, format) &&
+          !llFormatDownloading(book, format),
+      );
+      for (const { row, format } of group.filter((entry) => !waiting.includes(entry))) {
+        await changeRequest(input.db, row, 'll_reconciled', {
+          ...(format === 'ebook'
+            ? { ebookStatus: llReconcileStatus(book, format) ?? 'requested' }
+            : { audioStatus: llReconcileStatus(book, format) ?? 'requested' }),
+          lastReconciledAt: now,
+          updatedAt: now,
+        });
+      }
+      group = waiting;
+      if (group.length === 0) continue;
+      const covered = group.every(
+        ({ format, beforeQueue }) =>
+          coverage.get(id)?.has(format) || llRecentSearchCovers(recent, id, beforeQueue, [format]),
+      );
+      const claimed = await db.transaction(async (tx) => {
+        const claimedRows: BookRequestRow[] = [];
+        for (const { row, format } of group)
+          claimedRows.push(
+            ...(await updateBookRequests(
+              tx,
+              {
+                writer: 'runListBookRequests',
+                reason: 'll_pushed',
+                site: 'goodreads-sync.list-requests',
+              },
+              and(eq(bookRequests.id, row.id), isNull(bookRequests.lastSearchedAt))!,
+              {
+                ...(format === 'ebook'
+                  ? { ebookStatus: 'wanted' as const }
+                  : { audioStatus: 'wanted' as const }),
+                lastSearchedAt: now,
+                lastReconciledAt: now,
+                updatedAt: now,
+              },
+            )),
+          );
+        return claimedRows;
+      });
+      if (claimed.length && !covered) {
+        await pace();
+        await input.ll.write.searchBook(id, group[0]!.format);
+        const formats = coverage.get(id) ?? new Set<ListBookFormat>();
+        if (book.ebookStatus?.trim().toLowerCase() === 'wanted') formats.add('ebook');
+        if (book.audioStatus?.trim().toLowerCase() === 'wanted') formats.add('audiobook');
+        coverage.set(id, formats);
+      }
+      report.pushed += claimed.length;
+    } catch (error) {
+      report.failed += group.length;
+      for (const { row } of group)
+        input.logger?.error?.('goodreads-sync: list search failed; dispatch not replayed', {
+          requestId: row.id,
+          failure: bookListFailureCode(error),
+        });
     }
   }
   input.logger?.info?.('goodreads-sync: list hand-off complete', { ...report });
