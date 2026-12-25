@@ -16,6 +16,7 @@ export type LlFormat = 'ebook' | 'audiobook';
 
 /** Why a want gave its LazyLibrarian format up (the `reason` column and the log field). */
 export type LlReleaseReason =
+  | 'library_held'
   | 'reidentified'
   | 'parked:foreign_language'
   | 'parked:no_english_edition'
