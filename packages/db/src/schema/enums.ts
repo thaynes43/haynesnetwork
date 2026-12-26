@@ -1491,7 +1491,7 @@ export type BookRequestFormat = (typeof BOOK_REQUEST_FORMATS)[number];
 //                it. Rebuilt from Libretto's current missing set each sync (a member that became held
 //                drops out and its want reconciles away).
 //   The origin↔keys coherence is CHECK-enforced (migration 0054; extended for 'collection' in 0068).
-export const BOOK_REQUEST_ORIGINS = ['goodreads', 'pairing', 'collection'] as const;
+export const BOOK_REQUEST_ORIGINS = ['goodreads', 'pairing', 'collection', 'list'] as const;
 export type BookRequestOrigin = (typeof BOOK_REQUEST_ORIGINS)[number];
 
 // Issue #735 (DESIGN-028 amendment 2026-10-06, migration 0093) — the two LazyLibrarian formats a LazyLibrarian Release
@@ -1515,6 +1515,9 @@ export type BookRequestEventActor = (typeof BOOK_REQUEST_EVENT_ACTORS)[number];
 
 export const BOOK_REQUEST_EVENT_REASONS = [
   // goodreads shelf wants (syncShelfRequests)
+  'list_want_minted',
+  'list_want_resolved',
+  'list_lookup_missed',
   'shelf_want_minted',
   'shelf_want_refreshed',
   // the LazyLibrarian push and reconcile (goodreads, pairing)

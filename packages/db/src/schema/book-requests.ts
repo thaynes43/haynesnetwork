@@ -10,6 +10,7 @@ import {
   index,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+import { users } from './users';
 import { userIntegrations } from './user-integrations';
 import { integrationShelfItems } from './integration-shelf-items';
 import { booksItems } from './books-items';
@@ -81,6 +82,10 @@ export const bookRequests = pgTable(
      * never dupes a want. NULL ⇔ origin!='collection'.
      */
     collectionMemberRef: text('collection_member_ref'),
+    listUserId: uuid('list_user_id').references(() => users.id, { onDelete: 'cascade' }),
+    listWorkKey: text('list_work_key'),
+    listFormat: text('list_format').$type<'ebook' | 'audiobook'>(),
+    listIsbn13: text('list_isbn13'),
     /** The library mirror match, when present (ISBN → title/author). Null = not (yet) in the library. */
     matchedBooksItemId: uuid('matched_books_item_id').references(() => booksItems.id, {
       onDelete: 'set null',
@@ -159,7 +164,7 @@ export const bookRequests = pgTable(
      * another way) and the check no longer applies to it. Written only by `releaseWrongAuthorCollectionWant`.
      */
     wrongAuthorLlBookId: text('wrong_author_ll_book_id'),
-    createdAt:timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -187,8 +192,15 @@ export const bookRequests = pgTable(
     // collection + member ref. No half-keyed row is representable.
     check(
       'book_requests_origin_keys',
-      sql`(${t.origin} = 'goodreads' AND ${t.shelfItemId} IS NOT NULL AND ${t.integrationId} IS NOT NULL) OR (${t.origin} = 'pairing' AND ${t.pairingBooksItemId} IS NOT NULL) OR (${t.origin} = 'collection' AND ${t.collectionId} IS NOT NULL AND ${t.collectionMemberRef} IS NOT NULL)`,
+      sql`(${t.origin} = 'goodreads' AND ${t.shelfItemId} IS NOT NULL AND ${t.integrationId} IS NOT NULL) OR (${t.origin} = 'pairing' AND ${t.pairingBooksItemId} IS NOT NULL) OR (${t.origin} = 'collection' AND ${t.collectionId} IS NOT NULL AND ${t.collectionMemberRef} IS NOT NULL) OR (${t.origin} = 'list' AND ${t.listUserId} IS NOT NULL AND ${t.listWorkKey} IS NOT NULL AND ${t.listFormat} IS NOT NULL)`,
     ),
+    check(
+      'book_requests_list_keys',
+      sql`(${t.origin} = 'list' AND ${t.integrationId} IS NULL AND ${t.shelfItemId} IS NULL AND ${t.pairingBooksItemId} IS NULL AND ${t.collectionId} IS NULL AND ${t.collectionMemberRef} IS NULL AND ${t.comicStatus} IS NULL AND ${t.listFormat} IN ('ebook', 'audiobook') AND ((${t.listFormat} = 'ebook' AND ${t.audioStatus} = 'landed') OR (${t.listFormat} = 'audiobook' AND ${t.ebookStatus} = 'landed'))) OR (${t.origin} <> 'list' AND ${t.listUserId} IS NULL AND ${t.listWorkKey} IS NULL AND ${t.listFormat} IS NULL AND ${t.listIsbn13} IS NULL)`,
+    ),
+    uniqueIndex('book_requests_list_work_format_unique')
+      .on(t.listUserId, t.listWorkKey, t.listFormat)
+      .where(sql`${t.origin} = 'list'`),
     // One request per shelf item (the mint is upsert-on-conflict on this key; NULLs — the pairing
     // wants — are exempt by Postgres unique semantics).
     unique('book_requests_shelf_item_unique').on(t.shelfItemId),

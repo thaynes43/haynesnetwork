@@ -19,6 +19,9 @@ export const BOOK_REQUEST_STATUS_LABEL: Record<BookRequestStatus, string> = {
  * the reason union, so a new reason without words fails the typecheck.
  */
 export const REQUEST_EVENT_REASON_LABEL: Record<BookRequestEventReason, string> = {
+  list_want_minted: 'Requested from a book list',
+  list_want_resolved: 'Found the book for LazyLibrarian',
+  list_lookup_missed: 'No matching English edition found yet',
   shelf_want_minted: 'Added from a Goodreads shelf',
   shelf_want_refreshed: 'Updated from the Goodreads shelf',
   ll_pushed: 'Sent to LazyLibrarian',
@@ -75,6 +78,9 @@ export const REQUEST_EVENT_FIELD_LABEL: Record<string, string> = {
   title: 'Title',
   author: 'Author',
   origin: 'Origin',
+  list_work_key: 'Open Library work',
+  list_format: 'Requested format',
+  list_isbn13: 'ISBN',
   pairing_books_item_id: 'Paired with',
   collection_id: 'Collection',
   collection_member_ref: 'Collection member',
@@ -85,7 +91,7 @@ export const REQUEST_EVENT_FIELD_LABEL: Record<string, string> = {
  * (the Goodreads link and the shelf item behind a goodreads want). They stay in the record; only the screen leaves them
  * out. (The library item and collection ids are shown, as their titles.)
  */
-export const REQUEST_EVENT_HIDDEN_FIELDS: readonly string[] = ['integration_id', 'shelf_item_id'];
+export const REQUEST_EVENT_HIDDEN_FIELDS: readonly string[] = ['integration_id', 'shelf_item_id', 'list_user_id'];
 const HIDDEN = new Set(REQUEST_EVENT_HIDDEN_FIELDS);
 
 const FIELD_ORDER = Object.keys(REQUEST_EVENT_FIELD_LABEL);
@@ -110,6 +116,7 @@ const ORIGIN_LABEL: Record<string, string> = {
   goodreads: 'Goodreads shelf',
   pairing: 'Format pairing',
   collection: 'Collection',
+  list: 'Book list',
 };
 
 /** `unroutable_reason` values (book-requests.ts schema doc), in words. */
@@ -200,6 +207,7 @@ export interface EventValue {
 export interface RequestEventWantLike {
   origin: string | null;
   collectionFormat: 'ebook' | 'audiobook' | null;
+  listFormat?: 'ebook' | 'audiobook' | null;
 }
 
 /** One field an event set, changed or cleared. A mint has only `to`, a delete only `from`. */
@@ -274,7 +282,7 @@ export function requestEventChanges(
   refs: RequestEventRefsLike,
   want: RequestEventWantLike | null = null,
 ): EventChange[] {
-  const collectionFormat = want?.origin === 'collection' ? want.collectionFormat : null;
+  const collectionFormat = want?.origin === 'list' ? (want.listFormat ?? null) : want?.origin === 'collection' ? want.collectionFormat : null;
   const ownStatus = collectionFormat ? STATUS_COLUMN_OF[collectionFormat] : null;
   const unusedStatus = collectionFormat
     ? STATUS_COLUMN_OF[collectionFormat === 'ebook' ? 'audiobook' : 'ebook']

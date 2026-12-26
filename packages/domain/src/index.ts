@@ -343,3 +343,6 @@ export * from './wrong-content-retry';
 // DESIGN-055 P4 decision 40: private original-part continuation.
 export { planWrongContentPartResume, runWrongContentPartResume } from './wrong-content-parts';
 export * from './book-search';
+
+export * from './book-lists';
+export * from './book-list-requests';
