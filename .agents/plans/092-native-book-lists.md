@@ -1,6 +1,6 @@
 # PLAN-092: Native book lists (OP1504)
 
-- **Status:** Paused 2026-12-25 by the owner (OP1504, OP950). No merge, release or new worker until he resumes it.
+- **Status:** Resumed 2026-12-27 for OP1504 only (#14345). Codex owns execution in `haynesnetwork-1227-202836`. The original coordinator remains paused.
 - **Design:** ADR-127, DESIGN-056. Coordinator: `haynesnetwork-1225-134723`. The tracker item is OP1504; progress and evidence live there.
 
 | Slice | Scope | Depends on |
@@ -12,7 +12,13 @@
 
 S1 and S2 merge dark: nothing reaches the new code until S3. Open PRs hold migrations 0112, 0115 and 0116; Drizzle skips an entry whose `when` is older than the last one applied, so any PR with a migration, S1 and S2 included, must rebase and set its journal `when` later than every entry on main just before it merges. The coordinator merges S1 and S2 one at a time and checks this on the second.
 
-## State at the pause
+## Resumed rollout
+
+Keep the two releases separate. Before the first, exercise rejected LazyLibrarian reads before and after adding a book. An unusable snapshot stops further writes and an unverified add gets Mint Backoff. A malformed full-volume classification also gets Mint Backoff on a list lookup. The shared English-edition pass keeps its quota-day retry stamp. Check both against fixtures.
+
+Verify the first image on all web replicas and sync jobs, including the absence of old active workers, before starting S3. Exercise writes only on isolated synthetic data. Record CI, published images, rollout and personal acceptance separately in OP1504.
+
+## State at the 2026-12-25 pause
 
 | Slice | State |
 |---|---|

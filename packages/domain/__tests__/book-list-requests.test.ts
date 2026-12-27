@@ -572,6 +572,38 @@ it('an unusable post-add snapshot stops queueing and backs off further addBook c
   expect(f.queue).not.toHaveBeenCalled();
 });
 
+it.each(['before', 'after'])(
+  'a rejected read %s add stops writes for later requests',
+  async (when) => {
+    await save();
+    await save('ebook');
+    const f = fixture([]);
+    f.get.mockResolvedValueOnce(new Map(f.snapshot));
+    if (when === 'after') f.get.mockResolvedValueOnce(new Map(f.snapshot));
+    f.get.mockRejectedValueOnce(new Error('offline'));
+    const report = await runListBookRequests({ db: t.db, ...f, now });
+    expect(report).toMatchObject({ examined: 2, failed: 0 });
+    expect(f.add).toHaveBeenCalledTimes(when === 'after' ? 1 : 0);
+    expect(f.queue).not.toHaveBeenCalled();
+    expect(f.search).not.toHaveBeenCalled();
+    expect((await request()).mintBackoffCount).toBe(when === 'after' ? 1 : 0);
+  },
+);
+
+it('does not repeat an unacknowledged add during backoff after a rejected read', async () => {
+  await save();
+  const f = fixture([]);
+  f.add.mockResolvedValue('ok');
+  f.get
+    .mockResolvedValueOnce(new Map(f.snapshot))
+    .mockResolvedValueOnce(new Map(f.snapshot))
+    .mockRejectedValueOnce(new Error('offline'));
+  await runListBookRequests({ db: t.db, ...f, now });
+  await runListBookRequests({ db: t.db, ...f, now });
+  expect(f.add).toHaveBeenCalledTimes(1);
+  expect((await request()).mintBackoffUntil).toEqual(new Date(now.getTime() + 86400000));
+});
+
 it('an addBook that never lists the book uses Mint Backoff', async () => {
   await save();
   const f = fixture([]);
@@ -832,7 +864,7 @@ it('a request never accepts an unconfirmed non-comic claim', async () => {
   expect(f.queue).not.toHaveBeenCalled();
 });
 
-function englishComicClient(paths: string[]) {
+function englishComicClient(paths: string[], malformed?: string) {
   return new GoogleBooksClient({
     baseUrl: 'http://fixture.invalid',
     apiKey: 'fixture',
@@ -841,6 +873,7 @@ function englishComicClient(paths: string[]) {
       const url = new URL(String(input));
       paths.push(url.pathname + url.search);
       const isFull = /\/volumes\/[^/]+$/.test(url.pathname);
+      if (isFull && malformed !== undefined) return new Response(malformed);
       const english =
         url.searchParams.get('langRestrict') === 'en' || url.pathname.endsWith('/english');
       const id = english ? 'english' : 'foreign';
@@ -857,6 +890,47 @@ function englishComicClient(paths: string[]) {
     },
   });
 }
+
+it.each(['{', '{}', '{"id":"foreign"}', '{"id":"wrong","volumeInfo":{"title":"Other"}}'])(
+  'backs off invalid comic confirmation %s without a second lookup',
+  async (body) => {
+    await save();
+    const f = fixture([]);
+    const paths: string[] = [];
+    const gb = englishComicClient(paths, body);
+    const info = vi.fn();
+    await runListBookRequests({ db: t.db, ...f, now, gb, logger: { info } });
+    await runListBookRequests({ db: t.db, ...f, now, gb });
+    expect(paths).toHaveLength(2);
+    expect(info).toHaveBeenCalledWith('goodreads-sync: list request held back', {
+      requestId: (await request()).id,
+      reason: 'comic_check_unavailable',
+    });
+    expect(await request()).toMatchObject({
+      mintBackoffCount: 1,
+      mintBackoffUntil: new Date(now.getTime() + 86400000),
+      llBookId: null,
+    });
+    expect(f.add).not.toHaveBeenCalled();
+  },
+);
+
+it('stamps a malformed comic confirmation in the shared English pass once per quota-day', async () => {
+  await save();
+  await mutateRequest({ llBookId: 'foreign' });
+  const paths: string[] = [];
+  const { runEnglishEditionPass } = await import('../src/english-edition');
+  const input = {
+    db: t.db,
+    now,
+    snapshot: new Map([['foreign', llBook({ bookId: 'foreign', language: 'fr' })]]),
+    resolver: { gb: englishComicClient(paths, '{'), consumer: 'goodreads' as const },
+  };
+  expect(await runEnglishEditionPass(input)).toMatchObject({ failed: 1, switched: 0 });
+  expect(await runEnglishEditionPass(input)).toMatchObject({ looked: 0 });
+  expect(await request()).toMatchObject({ englishEditionTriedAt: now, llBookId: 'foreign' });
+  expect(paths).toHaveLength(2);
+});
 
 it('the English fallback performs a completed comic check and refuses truncated comic categories', async () => {
   await save();

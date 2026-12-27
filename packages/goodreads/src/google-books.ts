@@ -4,6 +4,7 @@
 // `backendFailed` bursts are transient). The key is OPTIONAL — absent ⇒ resolveVolume returns null and
 // the item stays honestly un-pushable (a documented gap, never a fabricated id).
 import { z } from 'zod';
+import { GbClassificationUnavailableError } from './errors';
 import { getText, type GetOptions } from './http';
 
 const industryIdentifierSchema = z.object({
@@ -503,7 +504,8 @@ export class GoogleBooksClient {
     // GB may have truncated (empty ⇒ the /volumes GET won't have them either; skip the quota spend).
     if (input.confirmComic || (!isComic && this.apiKey && categories.length > 0 && !input.language)) {
       const full = input.confirmComic ? await this.fetchVolume(vol.id) : await this.fetchVolume(vol.id).catch(() => null);
-      if (input.confirmComic && !full) throw new Error('Book classification unavailable');
+      if (input.confirmComic && (!full?.volumeInfo?.title?.trim() || full.id !== vol.id))
+        throw new GbClassificationUnavailableError();
       const fullCategories = full?.volumeInfo?.categories;
       if (fullCategories && fullCategories.length > 0) {
         categories = fullCategories;

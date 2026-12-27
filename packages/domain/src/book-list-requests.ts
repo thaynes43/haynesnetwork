@@ -10,7 +10,7 @@ import {
   type BookRequestStatus,
   type DbClient,
 } from '@hnet/db';
-import { gbLanguageMatches, type GbVolume } from '@hnet/goodreads';
+import { GbClassificationUnavailableError, gbLanguageMatches, type GbVolume } from '@hnet/goodreads';
 import { resolveDb } from './db-client';
 import { BookListRefusedError, NotFoundError } from './errors';
 import { insertBookRequest, updateBookRequests } from './book-request-events';
@@ -312,9 +312,9 @@ export async function runListBookRequests(input: {
     ]),
   );
   // A failed snapshot is not evidence of absence: never add or settle from it.
-  const snapshot = await input.ll.read
-    .getAllBookStatuses()
-    .catch(() => new Map<string, LlBookStatus>());
+  const readSnapshot = () =>
+    input.ll.read.getAllBookStatuses().catch(() => new Map<string, LlBookStatus>());
+  const snapshot = await readSnapshot();
   let snapshotUsable = llSnapshotUsable(snapshot);
   let writeIndex = 0;
   const pace = () =>
@@ -416,6 +416,10 @@ export async function runListBookRequests(input: {
                     confirmComic: true,
                   },
             });
+          } catch (error) {
+            if (!(error instanceof GbClassificationUnavailableError)) throw error;
+            await miss(row, 'comic_check_unavailable');
+            return { outcome: 'unclassified' as const };
           } finally {
             if (input.budget) await input.budget.spend((input.meter?.taken() ?? 0) - before);
           }
@@ -427,6 +431,7 @@ export async function runListBookRequests(input: {
           gbLanguageMatches(volume.language, 'en') &&
           listBookIdentityMatches(identity, { ...volume, author: volume.authors?.join(', ') });
         let result = await lookup(false);
+        if (result?.outcome === 'unclassified') continue;
         if (!result || (result.outcome !== 'resolved' && result.outcome !== 'no_match')) {
           note(row, 'lookup_unavailable');
           continue;
@@ -442,6 +447,7 @@ export async function runListBookRequests(input: {
         }
         if (!usable(volume)) {
           result = await lookup(true);
+          if (result?.outcome === 'unclassified') continue;
           if (!result || (result.outcome !== 'resolved' && result.outcome !== 'no_match')) {
             note(row, 'english_lookup_unavailable');
             continue;
@@ -529,7 +535,7 @@ export async function runListBookRequests(input: {
         }
         await pace();
         // Another job may have seated/held it since this run's initial snapshot. Never reset that book.
-        const beforeAdd = await input.ll.read.getAllBookStatuses();
+        const beforeAdd = await readSnapshot();
         if (!llSnapshotUsable(beforeAdd)) {
           snapshotUsable = false;
           note(row, 'll_pre_add_snapshot_unusable');
@@ -539,7 +545,7 @@ export async function runListBookRequests(input: {
         if (!book) {
           await input.ll.write.addBook(row.llBookId!);
           viaAdd = true;
-          const fresh = await input.ll.read.getAllBookStatuses();
+          const fresh = await readSnapshot();
           if (!llSnapshotUsable(fresh)) {
             snapshotUsable = false;
             await miss(row, 'll_add_unacknowledged_snapshot', previousMisses);
@@ -665,12 +671,13 @@ export async function runListBookRequests(input: {
   }
   // Queue every requested format first: LL ignores the search's format argument.
   for (const [id, entries] of pending) {
+    if (!snapshotUsable) break;
     let group = entries;
     try {
-      const fresh = await input.ll.read.getAllBookStatuses();
+      const fresh = await readSnapshot();
       if (!llSnapshotUsable(fresh)) {
         for (const entry of group) note(entry.row, 'll_search_snapshot_unusable');
-        continue;
+        break;
       }
       const book = fresh.get(id);
       if (
