@@ -226,6 +226,13 @@ function splitTitle(title: string): TitleParts {
   return { work, decoration, positions, head: parts[0] ?? '', headNumber, designation };
 }
 
+/** Positions before the title is stripped for matching, including indexed prefixes and annotations. */
+export function llSeriesPositions(title: string): Set<number> {
+  const { positions } = splitTitle(title);
+  for (const marker of fold(title).matchAll(POSITION_MARKER)) positions.add(positionOf(marker[1]!));
+  return positions;
+}
+
 /** Does a text name this number: bare ("Wild Cards 2: Aces High") or marked ("Book 2"), never as a count ("of 2")? */
 function namesNumber(text: string, n: number): boolean {
   const tokens = fold(text).split(/[^a-z0-9]+/);

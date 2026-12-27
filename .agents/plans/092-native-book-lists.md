@@ -14,7 +14,7 @@ S1 and S2 merge dark: nothing reaches the new code until S3. Open PRs hold migra
 
 ## Resumed rollout
 
-Keep the two releases separate. Before the first, exercise rejected LazyLibrarian reads before and after adding a book. An unusable snapshot stops further writes and an unverified add gets Mint Backoff. A malformed full-volume classification also gets Mint Backoff on a list lookup. The shared English-edition pass keeps its quota-day retry stamp. Check both against fixtures.
+Keep the two releases separate. Before the first, exercise rejected LazyLibrarian reads before and after adding a book. An unusable snapshot stops further writes and an unverified add gets Mint Backoff. A malformed full-volume classification also gets Mint Backoff on a list lookup. The shared English-edition pass keeps its quota-day retry stamp. Check both against fixtures. Preserve positive comic evidence from either response. Compare series positions before removing title annotations, including numbered prefixes. Only a first volume may match an unnumbered title (#693). Require the complete credits to agree when matching a candidate, so one shared author cannot override conflicting coauthors.
 
 Verify the first image on all web replicas and sync jobs, including the absence of old active workers, before starting S3. Exercise writes only on isolated synthetic data. Record CI, published images, rollout and personal acceptance separately in OP1504.
 

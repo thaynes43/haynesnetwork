@@ -459,6 +459,22 @@ describe('hand-off, push and reconcile (D-05)', () => {
       listBookIdentityMatches(wanted, { title: 'Harry Potter #1-3', author: wanted.author }),
     ).toBe(false);
   });
+  it('rejects conflicting coauthor credits even if one author matches', () => {
+    const want = {
+      title: 'Fixture',
+      author: 'Alice Writer, Bob Author',
+      authors: ['Alice Writer', 'Bob Author'],
+    };
+    const found = { title: want.title, author: 'Alice Writer, Carol Author' };
+    expect(
+      listBookIdentityMatches(want, { ...found, authors: ['Alice Writer', 'Carol Author'] }),
+    ).toBe(false);
+    expect(listBookIdentityMatches(want, found)).toBe(false);
+    expect(listBookIdentityMatches(want, { ...want, authors: [...want.authors].reverse() })).toBe(
+      true,
+    );
+  });
+
   it('keeps authoritative coauthors after item deletion and lands from their physical identity', async () => {
     const coauthored = { ...book, authors: ['Sarah J. Maas', 'Another Writer'] };
     const item = await addBookListItem({ db: t.db, userId, book: coauthored });
@@ -776,6 +792,10 @@ async function mutateRequest(
 }
 
 it.each([
+  ['Saga (Book 2)', 'Fixture Author', 'Saga', 'Fixture Author', undefined],
+  ['Saga', 'Fixture Author', 'Saga (Saga #2)', 'Fixture Author', undefined],
+  ['Saga: Book Two of Chronicles', 'Fixture Author', 'Saga', 'Fixture Author', undefined],
+  ['Saga 2 - Journey', 'Fixture Author', 'Saga 1 - Journey', 'Fixture Author', undefined],
   ['Dune', 'Frank Herbert', 'Dune Messiah', 'Frank Herbert', undefined],
   [book.title, 'Sarah J. Maas', book.title, 'Susan Maas', undefined],
   ['Mistborn', 'Brandon Sanderson', 'Mistborn', 'Brandon Sanderson', 'The Well of Ascension'],

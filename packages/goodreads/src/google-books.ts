@@ -507,7 +507,16 @@ export class GoogleBooksClient {
       if (input.confirmComic && (!full?.volumeInfo?.title?.trim() || full.id !== vol.id))
         throw new GbClassificationUnavailableError();
       const fullCategories = full?.volumeInfo?.categories;
-      if (fullCategories && fullCategories.length > 0) {
+      if (input.confirmComic) {
+        // Neither a shortened search result nor sparse full metadata can clear positive evidence.
+        isComic ||= classifyComic({
+          categories: fullCategories,
+          title: full?.volumeInfo?.title,
+          author: full?.volumeInfo?.authors?.join(', '),
+          publisher: full?.volumeInfo?.publisher,
+        });
+        if (fullCategories?.length) categories = fullCategories;
+      } else if (fullCategories && fullCategories.length > 0) {
         categories = fullCategories;
         isComic = classifyComic({
           categories,
