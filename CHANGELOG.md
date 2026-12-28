@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.129.1](https://github.com/thaynes43/haynesnetwork/compare/v0.129.0...v0.129.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* book search that outlasts Open Library, and sign-in that returns to the page ([#1103](https://github.com/thaynes43/haynesnetwork/issues/1103)) ([0400365](https://github.com/thaynes43/haynesnetwork/commit/040036572ce1a10a347c1b8ff347a480bb974ad7))
+
 ## [0.129.0](https://github.com/thaynes43/haynesnetwork/compare/v0.128.0...v0.129.0) (2026-12-28)
 
 
