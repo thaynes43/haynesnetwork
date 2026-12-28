@@ -60,7 +60,7 @@ The owner, signed in on a phone, opened the link, signed in and landed on Home; 
 author and got "Search is unavailable right now".
 
 - **Search.** The edge log has his request at 19:57:48Z: 200, 8.05 s, the "unavailable" answer. With no author the page
-  sends a words search, and with editions that took a median of 6.5 s and up to 10.7 s from the live pods. The client
+  sends a words search, and with editions that took a median of 6.2 s and up to 10.7 s from the live pods. The client
   gave up at 8 s, once, and logged nothing. DNS, egress and keys were never involved. Open Library also answers 503 to
   some broad words however long one waits. Fix: DESIGN-056 D-01.
 - **Sign-in.** The page gate sent everyone to plain `/login`. Fix: DESIGN-004 D-11.

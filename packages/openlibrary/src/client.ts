@@ -18,7 +18,7 @@ const WORK_FIELDS = 'key,title,author_name,first_publish_year,cover_i,language';
 const EDITION_FIELDS = 'editions,editions.key,editions.title,editions.isbn,editions.language';
 
 /**
- * Editions more than double the time of a broad search (measured from the live pods 2026-12-28: median 6.5 s with
+ * Editions more than double the time of a broad search (measured from the live pods 2026-12-28: median 6.2 s with
  * them, 2.7 s without), so they are asked for only when an author or an ISBN already narrows the search.
  */
 const fieldsFor = (query: BookSearchQuery) =>
