@@ -16,6 +16,7 @@ export type LlFormat = 'ebook' | 'audiobook';
 
 /** Why a want gave its LazyLibrarian format up (the `reason` column and the log field). */
 export type LlReleaseReason =
+  | 'library_held'
   | 'reidentified'
   | 'parked:foreign_language'
   | 'parked:no_english_edition'
@@ -47,10 +48,11 @@ export function collectionFormatForSource(source: string): LlFormat {
  * anchor's media kind); the collection's own format for a collection want; none for a comic (Kapowarr's). Pure.
  */
 export function llAcquiredFormats(
-  want: { origin: BookRequestOrigin; comicStatus?: string | null },
+  want: { origin: BookRequestOrigin; comicStatus?: string | null; listFormat?: LlFormat | null },
   ctx: { anchorKind?: BooksMediaKind | null; collectionSource?: string | null } = {},
 ): LlFormat[] {
   if (want.comicStatus != null) return [];
+  if (want.origin === 'list') return want.listFormat ? [want.listFormat] : [];
   if (want.origin === 'goodreads') return ['ebook', 'audiobook'];
   if (want.origin === 'pairing') {
     const f = pairingFormat(ctx.anchorKind);

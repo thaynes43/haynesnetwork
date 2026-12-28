@@ -4,6 +4,7 @@
 // `backendFailed` bursts are transient). The key is OPTIONAL — absent ⇒ resolveVolume returns null and
 // the item stays honestly un-pushable (a documented gap, never a fabricated id).
 import { z } from 'zod';
+import { GbClassificationUnavailableError } from './errors';
 import { getText, type GetOptions } from './http';
 
 const industryIdentifierSchema = z.object({
@@ -297,6 +298,8 @@ const volumesResponseSchema = z.object({
 });
 
 export interface GbResolveInput {
+  /** Native lists require full-volume comic confirmation and keep the full query (no pre-colon fallback). */
+  confirmComic?: boolean;
   isbn?: string | null;
   title: string;
   author?: string | null;
@@ -312,6 +315,8 @@ export interface GbResolveInput {
 }
 
 export interface GbVolume {
+  /** Present only for explicit confirmComic callers; true after a successful full-volume check. */
+  comicChecked?: boolean;
   volumeId: string;
   /** The ISBN13 GB reports for the resolved volume (when present) — persisted for later matching. */
   isbn13: string | null;
@@ -418,6 +423,7 @@ export class GoogleBooksClient {
     }
     const primary = await this.resolveByTitle(gbQueryTitle(input.title), input);
     if (primary) return primary;
+    if (input.confirmComic) return null;
     // Pre-colon fallback (the "Dead Ever After: A Sookie Stackhouse Novel" no-match, 2026-07-17):
     // colon subtitles are often edition dressing GB doesn't index under. Only fires on a MISS, so
     // meaningful subtitles never lose to it; one extra GB call on the miss path only.
@@ -496,10 +502,21 @@ export class GoogleBooksClient {
     });
     // Confirm a NEGATIVE against the full volume record only when the search returned a category list that
     // GB may have truncated (empty ⇒ the /volumes GET won't have them either; skip the quota spend).
-    if (!isComic && this.apiKey && categories.length > 0 && !input.language) {
-      const full = await this.fetchVolume(vol.id).catch(() => null);
+    if (input.confirmComic || (!isComic && this.apiKey && categories.length > 0 && !input.language)) {
+      const full = input.confirmComic ? await this.fetchVolume(vol.id) : await this.fetchVolume(vol.id).catch(() => null);
+      if (input.confirmComic && (!full?.volumeInfo?.title?.trim() || full.id !== vol.id))
+        throw new GbClassificationUnavailableError();
       const fullCategories = full?.volumeInfo?.categories;
-      if (fullCategories && fullCategories.length > 0) {
+      if (input.confirmComic) {
+        // Neither a shortened search result nor sparse full metadata can clear positive evidence.
+        isComic ||= classifyComic({
+          categories: fullCategories,
+          title: full?.volumeInfo?.title,
+          author: full?.volumeInfo?.authors?.join(', '),
+          publisher: full?.volumeInfo?.publisher,
+        });
+        if (fullCategories?.length) categories = fullCategories;
+      } else if (fullCategories && fullCategories.length > 0) {
         categories = fullCategories;
         isComic = classifyComic({
           categories,
@@ -511,6 +528,7 @@ export class GoogleBooksClient {
     }
     return {
       volumeId: vol.id,
+      ...(input.confirmComic ? { comicChecked: true } : {}),
       isbn13: GoogleBooksClient.pickIsbn13(vol) ?? fallbackIsbn,
       categories,
       isComic,

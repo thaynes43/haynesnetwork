@@ -16,7 +16,7 @@
 // search records), committed BEFORE the external call (the fix-flow crash-safety discipline). That
 // is an AUDIT row, not a durable action row — no synthetic-reason fix is ever written.
 import { bookRequests, booksItems, permissionAudit, users, type DbClient } from '@hnet/db';
-import { desc, eq } from 'drizzle-orm';
+import { and, ne, desc, eq } from 'drizzle-orm';
 import { inTransaction, resolveDb } from './db-client';
 import { BookFixRateLimitError, countRecentBooksBudget } from './book-fix';
 import { llFormatAlreadyHeld, readLlHeldSignals } from './book-requests';
@@ -89,7 +89,7 @@ export async function runBookItemForceSearch(
       kapowarrVolumeId: bookRequests.kapowarrVolumeId,
     })
     .from(bookRequests)
-    .where(eq(bookRequests.matchedBooksItemId, item.id))
+    .where(and(ne(bookRequests.origin, 'list'), eq(bookRequests.matchedBooksItemId, item.id)))
     .orderBy(desc(bookRequests.createdAt))
     .limit(1);
 

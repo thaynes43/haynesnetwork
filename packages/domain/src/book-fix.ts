@@ -22,7 +22,7 @@ import {
   type DbClient,
   type Transaction,
 } from '@hnet/db';
-import { and, asc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { and, ne, asc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { inTransaction, resolveDb } from './db-client';
 import { guardedGbResolve, peekGbQuotaGate } from './gb-quota-breaker';
 import { recordGbCalls, type GbCallMeter } from './gb-call-budget';
@@ -216,7 +216,7 @@ export async function createBookFixRequest(input: CreateBookFixInput): Promise<B
         kapowarrVolumeId: bookRequests.kapowarrVolumeId,
       })
       .from(bookRequests)
-      .where(eq(bookRequests.matchedBooksItemId, item.id))
+      .where(and(ne(bookRequests.origin, 'list'), eq(bookRequests.matchedBooksItemId, item.id)))
       .limit(1);
 
     const route: BookFixRoute = item.mediaKind === 'comic' ? 'kapowarr' : 'lazylibrarian';

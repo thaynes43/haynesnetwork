@@ -27,7 +27,7 @@ import {
   type BookRequestStatus,
   type Database,
 } from '@hnet/db';
-import { and, asc, desc, eq, getTableColumns, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 // (ilike retired with the single-kind query — the work-grain text match is a raw union ILIKE.)
 import {
@@ -230,6 +230,7 @@ export interface BookRequestEventsResult {
   want: {
     origin: BookRequestOrigin | null;
     collectionFormat: 'ebook' | 'audiobook' | null;
+    listFormat?: 'ebook' | 'audiobook' | null;
   };
   nextCursor: string | null;
 }
@@ -964,6 +965,8 @@ export const booksRouter = router({
         before,
         limit: input.limit,
       });
+      // Native list requests are private; this household admin history predates that origin.
+      if (page.want.origin === 'list') throw new TRPCError({ code: 'NOT_FOUND' });
       return {
         events: page.events.map((e) => ({
           id: e.id,
@@ -1311,9 +1314,9 @@ export const booksRouter = router({
         })
         .from(bookRequests)
         .where(
-          or(
-            eq(bookRequests.matchedBooksItemId, row.id),
-            eq(bookRequests.pairingBooksItemId, row.id),
+          and(
+            ne(bookRequests.origin, 'list'),
+            or(eq(bookRequests.matchedBooksItemId, row.id), eq(bookRequests.pairingBooksItemId, row.id)),
           ),
         )
         .orderBy(desc(bookRequests.createdAt));

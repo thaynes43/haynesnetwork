@@ -40,6 +40,7 @@ import {
   stampEnglishEditionTried,
   switchRequestToEnglishEdition,
 } from './book-requests';
+import { listBookIdentityMatches } from './book-list-identity';
 import { guardedGbResolve, type GbQuotaGuardedResolver } from './gb-quota-breaker';
 import { gbBudgetCanStart, type GbBudgetTracker, type GbCallMeter, type GbConsumer } from './gb-call-budget';
 import { gbQuotaDayStart, llRekeyAuthorKey, llSnapshotUsable, type LlSnapshot, type LlSnapshotRow } from './ll-gone';
@@ -60,6 +61,8 @@ export const ENGLISH_EDITION_PARK_RETRY_DAYS = Math.max(
 
 /** The part of a resolved Google Books volume the pass reads (a structural subset of `@hnet/goodreads`' `GbVolume`). */
 export interface EnglishEditionVolume {
+  isComic?: boolean;
+  comicChecked?: boolean;
   volumeId: string;
   language?: string | null;
   title?: string | null;
@@ -166,7 +169,14 @@ export async function runEnglishEditionPass(input: RunEnglishEditionPassInput): 
   const snapshot: LlSnapshot = input.snapshot;
   const now = input.now ?? new Date();
   const cap = input.cap ?? ENGLISH_EDITION_CAP_PER_RUN;
-  const log = input.log ?? {};
+  const listRequestIds = new Set<string>();
+  const safeMeta = (meta?: Record<string, unknown>) => listRequestIds.has(String(meta?.requestId))
+    ? { requestId: meta?.requestId, reason: meta?.reason ?? (meta?.error ? 'upstream_failure' : 'edition_state_changed') } : meta;
+  const log = {
+    info: (message: string, meta?: Record<string, unknown>) => input.log?.info?.(message, safeMeta(meta)),
+    warn: (message: string, meta?: Record<string, unknown>) => input.log?.warn?.(message, safeMeta(meta)),
+    error: (message: string, meta?: Record<string, unknown>) => input.log?.error?.(message, safeMeta(meta)),
+  };
   const { resolver } = input;
   const dayStart = gbQuotaDayStart(now);
   const parkRetryStart = new Date(dayStart.getTime() - (ENGLISH_EDITION_PARK_RETRY_DAYS - 1) * 86_400_000);
@@ -188,6 +198,8 @@ export async function runEnglishEditionPass(input: RunEnglishEditionPassInput): 
     )
     // Never-looked-at first, then the longest-waiting; a stable tail so a capped run resumes where it stopped.
     .orderBy(sql`${bookRequests.englishEditionTriedAt} ASC NULLS FIRST`, asc(bookRequests.createdAt), asc(bookRequests.id));
+
+  for (const row of rows) if (row.origin === 'list') listRequestIds.add(row.id);
 
   // A pairing want's anchor language: an anchor that is itself foreign is parked `foreign_language` by the pairing
   // mint, and no edition of the book fixes the anchor.
@@ -291,6 +303,11 @@ export async function runEnglishEditionPass(input: RunEnglishEditionPassInput): 
     const llBookId = row.llBookId!;
     const llLanguage = snapshot.get(llBookId)?.language ?? null;
     if (found) {
+      if (row.origin === 'list' && (!found.comicChecked || found.isComic || !listBookIdentityMatches(row, { ...found, author: found.authors?.join(', ') }))) {
+        await stampEnglishEditionTried({ db: input.db, requestId: row.id, now });
+        log.info?.('english_edition_refused', { requestId: row.id, reason: 'unverified_list_work' });
+        return;
+      }
       const source = pairingSourceOf.get(row.id);
       if (source && !pairingCreditsAgree(source, { author: null, authors: found.authors ?? [] })) {
         await stampEnglishEditionTried({ db: input.db, requestId: row.id, now });
@@ -341,7 +358,7 @@ export async function runEnglishEditionPass(input: RunEnglishEditionPassInput): 
       });
     }
   };
-  const keyOf = (r: BookRequestRow): string => `${workTitleKey(r.title)}|${llRekeyAuthorKey(r.author)}`;
+  const keyOf = (r: BookRequestRow): string => `${r.origin === 'list' ? 'list:' : ''}${workTitleKey(r.title)}|${llRekeyAuthorKey(r.author)}`;
   let budgetLogged = false;
   // Once the cap, the budget or the breaker stops the lookups, the rest of the due wants are left for later, except those
   // an answer already in hand covers (free: no call, no budget).
@@ -393,7 +410,7 @@ export async function runEnglishEditionPass(input: RunEnglishEditionPassInput): 
         db: input.db,
         consumer: resolver.consumer,
         gb: resolver.gb,
-        query: { title: row.title, author: row.author, language: 'en' },
+        query: { title: row.title, author: row.author, language: 'en', ...(row.origin === 'list' ? { confirmComic: true } : {}) },
         now,
       });
     } catch (error) {

@@ -9,6 +9,13 @@ export class GoodreadsError extends Error {
   }
 }
 
+/** A successful HTTP response could not confirm the selected volume's classification. */
+export class GbClassificationUnavailableError extends GoodreadsError {
+  constructor() {
+    super('Book classification unavailable');
+  }
+}
+
 /** A non-2xx / network / timeout failure reading a Goodreads shelf RSS or a Google Books volume. */
 export class GoodreadsHttpError extends GoodreadsError {
   readonly code = 'GOODREADS_HTTP_ERROR' as const;

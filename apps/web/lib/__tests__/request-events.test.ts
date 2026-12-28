@@ -55,7 +55,7 @@ describe('every recorded field and every reason has words', () => {
   });
 
   it('hides exactly the app’s own row ids (display only)', () => {
-    expect([...REQUEST_EVENT_HIDDEN_FIELDS].sort()).toEqual(['integration_id', 'shelf_item_id']);
+    expect([...REQUEST_EVENT_HIDDEN_FIELDS].sort()).toEqual(['integration_id', 'list_user_id', 'shelf_item_id']);
     const changes = requestEventChanges(
       ev({
         kind: 'mint',
@@ -304,4 +304,11 @@ describe('who and where', () => {
     expect(requestEventActorLabel({ actor: 'user', actorName: 'Reader Rae' })).toBe('Reader Rae');
     expect(requestEventActorLabel({ actor: 'user', actorName: null })).toBe('A removed account');
   });
+});
+
+ it('list history hides the unasked landed sentinel', () => {
+  const changes = requestEventChanges(ev({ kind: 'mint', before: {}, after: {
+    ebook_status: 'landed', audio_status: 'requested',
+  } }), NO_REFS, { origin: 'list', collectionFormat: null, listFormat: 'audiobook' });
+  expect(changes.map((c) => c.column)).toEqual(['audio_status']);
 });

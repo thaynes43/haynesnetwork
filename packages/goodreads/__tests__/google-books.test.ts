@@ -275,6 +275,23 @@ describe('GoogleBooksClient onCall meter (DESIGN-039 D-21 — the daily call-bud
 });
 
 describe('GoogleBooksClient.resolveVolume', () => {
+  it.each([
+    [['Comics & Graphic Novels'], { categories: ['Fiction'] }],
+    [['Fiction'], { publisher: 'DC Comics' }],
+  ] as const)('keeps positive comic evidence from either native lookup (%j, %j)', async (categories, full) => {
+    const hit = { id: 'fixture', volumeInfo: { title: 'Fixture Book', categories } };
+    const gb = new GoogleBooksClient({
+      baseUrl: 'http://stub/books/v1',
+      apiKey: 'fixture',
+      fetchImpl: async (url) => String(url).includes('/volumes/')
+        ? volumeResponse({ id: hit.id, volumeInfo: { title: hit.volumeInfo.title, ...full } })
+        : volResponse([hit]),
+    });
+    expect(await gb.resolveVolume({ title: hit.volumeInfo.title, confirmComic: true }))
+      .toMatchObject({ isComic: true, comicChecked: true });
+  });
+
+
   it('rejects a title-search resolve of a DIFFERENT work (no wrong-work volume id, no misclassification)', async () => {
     const fetchMock = vi.fn(async (url: string) => {
       if (url.includes('intitle')) {

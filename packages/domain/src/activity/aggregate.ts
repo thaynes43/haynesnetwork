@@ -3,7 +3,7 @@
 // per-viewer section gate, and compute the chip counts. Source-agnostic — adding the *arr/Kapowarr adapter
 // is a one-line change to the adapter list the API hands in (DESIGN-030 D-08).
 import { activityImportFailures, bookRequests, mediaItems, type DbClient } from '@hnet/db';
-import { inArray, isNull, or } from 'drizzle-orm';
+import { and, ne, inArray, isNull, or } from 'drizzle-orm';
 import { resolveDb } from '../db-client';
 import {
   ACTIVITY_KINDS,
@@ -147,7 +147,7 @@ export async function resolveActivityHrefs(db: DbClient, items: ActivityItem[]):
         kapowarrVolumeId: bookRequests.kapowarrVolumeId,
       })
       .from(bookRequests)
-      .where(conds.length === 1 ? conds[0]! : or(...conds));
+      .where(and(ne(bookRequests.origin, 'list'), conds.length === 1 ? conds[0]! : or(...conds)));
     for (const r of rows) {
       if (r.llBookId != null && !requestByBookId.has(r.llBookId)) requestByBookId.set(r.llBookId, r.id);
       if (r.kapowarrVolumeId != null && !requestByVolumeId.has(r.kapowarrVolumeId)) {
