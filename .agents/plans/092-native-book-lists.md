@@ -1,6 +1,6 @@
 # PLAN-092: Native book lists (OP1504)
 
-- **Status:** In progress. Resumed 2026-12-28 by the owner. Execution: `haynesnetwork-1228-174752`.
+- **Status:** Installed 2026-12-28 in v0.129.0. Personal acceptance is open. Execution: `haynesnetwork-1228-174752`.
 - **Design:** ADR-127, DESIGN-056. Coordinator: `haynesnetwork-1225-134723`. The tracker item is OP1504; progress and evidence live there.
 
 | Slice | Scope | Depends on |
@@ -24,11 +24,25 @@ Verify the first image on all web replicas and sync jobs, including the absence 
 |---|---|---|
 | S1 search | #1096 | v0.128.0 (#1098) |
 | S2 lists, requests, hand-off | #1097 | v0.128.0 (#1098) |
-| S3 router, pages, hub card, e2e | this change | the release after v0.128.0 |
+| S3 router, pages, hub card, e2e | #1100 | v0.129.0 (#1101) |
 
 v0.128.0 rolls out alone, and every old web pod and job is gone, before the S3 release: v0.127.2 mishandles `list` rows. Live state and acceptance evidence are in OP1504.
 
 S3 also closes a gap found on 2026-12-28: a Kavita series holding several books never matched, so an owned ebook offered a Request button and a finished ebook request would have stayed on "Arriving".
+
+### Live since 2026-12-28 18:46Z
+
+- v0.129.0 at `sha256:9054f0a8dbc746c9abc714b1f44ef905a7678ff3b0dab1f21745011f36619e01`, signed by this repo's release workflow. Pins: haynes-ops #5532 (v0.128.0), #5534 (v0.129.0).
+- Web 3/3 on that digest. All 24 frontend and both downloads CronJob templates are on v0.129.0, and no pod runs v0.128.0.
+- Signed out, the page sends the visitor to `/login` and its API answers 401. On v0.128.0 both answered 404.
+- The hourly pass ran at 18:41Z on v0.128.0 with no list requests and no failures. Its `english_edition_pairing_deferred` warning (223) was already there on v0.127.2.
+- Do not roll back past v0.128.0 once a list request exists.
+
+### Still open
+
+- **Personal acceptance.** Nobody has signed in and used the live page yet. Check: search, save, reload, ask for one format, then see it move on after the hourly run (:41).
+- **Ebooks, OP1539.** The app has read nothing from Kavita since 2026-12-19, because Kavita 0.9.2.0 refuses the admin password. Ebooks added since then do not match, and an ebook request cannot turn to "In your library". Audiobooks are not affected. The sign-in choice is with the owner.
+- **Who sees it.** The page sits behind the `integrations` section. Opening it to more roles is the owner's decision.
 
 ## State at the 2026-12-25 pause (historical)
 
