@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.129.0](https://github.com/thaynes43/haynesnetwork/compare/v0.128.0...v0.129.0) (2026-12-28)
+
+
+### Features
+
+* book lists page with search, personal lists and per-format requests ([#1100](https://github.com/thaynes43/haynesnetwork/issues/1100)) ([bfab6cd](https://github.com/thaynes43/haynesnetwork/commit/bfab6cd5b8078c3a976d703a5dccf65a46226c63))
+
 ## [0.128.0](https://github.com/thaynes43/haynesnetwork/compare/v0.127.2...v0.128.0) (2026-12-28)
 
 
