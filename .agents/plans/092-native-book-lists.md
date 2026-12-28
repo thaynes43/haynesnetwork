@@ -66,6 +66,17 @@ author and got "Search is unavailable right now".
 - **Sign-in.** The page gate sent everyone to plain `/login`. Fix: DESIGN-004 D-11.
 - **Why every check was green.** The stub answers at once. DESIGN-056 D-10 adds a live check for each release.
 
+**Live as v0.129.1, 2026-12-28 21:08Z.** #1103 (`04003657`), release #1104 (`a0d9ef6d`), haynes-ops #5544 (`0332cd5c`),
+digest `sha256:266b93c7…`. Web 3/3, all 26 CronJob templates on it, no older pod.
+
+- `book-search-live.ts` in each of the three web pods, against the real Open Library: 15 of 15 passed. "Foundation" took
+  7.9 to 9.0 s, "Educated" 11.1 to 12.1 s (by title), "Stephen King" 4.1 to 5.2 s, title with author 4.5 to 6.0 s, ISBN
+  1.9 to 3.0 s. A repeat within a day comes from the cache; a title's answer is kept for an hour.
+- Signed out, the page answers 307 to `/login?next=%2Fintegrations%2Fbook-lists`. A return address on another site becomes
+  `/`, and Better Auth refuses it too (403).
+- **Not accepted.** There is no test account on live, so no signed-in person has used it since the fix. The owner retries:
+  open the link signed out, sign in, land on Book lists, search.
+
 ## To resume (historical)
 
 1. On #1097: confirm the required checks, review `7d694b82..80a66a43`, rebase, refresh the journal `when`, merge.
