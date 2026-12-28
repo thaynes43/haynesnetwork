@@ -198,6 +198,7 @@ test('a reply lost on the way back still leaves one request and a truthful butto
   });
   await row(page).getByTestId('request-audiobook').click();
   await expect(row(page).getByTestId('format-audiobook')).toHaveText('Audiobook: Looking for it');
+  await expect(row(page)).not.toContainText('go through');
   expect(lost).toBe(1);
   await tab(page, 'requests');
   await expect(page.getByTestId('book-row')).toHaveCount(2);

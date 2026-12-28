@@ -170,17 +170,21 @@ function FormatSlot({
     if (busy) return;
     setBusy(true);
     onNote(null);
+    let problem: string | null = null;
     try {
       await save?.();
       await request.mutateAsync({ workKey: book.workKey, format });
       setSent(true);
     } catch (error) {
-      onNote(failure(error, 'That request didn’t go through. Try again.'));
-    } finally {
-      // Also after an error: a lost reply may still have made the request, and the list says so.
-      await utils.bookLists.requests.invalidate();
-      setBusy(false);
+      problem = failure(error, 'That request didn’t go through. Try again.');
     }
+    // Also after an error: a lost reply may still have made the request, and then there is nothing to report.
+    await utils.bookLists.requests.invalidate();
+    const made = utils.bookLists.requests
+      .getData()
+      ?.some((r) => r.workKey === book.workKey && r.format === format);
+    if (problem && !made) onNote(problem);
+    setBusy(false);
   };
   return (
     <button
@@ -504,9 +508,10 @@ function OneList({ list, onDeleted }: { list: ListSummary; onDeleted: () => void
     Promise.all([utils.bookLists.lists.invalidate(), utils.bookLists.list.invalidate()]);
   const rename = trpc.bookLists.renameList.useMutation({ onSuccess: refresh });
   const remove = trpc.bookLists.deleteList.useMutation({
+    // The refreshed lists drop this one first, so nothing asks for a list that is gone.
     onSuccess: async () => {
-      onDeleted();
       await utils.bookLists.lists.invalidate();
+      onDeleted();
     },
   });
   const items = listQ.data?.items;

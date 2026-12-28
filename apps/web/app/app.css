@@ -8541,7 +8541,7 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
 .bl-row__actions {
   grid-area: actions;
   display: grid;
-  grid-template-columns: repeat(2, 158px) auto;
+  grid-template-columns: repeat(2, 178px) auto;
   gap: 8px;
   align-self: start;
 }
