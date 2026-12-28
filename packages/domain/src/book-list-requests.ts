@@ -147,11 +147,14 @@ function listLibraryIndex(items: readonly (typeof booksItems.$inferSelect)[]) {
   for (const item of items) {
     if (item.deletedAt !== null || (item.mediaKind !== 'book' && item.mediaKind !== 'audiobook'))
       continue;
-    if (isForeignLanguage(readItemLanguage(item.attrs)) || listBookIsPackaged(item)) continue;
+    if (isForeignLanguage(readItemLanguage(item.attrs))) continue;
     const identity = pairingBooksItemIdentity(item);
+    // A multi-book row is named after its series, and "… Trilogy" there says nothing about the books it holds.
     const identities =
       identity.kind === 'one'
-        ? [identity]
+        ? listBookIsPackaged(item)
+          ? []
+          : [identity]
         : identity.kind === 'multi_book'
           ? heldBookIdentities(item).filter((book) => !namesLaterVolumeOnly(book, item.title))
           : [];
@@ -164,7 +167,9 @@ function listLibraryIndex(items: readonly (typeof booksItems.$inferSelect)[]) {
     }
   }
   return (book: Pick<BookListCandidate, 'title' | 'authors'>, format: ListBookFormat) => {
-    const key = `${format === 'ebook' ? 'book' : 'audiobook'}:${pairingTitleKey(book.title)}`;
+    const title = pairingTitleKey(book.title);
+    if (!title) return null;
+    const key = `${format === 'ebook' ? 'book' : 'audiobook'}:${title}`;
     return (
       (byTitle.get(key) ?? []).find(({ identity }) =>
         pairingCreditsAgree({ author: book.authors.join(', '), authors: book.authors }, identity),

@@ -468,6 +468,8 @@ export function heldBookIdentities(
     if (!book.title?.trim() || heldBookWritersAmbiguous(book)) return [];
     const author = heldBookAuthor(book, item.author);
     const title = stripAuthorDecoration(stripSeriesDecoration(book.title, item.title), author).trim();
+    // An empty key (a non-Latin title, or only "A Novel" left) would match every other empty one.
+    if (!pairingTitleKey(title)) return [];
     return [{ sourceTitle: book.title, title, author, authors: heldBookAuthors(book) }];
   });
 }

@@ -12,6 +12,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
 } from 'react';
 import { ConfirmButton } from '@hnet/ui';
 import { KindIcon } from '@/components/kind-icon';
@@ -93,12 +94,21 @@ function BookRow({
   );
 }
 
-function FormatState({ format, state }: { format: BookFormat; state: BookFormatState }) {
+function FormatState({
+  format,
+  state,
+  focusRef,
+}: {
+  format: BookFormat;
+  state: BookFormatState;
+  focusRef?: Ref<HTMLElement>;
+}) {
   if (!state.label) return null;
   const text = `${FORMAT_NAME[format]}: ${state.label}`;
   const className = `bl-format bl-format--${LABEL_TONE[state.label]}`;
   return state.libraryItemId ? (
     <Link
+      ref={focusRef as Ref<HTMLAnchorElement>}
       className={className}
       href={`/library/books/${state.libraryItemId}?from=book-lists`}
       data-testid={`format-${format}`}
@@ -106,7 +116,12 @@ function FormatState({ format, state }: { format: BookFormat; state: BookFormatS
       {text}
     </Link>
   ) : (
-    <span className={className} data-testid={`format-${format}`}>
+    <span
+      ref={focusRef}
+      tabIndex={focusRef ? -1 : undefined}
+      className={className}
+      data-testid={`format-${format}`}
+    >
       {text}
     </span>
   );
@@ -116,19 +131,19 @@ function FormatState({ format, state }: { format: BookFormat; state: BookFormatS
  * The two format slots. Each holds a state or a request button in the same box, so a press only changes the words. A
  * request needs a saved book (D-04), so asking for an unsaved one saves it first.
  */
-function FormatSlots({
-  found,
-  save,
-  onNote,
-}: {
+interface FormatSlotsProps {
   found: FoundBook;
+  /** Find only: `null` while the lists are still loading, so an already saved book is not saved twice. */
+  saved?: boolean | null;
   save?: () => Promise<unknown>;
   onNote: (note: string | null) => void;
-}) {
+}
+
+function FormatSlots(props: FormatSlotsProps) {
   return (
     <>
       {FORMATS.map((format) => (
-        <FormatSlot key={format} found={found} format={format} save={save} onNote={onNote} />
+        <FormatSlot key={format} format={format} {...props} />
       ))}
     </>
   );
@@ -137,19 +152,17 @@ function FormatSlots({
 function FormatSlot({
   found,
   format,
+  saved,
   save,
   onNote,
-}: {
-  found: FoundBook;
-  format: BookFormat;
-  save?: () => Promise<unknown>;
-  onNote: (note: string | null) => void;
-}) {
+}: FormatSlotsProps & { format: BookFormat }) {
   const utils = trpc.useUtils();
   const requestsQ = trpc.bookLists.requests.useQuery();
   const request = trpc.bookLists.request.useMutation();
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
+  const pressed = useRef(false);
+  const stateRef = useRef<HTMLElement>(null);
   const { book, requestable } = found;
   const asked = requestsQ.data?.find((r) => r.workKey === book.workKey && r.format === format);
   // The newest answer wins: my own requests, then what this row was loaded with, then the press just accepted.
@@ -158,7 +171,13 @@ function FormatSlot({
     : found.states[format].label
       ? found.states[format]
       : { label: sent ? 'Looking for it' : null, libraryItemId: null };
-  if (state.label) return <FormatState format={format} state={state} />;
+  // The pressed button is gone once its answer shows, so the keyboard's place moves to the answer.
+  useEffect(() => {
+    if (!state.label || !pressed.current) return;
+    pressed.current = false;
+    if (document.activeElement === document.body) stateRef.current?.focus({ preventScroll: true });
+  }, [state.label]);
+  if (state.label) return <FormatState format={format} state={state} focusRef={stateRef} />;
   if (!requestable)
     return (
       <span className="bl-format bl-format--muted" data-testid={`format-${format}`}>
@@ -169,11 +188,22 @@ function FormatSlot({
   const press = async () => {
     if (busy) return;
     setBusy(true);
+    pressed.current = true;
     onNote(null);
+    const ask = () => request.mutateAsync({ workKey: book.workKey, format });
     let problem: string | null = null;
     try {
-      await save?.();
-      await request.mutateAsync({ workKey: book.workKey, format });
+      if (save && !saved) await save();
+      try {
+        await ask();
+      } catch (error) {
+        // Taken off its list in another tab since this page read the lists.
+        if (codeOf(error) !== 'NOT_FOUND') throw error;
+        await Promise.all([utils.bookLists.lists.invalidate(), utils.bookLists.list.invalidate()]);
+        if (!save) throw error;
+        await save();
+        await ask();
+      }
       setSent(true);
     } catch (error) {
       problem = failure(error, 'That request didn’t go through. Try again.');
@@ -183,7 +213,9 @@ function FormatSlot({
     const made = utils.bookLists.requests
       .getData()
       ?.some((r) => r.workKey === book.workKey && r.format === format);
-    if (problem && !made) onNote(problem);
+    const failed = problem !== null && !made;
+    if (failed) pressed.current = false;
+    onNote(failed ? problem : `${FORMAT_NAME[format]} requested.`);
     setBusy(false);
   };
   return (
@@ -191,8 +223,9 @@ function FormatSlot({
       type="button"
       className="btn bl-format"
       data-testid={`request-${format}`}
-      disabled={busy || requestsQ.isPending}
-      aria-label={`Request ${format}: ${book.title}`}
+      disabled={requestsQ.isPending || saved === null}
+      aria-disabled={busy || undefined}
+      aria-label={`${busy ? 'Requesting…' : `Request ${format}`}: ${book.title}`}
       onClick={() => void press()}
     >
       {busy ? 'Requesting…' : `Request ${format}`}
@@ -200,13 +233,12 @@ function FormatSlot({
   );
 }
 
-/** The server's own words when it refused; plain words when the reply never came. */
-function failure(error: unknown, fallback: string): string {
-  const code = (error as { data?: { code?: string } | null } | null)?.data?.code;
-  return code === 'UNPROCESSABLE_CONTENT' || code === 'BAD_REQUEST'
-    ? describeMutationError(error)
-    : fallback;
-}
+const codeOf = (error: unknown) =>
+  (error as { data?: { code?: string } | null } | null)?.data?.code;
+
+/** The server's own words when it refused; plain words for anything else, a rejected input's raw details included. */
+const failure = (error: unknown, fallback: string): string =>
+  codeOf(error) === 'UNPROCESSABLE_CONTENT' ? describeMutationError(error) : fallback;
 
 // ---------------------------------------------------------------------------
 // Find
@@ -224,19 +256,28 @@ function FindTab({
   find,
   setFind,
   lists,
+  failed,
   listId,
   onListId,
 }: {
   find: FindState;
   setFind: (change: Partial<FindState>) => void;
   lists: ListSummary[] | undefined;
+  failed: boolean;
   listId: string | null;
   onListId: (id: string) => void;
 }) {
   const search = trpc.bookLists.search.useMutation({
     onSuccess: (result) => setFind({ result, error: null }),
     onError: (error) =>
-      setFind({ result: null, error: failure(error, 'That search didn’t go through. Try again.') }),
+      setFind({
+        result: null,
+        // A search is only ever refused for what was typed, such as a mistyped ISBN, and the server says which.
+        error:
+          codeOf(error) === 'BAD_REQUEST'
+            ? describeMutationError(error)
+            : 'That search didn’t go through. Try again.',
+      }),
   });
   const query = bookSearchInput(find.words, find.author);
   const onSubmit = (event: FormEvent) => {
@@ -311,7 +352,11 @@ function FindTab({
             )}
           </select>
         </label>
-        <p className="field-hint bl-search__hint">Requesting a book also saves it to this list.</p>
+        <p className="field-hint bl-search__hint">
+          {failed && !lists
+            ? 'Your lists didn’t load, so you can’t save or request yet. Reload the page.'
+            : 'Requesting a book also saves it to this list.'}
+        </p>
       </form>
 
       <p className="bl-status" role="status" data-testid="book-search-status">
@@ -336,7 +381,13 @@ function FindTab({
           <p>Check the spelling, or try the title with fewer words.</p>
         </section>
       ) : result ? (
-        <ul className="bl-rows" aria-label="Search results" aria-busy={search.isPending}>
+        // A new search starts each row clean, so an old message never sits on a new result.
+        <ul
+          key={search.submittedAt}
+          className="bl-rows"
+          aria-label="Search results"
+          aria-busy={search.isPending}
+        >
           {result.books.map((found) => (
             <FoundRow key={found.book.workKey} found={found} lists={lists} listId={listId} />
           ))}
@@ -363,12 +414,15 @@ function FoundRow({
   });
   const { book } = found;
   const saved = lists?.find((l) => l.id === listId)?.workKeys.includes(book.workKey) ?? false;
-  const savedAnywhere = lists?.some((l) => l.workKeys.includes(book.workKey)) ?? false;
+  const savedAnywhere = lists?.some((l) => l.workKeys.includes(book.workKey)) ?? null;
+  const saveLabel = saved ? 'Saved' : add.isPending ? 'Saving…' : 'Save';
   const save = () => add.mutateAsync({ listId, book: book as BookCandidateWire });
   const onSave = async () => {
+    if (saved || add.isPending) return;
     setNote(null);
     try {
       await save();
+      setNote('Saved to your list.');
     } catch (error) {
       setNote(failure(error, 'That didn’t save. Try again.'));
     }
@@ -379,19 +433,18 @@ function FoundRow({
       coverUrl={found.coverUrl}
       detail={bookByline(book.authors, book.firstPublishYear)}
       note={note}
-      formats={
-        <FormatSlots found={found} save={savedAnywhere ? undefined : save} onNote={setNote} />
-      }
+      formats={<FormatSlots found={found} saved={savedAnywhere} save={save} onNote={setNote} />}
       action={
         <button
           type="button"
           className="btn bl-save"
-          disabled={!lists || saved || add.isPending}
-          aria-label={saved ? `Saved: ${book.title}` : `Save: ${book.title}`}
+          disabled={!lists}
+          aria-disabled={saved || add.isPending || undefined}
+          aria-label={`${saveLabel}: ${book.title}`}
           onClick={() => void onSave()}
           data-testid="book-save"
         >
-          {saved ? 'Saved' : add.isPending ? 'Saving…' : 'Save'}
+          {saveLabel}
         </button>
       }
     />
@@ -687,7 +740,7 @@ export function BookListsClient() {
   // Kept here so a look at My lists doesn't lose the search.
   const [find, setFindState] = useState<FindState>(EMPTY_FIND);
   const setFind = (change: Partial<FindState>) => setFindState((now) => ({ ...now, ...change }));
-  const listsQ = trpc.bookLists.lists.useQuery();
+  const listsQ = trpc.bookLists.lists.useQuery(undefined, { refetchOnWindowFocus: true });
   const lists = listsQ.data;
   const wanted = searchParams.get('list');
   const listId = (lists?.find((l) => l.id === wanted) ?? lists?.[0])?.id ?? null;
@@ -768,6 +821,7 @@ export function BookListsClient() {
               find={find}
               setFind={setFind}
               lists={lists}
+              failed={listsQ.isError}
               listId={listId}
               onListId={selectList}
             />

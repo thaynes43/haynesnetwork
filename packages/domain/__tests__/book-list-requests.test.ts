@@ -30,6 +30,7 @@ import {
   runListBookRequests,
 } from '../src/book-list-requests';
 import { listRequestEvents, updateBookRequests } from '../src/book-request-events';
+import { heldBookIdentities, pairingTitleKey } from '../src/format-pairing';
 import { llAcquiredFormats } from '../src/ll-release-record';
 import { liveLlFormatOwners } from '../src/ll-release';
 import { getBookRequestDetail } from '../src/book-requests';
@@ -871,6 +872,39 @@ describe('a Kavita series that holds several books', () => {
     expect(listLibraryMatch(first, 'ebook', [later])).toBeNull();
     const both = await series('A Court of Thorns and Roses (A Court of Thorns and Roses #1)', 'X');
     expect(listLibraryMatch(first, 'ebook', [both])?.id).toBe(both.id);
+  });
+  it.each(['The Grisha Trilogy', 'The Grisha Collection', 'Grisha Box Set'])(
+    'finds a book in a series called %s, but never the set itself',
+    async (title) => {
+      const heldBooks = ['Shadow and Bone', 'Siege and Storm', title].map((held) => ({
+        title: held,
+        author: 'Leigh Bardugo',
+        isbn: null,
+      }));
+      const item = await library({
+        source: 'kavita',
+        mediaKind: 'book',
+        title,
+        attrs: { heldBooks },
+      });
+      const wanted = (name: string) => ({ ...book, title: name, authors: ['Leigh Bardugo'] });
+      expect(listLibraryMatch(wanted('Shadow and Bone'), 'ebook', [item])?.id).toBe(item.id);
+      expect(listLibraryMatch(wanted('Ruin and Rising'), 'ebook', [item])).toBeNull();
+      expect(listLibraryMatch(wanted(title), 'ebook', [item])).toBeNull();
+    },
+  );
+  it.each([
+    ['村上春樹', ['ノルウェイの森', '海辺のカフカ'], '騎士団長殺し'],
+    ['Fahrenheit', ['Fahrenheit: A Novel', 'Another Book'], '騎士団長殺し'],
+  ])('a title in %s with no comparable words matches nothing', async (title, titles, wanted) => {
+    const item = await library({
+      source: 'kavita',
+      mediaKind: 'book',
+      title,
+      attrs: { heldBooks: titles.map((held) => ({ title: held, author, isbn: null })) },
+    });
+    expect(listLibraryMatch({ ...book, title: wanted }, 'ebook', [item])).toBeNull();
+    expect(heldBookIdentities(item).every((held) => pairingTitleKey(held.title))).toBe(true);
   });
   it('lands an ebook request without a lookup or a push', async () => {
     const item = await series('A Court of Thorns and Roses', book.title);

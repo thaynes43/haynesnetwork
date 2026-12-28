@@ -8538,6 +8538,11 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
 .bl-list__head .bl-row__note {
   color: var(--color-text-muted);
 }
+/* Busy or already saved: it looks disabled but keeps the keyboard's place. */
+.bl-row__actions .btn[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: default;
+}
 .bl-row__actions {
   grid-area: actions;
   display: grid;

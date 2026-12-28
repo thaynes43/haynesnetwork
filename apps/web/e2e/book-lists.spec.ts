@@ -216,6 +216,33 @@ test('removing the book and deleting the list keep the request', async ({ page }
   await expect(row(page).getByTestId('format-audiobook')).toHaveText('Audiobook: Looking for it');
 });
 
+test('by keyboard, and with the book taken off its list in another tab', async ({
+  page,
+  context,
+}) => {
+  await signIn(page, 'admin');
+  await open(page);
+  await search(page, 'paper moon');
+  const save = row(page).getByTestId('book-save');
+  await save.press('Enter');
+  await expect(save).toHaveText('Saved');
+  await expect(save).toBeFocused();
+  await expect(row(page).getByRole('status')).toHaveText('Saved to your list.');
+
+  const other = await context.newPage();
+  await open(other, '/integrations/book-lists?tab=lists');
+  await armAndConfirm(row(other).getByTestId('book-remove'));
+  await expect(other.getByTestId('list-empty')).toBeVisible();
+  await other.close();
+
+  await row(page).getByTestId('request-ebook').press('Enter');
+  const state = row(page).getByTestId('format-ebook');
+  await expect(state).toHaveText('Ebook: Looking for it');
+  await expect(state).toBeFocused();
+  await expect(row(page).getByRole('status')).toHaveText('Ebook requested.');
+  await expect(save).toHaveText('Saved');
+});
+
 test('fits a phone and a desktop in every tab', async ({ page }) => {
   await signIn(page, 'reader');
   for (const size of [
