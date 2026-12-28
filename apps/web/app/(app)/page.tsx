@@ -13,6 +13,7 @@ import { UptimeBadge } from '@hnet/ui';
 import { getServerCaller } from '@/lib/trpc-server';
 import { MotdBanner } from '@/components/motd-banner';
 import { Scoreboard } from '@/components/scoreboard';
+import { signInPath } from '@/lib/sign-in-path';
 import { InfoGlyph } from './about/glyphs';
 import { Greeting } from './greeting';
 
@@ -20,7 +21,7 @@ export default async function HomePage() {
   // The (app) layout gates too; this re-check keeps the page self-sufficient (the
   // caller would otherwise throw UNAUTHORIZED before the layout redirect settles).
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login');
+  if (!session) redirect(await signInPath());
 
   const caller = await getServerCaller();
   // DESIGN-004 D-15 — the active MOTD (or null) is server-fetched so the banner renders with

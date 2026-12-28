@@ -12,12 +12,13 @@ import { getServerSession } from '@hnet/auth';
 import { AppIcon } from '@hnet/ui';
 import { getServerCaller } from '@/lib/trpc-server';
 import { PLEX_WEB_PLAYER_URL, PORTAL_NAME, portalApps } from '@/lib/portal';
+import { signInPath } from '@/lib/sign-in-path';
 
 export default async function PortalPage() {
   // The (app) layout gates too; this re-check keeps the page self-sufficient (the
   // caller would otherwise throw UNAUTHORIZED before the layout redirect settles).
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login');
+  if (!session) redirect(await signInPath());
 
   const caller = await getServerCaller();
   const apps = portalApps(await caller.catalog.myApps());

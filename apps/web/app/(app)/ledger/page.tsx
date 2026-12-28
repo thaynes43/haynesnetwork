@@ -9,11 +9,12 @@ import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { getServerSession } from '@hnet/auth';
 import { effectiveSectionLevel } from '@hnet/api';
+import { signInPath } from '@/lib/sign-in-path';
 import { LedgerClient } from './ledger-client';
 
 export default async function LedgerPage() {
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login'); // defense in depth — the layout already gates
+  if (!session) redirect(await signInPath()); // defense in depth — the layout already gates
   const level = effectiveSectionLevel(session.user.role, 'ledger');
 
   if (level === 'disabled') {

@@ -23,6 +23,7 @@
     "@hnet/goodreads": "workspace:*",
     "@hnet/libretto": "workspace:*",
     "@hnet/metrics": "workspace:*",
+    "@hnet/openlibrary": "workspace:*",
     "@hnet/plex": "workspace:*",
     "@hnet/watch": "workspace:*",
     "drizzle-orm": "^0.36.4",

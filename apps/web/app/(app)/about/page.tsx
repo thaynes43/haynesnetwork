@@ -8,12 +8,13 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getServerSession } from '@hnet/auth';
 import { getAppSetting } from '@hnet/domain';
+import { signInPath } from '@/lib/sign-in-path';
 import { AboutContent } from './about-content';
 
 export default async function AboutPage() {
   // The (app) layout gates too; this re-check keeps the page self-sufficient (dashboard idiom).
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login');
+  if (!session) redirect(await signInPath());
 
   const trashWindowDays = await getAppSetting(undefined, 'trash_default_window_days');
   return <AboutContent trashWindowDays={trashWindowDays} />;

@@ -13,11 +13,12 @@ import { getServerSession } from '@hnet/auth';
 import { effectiveSectionLevel } from '@hnet/api';
 import { BULLETIN_VIEWS, BULLETIN_VIEW_DEFAULTS, MESSAGE_ACTIONS } from '@hnet/db';
 import { HELPDESK_NAME } from '@/lib/bulletin';
+import { signInPath } from '@/lib/sign-in-path';
 import { BulletinClient } from './bulletin-client';
 
 export default async function BulletinPage() {
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login'); // defense in depth — the layout already gates
+  if (!session) redirect(await signInPath()); // defense in depth — the layout already gates
   const role = session.user.role;
   const level = effectiveSectionLevel(role, 'bulletin');
 

@@ -8,6 +8,7 @@
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getServerSession } from '@hnet/auth';
+import { signInPath } from '@/lib/sign-in-path';
 import { ActivityFailureDetail } from './activity-failure-detail';
 
 export default async function ActivityFailurePage({
@@ -21,6 +22,6 @@ export default async function ActivityFailurePage({
   const fromParam = (await searchParams).from;
   const from = typeof fromParam === 'string' ? fromParam : null;
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login');
+  if (!session) redirect(await signInPath());
   return <ActivityFailureDetail failureId={failureId} from={from} />;
 }

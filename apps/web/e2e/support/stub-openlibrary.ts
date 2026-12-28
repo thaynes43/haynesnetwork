@@ -1,5 +1,5 @@
 // DESIGN-056 D-01/D-02 — local/e2e Open Library fixture, never a proxy.
-// POST /_stub/state { mode: 'ok'|'empty'|'429'|'timeout'|'malformed', docs?: [...] }
+// POST /_stub/state { mode: 'ok'|'empty'|'429'|'timeout'|'slow-words'|'malformed', docs?: [...] }
 // GET /_stub/calls records searches; POST /_stub/reset restores fixtures and clears calls.
 import { createServer } from 'node:http';
 
@@ -70,6 +70,12 @@ export async function startStubOpenLibrary(): Promise<StubOpenLibraryServer> {
       calls.push({ path: url.pathname, query: Object.fromEntries(url.searchParams) });
       // Leave the socket unanswered so the CLIENT deadline, rather than an HTTP error, fires.
       if (mode === 'timeout') return;
+      // As the real one does for a broad word such as "educated": 503 to the words, an answer to the title.
+      if (mode === 'slow-words' && url.searchParams.has('q')) {
+        await new Promise((resolve) => setTimeout(resolve, 10_000));
+        res.setHeader('retry-after', '30');
+        return json(503, {});
+      }
       if (mode === '429') {
         res.setHeader('retry-after', '2');
         return json(429, { error: 'Fixture rate limit' });

@@ -29,13 +29,26 @@ describe('anonymous Open Library search', () => {
     await client.search({ mode: 'any', text: '  A   Book  ' });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(fetchImpl.mock.calls[0]?.[0]).toBe(
-      'https://openlibrary.org/search.json?q=a+book&fields=key%2Ctitle%2Cauthor_name%2Cfirst_publish_year%2Ccover_i%2Clanguage%2Ceditions%2Ceditions.key%2Ceditions.title%2Ceditions.isbn%2Ceditions.language&limit=20',
+      'https://openlibrary.org/search.json?q=a+book&fields=key%2Ctitle%2Cauthor_name%2Cfirst_publish_year%2Ccover_i%2Clanguage&limit=20',
     );
     expect(fetchImpl.mock.calls[0]?.[1]).toEqual({
       method: 'GET',
       headers: { Accept: 'application/json', 'User-Agent': 'book-list-app/1.0' },
       signal: expect.any(AbortSignal),
     });
+  });
+  it('asks for editions, the slow part of a search, only when an author or an ISBN narrows it', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => response([]));
+    const client = new OpenLibraryClient({ fetchImpl });
+    await client.search({ mode: 'any', text: 'foundation' });
+    await client.search({ mode: 'title', title: 'foundation' });
+    await client.search({ mode: 'title', title: 'foundation', author: 'asimov' });
+    await client.search({ mode: 'isbn', isbn: '9780306406157' });
+    expect(
+      fetchImpl.mock.calls.map(([url]) =>
+        new URL(String(url)).searchParams.get('fields')!.includes('editions'),
+      ),
+    ).toEqual([false, false, true, true]);
   });
   it('uses title and author params and an injected base URL', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => response([]));
@@ -256,7 +269,7 @@ describe('anonymous Open Library search', () => {
       'private query',
     );
   });
-  it('aborts after the default 8 second deadline with a typed error, once', async () => {
+  it('waits 15 seconds, past Open Library’s own 10 to 12 second cutoff, then fails with a typed error, once', async () => {
     vi.useFakeTimers();
     try {
       const fetchImpl = vi.fn<typeof fetch>(
@@ -269,7 +282,7 @@ describe('anonymous Open Library search', () => {
       );
       const pending = new OpenLibraryClient({ fetchImpl }).search({ mode: 'any', text: 'Alpha' });
       const assertion = expect(pending).rejects.toBeInstanceOf(OpenLibraryTimeoutError);
-      await vi.advanceTimersByTimeAsync(7_999);
+      await vi.advanceTimersByTimeAsync(14_999);
       expect(fetchImpl.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       await assertion;

@@ -11,11 +11,12 @@ import Link from 'next/link';
 import { getServerSession } from '@hnet/auth';
 import { effectiveSectionLevel, effectiveTrashActions } from '@hnet/api';
 import { TRASH_ACTIONS } from '@hnet/db';
+import { signInPath } from '@/lib/sign-in-path';
 import { TrashClient } from './trash-client';
 
 export default async function TrashPage() {
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login'); // defense in depth — the layout already gates
+  if (!session) redirect(await signInPath()); // defense in depth — the layout already gates
   const role = session.user.role;
   const level = effectiveSectionLevel(role, 'trash');
 
@@ -40,7 +41,9 @@ export default async function TrashPage() {
   // ADR-023 C-03 — admin implies every action with no rows; otherwise the session grants, expanded
   // with the computed implication (ADR-025 errata — `save_exclude` ⇒ `save_leaving_soon`) so the
   // Leaving-Soon rescue wall lights up for global-Save holders exactly as the server would honor.
-  const actions = role.isAdmin ? [...TRASH_ACTIONS] : effectiveTrashActions(role.trashActions ?? []);
+  const actions = role.isAdmin
+    ? [...TRASH_ACTIONS]
+    : effectiveTrashActions(role.trashActions ?? []);
   return (
     <TrashClient
       access={{ level, actions }}

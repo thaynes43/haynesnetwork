@@ -6,15 +6,12 @@
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getServerSession } from '@hnet/auth';
+import { signInPath } from '@/lib/sign-in-path';
 import { CollectionBuilderClient } from '../../builder-client';
 
-export default async function EditCollectionPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export default async function EditCollectionPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login'); // defense in depth — the layout already gates
+  if (!session) redirect(await signInPath()); // defense in depth — the layout already gates
   const { id } = await params;
   return (
     <CollectionBuilderClient

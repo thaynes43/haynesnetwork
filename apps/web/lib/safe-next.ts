@@ -38,3 +38,16 @@ export function loginPath(next: string): string {
   const safe = safeNext(next);
   return safe === '/' ? '/login' : `/login?next=${encodeURIComponent(safe)}`;
 }
+
+/** The path and query of the page being asked for, set by `proxy.ts` on every page request (DESIGN-004 D-11). */
+export const REQUEST_PATH_HEADER = 'x-hnet-request-path';
+
+/**
+ * `/login?next=…` for the page a signed-out person asked for. A query that `safeNext` refuses is dropped, so they
+ * still land on the page; a path it refuses is plain `/login`.
+ */
+export function returnLoginPath(requested: string | null): string {
+  if (!requested) return '/login';
+  const full = loginPath(requested);
+  return full === '/login' ? loginPath(requested.split('?')[0]!) : full;
+}

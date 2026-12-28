@@ -12,12 +12,15 @@ Find a book, save it to a personal list, and separately ask for its ebook or aud
 
 ### D-01 Search (`@hnet/openlibrary`, `packages/domain/src/book-search.ts`)
 
-`GET https://openlibrary.org/search.json` with `fields=` naming only what is used, including `editions` and its subfields, `limit=20`. Three modes: any words (`q`), title and author (`title`, `author`), ISBN (`q=isbn:<13>`; a valid ISBN-10 is converted, a bad check digit is refused before any call). The search runs on submit, never per keystroke.
+`GET https://openlibrary.org/search.json` with `fields=` naming only what is used, `limit=20`. Three modes: any words (`q`), title and author (`title`, `author`), ISBN (`q=isbn:<13>`; a valid ISBN-10 is converted, a bad check digit is refused before any call). The search runs on submit, never per keystroke.
 
-- **Client:** 8 s timeout, one attempt, zod-validated, no key. `User-Agent: book-list-app/1.0`. It carries no name, address or project name, so the anonymous limit of 1 request a second applies.
+- **Editions:** `editions` and its subfields are asked for only with an author or an ISBN. They more than double the time of a broad search (measured from the live pods, 2026-12-28: median 6.5 s with them, 2.7 s without). A book found without them is saved with no edition, and its request is resolved by title and author.
+- **Client:** 15 s timeout, one attempt, zod-validated, no key. Open Library ends a slow search itself, with a 503 after 10 to 12 s, so the timeout sits just past that. `User-Agent: book-list-app/1.0`. It carries no name, address or project name, so the anonymous limit of 1 request a second applies.
 - **Limit:** one call a second across all replicas, through `consumeRateLimit` (`openlibrary:search`, 1 s, max 1). A caller that misses waits for the next window, at most 3 times, then gets `unavailable`.
+- **Slow or failed words:** Open Library cannot answer some broad words at all ("educated", "war", "the secret"), but finds them as titles. A word search that has not answered in 4 s, or has failed, gets a title search beside it, in its own one-second slot. The first to find something answers. An empty title search never answers for the words. After a 429 there is no second call.
 - **Cache:** `book_search_cache` (key = mode and normalised query, payload, `fetched_at`). Under 24 hours old it answers with no call. After a failure, an entry up to 30 days old answers with `stale: true`. Rows over 30 days old are deleted when a search writes.
 - **Result:** `{ outcome: 'ok', stale, books }` or `{ outcome: 'unavailable', retryAfterSeconds }`. An empty `books` means Open Library answered and had nothing. A malformed body is `unavailable`. Failures are never cached.
+- **Log:** each search that reaches Open Library writes one line, `book search answered` or `book search failed`, with the mode, the time taken, and which search answered or the reason (`timeout`, `http_503`, `network`, `bad_answer`, `rate_limited`).
 - **Privacy:** query text is not logged and is not stored with a user id.
 
 ### D-02 Work and edition
@@ -88,7 +91,13 @@ My requests reads the same label for each request. Its title, full credits and c
 
 ### D-09 Tests
 
-Fixtures only; no test calls Open Library, Google Books or LazyLibrarian. Required: two users cannot see or change each other's lists or requests; lists read and edit during an outage; 429, timeout and a malformed body read `unavailable` and are not cached; two concurrent presses and a retry leave one request; book one or an ebook in the library or in LazyLibrarian never satisfies book two's audiobook; an ebook-only request never queues audio; removing the item or list keeps the request; existing Goodreads, pairing and collection rows are unchanged by the migration.
+Fixtures only in CI; no CI test calls Open Library, Google Books or LazyLibrarian. Required: two users cannot see or change each other's lists or requests; lists read and edit during an outage; 429, timeout and a malformed body read `unavailable` and are not cached; two concurrent presses and a retry leave one request; book one or an ebook in the library or in LazyLibrarian never satisfies book two's audiobook; an ebook-only request never queues audio; removing the item or list keeps the request; existing Goodreads, pairing and collection rows are unchanged by the migration.
+
+### D-10 The live check
+
+Passing CI does not accept a release of search: the stub answers at once, and a search too slow for real people was released on 2026-12-28 with every check green. The owner that day: "Why wouldn't you test against the live feed? Mock data never ever enough."
+
+So after each release that touches search, `packages/sync/src/scripts/book-search-live.ts` runs in **every** web pod (OPS-004 §3). It runs the released search code with the app's database and limit against the real Open Library, past the cache, for "Foundation", "Educated", "Stephen King", a title with its author, and an ISBN, and each must return its known work. It signs nobody in and saves and requests nothing. What it cannot cover, the signed-in page, is for a person to try.
 
 ## Not in this version
 
