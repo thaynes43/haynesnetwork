@@ -19,6 +19,7 @@ import {
   type PlaybackHistoryReader,
   FixTargetRequiredError,
   InvalidCatalogUrlError,
+  BookListRefusedError,
   InvalidGoodreadsProfileError,
   KapowarrUpstreamError,
   kapowarrBundleFromEnv,
@@ -122,6 +123,8 @@ import { GoodreadsRssClient, GoogleBooksClient, goodreadsConfigFromEnv } from '@
 // mapped honestly: an unreachable host (network/timeout/5xx) → BAD_GATEWAY (the manager degrades), a 4xx
 // (a bad recipe save — 400 with per-path issues) → BAD_REQUEST carrying the issues.
 import { LibrettoHttpError, LibrettoUnreachableError } from '@hnet/libretto';
+// ADR-127 / DESIGN-056 D-01 — the anonymous Open Library search client behind `bookLists.search`.
+import { openLibraryClient, OpenLibraryInputError, type OpenLibraryClient } from '@hnet/openlibrary';
 
 export type { SessionUser };
 
@@ -195,6 +198,11 @@ export interface TRPCContext {
    * absent/stubbed in tests (a fresh-link background sync is best-effort — the hourly CronJob is the SoT).
    */
   googleBooks?: GoogleBooksClient;
+  /**
+   * ADR-127 / DESIGN-056 D-01 — the Open Library client `bookLists.search` runs against, through `searchBooks`
+   * (shared cache and rate limit). Env-built singleton in production (keyless); stubbed in tests.
+   */
+  openLibrary?: Pick<OpenLibraryClient, 'search'>;
   /**
    * ADR-059 / DESIGN-030 (PLAN-048 — Activity / In-Flight) — the BOOKS activity bundle the `activity.*`
    * procedures read/act through (the LL wanted-table + SAB queue/history adapter + the confined LL write).
@@ -461,6 +469,15 @@ export function resolveGoogleBooksClient(ctx: TRPCContext): GoogleBooksClient {
   return envGoogleBooksClient;
 }
 
+let envOpenLibraryClient: Pick<OpenLibraryClient, 'search'> | undefined;
+
+/** The Open Library client for this request: injected (tests) or the env-built singleton (ADR-127). */
+export function resolveOpenLibraryClient(ctx: TRPCContext): Pick<OpenLibraryClient, 'search'> {
+  if (ctx.openLibrary) return ctx.openLibrary;
+  envOpenLibraryClient ??= openLibraryClient();
+  return envOpenLibraryClient;
+}
+
 function hasKnownRole(user: SessionUser): boolean {
   // ADR-012: a valid session always carries a role object (users ⋈ roles). Fail closed if
   // the shape is somehow malformed.
@@ -534,6 +551,7 @@ const APP_CODED_ERRORS = [
   OwuiUnavailableError,
   SyncedTierInvalidError,
   InvalidGoodreadsProfileError,
+  BookListRefusedError,
   LazyLibrarianUpstreamError,
   KapowarrUpstreamError,
   MediaActionBudgetRangeError,
@@ -609,6 +627,8 @@ export const authedProcedure = t.procedure.use(({ ctx, next }) => {
  * | TrashWebDeletesHeldError    | TRASH_WEB_DELETES_HELD      | PRECONDITION_FAILED   |
  * | MaintainerrRuleDriftError   | MAINTAINERR_RULE_DRIFT      | BAD_GATEWAY           |
  * | InvalidTicketTransitionError| TICKET_INVALID_TRANSITION   | CONFLICT              |
+ * | BookListRefusedError        | BOOK_LIST_REFUSED           | UNPROCESSABLE_CONTENT |
+ * | OpenLibraryInputError       | —                           | BAD_REQUEST           |
  * | NotFoundError               | —                           | NOT_FOUND             |
  */
 export async function mapDomainErrors<T>(fn: () => Promise<T>): Promise<T> {
@@ -776,6 +796,12 @@ export async function mapDomainErrors<T>(fn: () => Promise<T>): Promise<T> {
     }
     if (err instanceof OwuiUnavailableError) {
       throw new TRPCError({ code: 'BAD_GATEWAY', message: err.message, cause: err });
+    }
+    if (err instanceof BookListRefusedError) {
+      throw new TRPCError({ code: 'UNPROCESSABLE_CONTENT', message: err.message, cause: err });
+    }
+    if (err instanceof OpenLibraryInputError) {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: err.message, cause: err });
     }
     if (err instanceof InvalidGoodreadsProfileError) {
       throw new TRPCError({ code: 'UNPROCESSABLE_CONTENT', message: err.message, cause: err });

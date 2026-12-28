@@ -35,7 +35,13 @@ interface StubBookRow {
   AudioStatus: string;
   BookLibrary?: string;
   AudioLibrary?: string;
+  BookName?: string;
+  AuthorName?: string;
+  BookLang?: string;
 }
+
+/** DESIGN-056 D-09 — the Book lists fixture: unknown until `addBook` seats it Skipped, then each queue wants one format. */
+const LIST_BOOK_ID = 'gb-paper-moon';
 
 const STUB_IMPORTED_AT = '2026-07-11T23:38:10Z';
 
@@ -137,6 +143,7 @@ function historyRows(): Array<Record<string, string | number | null>> {
 
 export async function startStubLazyLibrarian(): Promise<StubLazyLibrarianServer> {
   const calls: LlRecordedCall[] = [];
+  let listBook: StubBookRow | null = null;
 
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -150,6 +157,7 @@ export async function startStubLazyLibrarian(): Promise<StubLazyLibrarianServer>
     }
     if (path === '/_stub/reset' && method === 'POST') {
       calls.length = 0;
+      listBook = null;
       res.writeHead(204);
       res.end();
       return;
@@ -161,13 +169,27 @@ export async function startStubLazyLibrarian(): Promise<StubLazyLibrarianServer>
       const type = url.searchParams.get('type');
       if (cmd === 'addBook' || cmd === 'queueBook' || cmd === 'searchBook' || cmd === 'forceProcess') {
         calls.push({ cmd, id, type });
+        if (id === LIST_BOOK_ID && cmd === 'addBook') {
+          listBook = {
+            BookID: id,
+            BookName: 'The Paper Moon',
+            AuthorName: 'Alex Example',
+            BookLang: 'eng',
+            Status: 'Skipped',
+            AudioStatus: 'Skipped',
+          };
+        }
+        if (id === LIST_BOOK_ID && cmd === 'queueBook' && listBook) {
+          if (type === 'AudioBook') listBook.AudioStatus = 'Wanted';
+          else listBook.Status = 'Wanted';
+        }
         res.writeHead(200, { 'content-type': 'text/plain' });
         res.end('OK');
         return;
       }
       if (cmd === 'getAllBooks') {
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify(KNOWN_BOOK_IDS.map(bookStatus)));
+        res.end(JSON.stringify([...KNOWN_BOOK_IDS.map(bookStatus), ...(listBook ? [listBook] : [])]));
         return;
       }
       if (cmd === 'getBook') {

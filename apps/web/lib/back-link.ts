@@ -37,6 +37,8 @@ const BACK_LINKS: Record<string, BackLinkTarget> = {
   comics: { label: 'Comics', href: '/library?tab=comics' },
   // ADR-057 amendment (PLAN-047) — the Wanted / library detail pages' way back to the Goodreads items wall.
   'goodreads-items': { label: 'Goodreads', href: '/integrations/goodreads?tab=items' },
+  // DESIGN-056 D-08 — the library book a list or a request points at, back to Book lists.
+  'book-lists': { label: 'Book lists', href: '/integrations/book-lists' },
   // PLAN-048 / DESIGN-030 D-09 — the Activity tiles' way back to the Activity sub-tab (a hard/deep entry;
   // a soft nav restores the tab AND its URL filters via history.back()).
   activity: { label: 'Activity', href: '/library?tab=activity' },

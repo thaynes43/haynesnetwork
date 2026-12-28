@@ -1,0 +1,843 @@
+'use client';
+
+// ADR-127 / DESIGN-056 D-08 (PLAN-092 S3) — Book lists: FIND a book, keep it on MY LISTS, and ask for its ebook or
+// audiobook (MY REQUESTS). Three ?tab= views over one route, like the Goodreads page. Saving and asking are separate
+// buttons with separate words. A saved list never needs Open Library, so an outage only ever stops Find.
+import Link from 'next/link';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+} from 'react';
+import { ConfirmButton } from '@hnet/ui';
+import { KindIcon } from '@/components/kind-icon';
+import { MediaPoster } from '@/components/cards';
+import { describeMutationError } from '@/lib/app-error';
+import {
+  FORMAT_NAME,
+  LABEL_TONE,
+  bookByline,
+  bookSearchInput,
+  elsewhereLinks,
+  type BookCandidateWire,
+  type BookFormat,
+  type BookFormatState,
+} from '@/lib/book-lists';
+import { trpc, type RouterOutputs } from '@/lib/trpc-client';
+
+type SearchResult = RouterOutputs['bookLists']['search'];
+type ListSummary = RouterOutputs['bookLists']['lists'][number];
+type FoundBook = Extract<SearchResult, { outcome: 'ok' }>['books'][number];
+type RequestRow = RouterOutputs['bookLists']['requests'][number];
+
+const FORMATS = ['ebook', 'audiobook'] as const;
+const DEFAULT_LIST = 'Want to read';
+
+// ---------------------------------------------------------------------------
+// One book, wherever it shows
+// ---------------------------------------------------------------------------
+
+function BookRow({
+  book,
+  coverUrl,
+  detail,
+  formats,
+  action,
+  note,
+}: {
+  book: { workKey: string; title: string; authors: string[] };
+  coverUrl: string | null;
+  detail: string;
+  formats: ReactNode;
+  action?: ReactNode;
+  note: string | null;
+}) {
+  return (
+    <li className="bl-row" data-testid="book-row" data-work={book.workKey}>
+      <div className="bl-row__cover">
+        <MediaPoster posterUrl={coverUrl} kind="book" alt="" referrerPolicy="no-referrer" />
+      </div>
+      <div className="bl-row__body">
+        <h3 className="bl-row__title">{book.title}</h3>
+        <p className="bl-row__by">{detail}</p>
+        <p className="bl-row__links">
+          Find it elsewhere:{' '}
+          {elsewhereLinks(book).map((link, index) => (
+            <span key={link.name}>
+              {index > 0 ? ' · ' : null}
+              <a
+                href={link.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`${link.name}: ${book.title} (opens in a new tab)`}
+              >
+                {link.name}
+              </a>
+            </span>
+          ))}
+        </p>
+      </div>
+      <div className="bl-row__actions">
+        {formats}
+        {action}
+      </div>
+      {/* Always one line tall, so a message never moves the rows below it (ADR-015). */}
+      <p className="bl-row__note" role="status">
+        {note}
+      </p>
+    </li>
+  );
+}
+
+function FormatState({
+  format,
+  state,
+  focusRef,
+}: {
+  format: BookFormat;
+  state: BookFormatState;
+  focusRef?: Ref<HTMLElement>;
+}) {
+  if (!state.label) return null;
+  const text = `${FORMAT_NAME[format]}: ${state.label}`;
+  const className = `bl-format bl-format--${LABEL_TONE[state.label]}`;
+  return state.libraryItemId ? (
+    <Link
+      ref={focusRef as Ref<HTMLAnchorElement>}
+      className={className}
+      href={`/library/books/${state.libraryItemId}?from=book-lists`}
+      data-testid={`format-${format}`}
+    >
+      {text}
+    </Link>
+  ) : (
+    <span
+      ref={focusRef}
+      tabIndex={focusRef ? -1 : undefined}
+      className={className}
+      data-testid={`format-${format}`}
+    >
+      {text}
+    </span>
+  );
+}
+
+/**
+ * The two format slots. Each holds a state or a request button in the same box, so a press only changes the words. A
+ * request needs a saved book (D-04), so asking for an unsaved one saves it first.
+ */
+interface FormatSlotsProps {
+  found: FoundBook;
+  /** Find only: `null` while the lists are still loading, so an already saved book is not saved twice. */
+  saved?: boolean | null;
+  save?: () => Promise<unknown>;
+  onNote: (note: string | null) => void;
+}
+
+function FormatSlots(props: FormatSlotsProps) {
+  return (
+    <>
+      {FORMATS.map((format) => (
+        <FormatSlot key={format} format={format} {...props} />
+      ))}
+    </>
+  );
+}
+
+function FormatSlot({
+  found,
+  format,
+  saved,
+  save,
+  onNote,
+}: FormatSlotsProps & { format: BookFormat }) {
+  const utils = trpc.useUtils();
+  const requestsQ = trpc.bookLists.requests.useQuery();
+  const request = trpc.bookLists.request.useMutation();
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+  const pressed = useRef(false);
+  const stateRef = useRef<HTMLElement>(null);
+  const { book, requestable } = found;
+  const asked = requestsQ.data?.find((r) => r.workKey === book.workKey && r.format === format);
+  // The newest answer wins: my own requests, then what this row was loaded with, then the press just accepted.
+  const state: BookFormatState = asked?.label
+    ? asked
+    : found.states[format].label
+      ? found.states[format]
+      : { label: sent ? 'Looking for it' : null, libraryItemId: null };
+  // The pressed button is gone once its answer shows, so the keyboard's place moves to the answer.
+  useEffect(() => {
+    if (!state.label || !pressed.current) return;
+    pressed.current = false;
+    if (document.activeElement === document.body) stateRef.current?.focus({ preventScroll: true });
+  }, [state.label]);
+  if (state.label) return <FormatState format={format} state={state} focusRef={stateRef} />;
+  if (!requestable)
+    return (
+      <span className="bl-format bl-format--muted" data-testid={`format-${format}`}>
+        {FORMAT_NAME[format]}: not in English
+      </span>
+    );
+
+  const press = async () => {
+    if (busy) return;
+    setBusy(true);
+    pressed.current = true;
+    onNote(null);
+    const ask = () => request.mutateAsync({ workKey: book.workKey, format });
+    let problem: string | null = null;
+    try {
+      if (save && !saved) await save();
+      try {
+        await ask();
+      } catch (error) {
+        // Taken off its list in another tab since this page read the lists.
+        if (codeOf(error) !== 'NOT_FOUND') throw error;
+        await Promise.all([utils.bookLists.lists.invalidate(), utils.bookLists.list.invalidate()]);
+        if (!save) throw error;
+        await save();
+        await ask();
+      }
+      setSent(true);
+    } catch (error) {
+      problem = failure(error, 'That request didn’t go through. Try again.');
+    }
+    // Also after an error: a lost reply may still have made the request, and then there is nothing to report.
+    await utils.bookLists.requests.invalidate();
+    const made = utils.bookLists.requests
+      .getData()
+      ?.some((r) => r.workKey === book.workKey && r.format === format);
+    const failed = problem !== null && !made;
+    if (failed) pressed.current = false;
+    onNote(failed ? problem : `${FORMAT_NAME[format]} requested.`);
+    setBusy(false);
+  };
+  return (
+    <button
+      type="button"
+      className="btn bl-format"
+      data-testid={`request-${format}`}
+      disabled={requestsQ.isPending || saved === null}
+      aria-disabled={busy || undefined}
+      aria-label={`${busy ? 'Requesting…' : `Request ${format}`}: ${book.title}`}
+      onClick={() => void press()}
+    >
+      {busy ? 'Requesting…' : `Request ${format}`}
+    </button>
+  );
+}
+
+const codeOf = (error: unknown) =>
+  (error as { data?: { code?: string } | null } | null)?.data?.code;
+
+/** The server's own words when it refused; plain words for anything else, a rejected input's raw details included. */
+const failure = (error: unknown, fallback: string): string =>
+  codeOf(error) === 'UNPROCESSABLE_CONTENT' ? describeMutationError(error) : fallback;
+
+// ---------------------------------------------------------------------------
+// Find
+// ---------------------------------------------------------------------------
+
+interface FindState {
+  words: string;
+  author: string;
+  result: SearchResult | null;
+  error: string | null;
+}
+const EMPTY_FIND: FindState = { words: '', author: '', result: null, error: null };
+
+function FindTab({
+  find,
+  setFind,
+  lists,
+  failed,
+  listId,
+  onListId,
+}: {
+  find: FindState;
+  setFind: (change: Partial<FindState>) => void;
+  lists: ListSummary[] | undefined;
+  failed: boolean;
+  listId: string | null;
+  onListId: (id: string) => void;
+}) {
+  const search = trpc.bookLists.search.useMutation({
+    onSuccess: (result) => setFind({ result, error: null }),
+    onError: (error) =>
+      setFind({
+        result: null,
+        // A search is only ever refused for what was typed, such as a mistyped ISBN, and the server says which.
+        error:
+          codeOf(error) === 'BAD_REQUEST'
+            ? describeMutationError(error)
+            : 'That search didn’t go through. Try again.',
+      }),
+  });
+  const query = bookSearchInput(find.words, find.author);
+  const onSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (query && !search.isPending) search.mutate(query);
+  };
+  const { result } = find;
+  const status = search.isPending
+    ? 'Searching…'
+    : find.error
+      ? null
+      : result?.outcome === 'unavailable'
+        ? null
+        : result?.stale
+          ? 'Open Library isn’t answering, so these are from an earlier search.'
+          : result?.books.length
+            ? `${result.books.length} ${result.books.length === 1 ? 'book' : 'books'} found`
+            : null;
+
+  return (
+    <>
+      <form className="card bl-search" onSubmit={onSubmit} role="search">
+        <label className="field bl-search__words">
+          <span>Title, ISBN or any words</span>
+          <input
+            type="search"
+            className="integrations-input"
+            value={find.words}
+            maxLength={300}
+            autoComplete="off"
+            onChange={(e) => setFind({ words: e.target.value })}
+            data-testid="book-search-words"
+          />
+        </label>
+        <label className="field bl-search__author">
+          <span>Author (optional)</span>
+          <input
+            type="search"
+            className="integrations-input"
+            value={find.author}
+            maxLength={300}
+            autoComplete="off"
+            onChange={(e) => setFind({ author: e.target.value })}
+            data-testid="book-search-author"
+          />
+        </label>
+        <button
+          type="submit"
+          className="btn primary bl-search__go"
+          disabled={!query || search.isPending}
+          data-testid="book-search-go"
+        >
+          Search
+        </button>
+        <label className="field bl-search__list">
+          <span>Save books to</span>
+          <select
+            className="integrations-input"
+            value={listId ?? ''}
+            disabled={!lists?.length}
+            onChange={(e) => onListId(e.target.value)}
+            data-testid="book-save-list"
+          >
+            {lists?.length ? (
+              lists.map((list) => (
+                <option key={list.id} value={list.id}>
+                  {list.name}
+                </option>
+              ))
+            ) : (
+              <option value="">{DEFAULT_LIST}</option>
+            )}
+          </select>
+        </label>
+        <p className="field-hint bl-search__hint">
+          {failed && !lists
+            ? 'Your lists didn’t load, so you can’t save or request yet. Reload the page.'
+            : 'Requesting a book also saves it to this list.'}
+        </p>
+      </form>
+
+      <p className="bl-status" role="status" data-testid="book-search-status">
+        {status}
+      </p>
+      {find.error ? (
+        <p className="field-error" role="alert" data-testid="book-search-error">
+          {find.error}
+        </p>
+      ) : result?.outcome === 'unavailable' ? (
+        <section className="card empty-state" role="alert" data-testid="book-search-unavailable">
+          <p>
+            <strong>Search is unavailable right now.</strong>
+          </p>
+          <p>Your lists and requests still work. Try the search again in a minute.</p>
+        </section>
+      ) : result && result.books.length === 0 ? (
+        <section className="card empty-state" data-testid="book-search-empty">
+          <p>
+            <strong>No books found.</strong>
+          </p>
+          <p>Check the spelling, or try the title with fewer words.</p>
+        </section>
+      ) : result ? (
+        // A new search starts each row clean, so an old message never sits on a new result.
+        <ul
+          key={search.submittedAt}
+          className="bl-rows"
+          aria-label="Search results"
+          aria-busy={search.isPending}
+        >
+          {result.books.map((found) => (
+            <FoundRow key={found.book.workKey} found={found} lists={lists} listId={listId} />
+          ))}
+        </ul>
+      ) : null}
+    </>
+  );
+}
+
+function FoundRow({
+  found,
+  lists,
+  listId,
+}: {
+  found: FoundBook;
+  lists: ListSummary[] | undefined;
+  listId: string | null;
+}) {
+  const utils = trpc.useUtils();
+  const [note, setNote] = useState<string | null>(null);
+  const add = trpc.bookLists.addItem.useMutation({
+    onSettled: () =>
+      Promise.all([utils.bookLists.lists.invalidate(), utils.bookLists.list.invalidate()]),
+  });
+  const { book } = found;
+  const saved = lists?.find((l) => l.id === listId)?.workKeys.includes(book.workKey) ?? false;
+  const savedAnywhere = lists?.some((l) => l.workKeys.includes(book.workKey)) ?? null;
+  const saveLabel = saved ? 'Saved' : add.isPending ? 'Saving…' : 'Save';
+  const save = () => add.mutateAsync({ listId, book: book as BookCandidateWire });
+  const onSave = async () => {
+    if (saved || add.isPending) return;
+    setNote(null);
+    try {
+      await save();
+      setNote('Saved to your list.');
+    } catch (error) {
+      setNote(failure(error, 'That didn’t save. Try again.'));
+    }
+  };
+  return (
+    <BookRow
+      book={book}
+      coverUrl={found.coverUrl}
+      detail={bookByline(book.authors, book.firstPublishYear)}
+      note={note}
+      formats={<FormatSlots found={found} saved={savedAnywhere} save={save} onNote={setNote} />}
+      action={
+        <button
+          type="button"
+          className="btn bl-save"
+          disabled={!lists}
+          aria-disabled={saved || add.isPending || undefined}
+          aria-label={`${saveLabel}: ${book.title}`}
+          onClick={() => void onSave()}
+          data-testid="book-save"
+        >
+          {saveLabel}
+        </button>
+      }
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
+// My lists
+// ---------------------------------------------------------------------------
+
+function ListsTab({
+  lists,
+  failed,
+  listId,
+  onListId,
+  onFind,
+}: {
+  lists: ListSummary[] | undefined;
+  failed: boolean;
+  listId: string | null;
+  onListId: (id: string | null) => void;
+  onFind: () => void;
+}) {
+  const utils = trpc.useUtils();
+  const [name, setName] = useState('');
+  const create = trpc.bookLists.createList.useMutation({
+    onSuccess: async (list) => {
+      setName('');
+      await utils.bookLists.lists.invalidate();
+      onListId(list.id);
+    },
+  });
+  const current = lists?.find((l) => l.id === listId);
+  return (
+    <>
+      <form
+        className="bl-newlist"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (name.trim() && !create.isPending) create.mutate({ name });
+        }}
+      >
+        <label className="field">
+          <span>New list</span>
+          <input
+            type="text"
+            className="integrations-input"
+            value={name}
+            maxLength={80}
+            aria-invalid={create.isError || undefined}
+            onChange={(e) => {
+              setName(e.target.value);
+              if (create.isError) create.reset();
+            }}
+            data-testid="new-list-name"
+          />
+        </label>
+        <button
+          type="submit"
+          className="btn"
+          disabled={!name.trim() || create.isPending}
+          data-testid="new-list-create"
+        >
+          Create list
+        </button>
+        <p className="bl-row__note" role="status" data-testid="new-list-note">
+          {create.isError ? failure(create.error, 'That list wasn’t created. Try again.') : null}
+        </p>
+      </form>
+
+      {!lists ? (
+        <p role="status">{failed ? 'Your lists didn’t load. Try again.' : 'Loading your lists…'}</p>
+      ) : lists.length === 0 ? (
+        <section className="card empty-state" data-testid="lists-empty">
+          <p>
+            <strong>No lists yet.</strong>
+          </p>
+          <p>Save a book from Find and it goes on a list called “{DEFAULT_LIST}”.</p>
+          <p>
+            <button type="button" className="btn" onClick={onFind}>
+              Find a book
+            </button>
+          </p>
+        </section>
+      ) : (
+        <>
+          <div className="bl-lists" role="group" aria-label="Your lists">
+            {lists.map((list) => (
+              <button
+                key={list.id}
+                type="button"
+                className="btn dir-filter bl-lists__one"
+                aria-pressed={list.id === listId}
+                onClick={() => onListId(list.id)}
+              >
+                {list.name} ({list.workKeys.length})
+              </button>
+            ))}
+          </div>
+          {current ? (
+            <OneList key={current.id} list={current} onDeleted={() => onListId(null)} />
+          ) : null}
+        </>
+      )}
+    </>
+  );
+}
+
+function OneList({ list, onDeleted }: { list: ListSummary; onDeleted: () => void }) {
+  const utils = trpc.useUtils();
+  const listQ = trpc.bookLists.list.useQuery({ listId: list.id }, { refetchOnWindowFocus: true });
+  const [name, setName] = useState(list.name);
+  const refresh = () =>
+    Promise.all([utils.bookLists.lists.invalidate(), utils.bookLists.list.invalidate()]);
+  const rename = trpc.bookLists.renameList.useMutation({ onSuccess: refresh });
+  const remove = trpc.bookLists.deleteList.useMutation({
+    // The refreshed lists drop this one first, so nothing asks for a list that is gone.
+    onSuccess: async () => {
+      await utils.bookLists.lists.invalidate();
+      onDeleted();
+    },
+  });
+  const items = listQ.data?.items;
+  const error = rename.error ?? remove.error;
+  return (
+    <section className="card bl-list" aria-label={list.name} data-testid="book-list">
+      <form
+        className="bl-list__head"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (name.trim() && name.trim() !== list.name) rename.mutate({ listId: list.id, name });
+        }}
+      >
+        <label className="field">
+          <span>List name</span>
+          <input
+            type="text"
+            className="integrations-input"
+            value={name}
+            maxLength={80}
+            onChange={(e) => {
+              setName(e.target.value);
+              if (rename.isError) rename.reset();
+            }}
+            data-testid="list-name"
+          />
+        </label>
+        <button
+          type="submit"
+          className="btn"
+          disabled={!name.trim() || name.trim() === list.name || rename.isPending}
+          data-testid="list-rename"
+        >
+          Rename
+        </button>
+        <ConfirmButton
+          className="btn danger"
+          disabled={remove.isPending}
+          label="Delete list"
+          confirmLabel="Confirm?"
+          restingAriaLabel={`Delete the list ${list.name}. Click twice to confirm.`}
+          confirmAriaLabel={`Confirm deleting the list ${list.name}`}
+          onConfirm={() => remove.mutate({ listId: list.id })}
+          data-testid="list-delete"
+        />
+        <p className="bl-row__note" role="status" data-testid="list-note">
+          {error
+            ? failure(error, 'That change didn’t go through. Try again.')
+            : 'Deleting a list keeps your requests.'}
+        </p>
+      </form>
+      {!items ? (
+        <p role="status">
+          {listQ.isError ? 'This list didn’t load. Try again.' : 'Loading this list…'}
+        </p>
+      ) : items.length === 0 ? (
+        <p className="muted" data-testid="list-empty">
+          Nothing on this list yet.
+        </p>
+      ) : (
+        <ul className="bl-rows" aria-label={`Books on ${list.name}`}>
+          {items.map((item) => (
+            <ListRow key={item.itemId} item={item} onRemoved={refresh} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function ListRow({
+  item,
+  onRemoved,
+}: {
+  item: RouterOutputs['bookLists']['list']['items'][number];
+  onRemoved: () => Promise<unknown>;
+}) {
+  const [note, setNote] = useState<string | null>(null);
+  const remove = trpc.bookLists.removeItem.useMutation({
+    onSuccess: onRemoved,
+    onError: (error) => setNote(failure(error, 'That didn’t come off the list. Try again.')),
+  });
+  return (
+    <BookRow
+      book={item.book}
+      coverUrl={item.coverUrl}
+      detail={bookByline(item.book.authors, item.book.firstPublishYear)}
+      note={note}
+      formats={<FormatSlots found={item} onNote={setNote} />}
+      action={
+        <ConfirmButton
+          className="btn danger bl-save"
+          disabled={remove.isPending}
+          label="Remove"
+          confirmLabel="Confirm?"
+          restingAriaLabel={`Remove from this list: ${item.book.title}. Click twice to confirm.`}
+          confirmAriaLabel={`Confirm removing ${item.book.title}`}
+          onConfirm={() => remove.mutate({ itemId: item.itemId })}
+          data-testid="book-remove"
+        />
+      }
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
+// My requests
+// ---------------------------------------------------------------------------
+
+function RequestsTab({ onFind }: { onFind: () => void }) {
+  const requestsQ = trpc.bookLists.requests.useQuery(undefined, { refetchOnWindowFocus: true });
+  const rows = requestsQ.data;
+  if (!rows)
+    return (
+      <p role="status">
+        {requestsQ.isError ? 'Your requests didn’t load. Try again.' : 'Loading your requests…'}
+      </p>
+    );
+  if (rows.length === 0)
+    return (
+      <section className="card empty-state" data-testid="requests-empty">
+        <p>
+          <strong>No requests yet.</strong>
+        </p>
+        <p>Find a book and ask for the ebook or the audiobook.</p>
+        <p>
+          <button type="button" className="btn" onClick={onFind}>
+            Find a book
+          </button>
+        </p>
+      </section>
+    );
+  return (
+    <>
+      <p className="muted bl-status">
+        We check for books about once an hour. “Not found yet” means we’ll keep checking.
+      </p>
+      <ul className="bl-rows" aria-label="Your requests" data-testid="book-requests">
+        {rows.map((row: RequestRow) => (
+          <BookRow
+            key={row.id}
+            book={row}
+            coverUrl={row.coverUrl}
+            detail={`${bookByline(row.authors)} · Requested ${new Date(
+              row.requestedAt,
+            ).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`}
+            note={null}
+            formats={<FormatState format={row.format} state={row} />}
+          />
+        ))}
+      </ul>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The page
+// ---------------------------------------------------------------------------
+
+const TABS = [
+  { key: 'find', label: 'Find' },
+  { key: 'lists', label: 'My lists' },
+  { key: 'requests', label: 'My requests' },
+] as const;
+type TabKey = (typeof TABS)[number]['key'];
+
+export function BookListsClient() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const active: TabKey = TABS.find((t) => t.key === searchParams.get('tab'))?.key ?? 'find';
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  // Kept here so a look at My lists doesn't lose the search.
+  const [find, setFindState] = useState<FindState>(EMPTY_FIND);
+  const setFind = (change: Partial<FindState>) => setFindState((now) => ({ ...now, ...change }));
+  const listsQ = trpc.bookLists.lists.useQuery(undefined, { refetchOnWindowFocus: true });
+  const lists = listsQ.data;
+  const wanted = searchParams.get('list');
+  const listId = (lists?.find((l) => l.id === wanted) ?? lists?.[0])?.id ?? null;
+
+  // A bare or unknown ?tab reads as Find; replace, so it adds no history entry (D-19).
+  useEffect(() => {
+    if (searchParams.get('tab') === active) return;
+    const params = new URLSearchParams(searchParams.toString());
+    params.set('tab', active);
+    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+  }, [searchParams, active, pathname, router]);
+
+  const urlFor = (tab: TabKey, list: string | null) => {
+    const params = new URLSearchParams({ tab });
+    if (list) params.set('list', list);
+    return `${pathname}?${params.toString()}`;
+  };
+  const selectTab = (tab: TabKey) => router.push(urlFor(tab, wanted), { scroll: false });
+  const selectList = (list: string | null) =>
+    router.replace(urlFor(active, list), { scroll: false });
+
+  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const next =
+      e.key === 'ArrowRight'
+        ? (index + 1) % TABS.length
+        : e.key === 'ArrowLeft'
+          ? (index - 1 + TABS.length) % TABS.length
+          : e.key === 'Home'
+            ? 0
+            : e.key === 'End'
+              ? TABS.length - 1
+              : null;
+    if (next === null) return;
+    e.preventDefault();
+    selectTab(TABS[next]!.key);
+    tabRefs.current[next]?.focus();
+  };
+
+  return (
+    <div className="integrations-page">
+      <div className="gr-head">
+        <Link className="btn sm" href="/integrations">
+          ‹ Integrations
+        </Link>
+        <h1 className="page-title gr-head__title">
+          <KindIcon kind="book" className="gr-head__icon" /> Book lists
+        </h1>
+      </div>
+      <p className="muted integrations-intro">
+        Find a book, save it to a list, and ask for the ebook or the audiobook. Requests are picked
+        up within about an hour.
+      </p>
+      <div>
+        <div className="library-tabs" role="tablist" aria-label="Book lists views">
+          {TABS.map((tab, index) => (
+            <button
+              key={tab.key}
+              ref={(el) => {
+                tabRefs.current[index] = el;
+              }}
+              type="button"
+              role="tab"
+              id={`bltab-${tab.key}`}
+              aria-selected={active === tab.key}
+              aria-controls="bl-panel"
+              tabIndex={active === tab.key ? 0 : -1}
+              data-testid={`bl-tab-${tab.key}`}
+              onClick={() => selectTab(tab.key)}
+              onKeyDown={(e) => onTabKeyDown(e, index)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <div id="bl-panel" className="bl-panel" role="tabpanel" aria-labelledby={`bltab-${active}`}>
+          {active === 'find' ? (
+            <FindTab
+              find={find}
+              setFind={setFind}
+              lists={lists}
+              failed={listsQ.isError}
+              listId={listId}
+              onListId={selectList}
+            />
+          ) : active === 'lists' ? (
+            <ListsTab
+              lists={lists}
+              failed={listsQ.isError}
+              listId={listId}
+              onListId={selectList}
+              onFind={() => selectTab('find')}
+            />
+          ) : (
+            <RequestsTab onFind={() => selectTab('find')} />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

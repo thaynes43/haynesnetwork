@@ -1,7 +1,7 @@
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { bookListItems, bookLists, type BookListCandidate, type DbClient } from '@hnet/db';
 import { resolveDb } from './db-client';
-import { BookListRefusedError, NotFoundError } from './errors';
+import { BookListRefusedError, isPostgresUniqueViolation, NotFoundError } from './errors';
 
 export type { BookListCandidate } from '@hnet/db';
 type Owner = { db?: DbClient; userId: string };
@@ -13,12 +13,36 @@ function listName(name: string): string {
   return value;
 }
 
+/** Names are unique per person, ignoring case; say so instead of failing on the index. */
+async function uniqueName<T>(write: () => Promise<T>): Promise<T> {
+  try {
+    return await write();
+  } catch (error) {
+    if (isPostgresUniqueViolation(error))
+      throw new BookListRefusedError('You already have a list with that name.');
+    throw error;
+  }
+}
+
 export async function getBookLists(input: Owner) {
   return resolveDb(input.db)
     .select()
     .from(bookLists)
     .where(eq(bookLists.userId, input.userId))
     .orderBy(asc(bookLists.createdAt), asc(bookLists.id));
+}
+
+/** Which works sit on which of the person's lists: membership and counts in one read. */
+export async function getBookListMembership(input: Owner) {
+  return resolveDb(input.db)
+    .select({
+      itemId: bookListItems.id,
+      listId: bookListItems.listId,
+      workKey: bookListItems.workKey,
+    })
+    .from(bookListItems)
+    .innerJoin(bookLists, eq(bookLists.id, bookListItems.listId))
+    .where(eq(bookLists.userId, input.userId));
 }
 
 export async function getBookList(input: Owner & { listId: string }) {
@@ -37,19 +61,22 @@ export async function getBookList(input: Owner & { listId: string }) {
 }
 
 export async function createBookList(input: Owner & { name: string }) {
-  const [list] = await resolveDb(input.db)
-    .insert(bookLists)
-    .values({ userId: input.userId, name: listName(input.name) })
-    .returning();
+  const name = listName(input.name);
+  const [list] = await uniqueName(() =>
+    resolveDb(input.db).insert(bookLists).values({ userId: input.userId, name }).returning(),
+  );
   return list!;
 }
 
 export async function renameBookList(input: Owner & { listId: string; name: string }) {
-  const [list] = await resolveDb(input.db)
-    .update(bookLists)
-    .set({ name: listName(input.name), updatedAt: new Date() })
-    .where(and(eq(bookLists.id, input.listId), eq(bookLists.userId, input.userId)))
-    .returning();
+  const name = listName(input.name);
+  const [list] = await uniqueName(() =>
+    resolveDb(input.db)
+      .update(bookLists)
+      .set({ name, updatedAt: new Date() })
+      .where(and(eq(bookLists.id, input.listId), eq(bookLists.userId, input.userId)))
+      .returning(),
+  );
   if (!list) throw new NotFoundError('List not found');
   return list;
 }

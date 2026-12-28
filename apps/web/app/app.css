@@ -8405,6 +8405,214 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   color: var(--color-accent);
 }
 
+/* ─────────────────────────────────────────────────────────────────────────────
+   ADR-127 / DESIGN-056 D-08 (PLAN-092) — Book lists. Every slot keeps its size through a press: a
+   request button and the state that replaces it share one box, Save reserves "Saving…", and each row
+   always holds one line for its message (ADR-015).
+   ───────────────────────────────────────────────────────────────────────────── */
+.bl-glyph {
+  width: 20px;
+  height: 20px;
+}
+.bl-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.bl-search {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+}
+.bl-search__go {
+  min-height: 44px;
+  min-width: 96px;
+}
+.bl-search__hint {
+  grid-column: 2 / -1;
+  margin: 0;
+  align-self: center;
+  padding-top: 18px;
+}
+.bl-status {
+  margin: 0;
+  min-height: 1.5em;
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+.bl-newlist,
+.bl-list__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 10px;
+}
+.bl-newlist .field,
+.bl-list__head .field {
+  flex: 0 1 280px;
+}
+.bl-newlist .btn,
+.bl-list__head .btn {
+  min-height: 44px;
+}
+.bl-newlist .bl-row__note,
+.bl-list__head .bl-row__note {
+  flex: 1 0 100%;
+}
+.bl-lists {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.bl-lists__one {
+  min-height: 40px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.bl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.bl-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.bl-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  grid-template-areas: 'cover body actions' 'cover note note';
+  gap: 2px 14px;
+  padding: 14px 0 6px;
+  border-top: 1px solid var(--color-border);
+}
+.bl-list .bl-row:first-child,
+.bl-panel > .bl-rows .bl-row:first-child {
+  border-top: 0;
+}
+.bl-row__cover {
+  grid-area: cover;
+  width: 64px;
+}
+.bl-row__cover .poster-box {
+  border-radius: var(--radius-sm);
+}
+.bl-row__body {
+  grid-area: body;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.bl-row__title {
+  margin: 0;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.bl-row__by,
+.bl-row__links,
+.bl-row__note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+.bl-row__links a {
+  color: var(--color-text-muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.bl-row__links a:hover {
+  color: var(--color-text);
+}
+.bl-row__note {
+  grid-area: note;
+  min-height: 1.5em;
+  color: var(--color-text);
+}
+.bl-newlist .bl-row__note,
+.bl-list__head .bl-row__note {
+  color: var(--color-text-muted);
+}
+/* Busy or already saved: it looks disabled but keeps the keyboard's place. */
+.bl-row__actions .btn[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: default;
+}
+.bl-row__actions {
+  grid-area: actions;
+  display: grid;
+  grid-template-columns: repeat(2, 178px) auto;
+  gap: 8px;
+  align-self: start;
+}
+.bl-format {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
+}
+.bl-format:only-child {
+  grid-column: 2 / -1;
+}
+.bl-format--ok,
+.bl-format--info,
+.bl-format--muted {
+  --bl-tone: var(--color-text-muted);
+  color: var(--color-text);
+  background: color-mix(in srgb, var(--bl-tone) 14%, transparent);
+  border-color: color-mix(in srgb, var(--bl-tone) 40%, transparent);
+}
+.bl-format--ok {
+  --bl-tone: var(--color-accent);
+}
+.bl-format--info {
+  --bl-tone: var(--color-info);
+}
+.bl-save {
+  min-height: 44px;
+  min-width: 6.5rem;
+}
+@media (max-width: 860px) {
+  .bl-row {
+    grid-template-columns: 64px minmax(0, 1fr);
+    grid-template-areas: 'cover body' 'actions actions' 'note note';
+    row-gap: 8px;
+  }
+  .bl-row__actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  }
+  .bl-format:only-child {
+    grid-column: 1 / 3;
+  }
+}
+@media (max-width: 560px) {
+  .bl-search {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bl-search__hint {
+    grid-column: 1;
+    padding-top: 0;
+  }
+  .bl-row__actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .bl-save {
+    grid-column: 1 / -1;
+  }
+}
+
 /* Overview — per-shelf breakdown cards (the Trash-Overview idiom, shelf-sized). */
 .gr-ovcards {
   display: grid;

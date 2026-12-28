@@ -386,6 +386,8 @@ export function requestEventDetail(e: RequestEventLike): EventDetailPart[] {
     if (Array.isArray(raw) && raw.length === 0) continue;
     // The re-request names its book twice when it stayed on the same one.
     if (key === 'toLlBookId' && raw === d.llBookId) continue;
+    // My requests' cover (DESIGN-056 D-06): a picture id says nothing in a history line.
+    if (key === 'coverId') continue;
     const label = DETAIL_LABEL[key] ?? humanize(key);
     if (key === 'viaAdd') {
       if (raw === true) out.push({ label, value: { text: 'Yes' } });

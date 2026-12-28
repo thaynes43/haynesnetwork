@@ -18,6 +18,7 @@ vi.mock('@/lib/trpc-client', () => ({
   trpc: {
     useUtils: () => ({}),
     activity: { wallStages: { useQuery: () => ({}) } },
+    bookLists: { lists: { useQuery: () => ({}) }, requests: { useQuery: () => ({}) } },
     integrations: {
       status: { useQuery: query },
       overview: { useQuery: overviewQuery },
@@ -44,6 +45,9 @@ describe('Goodreads shelf availability', () => {
       expect(markup).toMatch(/retired.*RSS feeds/);
       expect(markup).not.toMatch(/public (shelves|Goodreads)|shelves must be|Settings → Privacy/i);
     }
+    // The page that replaced shelf requests is one step away from both places people look.
+    expect(hub).toContain('hub-card-book-lists');
+    expect(help).toContain('href="/integrations/book-lists"');
     expect(form).toContain('profile URL or numeric ID');
     expect(form).not.toContain('integrations-unlink-btn');
   });

@@ -141,6 +141,7 @@ async function prewarmRoutes(baseUrl: string): Promise<void> {
     '/settings/connections',
     '/oauth/consent',
     '/integrations',
+    '/integrations/book-lists',
     '/my-fixes',
     '/admin',
     '/admin/catalog',

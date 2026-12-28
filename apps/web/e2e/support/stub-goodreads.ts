@@ -92,6 +92,19 @@ function gbVolumeFor(q: string): { id: string; volumeInfo: Record<string, unknow
   if (s.includes('hyperion')) {
     return { id: 'gb-hyp', volumeInfo: { title: 'Hyperion', categories: ['Fiction'] } };
   }
+  // DESIGN-056 D-09 — the Book lists fixture (stub-openlibrary's first work), complete enough for the list resolve.
+  if (s.includes('9780306406157') || s.includes('paper moon') || s.includes('paper-moon')) {
+    return {
+      id: 'gb-paper-moon',
+      volumeInfo: {
+        title: 'The Paper Moon',
+        authors: ['Alex Example'],
+        language: 'en',
+        categories: ['Fiction / Literary'],
+        industryIdentifiers: [{ type: 'ISBN_13', identifier: '9780306406157' }],
+      },
+    };
+  }
   return null;
 }
 

@@ -7,6 +7,7 @@
 // moved INTO the Goodreads sub-section; this hub stays a stable directory as the saga's future
 // providers (Hardcover / Trakt / …) slot in as sibling cards.
 import { useRouter } from 'next/navigation';
+import { KindIcon } from '@/components/kind-icon';
 import { trpc } from '@/lib/trpc-client';
 import { isFirstSyncPending } from '@/lib/integrations-coverage';
 
@@ -85,6 +86,53 @@ function GoodreadsCard() {
   );
 }
 
+// ADR-127 / DESIGN-056 D-08 (PLAN-092) — Book lists needs no connection, so it leads the hub.
+function BookListsCard() {
+  const router = useRouter();
+  const listsQ = trpc.bookLists.lists.useQuery();
+  const requestsQ = trpc.bookLists.requests.useQuery();
+  const saved = new Set(listsQ.data?.flatMap((list) => list.workKeys)).size;
+  const requested = requestsQ.data?.length ?? 0;
+  return (
+    <button
+      type="button"
+      className="hub-card"
+      data-testid="hub-card-book-lists"
+      onClick={() => router.push('/integrations/book-lists')}
+    >
+      <span className="hub-card__head">
+        <span className="integrations-provider">
+          <span className="integrations-provider__glyph" aria-hidden="true">
+            <KindIcon kind="book" className="bl-glyph" />
+          </span>
+          <span className="integrations-provider__name">Book lists</span>
+        </span>
+      </span>
+      <span className="hub-card__stats">
+        {saved === 0 && requested === 0 ? (
+          <span className="hub-card__hint">
+            Find a book, save it to a list, and ask for the ebook or audiobook.
+          </span>
+        ) : (
+          <>
+            <span className="hub-card__stat">
+              <span className="hub-card__num">{saved}</span>
+              <span className="hub-card__unit">saved {saved === 1 ? 'book' : 'books'}</span>
+            </span>
+            <span className="hub-card__stat">
+              <span className="hub-card__num">{requested}</span>
+              <span className="hub-card__unit">{requested === 1 ? 'request' : 'requests'}</span>
+            </span>
+          </>
+        )}
+      </span>
+      <span className="hub-card__open" aria-hidden="true">
+        Open ›
+      </span>
+    </button>
+  );
+}
+
 // ADR-072 / DESIGN-043 D-01/D-15 (PLAN-052 PR4a) — the Collections manager is now a first-class
 // top-level /collections page (its own nav entry), no longer an Integrations hub card. The card was
 // removed in the move; the old /integrations/collections route redirects to /collections.
@@ -94,21 +142,26 @@ export function IntegrationsClient() {
     <div className="integrations-page">
       <h1 className="page-title">Integrations</h1>
       <p className="muted integrations-intro">
-        Check your connections and view previously synced items.
+        Find and request books, check your connections and view previously synced items.
       </p>
       <div className="hub-cards" data-testid="integrations-hub">
+        <BookListsCard />
         <GoodreadsCard />
         {/* The saga's future providers slot in here as sibling cards — an honest placeholder, not a
             dead control (no button semantics). */}
         <div className="hub-card hub-card--ghost" aria-hidden="true">
           <span className="hub-card__head">
             <span className="integrations-provider">
-              <span className="integrations-provider__glyph integrations-provider__glyph--ghost">+</span>
+              <span className="integrations-provider__glyph integrations-provider__glyph--ghost">
+                +
+              </span>
               <span className="integrations-provider__name muted">More providers</span>
             </span>
           </span>
           <span className="hub-card__stats">
-            <span className="hub-card__hint">Hardcover, Trakt and friends arrive with the saga.</span>
+            <span className="hub-card__hint">
+              Hardcover, Trakt and friends arrive with the saga.
+            </span>
           </span>
         </div>
       </div>

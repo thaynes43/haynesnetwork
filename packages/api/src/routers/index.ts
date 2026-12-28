@@ -20,6 +20,7 @@ import { booksRouter } from './books';
 import { libraryRouter } from './library';
 import { authentikPortalRouter } from './authentik-portal';
 import { integrationsRouter } from './integrations';
+import { bookListsRouter } from './book-lists';
 import { activityRouter } from './activity';
 import { collectionsRouter } from './collections';
 import { mamGovernorRouter } from './mam-governor';
@@ -75,6 +76,9 @@ export const appRouter = router({
   // requests/Missing wall + coverage % + manual re-search. Gated by the `integrations` section (ships
   // Admin-only). Book requests push to LazyLibrarian (both formats, paced); comics parked out of LL.
   integrations: integrationsRouter,
+  // ADR-127 / DESIGN-056 D-07 (PLAN-092): find a book, keep personal lists, and ask for its ebook or audiobook.
+  // Gated by the same `integrations` section; every id is checked against the session's own user.
+  bookLists: bookListsRouter,
   // ADR-059 / DESIGN-030 (PLAN-048): the Activity / In-Flight surface — the cross-library live pipeline
   // read (searching/downloading/importing/failed/completed) + the durable import-failure detail with
   // role-controlled retry-import / force-research. Always-on tab; the LIST resolver does per-section gating.

@@ -90,6 +90,13 @@ export const STUB_USERS = {
     name: 'Fred Freshman',
     preferred_username: 'fresh-member',
   },
+  /** DESIGN-056 D-09 — the second Book lists person; book-lists.spec gives this user a role with Integrations. */
+  reader: {
+    sub: 'stub-reader',
+    email: 'reader@example.test',
+    name: 'Rita Reader',
+    preferred_username: 'reader',
+  },
   /**
    * fix/plex-identity-mapping — a pre-existing Authentik account LINKED to the Plex source: its app
    * (OIDC) email is `linked-owner@example.test`, but the id_token carries a `plex_email` claim equal
