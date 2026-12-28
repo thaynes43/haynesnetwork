@@ -3,7 +3,7 @@ import { bookSearchCache, type Database } from '@hnet/db';
 import {
   bookCandidateSchema,
   normalizeBookSearchQuery,
-  OpenLibraryBodyError,
+  OpenLibraryError,
   OpenLibraryHttpError,
   OpenLibraryInputError,
   OpenLibraryNetworkError,
@@ -22,22 +22,22 @@ export type BookSearchResult =
   | { outcome: 'ok'; stale: boolean; books: BookCandidate[] }
   | { outcome: 'unavailable'; retryAfterSeconds: number };
 
-const DAY = 86_400_000;
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
 /** Most word searches answer in under 4 s; past that, Open Library often gives up on them (DESIGN-056 D-01). */
 const SLOW_MS = 4_000;
 
-/** A refused input stays refused, and a 429 asks for no more calls. Anything else is worth the title search. */
-const worthTitleSearch = (error: unknown) =>
-  !(error instanceof OpenLibraryInputError) &&
-  !(error instanceof OpenLibraryHttpError && error.status === 429);
+/** A refused input stays refused, and a 429 asks for no more calls. */
+const isFinal = (error: unknown) =>
+  !(error instanceof OpenLibraryError) ||
+  error instanceof OpenLibraryInputError ||
+  (error instanceof OpenLibraryHttpError && error.status === 429);
 
 /** Spelled out: the production build shortens class names, so `error.name` would log nonsense. */
-const reasonFor = (error: unknown): string => {
+const reasonFor = (error: OpenLibraryError): string => {
   if (error instanceof OpenLibraryHttpError) return `http_${error.status}`;
   if (error instanceof OpenLibraryTimeoutError) return 'timeout';
-  if (error instanceof OpenLibraryNetworkError) return 'network';
-  if (error instanceof OpenLibraryBodyError) return 'bad_answer';
-  return 'unknown';
+  return error instanceof OpenLibraryNetworkError ? 'network' : 'bad_answer';
 };
 
 export async function searchBooks(input: {
@@ -95,37 +95,54 @@ export async function searchBooks(input: {
   };
 
   let answeredBy = query.mode === 'any' ? 'words' : query.mode;
+  let freshFor = DAY;
   /**
    * Open Library cannot answer some broad words at all ("educated", "war"), but finds them as titles. So a word search
-   * that is slow or failed gets a title search beside it, and the first one to find something answers.
+   * that is slow gets a title search started beside it, ready in case the words fail. The words decide whenever they
+   * answer: as titles, an author's name finds only the books about them.
    */
   const ask = async (): Promise<BookCandidate[]> => {
-    const first = input.client.search(query);
-    if (query.mode !== 'any') return first;
+    const words = input.client.search(query);
+    if (query.mode !== 'any') return words;
+    let settled = false; // nothing left for a title search to help with
+    const failed = words.then(
+      () => {
+        settled = true;
+        return false;
+      },
+      (error: unknown) => {
+        settled = isFinal(error);
+        return true;
+      },
+    );
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const slow = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), input.slowMs ?? SLOW_MS);
+    const slow = new Promise<true>((resolve) => {
+      timer = setTimeout(() => resolve(true), input.slowMs ?? SLOW_MS);
     });
-    try {
-      const books = await Promise.race([first, slow]);
-      if (books) return books;
-    } catch (error) {
-      if (!worthTitleSearch(error)) throw error;
-    } finally {
-      clearTimeout(timer);
-    }
-    const byTitle = async () => {
+    const wanted = await Promise.race([failed, slow]);
+    clearTimeout(timer);
+    if (!wanted || settled) return words;
+
+    const byTitle = (async () => {
       const slot = await takeSlot();
-      const books = slot.taken
-        ? await input.client.search({ mode: 'title', title: query.text })
-        : slot.books;
-      // No such title says nothing about the words, so that is still the word search's answer to give.
-      if (!books?.length) return first;
+      if (!slot.taken) return slot.books;
+      return settled ? null : input.client.search({ mode: 'title', title: query.text });
+    })();
+    byTitle.catch(() => undefined); // read below, and only if the words fail
+    try {
+      return await words;
+    } catch (error) {
+      if (isFinal(error)) throw error;
+      const books = await byTitle.catch((titleError: unknown) => {
+        if (titleError instanceof OpenLibraryError) return null;
+        throw titleError;
+      });
+      // No such title says nothing about the words, so the search still failed.
+      if (!books?.length) throw error;
       answeredBy = 'title';
+      freshFor = HOUR;
       return books;
-    };
-    // When both fail, the word search's error is the one to report.
-    return Promise.any([first, byTitle()]).catch(() => first);
+    }
   };
 
   // The log says how a search went, never what was searched for or by whom.
@@ -147,14 +164,16 @@ export async function searchBooks(input: {
   try {
     found = await ask();
   } catch (error) {
-    if (error instanceof OpenLibraryInputError) throw error;
+    // A fault of ours is not an outage of theirs.
+    if (!(error instanceof OpenLibraryError) || error instanceof OpenLibraryInputError) throw error;
     return failure(
       reasonFor(error),
       error instanceof OpenLibraryHttpError ? error.retryAfterSeconds : 1,
     );
   }
   logger.info('book search answered', { ...seen(), answeredBy, books: found.length });
-  const fetchedAt = clock();
+  // Dated back, a title's answer is asked for again after an hour: the words may be answered by then.
+  const fetchedAt = new Date(clock().getTime() - (DAY - freshFor));
   await input.db.transaction(async (tx) => {
     await tx
       .insert(bookSearchCache)
@@ -165,7 +184,7 @@ export async function searchBooks(input: {
       });
     await tx
       .delete(bookSearchCache)
-      .where(lt(bookSearchCache.fetchedAt, new Date(fetchedAt.getTime() - 30 * DAY)));
+      .where(lt(bookSearchCache.fetchedAt, new Date(clock().getTime() - 30 * DAY)));
   });
   return { outcome: 'ok', stale: false, books: found };
 }

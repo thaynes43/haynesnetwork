@@ -1,12 +1,18 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bookSearchCache, rateLimit } from '@hnet/db';
-import { OpenLibraryClient, OpenLibraryHttpError, type BookSearchQuery } from '@hnet/openlibrary';
+import {
+  OpenLibraryClient,
+  OpenLibraryHttpError,
+  OpenLibraryNetworkError,
+  type BookSearchQuery,
+} from '@hnet/openlibrary';
 import { searchBooks, type BookCandidate } from '../src/book-search';
 import { bootMigratedDb, type TestDb } from './helpers';
 
 let t: TestDb;
 const now = new Date('2026-12-25T12:00:00Z');
-const DAY = 86_400_000;
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
 const query = { mode: 'any', text: 'the moon' } as const;
 const candidate: BookCandidate = {
   workKey: 'OL1W',
@@ -51,7 +57,7 @@ describe('searchBooks, embedded PostgreSQL cache and shared limiter', () => {
   it('returns stale cached data after a failure up to 30 days, without refreshing it', async () => {
     await cache(29 * DAY);
     const search = vi.fn(async () => {
-      throw new Error('offline');
+      throw new OpenLibraryNetworkError();
     });
     expect(await searchBooks({ db: t.db, client: { search }, query, now })).toEqual({
       outcome: 'ok',
@@ -65,7 +71,7 @@ describe('searchBooks, embedded PostgreSQL cache and shared limiter', () => {
   it('does not use data older than 30 days after a failure', async () => {
     await cache(30 * DAY + 1);
     const search = vi.fn(async () => {
-      throw new Error('offline');
+      throw new OpenLibraryNetworkError();
     });
     expect(await searchBooks({ db: t.db, client: { search }, query, now })).toEqual({
       outcome: 'unavailable',
@@ -223,24 +229,35 @@ describe('a word search Open Library is slow to answer, or cannot (2026-12-28)',
     new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
   const logger = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() });
 
-  it('starts a title search beside a slow one, a second later, and answers with the first to find something', async () => {
+  it('has a title answer ready, a second later, when slow words then fail', async () => {
     const at: number[] = [];
     const search = vi.fn(async (query: BookSearchQuery) => {
       at.push(Date.now());
-      return query.mode === 'title' ? [titled] : later(4_000, [candidate]);
+      if (query.mode === 'title') return [titled];
+      await later(1_300, null);
+      throw new OpenLibraryHttpError(503, 30);
     });
     const log = logger();
+    const started = Date.now();
     expect(
-      await searchBooks({ db: t.db, client: { search }, query: words, slowMs: 20, logger: log }),
+      await searchBooks({
+        db: t.db,
+        client: { search },
+        query: words,
+        slowMs: 20,
+        logger: log,
+        now,
+      }),
     ).toEqual({ outcome: 'ok', stale: false, books: [titled] });
+    expect(Date.now() - started).toBeLessThan(2_200); // ready when the words failed, not started then
     expect(search.mock.calls.map(([query]) => query)).toEqual([
       words,
       { mode: 'title', title: 'foundation' },
     ]);
     expect(at[1]! - at[0]!).toBeGreaterThanOrEqual(900); // the app-wide limit still holds
-    // Kept under what the person searched for, and logged without it.
-    expect((await t.db.select().from(bookSearchCache)).map((r) => r.key)).toEqual([
-      JSON.stringify(words),
+    // Kept for an hour under what the person searched for, and logged without it.
+    expect(await t.db.select().from(bookSearchCache)).toMatchObject([
+      { key: JSON.stringify(words), fetchedAt: new Date(now.getTime() - 23 * HOUR) },
     ]);
     expect(log.info).toHaveBeenCalledWith('book search answered', {
       mode: 'any',
@@ -249,6 +266,48 @@ describe('a word search Open Library is slow to answer, or cannot (2026-12-28)',
       books: 1,
     });
     expect(JSON.stringify(log.info.mock.calls)).not.toContain('foundation');
+  });
+  it('the words decide whenever they answer, however late, even with nothing', async () => {
+    for (const answer of [[candidate], []]) {
+      await t.db.delete(bookSearchCache);
+      await t.db.delete(rateLimit);
+      const search = vi.fn(async (query: BookSearchQuery) =>
+        query.mode === 'title' ? [titled] : later(1_500, answer),
+      );
+      const log = logger();
+      expect(
+        await searchBooks({ db: t.db, client: { search }, query: words, slowMs: 20, logger: log }),
+      ).toEqual({ outcome: 'ok', stale: false, books: answer });
+      expect(search).toHaveBeenCalledTimes(2);
+      expect(log.info.mock.calls[0]?.[1]).toMatchObject({ answeredBy: 'words' });
+    }
+  });
+  it('sends no title search when the words answer while it waits for its turn', async () => {
+    const search = vi.fn(async () => later(300, [candidate]));
+    await searchBooks({ db: t.db, client: { search }, query: words, slowMs: 20 });
+    await later(1_200, null);
+    expect(search).toHaveBeenCalledTimes(1);
+  });
+  it('a late 429 to the words stops a title search still waiting for its turn', async () => {
+    const search = vi.fn(async () => {
+      await later(300, null);
+      throw new OpenLibraryHttpError(429, 7);
+    });
+    expect(await searchBooks({ db: t.db, client: { search }, query: words, slowMs: 20 })).toEqual({
+      outcome: 'unavailable',
+      retryAfterSeconds: 7,
+    });
+    expect(search).toHaveBeenCalledTimes(1);
+  });
+  it('a fault of ours is never reported as an outage', async () => {
+    const search = vi.fn(async (query: BookSearchQuery) => {
+      if (query.mode === 'title') throw new TypeError('ours');
+      throw new OpenLibraryHttpError(503, 30);
+    });
+    await expect(searchBooks({ db: t.db, client: { search }, query: words })).rejects.toThrow(
+      'ours',
+    );
+    expect(await t.db.select().from(bookSearchCache)).toEqual([]);
   });
   it('makes one call when the words answer in time', async () => {
     const search = vi.fn(async () => [candidate]);
@@ -268,22 +327,16 @@ describe('a word search Open Library is slow to answer, or cannot (2026-12-28)',
       books: [titled],
     });
   });
-  it('never lets an empty title search speak for the words', async () => {
-    const slow = vi.fn(async (query: BookSearchQuery) =>
-      query.mode === 'title' ? [] : later(1_500, [candidate]),
-    );
-    expect(
-      await searchBooks({ db: t.db, client: { search: slow }, query: words, slowMs: 20 }),
-    ).toMatchObject({ outcome: 'ok', books: [candidate] });
-    await t.db.delete(bookSearchCache);
-    const failed = vi.fn(async (query: BookSearchQuery) => {
+  it('an empty title search never turns a failure into "no books"', async () => {
+    const search = vi.fn(async (query: BookSearchQuery) => {
       if (query.mode === 'any') throw new OpenLibraryHttpError(503, 30);
       return [];
     });
     const log = logger();
-    expect(
-      await searchBooks({ db: t.db, client: { search: failed }, query: words, logger: log }),
-    ).toEqual({ outcome: 'unavailable', retryAfterSeconds: 30 });
+    expect(await searchBooks({ db: t.db, client: { search }, query: words, logger: log })).toEqual({
+      outcome: 'unavailable',
+      retryAfterSeconds: 30,
+    });
     expect(log.warn).toHaveBeenCalledWith('book search failed', {
       mode: 'any',
       ms: expect.any(Number),

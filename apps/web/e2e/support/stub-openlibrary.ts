@@ -72,7 +72,7 @@ export async function startStubOpenLibrary(): Promise<StubOpenLibraryServer> {
       if (mode === 'timeout') return;
       // As the real one does for a broad word such as "educated": 503 to the words, an answer to the title.
       if (mode === 'slow-words' && url.searchParams.has('q')) {
-        await new Promise((resolve) => setTimeout(resolve, 10_000));
+        await new Promise((resolve) => setTimeout(resolve, 6_000));
         res.setHeader('retry-after', '30');
         return json(503, {});
       }

@@ -99,8 +99,8 @@ test('a title Open Library cannot answer as words is still found', async ({ page
   await openLibrary('slow-words');
   try {
     await search(page, 'Paper Moon');
-    // About 4 s, not the 10 s Open Library takes to give up on the words.
-    await expect(row(page)).toContainText('The Paper Moon', { timeout: 9_000 });
+    // Its books are ready when the words fail.
+    await expect(row(page)).toContainText('The Paper Moon', { timeout: 15_000 });
   } finally {
     await openLibrary('ok');
   }

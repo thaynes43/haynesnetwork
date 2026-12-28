@@ -11,6 +11,7 @@ export function proxy(request: NextRequest): NextResponse {
 }
 
 export const config = {
-  // Pages only. API, OAuth and static paths have no page gate, and the proxy would buffer their bodies.
-  matcher: ['/((?!api/|_next/|oauth/|\\.well-known/|login$|.*\\.[a-z0-9]+$).*)'],
+  // Pages only. The rest have no page gate, and Next reads a whole POST body before a route the proxy covers can
+  // refuse it: the public /mcp must check its token first (DESIGN-050 D-10).
+  matcher: ['/((?!api/|_next/|oauth/|\\.well-known/|(?:login|mcp|og)$|.*\\.[a-z0-9]+$).*)'],
 };

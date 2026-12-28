@@ -1,6 +1,8 @@
 // ADR-091 / DESIGN-050 D-09 — `/login?next=` safety: only a relative path starting with `/` and not `//`, no
 // backslash or control character, ≤ 2,048 characters, and inside Better Auth's relative-callback grammar; anything
 // else falls back to `/`. The signed-in redirect and the failed-sign-in redirects carry it too.
+// @ts-expect-error — exported at runtime, but missing from Next's types.
+import { getMiddlewareMatchers } from 'next/dist/build/analysis/get-page-static-info';
 import { NextRequest } from 'next/server';
 import { describe, expect, it } from 'vitest';
 import {
@@ -163,7 +165,9 @@ describe('DESIGN-004 D-11 — a signed-out person comes back to the page they as
   });
 
   it('the proxy runs for pages only', () => {
-    const matches = (path: string) => new RegExp(`^${config.matcher[0]}$`).test(path);
+    // Next's own compiled form of the pattern.
+    const [compiled] = getMiddlewareMatchers(config.matcher, {});
+    const matches = (path: string) => new RegExp(compiled!.regexp).test(path);
     for (const path of ['/', '/integrations/book-lists', '/admin/users', '/library/123'])
       expect(matches(path), path).toBe(true);
     for (const path of [
@@ -171,6 +175,8 @@ describe('DESIGN-004 D-11 — a signed-out person comes back to the page they as
       '/api/auth/callback',
       '/_next/static/x.js',
       '/oauth/token',
+      '/mcp',
+      '/og',
       '/.well-known/oauth-authorization-server',
       '/login',
       '/favicon.ico',
