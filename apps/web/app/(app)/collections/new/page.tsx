@@ -5,10 +5,11 @@
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getServerSession } from '@hnet/auth';
+import { signInPath } from '@/lib/sign-in-path';
 import { CollectionBuilderClient } from '../builder-client';
 
 export default async function NewCollectionPage() {
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login'); // defense in depth — the layout already gates
+  if (!session) redirect(await signInPath()); // defense in depth — the layout already gates
   return <CollectionBuilderClient isAdmin={session.user.role.isAdmin} mode="create" />;
 }

@@ -286,7 +286,7 @@ function FindTab({
   };
   const { result } = find;
   const status = search.isPending
-    ? 'Searching…'
+    ? 'Searching… This can take a few seconds.'
     : find.error
       ? null
       : result?.outcome === 'unavailable'
@@ -371,7 +371,10 @@ function FindTab({
           <p>
             <strong>Search is unavailable right now.</strong>
           </p>
-          <p>Your lists and requests still work. Try the search again in a minute.</p>
+          <p>
+            Your lists and requests still work. Try again in a minute, or add the author: that
+            search is quicker.
+          </p>
         </section>
       ) : result && result.books.length === 0 ? (
         <section className="card empty-state" data-testid="book-search-empty">

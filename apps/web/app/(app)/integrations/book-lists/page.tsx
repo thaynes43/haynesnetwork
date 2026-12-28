@@ -7,11 +7,12 @@ import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { getServerSession } from '@hnet/auth';
 import { effectiveSectionLevel } from '@hnet/api';
+import { signInPath } from '@/lib/sign-in-path';
 import { BookListsClient } from './book-lists-client';
 
 export default async function BookListsPage() {
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login'); // defense in depth — the layout already gates
+  if (!session) redirect(await signInPath()); // defense in depth — the layout already gates
   const level = effectiveSectionLevel(session.user.role, 'integrations');
 
   if (level === 'disabled') {

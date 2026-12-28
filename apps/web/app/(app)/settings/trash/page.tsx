@@ -13,11 +13,12 @@ import Link from 'next/link';
 import { getServerSession } from '@hnet/auth';
 import { effectiveSectionLevel } from '@hnet/api';
 import { TRASH_ACTIONS } from '@hnet/db';
+import { signInPath } from '@/lib/sign-in-path';
 import { TrashSettingsClient } from './trash-settings-client';
 
 export default async function TrashSettingsPage() {
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login'); // defense in depth — the layout already gates
+  if (!session) redirect(await signInPath()); // defense in depth — the layout already gates
   const role = session.user.role;
   const level = effectiveSectionLevel(role, 'trash');
 

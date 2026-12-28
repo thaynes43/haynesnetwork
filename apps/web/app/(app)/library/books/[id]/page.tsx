@@ -6,6 +6,7 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getServerSession } from '@hnet/auth';
 import { effectiveSectionLevel } from '@hnet/api';
+import { signInPath } from '@/lib/sign-in-path';
 import { BooksDetail } from './books-detail';
 
 export default async function BooksItemPage({
@@ -19,7 +20,7 @@ export default async function BooksItemPage({
   const fromParam = (await searchParams).from;
   const from = typeof fromParam === 'string' ? fromParam : null;
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login'); // defense in depth — the layout already gates
+  if (!session) redirect(await signInPath()); // defense in depth — the layout already gates
   if (effectiveSectionLevel(session.user.role, 'books') === 'disabled') redirect('/library');
   // Issue #792 — an admin can open each linked request's History (its Request Events); the API is admin-only too.
   return <BooksDetail id={id} from={from} canViewRequestHistory={session.user.role.isAdmin} />;

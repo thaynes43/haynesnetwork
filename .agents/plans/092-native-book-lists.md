@@ -54,6 +54,18 @@ S3 also closes a gap found on 2026-12-28: a Kavita series holding several books 
 | S3 pages | Not started. Brief below. |
 
 
+## Live failure of v0.129.0 and its fix (2026-12-28)
+
+The owner, signed in on a phone, opened the link, signed in and landed on Home; then searched "Foundation" with no
+author and got "Search is unavailable right now".
+
+- **Search.** The edge log has his request at 19:57:48Z: 200, 8.05 s, the "unavailable" answer. With no author the page
+  sends a words search, and with editions that took a median of 6.2 s and up to 10.7 s from the live pods. The client
+  gave up at 8 s, once, and logged nothing. DNS, egress and keys were never involved. Open Library also answers 503 to
+  some broad words however long one waits. Fix: DESIGN-056 D-01.
+- **Sign-in.** The page gate sent everyone to plain `/login`. Fix: DESIGN-004 D-11.
+- **Why every check was green.** The stub answers at once. DESIGN-056 D-10 adds a live check for each release.
+
 ## To resume (historical)
 
 1. On #1097: confirm the required checks, review `7d694b82..80a66a43`, rebase, refresh the journal `when`, merge.

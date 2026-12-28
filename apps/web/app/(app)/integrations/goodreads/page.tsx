@@ -7,11 +7,12 @@ import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { getServerSession } from '@hnet/auth';
 import { effectiveSectionLevel } from '@hnet/api';
+import { signInPath } from '@/lib/sign-in-path';
 import { GoodreadsClient } from './goodreads-client';
 
 export default async function GoodreadsIntegrationPage() {
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login'); // defense in depth — the layout already gates
+  if (!session) redirect(await signInPath()); // defense in depth — the layout already gates
   const level = effectiveSectionLevel(session.user.role, 'integrations');
 
   if (level === 'disabled') {
@@ -20,8 +21,8 @@ export default async function GoodreadsIntegrationPage() {
         <h1 className="page-title">Integrations</h1>
         <p>Integrations isn’t available on your account.</p>
         <p className="muted">
-          Your role doesn’t include this section. If you think it should, ask an admin to update your
-          role’s section access.
+          Your role doesn’t include this section. If you think it should, ask an admin to update
+          your role’s section access.
         </p>
         <p>
           <Link className="btn" href="/">

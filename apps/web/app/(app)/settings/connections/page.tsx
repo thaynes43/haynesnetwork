@@ -8,6 +8,7 @@ import { redirect } from 'next/navigation';
 import { getServerSession } from '@hnet/auth';
 import { listConnectedApps } from '@hnet/domain';
 import { connectionRows } from '@/lib/connections';
+import { signInPath } from '@/lib/sign-in-path';
 import { ConnectionsClient } from './connections-client';
 
 export const dynamic = 'force-dynamic';
@@ -15,7 +16,7 @@ export const metadata = { title: 'Connected apps — haynesnetwork' };
 
 export default async function ConnectionsPage() {
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login'); // defense in depth — the (app) layout already gates
+  if (!session) redirect(await signInPath()); // defense in depth — the (app) layout already gates
   const admin = session.user.role.isAdmin;
   const apps = await listConnectedApps({ userId: admin ? null : session.user.id });
   const rows = connectionRows(apps, { withUser: admin });

@@ -14,19 +14,20 @@ import {
   type BookSearchQuery,
 } from './schemas';
 
-export const OPENLIBRARY_SEARCH_FIELDS = [
-  'key',
-  'title',
-  'author_name',
-  'first_publish_year',
-  'cover_i',
-  'language',
-  'editions',
-  'editions.key',
-  'editions.title',
-  'editions.isbn',
-  'editions.language',
-].join(',');
+const WORK_FIELDS = 'key,title,author_name,first_publish_year,cover_i,language';
+const EDITION_FIELDS = 'editions,editions.key,editions.title,editions.isbn,editions.language';
+
+/**
+ * Editions more than double the time of a broad search (measured from the live pods 2026-12-28: median 6.2 s with
+ * them, 2.7 s without), so they are asked for only when an author or an ISBN already narrows the search.
+ */
+const fieldsFor = (query: BookSearchQuery) =>
+  query.mode === 'isbn' || (query.mode === 'title' && query.author)
+    ? `${WORK_FIELDS},${EDITION_FIELDS}`
+    : WORK_FIELDS;
+
+/** Open Library gives up on a slow search itself, with a 503 after 10 to 12 s. Wait for that answer. */
+export const OPENLIBRARY_TIMEOUT_MS = 15_000;
 
 const clean = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
 export function normalizeBookSearchQuery(query: BookSearchQuery): BookSearchQuery {
@@ -63,7 +64,7 @@ export class OpenLibraryClient {
   constructor(options: OpenLibraryClientOptions = {}) {
     this.baseUrl = options.baseUrl ?? process.env.OPENLIBRARY_BASE_URL ?? 'https://openlibrary.org';
     this.fetchImpl = options.fetchImpl ?? fetch;
-    this.timeoutMs = options.timeoutMs ?? 8_000;
+    this.timeoutMs = options.timeoutMs ?? OPENLIBRARY_TIMEOUT_MS;
   }
 
   async search(input: BookSearchQuery): Promise<BookCandidate[]> {
@@ -75,7 +76,7 @@ export class OpenLibraryClient {
       if (query.author) url.searchParams.set('author', query.author);
     }
     if (query.mode === 'isbn') url.searchParams.set('q', `isbn:${query.isbn}`);
-    url.searchParams.set('fields', OPENLIBRARY_SEARCH_FIELDS);
+    url.searchParams.set('fields', fieldsFor(query));
     url.searchParams.set('limit', '20');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);

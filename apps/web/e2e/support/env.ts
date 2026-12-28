@@ -280,7 +280,11 @@ export function composeRuntimeEnv(opts: {
     STUB_GOODREADS_URL: opts.stubGoodreadsBaseUrl,
     STUB_LAZYLIBRARIAN_URL: opts.stubLazyLibrarianBaseUrl,
     GOODREADS_BASE_URL: opts.stubGoodreadsBaseUrl,
-    OPENLIBRARY_BASE_URL: opts.stubOpenLibraryBaseUrl,
+    // DESIGN-056 D-10 — book-lists-live.spec.ts only: the real Open Library, read only. CI never sets it.
+    OPENLIBRARY_BASE_URL:
+      process.env.HNET_LIVE_OPENLIBRARY === '1'
+        ? 'https://openlibrary.org'
+        : opts.stubOpenLibraryBaseUrl,
     GOOGLE_BOOKS_URL: `${opts.stubGoodreadsBaseUrl}/books/v1`,
     GOOGLE_BOOKS_API_KEY: STUB_GOOGLE_BOOKS_API_KEY,
     LAZYLIBRARIAN_URL: opts.stubLazyLibrarianBaseUrl,

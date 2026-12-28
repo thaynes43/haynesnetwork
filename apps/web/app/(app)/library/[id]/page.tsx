@@ -10,6 +10,7 @@ import { getServerSession } from '@hnet/auth';
 import { effectiveSectionLevel } from '@hnet/api';
 import { TRASH_ACTIONS } from '@hnet/db';
 import { parseSeerrParam } from '@/lib/seerr-issues';
+import { signInPath } from '@/lib/sign-in-path';
 import { ItemDetail, type ItemTrashAccess } from './item-detail';
 
 export default async function LibraryItemPage({
@@ -28,7 +29,7 @@ export default async function LibraryItemPage({
   // DESIGN-055 D-11 — `?seerr=<id>`: the Seerr report a `/r/seerr/<id>` link arrived with (its guide opens once).
   const arrivedSeerrIssueId = parseSeerrParam(query.seerr);
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login'); // defense in depth — the layout already gates
+  if (!session) redirect(await signInPath()); // defense in depth — the layout already gates
   const role = session.user.role;
   const level = effectiveSectionLevel(role, 'trash');
   const trashAccess: ItemTrashAccess =
@@ -36,6 +37,11 @@ export default async function LibraryItemPage({
       ? null
       : { level, actions: role.isAdmin ? [...TRASH_ACTIONS] : (role.trashActions ?? []) };
   return (
-    <ItemDetail mediaItemId={id} trashAccess={trashAccess} from={from} arrivedSeerrIssueId={arrivedSeerrIssueId} />
+    <ItemDetail
+      mediaItemId={id}
+      trashAccess={trashAccess}
+      from={from}
+      arrivedSeerrIssueId={arrivedSeerrIssueId}
+    />
   );
 }

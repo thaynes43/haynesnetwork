@@ -21,9 +21,9 @@ const SECTION_IDS = [
   'music',
 ];
 
-test('anonymous /about redirects to /login', async ({ page }) => {
+test('anonymous /about redirects to /login, which will come back to it', async ({ page }) => {
   await page.goto('/about');
-  await expect(page).toHaveURL(/\/login$/);
+  await expect(page).toHaveURL('/login?next=%2Fabout');
 });
 
 test('Home shows the About card below the perforation (no app grid) and it navigates to /about', async ({

@@ -192,6 +192,18 @@ kubectl -n frontend get deploy/haynesnetwork-main \
   -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
 ```
 
+**Book search, after any release that touches it** (DESIGN-056 D-10): run the live check in every web pod. It asks the
+real Open Library and saves nothing. Each of its searches must say `"pass":true`. Green CI does not replace it.
+
+```bash
+for p in $(kubectl -n frontend get pods -o name | grep haynesnetwork-main); do
+  kubectl -n frontend exec "$p" -c app -- tsx /sync/src/scripts/book-search-live.ts
+done
+```
+
+**Sign-in return:** signed out, a deep link must answer with a redirect to `/login?next=<that page>`:
+`curl -sI https://haynesnetwork.com/integrations/book-lists | grep -i ^location`.
+
 **Owed checks:** a check this deploy leaves for later is a row in `.agents/owed-checks.yaml` (DESIGN-053 D-07),
 added with the deploy record; not a lettered item in HANDOFF.
 

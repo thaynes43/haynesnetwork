@@ -14,11 +14,12 @@ import {
   libraryEmptyReason,
   resolveLibraryAccessGate,
 } from '@hnet/api';
+import { signInPath } from '@/lib/sign-in-path';
 import { LibraryClient } from './library-client';
 
 export default async function LibraryPage() {
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login'); // defense in depth — the layout already gates
+  if (!session) redirect(await signInPath()); // defense in depth — the layout already gates
   const ytdlsubVisible = effectiveSectionLevel(session.user.role, 'ytdlsub') !== 'disabled';
   // ADR-046 C-04 (PLAN-023) — the Books/Audiobooks/Comics sub-tabs' visibility (the `books` section ships
   // `disabled` = Admin-only until the owner opens it per role after his screenshot review).

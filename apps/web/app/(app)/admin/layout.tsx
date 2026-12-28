@@ -7,11 +7,12 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getServerSession } from '@hnet/auth';
 import { protectedRouteRedirect } from '@/lib/route-gate';
+import { signInPath } from '@/lib/sign-in-path';
 
 export default async function AdminLayout({ children }: { children: ReactNode }) {
   const session = await getServerSession(await headers());
   const dest = protectedRouteRedirect(session?.user ?? null, { requireAdmin: true });
-  if (dest) redirect(dest);
+  if (dest) redirect(dest === '/login' ? await signInPath() : dest);
 
   return (
     <div className="admin">

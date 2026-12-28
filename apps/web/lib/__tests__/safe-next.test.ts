@@ -1,8 +1,19 @@
 // ADR-091 / DESIGN-050 D-09 — `/login?next=` safety: only a relative path starting with `/` and not `//`, no
 // backslash or control character, ≤ 2,048 characters, and inside Better Auth's relative-callback grammar; anything
 // else falls back to `/`. The signed-in redirect and the failed-sign-in redirects carry it too.
+// @ts-expect-error — exported at runtime, but missing from Next's types.
+import { getMiddlewareMatchers } from 'next/dist/build/analysis/get-page-static-info';
+import { NextRequest } from 'next/server';
 import { describe, expect, it } from 'vitest';
-import { NEXT_MAX_LENGTH, firstParam, loginPath, safeNext } from '../safe-next';
+import {
+  NEXT_MAX_LENGTH,
+  REQUEST_PATH_HEADER,
+  firstParam,
+  loginPath,
+  returnLoginPath,
+  safeNext,
+} from '../safe-next';
+import { config, proxy } from '../../proxy';
 import { loginRouteRedirect } from '../route-gate';
 import { signInErrorRedirect, withNext } from '../sign-in-error';
 
@@ -104,5 +115,72 @@ describe('D-09 — encoded slashes and backslashes, either case (pinned by the r
     expect(safeNext('/oauth/authorize?redirect_uri=https%3A%2F%2Fchatgpt.com%2Fcb')).toBe(
       '/oauth/authorize?redirect_uri=https%3A%2F%2Fchatgpt.com%2Fcb',
     );
+  });
+});
+
+describe('DESIGN-004 D-11 — a signed-out person comes back to the page they asked for', () => {
+  const next = (requested: string | null) =>
+    new URLSearchParams(returnLoginPath(requested).split('?')[1]).get('next');
+
+  it('keeps the page and its query', () => {
+    expect(returnLoginPath('/integrations/book-lists')).toBe(
+      '/login?next=%2Fintegrations%2Fbook-lists',
+    );
+    expect(
+      next('/integrations/book-lists?tab=lists&list=22222222-2222-4222-8222-222222222222'),
+    ).toBe('/integrations/book-lists?tab=lists&list=22222222-2222-4222-8222-222222222222');
+  });
+
+  it('drops a query the sign-in would refuse, but keeps the page', () => {
+    expect(next('/library?q=<b>')).toBe('/library');
+    expect(next('/library?next=https://evil.example/')).toBe('/library');
+  });
+
+  it('is plain /login for home, no page, or anything that could leave the site', () => {
+    for (const v of [
+      null,
+      '',
+      '/',
+      '//evil.example/x',
+      '//evil.example?x=<b>',
+      '/\\evil.example',
+      '/%2F%2Fevil.example',
+      '/%5Cevil.example?x=1',
+      'https://evil.example/',
+      'javascript:alert(1)',
+    ]) {
+      expect(returnLoginPath(v), JSON.stringify(v)).toBe('/login');
+    }
+  });
+
+  it('the proxy names the page itself, over anything the browser sent', () => {
+    const response = proxy(
+      new NextRequest('https://app.example/integrations/book-lists?tab=find', {
+        headers: { [REQUEST_PATH_HEADER]: '//evil.example' },
+      }),
+    );
+    expect(response.headers.get(`x-middleware-request-${REQUEST_PATH_HEADER}`)).toBe(
+      '/integrations/book-lists?tab=find',
+    );
+  });
+
+  it('the proxy runs for pages only', () => {
+    // Next's own compiled form of the pattern.
+    const [compiled] = getMiddlewareMatchers(config.matcher, {});
+    const matches = (path: string) => new RegExp(compiled!.regexp).test(path);
+    for (const path of ['/', '/integrations/book-lists', '/admin/users', '/library/123'])
+      expect(matches(path), path).toBe(true);
+    for (const path of [
+      '/api/trpc/bookLists.search',
+      '/api/auth/callback',
+      '/_next/static/x.js',
+      '/oauth/token',
+      '/mcp',
+      '/og',
+      '/.well-known/oauth-authorization-server',
+      '/login',
+      '/favicon.ico',
+    ])
+      expect(matches(path), path).toBe(false);
   });
 });

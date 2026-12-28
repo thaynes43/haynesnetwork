@@ -7,6 +7,7 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getServerSession } from '@hnet/auth';
 import { effectiveSectionLevel } from '@hnet/api';
+import { signInPath } from '@/lib/sign-in-path';
 import { YtdlsubItemDetail } from './ytdlsub-item-detail';
 
 export default async function YtdlsubItemPage({
@@ -16,7 +17,7 @@ export default async function YtdlsubItemPage({
 }) {
   const { library, ratingKey } = await params;
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login');
+  if (!session) redirect(await signInPath());
   if (effectiveSectionLevel(session.user.role, 'ytdlsub') === 'disabled') redirect('/library');
   if (library !== 'peloton' && library !== 'youtube') redirect('/library');
   if (!/^\d{1,12}$/.test(ratingKey)) redirect('/library');

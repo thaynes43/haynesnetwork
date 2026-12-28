@@ -522,6 +522,9 @@ importers:
       '@hnet/metrics':
         specifier: workspace:*
         version: link:../metrics
+      '@hnet/openlibrary':
+        specifier: workspace:*
+        version: link:../openlibrary
       '@hnet/plex':
         specifier: workspace:*
         version: link:../plex

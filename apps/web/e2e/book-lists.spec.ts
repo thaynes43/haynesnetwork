@@ -4,7 +4,14 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readRuntimeEnv } from './support/env';
-import { armAndConfirm, expectViewportFit, openUserMenu, signIn } from './support/helpers';
+import {
+  armAndConfirm,
+  expectViewportFit,
+  openUserMenu,
+  selectStubUser,
+  signIn,
+  SIGN_IN_BUTTON,
+} from './support/helpers';
 import { STUB_USERS } from './support/stub-oidc';
 
 const MOON = 'OL100W';
@@ -63,6 +70,40 @@ test('a role without Integrations is refused', async ({ page }) => {
   await expect(page.getByTestId('integrations-unavailable')).toBeVisible();
   const refused = await page.request.get('/api/trpc/bookLists.lists');
   expect(refused.status()).toBe(403);
+});
+
+test('a link to the page comes back to it after sign-in', async ({ page }) => {
+  await selectStubUser('admin');
+  await page.goto('/integrations/book-lists?tab=find');
+  await expect(page).toHaveURL(/\/login\?next=%2Fintegrations%2Fbook-lists%3Ftab%3Dfind$/);
+  await expect(async () => {
+    if (new URL(page.url()).pathname === '/login')
+      await page.getByRole('button', { name: SIGN_IN_BUTTON }).click({ timeout: 2_000 });
+    await page.waitForURL('/integrations/book-lists?tab=find', { timeout: 5_000 });
+  }).toPass({ timeout: 30_000, intervals: [250, 500, 1_000] });
+  await expect(page.getByRole('heading', { name: 'Book lists' })).toBeVisible();
+});
+
+test('a crafted return address never leaves the site', async ({ page }) => {
+  await signIn(page, 'admin');
+  for (const next of ['https://evil.example/', '//evil.example/', '/\\evil.example']) {
+    await page.goto(`/login?next=${encodeURIComponent(next)}`);
+    await expect(page).toHaveURL('/');
+  }
+});
+
+test('a title Open Library cannot answer as words is still found', async ({ page }) => {
+  test.setTimeout(60_000);
+  await signIn(page, 'admin');
+  await open(page);
+  await openLibrary('slow-words');
+  try {
+    await search(page, 'Paper Moon');
+    // Its books are ready when the words fail.
+    await expect(row(page)).toContainText('The Paper Moon', { timeout: 15_000 });
+  } finally {
+    await openLibrary('ok');
+  }
 });
 
 test('find by title and author, save, reload, then ask for the audiobook only', async ({

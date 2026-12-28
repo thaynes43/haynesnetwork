@@ -13,6 +13,7 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getServerSession } from '@hnet/auth';
 import { effectiveSectionLevel } from '@hnet/api';
+import { signInPath } from '@/lib/sign-in-path';
 import { WantedDetail } from './wanted-detail';
 
 export default async function WantedRequestPage({
@@ -26,7 +27,7 @@ export default async function WantedRequestPage({
   const fromParam = (await searchParams).from;
   const from = typeof fromParam === 'string' ? fromParam : null;
   const session = await getServerSession(await headers());
-  if (!session) redirect('/login'); // defense in depth — the layout already gates
+  if (!session) redirect(await signInPath()); // defense in depth — the layout already gates
   const role = session.user.role;
   if (
     effectiveSectionLevel(role, 'books') === 'disabled' &&
