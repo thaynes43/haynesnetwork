@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.128.0](https://github.com/thaynes43/haynesnetwork/compare/v0.127.2...v0.128.0) (2026-12-28)
+
+
+### Features
+
+* add cached Open Library book search ([#1096](https://github.com/thaynes43/haynesnetwork/issues/1096)) ([a2e6ed1](https://github.com/thaynes43/haynesnetwork/commit/a2e6ed13d1eba7bd3c811e777294fd58446c3ca9))
+* add native book lists and per-format requests ([#1097](https://github.com/thaynes43/haynesnetwork/issues/1097)) ([38276ae](https://github.com/thaynes43/haynesnetwork/commit/38276aed124812f2fecee0bdd958f33690d80a11))
+
 ## [0.127.2](https://github.com/thaynes43/haynesnetwork/compare/v0.127.1...v0.127.2) (2026-12-25)
 
 
