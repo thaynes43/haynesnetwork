@@ -97,7 +97,9 @@ Fixtures only in CI; no CI test calls Open Library, Google Books or LazyLibraria
 
 Passing CI does not accept a release of search: the stub answers at once, and a search too slow for real people was released on 2026-12-28 with every check green. The owner that day: "Why wouldn't you test against the live feed? Mock data never ever enough."
 
-So after each release that touches search, `packages/sync/src/scripts/book-search-live.ts` runs in **every** web pod (OPS-004 §3). It runs the released search code with the app's database and limit against the real Open Library, past the cache, for "Foundation", "Educated", "Stephen King", a title with its author, and an ISBN, and each must return its known work. It signs nobody in and saves and requests nothing. What it cannot cover, the signed-in page, is for a person to try.
+Before a change to search merges, `HNET_LIVE_OPENLIBRARY=1 pnpm --filter web e2e book-lists-live.spec.ts` opens the page from a link, signs in a stub person and searches the real Open Library in a browser. CI skips it.
+
+After each release that touches search, `packages/sync/src/scripts/book-search-live.ts` runs in **every** web pod (OPS-004 §3). It runs the released search code with the app's database and limit against the real Open Library, past the cache, for "Foundation", "Educated", "Stephen King", a title with its author, and an ISBN, and each must return its known work. It signs nobody in and saves and requests nothing. What it cannot cover, the signed-in page, is for a person to try.
 
 ## Not in this version
 
