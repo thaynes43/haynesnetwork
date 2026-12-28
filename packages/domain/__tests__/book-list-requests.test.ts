@@ -23,12 +23,13 @@ import {
 import {
   getListBookStates,
   getListRequests,
+  getListRequestViews,
   listBookIdentityMatches,
   listLibraryMatch,
   requestListBook,
   runListBookRequests,
 } from '../src/book-list-requests';
-import { listRequestEvents } from '../src/book-request-events';
+import { listRequestEvents, updateBookRequests } from '../src/book-request-events';
 import { llAcquiredFormats } from '../src/ll-release-record';
 import { liveLlFormatOwners } from '../src/ll-release';
 import { getBookRequestDetail } from '../src/book-requests';
@@ -253,7 +254,6 @@ describe('native lists and request boundary (D-03/D-04)', () => {
     const row = await save();
     expect(llAcquiredFormats(row)).toEqual(['audiobook']);
     await t.db.transaction(async (tx) => {
-      const { updateBookRequests } = await import('../src/book-request-events');
       await updateBookRequests(
         tx,
         { writer: 'fixture', reason: 'll_pushed' },
@@ -840,6 +840,92 @@ it.each([
     ).toBe(true);
   },
 );
+
+describe('a Kavita series that holds several books', () => {
+  const author = book.authors[0]!;
+  const series = (...titles: string[]) =>
+    library({
+      source: 'kavita',
+      mediaKind: 'book',
+      title: 'A Court of Thorns and Roses',
+      attrs: { heldBooks: titles.map((title) => ({ title, author, isbn: null })) },
+    });
+  it('answers for each book by its own title, in its own format', async () => {
+    const item = await series(
+      'A Court of Thorns and Roses',
+      'A Court of Mist and Fury (A Court of Thorns and Roses, #2)',
+    );
+    expect(listLibraryMatch(book, 'ebook', [item])?.id).toBe(item.id);
+    expect(listLibraryMatch(book, 'audiobook', [item])).toBeNull();
+    expect(
+      listLibraryMatch({ ...book, title: 'A Court of Wings and Ruin' }, 'ebook', [item]),
+    ).toBeNull();
+    expect(listLibraryMatch({ ...book, authors: ['Another Writer'] }, 'ebook', [item])).toBeNull();
+  });
+  it('never lets a later volume named after the series stand for the first book', async () => {
+    const first = { ...book, title: 'A Court of Thorns and Roses' };
+    const later = await series(
+      'A Court of Thorns and Roses (A Court of Thorns and Roses #2)',
+      'A Court of Mist and Fury',
+    );
+    expect(listLibraryMatch(first, 'ebook', [later])).toBeNull();
+    const both = await series('A Court of Thorns and Roses (A Court of Thorns and Roses #1)', 'X');
+    expect(listLibraryMatch(first, 'ebook', [both])?.id).toBe(both.id);
+  });
+  it('lands an ebook request without a lookup or a push', async () => {
+    const item = await series('A Court of Thorns and Roses', book.title);
+    await save('ebook');
+    const f = fixture();
+    await runListBookRequests({ db: t.db, ...f, now });
+    expect(await request()).toMatchObject({ matchedBooksItemId: item.id, ebookStatus: 'landed' });
+    expect(f.gb.resolveVolume).not.toHaveBeenCalled();
+    expect(f.queue).not.toHaveBeenCalled();
+    expect(await getListRequestViews({ db: t.db, userId })).toMatchObject([
+      { format: 'ebook', state: { label: 'In your library', libraryItemId: item.id } },
+    ]);
+  });
+});
+
+describe('getListRequestViews', () => {
+  it.each([
+    ['requested', 'Looking for it'],
+    ['wanted', 'Looking for it'],
+    ['grabbed', 'Downloading'],
+    ['landed', 'Arriving'],
+    ['missing', 'Not found yet'],
+  ] as const)('reads %s as "%s" from the asked format only', async (audioStatus, label) => {
+    const row = await save();
+    await t.db.transaction((tx) =>
+      updateBookRequests(
+        tx,
+        { writer: 'fixture', reason: 'll_reconciled' },
+        eq(bookRequests.id, row.id),
+        { audioStatus },
+      ),
+    );
+    const view = { workKey: book.workKey, format: 'audiobook', authors: book.authors };
+    expect(await getListRequestViews({ db: t.db, userId })).toMatchObject([
+      { ...view, id: row.id, title: book.title, state: { label, libraryItemId: null } },
+    ]);
+    expect(await getListRequestViews({ db: t.db, userId: otherId })).toEqual([]);
+  });
+  it('a missed lookup reads "Not found yet", and the newest request comes first', async () => {
+    const row = await save();
+    await requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'ebook' });
+    await t.db.transaction((tx) =>
+      updateBookRequests(
+        tx,
+        { writer: 'fixture', reason: 'list_lookup_missed' },
+        eq(bookRequests.id, row.id),
+        { mintBackoffCount: 1 },
+      ),
+    );
+    expect(await getListRequestViews({ db: t.db, userId })).toMatchObject([
+      { format: 'ebook', state: { label: 'Looking for it' } },
+      { format: 'audiobook', state: { label: 'Not found yet' } },
+    ]);
+  });
+});
 
 it('a boxed-set mirror cannot satisfy its single ebook even when its one exposed chapter has that title', async () => {
   const item = await library({

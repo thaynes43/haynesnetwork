@@ -10,13 +10,23 @@ import {
   type BookRequestStatus,
   type DbClient,
 } from '@hnet/db';
-import { GbClassificationUnavailableError, gbLanguageMatches, type GbVolume } from '@hnet/goodreads';
+import {
+  GbClassificationUnavailableError,
+  gbLanguageMatches,
+  type GbVolume,
+} from '@hnet/goodreads';
 import { resolveDb } from './db-client';
 import { BookListRefusedError, NotFoundError } from './errors';
 import { insertBookRequest, updateBookRequests } from './book-request-events';
 import { guardedGbResolve, peekGbQuotaGate, type GbQuotaGuardedResolver } from './gb-quota-breaker';
 import { gbBudgetCanStart, type GbBudgetTracker, type GbCallMeter } from './gb-call-budget';
-import { mintBackoffKey, mintBackoffUntil, pairingBooksItemIdentity } from './format-pairing';
+import {
+  heldBookIdentities,
+  mintBackoffKey,
+  mintBackoffUntil,
+  pairingBooksItemIdentity,
+} from './format-pairing';
+import { llSeriesPositions } from './ll-book-check';
 import { pairingCreditsAgree, pairingTitleKey } from './pairing-work-identity';
 import { listBookIdentityMatches, listBookIsPackaged } from './book-list-identity';
 export { listBookIdentityMatches } from './book-list-identity';
@@ -38,6 +48,13 @@ export type ListBookFormat = 'ebook' | 'audiobook';
 type Owner = { db?: DbClient; userId: string };
 const statusOf = (row: BookRequestRow) =>
   row.listFormat === 'ebook' ? row.ebookStatus : row.audioStatus;
+
+/** F10: known languages without English refuse a request; an unknown language does not. */
+export function listBookRequestable(book: Pick<BookListCandidate, 'languages'>): boolean {
+  return (
+    book.languages.length === 0 || book.languages.some((l) => /^(en|eng|english)(-|$)/i.test(l))
+  );
+}
 
 /** No network call. The partial unique index arbitrates truly concurrent presses. */
 export async function requestListBook(input: Owner & { workKey: string; format: ListBookFormat }) {
@@ -63,7 +80,7 @@ export async function requestListBook(input: Owner & { workKey: string; format: 
       .for('share');
     if (!item) throw new NotFoundError('Book not found on your lists');
     const book = item.snapshot;
-    if (book.languages.length > 0 && !book.languages.some((l) => /^(en|eng|english)(-|$)/i.test(l)))
+    if (!listBookRequestable(book))
       throw new BookListRefusedError(
         'Only English books can be requested. This work has no known English edition.',
       );
@@ -72,7 +89,7 @@ export async function requestListBook(input: Owner & { workKey: string; format: 
       {
         writer: 'requestListBook',
         reason: 'list_want_minted',
-        detail: { authors: book.authors },
+        detail: { authors: book.authors, coverId: book.coverId },
         actor: 'user',
         actorUserId: input.userId,
       },
@@ -108,6 +125,16 @@ export async function getListRequests(input: Owner) {
     .orderBy(asc(bookRequests.createdAt), asc(bookRequests.id));
 }
 
+/** "Series (Series #2)" reads as the bare series title once stripped, which is also the first book's title. */
+function namesLaterVolumeOnly(book: { sourceTitle: string; title: string }, series: string) {
+  const positions = llSeriesPositions(book.sourceTitle);
+  return (
+    pairingTitleKey(book.title) === pairingTitleKey(series) &&
+    positions.size > 0 &&
+    !positions.has(1)
+  );
+}
+
 /** #693: full physical work identity, indexed once per batch, never aggregate series titles. */
 function listLibraryIndex(items: readonly (typeof booksItems.$inferSelect)[]) {
   const byTitle = new Map<
@@ -120,18 +147,21 @@ function listLibraryIndex(items: readonly (typeof booksItems.$inferSelect)[]) {
   for (const item of items) {
     if (item.deletedAt !== null || (item.mediaKind !== 'book' && item.mediaKind !== 'audiobook'))
       continue;
+    if (isForeignLanguage(readItemLanguage(item.attrs)) || listBookIsPackaged(item)) continue;
     const identity = pairingBooksItemIdentity(item);
-    if (
-      identity.kind !== 'one' ||
-      isForeignLanguage(readItemLanguage(item.attrs)) ||
-      listBookIsPackaged(item) ||
-      listBookIsPackaged(identity)
-    )
-      continue;
-    const key = `${item.mediaKind}:${pairingTitleKey(identity.title)}`;
-    const bucket = byTitle.get(key) ?? [];
-    bucket.push({ item, identity });
-    byTitle.set(key, bucket);
+    const identities =
+      identity.kind === 'one'
+        ? [identity]
+        : identity.kind === 'multi_book'
+          ? heldBookIdentities(item).filter((book) => !namesLaterVolumeOnly(book, item.title))
+          : [];
+    for (const identity of identities) {
+      if (listBookIsPackaged(identity)) continue;
+      const key = `${item.mediaKind}:${pairingTitleKey(identity.title)}`;
+      const bucket = byTitle.get(key) ?? [];
+      bucket.push({ item, identity });
+      byTitle.set(key, bucket);
+    }
   }
   return (book: Pick<BookListCandidate, 'title' | 'authors'>, format: ListBookFormat) => {
     const key = `${format === 'ebook' ? 'book' : 'audiobook'}:${pairingTitleKey(book.title)}`;
@@ -143,6 +173,12 @@ function listLibraryIndex(items: readonly (typeof booksItems.$inferSelect)[]) {
   };
 }
 
+const listLibraryItems = (db: DbClient) =>
+  db
+    .select()
+    .from(booksItems)
+    .where(and(isNull(booksItems.deletedAt), inArray(booksItems.mediaKind, ['book', 'audiobook'])));
+
 export function listLibraryMatch(
   book: Pick<BookListCandidate, 'title' | 'authors'>,
   format: ListBookFormat,
@@ -151,20 +187,106 @@ export function listLibraryMatch(
   return listLibraryIndex(items)(book, format);
 }
 
+export type ListBookLabel =
+  'In your library' | 'Arriving' | 'Downloading' | 'Looking for it' | 'Not found yet';
 export type ListBookState = {
-  label: 'In your library' | 'Arriving' | 'Downloading' | 'Looking for it' | 'Not found yet' | null;
+  label: ListBookLabel | null;
   libraryItemId: string | null;
   requestId: string | null;
 };
+
+/** D-06. The library answers first; a request speaks only for the format it asked for. */
+function listBookState(
+  held: { id: string } | null,
+  request: BookRequestRow | undefined,
+): ListBookState {
+  const status = request ? statusOf(request) : null;
+  const label = held
+    ? 'In your library'
+    : status === 'landed'
+      ? 'Arriving'
+      : status === 'grabbed'
+        ? 'Downloading'
+        : status === 'missing' || (request?.mintBackoffCount ?? 0) > 0
+          ? 'Not found yet'
+          : status === 'requested' || status === 'wanted'
+            ? 'Looking for it'
+            : null;
+  return { label, libraryItemId: held?.id ?? null, requestId: request?.id ?? null };
+}
+
+/** The mint's immutable detail keeps the complete credits and cover after the list item is gone. */
+async function listMintDetails(db: DbClient, requestIds: readonly string[]) {
+  if (requestIds.length === 0)
+    return new Map<string, { authors: string[] | null; coverId: number | null }>();
+  const mints = await db
+    .select({ requestId: bookRequestEvents.requestId, detail: bookRequestEvents.detail })
+    .from(bookRequestEvents)
+    .where(
+      and(
+        inArray(bookRequestEvents.requestId, [...requestIds]),
+        eq(bookRequestEvents.kind, 'mint'),
+      ),
+    );
+  return new Map(
+    mints.map(({ requestId, detail }) => [
+      requestId,
+      {
+        authors:
+          Array.isArray(detail?.authors) && detail.authors.every((a) => typeof a === 'string')
+            ? (detail.authors as string[])
+            : null,
+        coverId: typeof detail?.coverId === 'number' ? detail.coverId : null,
+      },
+    ]),
+  );
+}
+
+export interface ListRequestView {
+  id: string;
+  workKey: string;
+  format: ListBookFormat;
+  title: string;
+  authors: string[];
+  coverId: number | null;
+  requestedAt: Date;
+  state: ListBookState;
+}
+
+/** D-06 for My requests: newest first, whether or not the book is still on a list. */
+export async function getListRequestViews(input: Owner): Promise<ListRequestView[]> {
+  const db = resolveDb(input.db);
+  const rows = await getListRequests({ db, userId: input.userId });
+  if (rows.length === 0) return [];
+  const mints = await listMintDetails(
+    db,
+    rows.map((r) => r.id),
+  );
+  const matchLibrary = listLibraryIndex(await listLibraryItems(db));
+  return rows
+    .map((row) => {
+      const mint = mints.get(row.id);
+      const authors = mint?.authors ?? (row.author ? [row.author] : []);
+      const format = row.listFormat!;
+      return {
+        id: row.id,
+        workKey: row.listWorkKey!,
+        format,
+        title: row.title,
+        authors,
+        coverId: mint?.coverId ?? null,
+        requestedAt: row.createdAt,
+        state: listBookState(matchLibrary({ title: row.title, authors }, format), row),
+      };
+    })
+    .reverse();
+}
 
 /** D-06, batched and user-scoped. `landed` on the unasked side is never read. */
 export async function getListBookStates(input: Owner & { works: readonly BookListCandidate[] }) {
   if (input.works.length === 0) return {};
   const db = resolveDb(input.db);
-  const items = await db
-    .select()
-    .from(booksItems)
-    .where(and(isNull(booksItems.deletedAt), inArray(booksItems.mediaKind, ['book', 'audiobook'])));
+  const items = await listLibraryItems(db);
   const matchLibrary = listLibraryIndex(items);
   const requests = input.works.length
     ? await db
@@ -183,25 +305,11 @@ export async function getListBookStates(input: Owner & { works: readonly BookLis
     : [];
   const out: Record<string, Record<ListBookFormat, ListBookState>> = {};
   for (const book of input.works) {
-    const state = (format: ListBookFormat): ListBookState => {
-      const held = matchLibrary(book, format);
-      const request = requests.find(
-        (r) => r.listWorkKey === book.workKey && r.listFormat === format,
+    const state = (format: ListBookFormat) =>
+      listBookState(
+        matchLibrary(book, format),
+        requests.find((r) => r.listWorkKey === book.workKey && r.listFormat === format),
       );
-      const status = request ? statusOf(request) : null;
-      const label = held
-        ? 'In your library'
-        : status === 'landed'
-          ? 'Arriving'
-          : status === 'grabbed'
-            ? 'Downloading'
-            : status === 'missing' || (request?.mintBackoffCount ?? 0) > 0
-              ? 'Not found yet'
-              : status === 'requested' || status === 'wanted'
-                ? 'Looking for it'
-                : null;
-      return { label, libraryItemId: held?.id ?? null, requestId: request?.id ?? null };
-    };
     out[book.workKey] = { ebook: state('ebook'), audiobook: state('audiobook') };
   }
   return out;
@@ -282,35 +390,14 @@ export async function runListBookRequests(input: {
     input.logger?.info?.('goodreads-sync: list hand-off complete', { ...report });
     return report;
   }
-  const items = await db
-    .select()
-    .from(booksItems)
-    .where(and(isNull(booksItems.deletedAt), inArray(booksItems.mediaKind, ['book', 'audiobook'])));
+  const items = await listLibraryItems(db);
   const matchLibrary = listLibraryIndex(items);
   // The mint's immutable detail preserves complete coauthor boundaries after list/item deletion.
-  const mints = rows.length
-    ? await db
-        .select({ requestId: bookRequestEvents.requestId, detail: bookRequestEvents.detail })
-        .from(bookRequestEvents)
-        .where(
-          and(
-            inArray(
-              bookRequestEvents.requestId,
-              rows.map((r) => r.id),
-            ),
-            eq(bookRequestEvents.kind, 'mint'),
-          ),
-        )
-    : [];
-  const authorsOf = new Map(
-    mints.map((event) => [
-      event.requestId,
-      Array.isArray(event.detail?.authors) &&
-      event.detail.authors.every((a) => typeof a === 'string')
-        ? (event.detail.authors as string[])
-        : null,
-    ]),
+  const mints = await listMintDetails(
+    db,
+    rows.map((r) => r.id),
   );
+  const authorsOf = new Map([...mints].map(([id, mint]) => [id, mint.authors]));
   // A failed snapshot is not evidence of absence: never add or settle from it.
   const readSnapshot = () =>
     input.ll.read.getAllBookStatuses().catch(() => new Map<string, LlBookStatus>());

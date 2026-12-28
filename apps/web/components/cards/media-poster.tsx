@@ -22,12 +22,15 @@ export function MediaPoster({
   kind,
   alt,
   shape = 'poster',
+  referrerPolicy,
 }: {
   posterUrl: string | null;
   kind: string;
   alt: string;
   /** 'poster' = the 2:3 `.poster-box` (KindIcon fallback); 'still' = the 16:9 `.epi-still`. */
   shape?: 'poster' | 'still';
+  /** For a cover on another site (DESIGN-056 D-08), so it isn't told which page asked. */
+  referrerPolicy?: 'no-referrer';
 }) {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -61,6 +64,7 @@ export function MediaPoster({
           alt={alt}
           loading="lazy"
           decoding="async"
+          referrerPolicy={referrerPolicy}
           onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}
         />

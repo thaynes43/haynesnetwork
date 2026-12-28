@@ -218,7 +218,10 @@ export function AboutContent({ trashWindowDays }: { trashWindowDays: number }) {
           you add to your Plex Watchlist gets picked up by Seerr as well.
         </p>
         <p>
-          Book requests from Goodreads shelves are unavailable. See the{' '}
+          Books have their own page. If your account includes Integrations, open{' '}
+          <Link href="/integrations/book-lists">Book lists</Link> to find a book, save it, and ask
+          for the ebook or the audiobook. Book requests from Goodreads shelves are unavailable. See
+          the{' '}
           <Link href="/integrations/goodreads">Goodreads integration</Link> for your saved shelves.
         </p>
       </AboutSection>

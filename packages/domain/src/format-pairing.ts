@@ -456,6 +456,22 @@ export function pairingBooksItemIdentity(
   return pairingIdentity({ ...item, heldBooks: readHeldBooks(item.attrs), authors: readSourceAuthors(item.attrs) });
 }
 
+/**
+ * DESIGN-056 D-05 — every named physical book in one mirror row. A Kavita row is a SERIES, so a multi-book row is not
+ * one identity, but each book it holds still has its own title and Writers. Unnamed or ambiguous books are left out.
+ */
+export function heldBookIdentities(
+  item: Pick<typeof booksItems.$inferSelect, 'mediaKind' | 'title' | 'author' | 'attrs'>,
+): Array<{ sourceTitle: string; title: string; author: string | null; authors: readonly string[] }> {
+  if (item.mediaKind !== 'book') return [];
+  return (readHeldBooks(item.attrs) ?? []).flatMap((book) => {
+    if (!book.title?.trim() || heldBookWritersAmbiguous(book)) return [];
+    const author = heldBookAuthor(book, item.author);
+    const title = stripAuthorDecoration(stripSeriesDecoration(book.title, item.title), author).trim();
+    return [{ sourceTitle: book.title, title, author, authors: heldBookAuthors(book) }];
+  });
+}
+
 export function pairingBooksItemSourceUncertain(
   item: Pick<typeof booksItems.$inferSelect, 'mediaKind' | 'title' | 'author' | 'isbn' | 'attrs'>,
 ): boolean {

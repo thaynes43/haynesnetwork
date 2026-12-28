@@ -1,7 +1,7 @@
 # DESIGN-056: Native book lists and requests
 
 - **Status:** Accepted
-- **Last updated:** 2026-12-25
+- **Last updated:** 2026-12-28
 - **Satisfies:** PRD-001 R-273; governed by ADR-127, ADR-055, ADR-101
 
 ## Overview
@@ -43,7 +43,7 @@ Every place that branches on origin is reviewed for `list`: LazyLibrarian Releas
 
 Hosted in the hourly `goodreads-sync` run, after the integrations and before the Release drain, whether or not any integration exists. For each open list request:
 
-1. **Library first.** A live `books_items` row of the wanted media kind, matched by full title key and agreeing authors, lands it. The other kind never does.
+1. **Library first.** A live `books_items` row of the wanted media kind, matched by full title key and agreeing authors, lands it. The other kind never does. A Kavita row is a series: each book it holds is matched by its own title and Writers, never by the series title, and a later volume that carries only the series name does not stand for the first book (added 2026-12-28; before, a series of two or more books never matched).
 2. **Resolve.** With no `ll_book_id`: `guardedGbResolve` by ISBN then title and author, on the `goodreads` budget slice. The volume must be English, not a comic, not an omnibus, and pass `llBookMismatch` and `llBookAuthorMismatch`. A miss uses the existing Mint Backoff (1, 3, 7, 30 days). A quota or network failure is not a miss and leaves the request as it was.
 3. **Push** the one format: `addBook` only when LazyLibrarian lacks the book, then `queueBook`, then one `searchBook`, with the existing held, downloading, language and mismatch guards and the recent-search rule. The run's `searchCoverage` map is shared.
 4. **Reconcile** from one `getAllBooks` snapshot, with the existing helpers.
@@ -63,13 +63,27 @@ One failing request never stops the rest.
 
 "Not found yet" is a statement about a request. "Search is unavailable" is a statement about Open Library. They never share wording.
 
+My requests reads the same label for each request. Its title, full credits and cover come from the request and its mint event, so it does not need the book to be on a list.
+
 ### D-07 API (`bookLists` router, every procedure `integrationsProcedure`)
 
 `search`, `lists`, `list`, `createList`, `renameList`, `deleteList`, `addItem`, `removeItem`, `request`, `requests`. The user id always comes from the session.
 
+- `search` is a mutation: the words travel in the request body, never in a logged URL, and nothing repeats the call by itself.
+- `lists` carries the work keys on each list, so a search result can say it is saved.
+- A library link is sent only to a person who has the `books` section.
+- A refusal (`BOOK_LIST_REFUSED`, such as a list name already in use) and a mistyped ISBN come back in words.
+
 ### D-08 Pages
 
-`/integrations/book-lists`, reached from a card on the Integrations hub: **Find**, **My lists** and **My requests**. My requests shows every list request, including those whose book left the list. Delete uses `ConfirmButton`. Buttons reserve their width (hard rule 9). Covers come from `covers.openlibrary.org` by cover id, with the existing placeholder on failure. "Find it elsewhere" links to Open Library, WorldCat, OverDrive and Bookshop.org searches, in a new tab with `rel="noopener noreferrer"`.
+`/integrations/book-lists`, reached from the first card on the Integrations hub: **Find**, **My lists** and **My requests** (`?tab=`, with `?list=` for the open list).
+
+- **Find** has one box for a title, an ISBN or any words, and an optional author. An ISBN is recognised by its shape. With an author it is a title search; without one, a search of any words, or of titles when fewer than three characters are given. The results stay while the person looks at the other tabs.
+- **Save** and **Request ebook** / **Request audiobook** are separate buttons. Saving never requests. Requesting a book that is on no list saves it first, to the list chosen under "Save books to", because D-04 needs a saved book; the page says so.
+- A request button and the state that replaces it share one box. After any press, an error included, the page reads the person's requests again, so a reply lost on the way back still shows the request it made.
+- **My requests** shows every list request, newest first, including those whose book left the list.
+- Remove and Delete use `ConfirmButton`. Buttons reserve their width and each row reserves one line for its message (hard rule 9).
+- Covers come from `covers.openlibrary.org` by cover id with no referrer, and fall back to the existing placeholder. "Find it elsewhere" links to Open Library, WorldCat, OverDrive and Bookshop.org searches, in a new tab with `rel="noopener noreferrer"`.
 
 ### D-09 Tests
 

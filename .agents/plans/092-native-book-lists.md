@@ -1,6 +1,6 @@
 # PLAN-092: Native book lists (OP1504)
 
-- **Status:** Resumed 2026-12-27 for OP1504 only (#14345). Codex owns execution in `haynesnetwork-1227-202836`. The original coordinator remains paused.
+- **Status:** In progress. Resumed 2026-12-28 by the owner. Execution: `haynesnetwork-1228-174752`.
 - **Design:** ADR-127, DESIGN-056. Coordinator: `haynesnetwork-1225-134723`. The tracker item is OP1504; progress and evidence live there.
 
 | Slice | Scope | Depends on |
@@ -18,7 +18,19 @@ Keep the two releases separate. Before the first, exercise rejected LazyLibraria
 
 Verify the first image on all web replicas and sync jobs, including the absence of old active workers, before starting S3. Exercise writes only on isolated synthetic data. Record CI, published images, rollout and personal acceptance separately in OP1504.
 
-## State at the 2026-12-25 pause
+## State, 2026-12-28
+
+| Slice | Source | Released |
+|---|---|---|
+| S1 search | #1096 | v0.128.0 (#1098) |
+| S2 lists, requests, hand-off | #1097 | v0.128.0 (#1098) |
+| S3 router, pages, hub card, e2e | this change | the release after v0.128.0 |
+
+v0.128.0 rolls out alone, and every old web pod and job is gone, before the S3 release: v0.127.2 mishandles `list` rows. Live state and acceptance evidence are in OP1504.
+
+S3 also closes a gap found on 2026-12-28: a Kavita series holding several books never matched, so an owned ebook offered a Request button and a finished ebook request would have stayed on "Arriving".
+
+## State at the 2026-12-25 pause (historical)
 
 | Slice | State |
 |---|---|
@@ -27,9 +39,8 @@ Verify the first image on all web replicas and sync jobs, including the absence 
 | S2 lists, requests, hand-off | #1097, held draft, head `80a66a43`. An independent review at `0eea7ee3` asked for changes; the triage (items A to J) is on the PR, and the worker reports all fixed. That head has not been reviewed. |
 | S3 pages | Not started. Brief below. |
 
-Nothing is released, installed or accepted.
 
-## To resume
+## To resume (historical)
 
 1. On #1097: confirm the required checks, review `7d694b82..80a66a43`, rebase, refresh the journal `when`, merge.
 2. Release and deploy #1097 alone. The version before it mishandles `list` rows (its Release drain can unqueue them and its detail page can show them), so it must be gone before a request can exist.
