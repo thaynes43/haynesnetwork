@@ -212,12 +212,14 @@ const sabQueueSlotSchema = z
     nzo_id: z.string(),
     filename: z.string().optional(),
     percentage: z.union([z.string(), z.number()]).optional(),
+    mb: z.union([z.string(), z.number()]).optional(),
+    mbleft: z.union([z.string(), z.number()]).optional(),
     status: z.string().optional(),
     cat: z.string().optional(),
   })
   .passthrough();
 const sabQueueSchema = z
-  .object({ queue: z.object({ slots: z.array(sabQueueSlotSchema).optional() }).passthrough() })
+  .object({ queue: z.object({ kbpersec: z.union([z.string(), z.number()]).optional(), slots: z.array(sabQueueSlotSchema).optional() }).passthrough() })
   .passthrough();
 
 /** A tolerant SAB history slot. `storage` is the completed path (the strand-location signal). */
@@ -245,6 +247,11 @@ export interface SabQueueSlot {
   /** SAB status (Downloading / Queued / Paused / Verifying / Repairing / Extracting / Fetching). */
   status: string;
   category: string | null;
+  /** Its size and what is left of it, in megabytes, repair files included. Not there when SAB does not say. */
+  mb?: number;
+  mbLeft?: number;
+  /** The speed of the whole client at this moment, in megabytes a second. */
+  mbPerSecond?: number;
 }
 
 /** A normalized SAB history entry (terminal). `status` is Completed | Failed. */
@@ -291,6 +298,12 @@ function toPct(v: string | number | undefined): number {
   const n = typeof v === 'number' ? v : v != null ? Number.parseFloat(v) : NaN;
   if (!Number.isFinite(n)) return 0;
   return Math.max(0, Math.min(100, n));
+}
+
+/** A number SAB sends as text, or undefined when it is none. */
+function toNumber(v: string | number | undefined): number | undefined {
+  const n = typeof v === 'number' ? v : Number.parseFloat(v ?? '');
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
 }
 
 /**
@@ -347,12 +360,17 @@ export class SabnzbdReadClient {
   /** `mode=queue` — the still-downloading slots (progress %). */
   async getQueue(): Promise<SabQueueSlot[]> {
     const data = await this.getJson({ mode: 'queue' }, sabQueueSchema);
+    const speed = toNumber(data.queue.kbpersec);
+    const known = (key: 'mb' | 'mbLeft' | 'mbPerSecond', n: number | undefined) => (n === undefined ? {} : { [key]: n });
     return (data.queue.slots ?? []).map((s) => ({
       nzoId: s.nzo_id,
       name: s.filename ?? '',
       percentage: toPct(s.percentage),
       status: s.status ?? 'Downloading',
       category: s.cat ?? null,
+      ...known('mb', toNumber(s.mb)),
+      ...known('mbLeft', toNumber(s.mbleft)),
+      ...known('mbPerSecond', speed === undefined ? undefined : speed / 1024),
     }));
   }
 

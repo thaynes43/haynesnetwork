@@ -126,7 +126,7 @@ describe('repair-guide.ts arguments', () => {
 
   it('says before a rollout whether a one-press Fix is open, and its exit code says it too (OPS-020)', () => {
     expect(openFixRunsCheck([], { on: false })).toEqual({ code: 0, lines: ['No Fix run is open.'] });
-    expect(openFixRunsCheck([], { on: true })).toEqual({ code: 0, lines: ['No Fix run is open.', expect.stringContaining('--fix-engine off') as string] });
+    expect(openFixRunsCheck([], { on: true })).toEqual({ code: 3, lines: ['No Fix run is open.', expect.stringContaining('--fix-engine off') as string] });
     const { code, lines } = openFixRunsCheck([{ id: 'run-1', state: 'downloading', createdAt: new Date('2026-12-29T12:00:00Z') }], { on: false });
     expect(code).toBe(2);
     expect(lines[0]).toBe('DO NOT CHANGE THE IMAGE: 1 Fix run is open.');

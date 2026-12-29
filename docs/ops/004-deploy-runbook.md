@@ -151,8 +151,8 @@ kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scrip
 ```
 
 Go on only when it says `No Fix run is open.` and ends with exit code 0. It ends with 2 while a run is open, and lists it: end that run
-first (OPS-020 section 1, step 2). When it adds that the engine is on, turn the engine off, run it again, and turn it on after
-the rollout. An image from before this command answers `unknown command`: use `fix-show` there, which lists the runs. An image
+first (OPS-020 section 1, step 2). It ends with 3 when none is open but the engine is on, so that one can start at any moment: turn
+the engine off, run it again, and turn it on after the rollout. An image from before this command answers `unknown command`: use `fix-show` there, which lists the runs. An image
 without `fix-show` has no engine, so nothing can be open.
 
 1. In `haynes-ops`, edit

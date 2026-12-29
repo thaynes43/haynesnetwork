@@ -25,7 +25,8 @@ a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5
 2. **No rollout and no rollback while a run is open, and no merge in haynes-ops for this app.** This covers a new image, an
    older image, any change to this app there, and a changed secret, which restarts the pods by itself. An older image does not know that a run holds a
    download. Its clean-up job (hourly, at :25) can then import the finished download over the episode, and **the old file is
-   lost**. Agree with whoever may merge or release today, and have them run this first. It ends with exit code 2 while a run is open:
+   lost**. Agree with whoever may merge or release today, and have them run this first. It ends with exit code 2 while a run is open, with 3 when none is but the engine is on, so that one can
+   start at any moment, and with 0 only when the image may be changed:
 
    ```sh
    kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-open
@@ -49,7 +50,7 @@ a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5
    holds two episodes. The engine looks for such a download before each step that counts and then waits, ends or keeps the old
    file (section 5), but Sonarr can be faster. So start with nothing for this show in Sonarr's queue.
 
-   No other run is open:
+   No other run is open (exit code 0, or 3 when the engine is on already):
 
    ```sh
    kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-open
@@ -281,6 +282,8 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | The run waits for `a search of Sonarr's` | Someone searches for this show, or Sonarr does. It goes on by itself when that search has ended. Look at System, Tasks in Sonarr. |
 | `Another download for this episode appeared`, or `for the spare episode` | Somebody else's download. Before the exchange the run ends and the old file is in place. Leave that download or remove it by hand; it is not ours. |
 | The run waits at `THE DELETE` for `another download that may be for the episode to go` | Both files are safe. That download may still replace the new copy, so the old file is kept, for at most 24 hours. Remove that download in Sonarr if it is not wanted, or wait for `needs_staff`. |
+| After a stop the run waits for `our download to leave the queue`, and the download is in neither Sonarr nor SABnzbd | It ends by itself: after a minute of looks when Sonarr had recorded the grab, otherwise after 10 minutes. |
+| `Sonarr did not answer after the grab, so its download was taken out again` | As designed. The engine waits for Sonarr only while the download certainly has some way to go, for 10 minutes at most. It takes the same release again or the next one. |
 | Someone has to roll out or roll back | Stop the run and let it end first (section 1, step 2). |
 | `needs_staff` | Nothing more happens by itself. Read the report: it says what is on the episode and on the spare episode. |
 
@@ -294,5 +297,7 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 
 - **Nothing refuses a rollout by itself.** `fix-open` says whether a run is open, and a person has to ask it (section 1, step 2,
   and OPS-004 section 2). haynes-ops does not run it, and Flux does not wait for it.
+- **One start of the job can last about an hour.** It takes up runs for 30 minutes, and a pass that begins at the end of those can
+  take 30 minutes itself. Give the job no shorter time limit.
 - **Up to four runs are worked on side by side**, each of another show. With four slow ones a fifth waits for up to 30 minutes.
   Every run also waits while Sonarr carries out an import, whoever asked for it.

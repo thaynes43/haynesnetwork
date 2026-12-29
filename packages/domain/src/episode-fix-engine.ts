@@ -73,10 +73,22 @@ export const FIX_NO_PROGRESS_MS = 6 * HOUR;
 /** A finished download is held at most this long before it is staged. */
 export const FIX_HOLD_MS = 30 * MINUTE;
 export const FIX_GRAB_LOOKUP_MS = 10 * MINUTE;
-/** After a grab, how long Sonarr may be away before its download is taken out of the client without asking it, once that is no longer fetching it. */
+/** After a grab, how long to ask a Sonarr that is away while the client does not list the download either. */
 export const FIX_GRAB_ANSWER_MS = 2 * MINUTE;
+/** And how long while the client is certainly still fetching it. Then it is taken out of the client without asking Sonarr. */
+export const FIX_GRAB_WAIT_MS = 10 * MINUTE;
+/** One or two errors right after a grab are no reason for that yet. */
+export const FIX_GRAB_BLIP_MS = 10_000;
+/** So long a download must still take, at the least, to be left alone while Sonarr is away. */
+export const FIX_GRAB_LEFT_MS = MINUTE;
+/** The speed a client may reach at any moment, whatever it says now: 3 GB in two minutes. */
+const FAST_MB_PER_SECOND = 25;
+/** The part of a job that can be repair blocks, which are counted as left and are often never fetched. */
+const REPAIR_PART = 0.2;
 /** Sonarr's queue is empty for a while after a restart, so a download is gone only after this long. */
 export const FIX_QUEUE_GONE_MS = 10 * MINUTE;
+/** When a run ends: a download that Sonarr had recorded and that neither list shows for this long is gone. */
+export const FIX_GONE_SURE_MS = MINUTE;
 /** A download that nothing holds: how long to look for it in Sonarr's queue before the client is asked to remove it. */
 export const FIX_LOOSE_LOOK_MS = 20_000;
 /** And how long one pass looks for it when neither list shows it. While the client lists it, the pass goes on to its limit. */
@@ -109,8 +121,8 @@ export interface FixJob {
   name: string;
   /** Where a completed job put its files. Removing the job in the client leaves this folder on the disk. */
   folder?: string;
-  /** The client is still fetching it, or holds it back: nothing can import it yet. */
-  downloading?: boolean;
+  /** Only while the client says that it is fetching it: what is left of it, of how much, and the client's speed now. */
+  left?: { mb: number; ofMb: number; mbPerSecond: number };
 }
 /** The one download client whose own list this app reads (decision 11). Sonarr may have others, which it cannot look into. */
 export interface FixDownloadClient {
@@ -209,6 +221,11 @@ const same = (f: Pick<FileOnDisk, 'path' | 'size'>, k: Known | null) => k !== nu
 const unanswered = (a: Pick<EpisodeFixAttemptRow, 'calls'>) => a.calls.some((c) => c.kind === 'grab' && c.result?.unanswered === true);
 const calls = (a: EpisodeFixAttemptRow, kind: string) => a.calls.filter((c) => c.kind === kind);
 const lastCall = (a: EpisodeFixAttemptRow, kind: string): EpisodeFixCall | null => calls(a, kind).at(-1) ?? null;
+/** Will the client be fetching this job for at least so long? No, when that is not certain. */
+function fetchesFor({ left }: FixJob, ms: number): boolean {
+  if (!left) return false;
+  return ((left.mb - REPAIR_PART * left.ofMb) / Math.max(left.mbPerSecond, FAST_MB_PER_SECOND)) * 1000 >= ms;
+}
 /** An error as it is stored and shown: without the addresses of our own services. */
 export function episodeFixErrorText(e: unknown): string {
   return (e instanceof Error ? e.message : String(e))
@@ -902,7 +919,7 @@ class Pass {
    */
   private async findGrab(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, grab: EpisodeFixCall): Promise<Step> {
     if (!a.downloadId || grab.result === undefined) {
-      const history = await this.historySince(run, grab, a);
+      const history = await this.historySince(run, grab, a, true);
       if (history === null) return this.takeBackUnseen(a, grab);
       const found = await this.locate(run, a, grab, history);
       switch (found.at) {
@@ -954,32 +971,36 @@ class Pass {
   }
 
   /**
-   * Sonarr's history after the grab. Right after it Sonarr may be starting again, and what it did not write down it will
-   * import, so this keeps asking for 2 minutes. Null: no answer in that time. With `patient`, the attempt of a run that
-   * goes on, it asks for as long as the client is still fetching the download, to the end of the pass: Sonarr cannot import
-   * that yet, and a few minutes of errors are no reason to throw it away.
+   * Sonarr's history after the grab. Null: Sonarr is away, and what it did not write down it will import when it is back, so
+   * the job has to go now. SABnzbd obeys a delete only until it starts to unpack. So Sonarr is waited for only while the
+   * client is certainly going to fetch the job for another minute, for 10 minutes at most, and only when the download is
+   * still `wanted`. When in doubt it goes: a lost download is cheap, the old file is not.
    */
-  private async historySince(run: EpisodeFixRunRow, grab: EpisodeFixCall, patient: EpisodeFixAttemptRow | null = null): Promise<ArrReleaseHistoryRecord[] | null> {
+  private async historySince(run: EpisodeFixRunRow, grab: EpisodeFixCall, a: EpisodeFixAttemptRow, wanted: boolean): Promise<ArrReleaseHistoryRecord[] | null> {
     const from = this.grabBack ?? new Date(grab.at).getTime();
     for (;;) {
+      const asked = this.now().getTime();
       try {
         return await this.sonarr.getSeriesReleaseHistory(run.seriesId);
       } catch (err) {
         if (!isUpstream(err) || (err instanceof ArrHttpError && err.status === 404)) throw err;
-        const over = this.now().getTime() >= this.until;
-        if (this.now().getTime() - from >= FIX_GRAB_ANSWER_MS && (over || patient === null || !(await this.stillFetched(patient, grab)))) return null;
-        if (over) throw err;
+        const now = this.now().getTime();
+        const jobs = await this.clientJobs().catch(() => null);
+        // While the client does not answer either, nobody can take the job out: go on asking both.
+        if (jobs !== null) {
+          const ours = this.jobsOf(a, grab, jobs);
+          const job = ours.length === 1 ? ours[0]! : null;
+          // The next look comes after another request to Sonarr, which can take as long as this one did.
+          const mayWait = wanted && job !== null && now < this.until && now - from < FIX_GRAB_WAIT_MS && fetchesFor(job, FIX_GRAB_LEFT_MS + now - asked) && !(await this.stopAsked());
+          if (!mayWait && now - from >= (job ? FIX_GRAB_BLIP_MS : FIX_GRAB_ANSWER_MS)) return null;
+        }
+        if (now >= this.until) throw err;
       }
       await this.nap();
     }
   }
-  /** Is the client still fetching what this grab sent? A job that has left its queue, or is not there, is not. */
-  private async stillFetched(a: EpisodeFixAttemptRow, grab: EpisodeFixCall): Promise<boolean> {
-    // While the client does not answer either, nobody can take the job out: go on asking both.
-    const jobs = await this.clientJobs().catch(() => null);
-    if (jobs === null) return true;
-    const ours = this.jobsOf(a, grab, jobs);
-    return ours.length > 0 && ours.every((j) => j.downloading === true);
+  private async stopAsked(): Promise<boolean> {
+    return (await readEpisodeFixRun({ db: this.deps.db, runId: this.runId })).run.stopRequestedAt !== null;
   }
   /**
    * Sonarr is away after a grab. If it never wrote the grab down, it imports the finished download the moment it is back, so
@@ -1125,7 +1146,8 @@ class Pass {
   /**
    * Take our download out: through Sonarr when it lists it, because Sonarr also removes the folder of a finished one, and in
    * the client itself when it does not. A held one is left to Sonarr for 10 minutes. One that nothing holds is looked for
-   * every few seconds, within this pass: until 2 minutes after the client last listed it. True only when a removal of ours was read back, or when it is lost by the rule above.
+   * every few seconds, within this pass: until 2 minutes after the client last listed it. True only when a removal of ours was
+   * read back, when neither list has shown a held one for a minute, or when it is lost by the rule above.
    */
   private async gone(downloadId: string): Promise<boolean> {
     const grab = lastCall(await this.attempt(), 'grab');
@@ -1144,6 +1166,7 @@ class Pass {
       });
       const looked = this.now().getTime();
       const waited = looked - from;
+      let looking = loose;
       if (job) listed = looked;
       if (record || job) {
         if (a.missingSince !== null || (record && a.unlistedSince !== null)) await this.patch({ missingSince: null, ...(record ? { unlistedSince: null } : {}) });
@@ -1156,12 +1179,16 @@ class Pass {
         }
       } else if (grab?.result?.imported === true || ['remove_download', 'remove_job'].some((k) => lastCall(a, k)?.result?.gone === true)) {
         return true;
+      } else if (!loose && !elsewhere && proof === 'grab') {
+        // The client that has to have it was read, and so was Sonarr. Seen by neither for a minute of such looks: it is gone.
+        if (await this.absent(a, FIX_GONE_SURE_MS)) return true;
+        looking = true;
       } else if (!loose || waited >= FIX_LOOSE_LOOK_MS) {
         return elsewhere ? false : this.lost(downloadId);
       }
       // As long as the client lists it, the search goes on to the end of the pass: a delete is ignored while a job is unpacked.
       // Otherwise by the time of this look, not of now: a removal through Sonarr that took longer is still followed by one more.
-      if (!loose || this.now().getTime() >= this.until || looked - listed >= FIX_LOOSE_PASS_MS) return false;
+      if (!looking || this.now().getTime() >= this.until || looked - listed >= FIX_LOOSE_PASS_MS) return false;
       await this.nap();
     }
   }
@@ -1690,9 +1717,10 @@ class Pass {
   /** Decision 2: nothing importing, a fresh scan, one read of both sides, and only then the delete. */
   private async deleteOld(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, deletes: readonly EpisodeFixCall[]): Promise<Step> {
     // The 24 hours count from the first try, and are looked at after a try: a run that was paused gets one first.
+    // What holds up the first scan can also last for ever, and then they count from the exchange.
     const first = deletes[0] ?? calls(a, 'rescan')[0];
     const later = (why: string, rival?: Rival): Promise<Step> | Step =>
-      first && this.since(first.at) >= FIX_CLEANING_MS ? this.decide('needs_staff', `The new copy is in place, and the old file ${rival ? `was kept for 24 hours. ${rivalText(rival)}` : 'could not be deleted in 24 hours.'}`) : wait(why);
+      this.since(first?.at ?? run.stateAt) >= FIX_CLEANING_MS ? this.decide('needs_staff', `The new copy is in place, and the old file ${rival ? `was kept for 24 hours. ${rivalText(rival)}` : 'could not be deleted in 24 hours.'}`) : wait(why);
     const kept = (rival: Rival): Promise<Step> | Step =>
       rival.onP && rival.placed
         ? this.decide('needs_staff', `The new copy is in place, and the old file is on the spare episode. ${rivalText(rival)} It names both episodes, so Sonarr may replace both files with it when it finishes. Nothing was deleted.`)
@@ -1782,7 +1810,7 @@ class Pass {
   private async cleanUp(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow): Promise<Step | null> {
     const grab = lastCall(a, 'grab');
     if (!grab) return null;
-    if (a.downloadId === null && (await this.historySince(run, grab)) === null) return this.takeBackUnseen(a, grab);
+    if (a.downloadId === null && (await this.historySince(run, grab, a, false)) === null) return this.takeBackUnseen(a, grab);
     // A download that nothing holds goes before everything else: it can be imported any minute, or when Sonarr is back.
     const loose = grab.result !== undefined && grab.result.ok !== true && grab.result.imported !== true;
     if (loose && a.downloadId !== null && !(await this.gone(a.downloadId))) return wait('our download to leave the queue');

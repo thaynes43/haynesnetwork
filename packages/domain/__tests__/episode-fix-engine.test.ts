@@ -68,10 +68,8 @@ afterAll(async () => {
   await t?.stop();
 });
 
-beforeEach(async () => {
-  for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets]) await t.db.delete(table);
-  await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
-  clock = Date.parse('2026-12-29T12:00:00Z');
+/** The show as every test finds it. */
+function fresh() {
   s = new StubSonarr({
     1: [
       { n: 1, title: 'The First Story', content: content('ONE', 1_100_000, '21:01') },
@@ -84,6 +82,13 @@ beforeEach(async () => {
   });
   s.now = () => new Date(clock);
   s.releases = [release(1), release(2), release(3)];
+}
+
+beforeEach(async () => {
+  for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets]) await t.db.delete(table);
+  await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
+  clock = Date.parse('2026-12-29T12:00:00Z');
+  fresh();
   promise = true;
 });
 
@@ -2160,23 +2165,136 @@ describe('a download that nothing holds (N3)', () => {
     expect(attempts.map((a) => a.outcome)).toEqual(['used']);
   });
 
-  it('takes it out as soon as it has finished with Sonarr still away', async () => {
+  /** The grab is lost on Sonarr, which stays away. Returns the seconds after which the job was taken out of the client, or null. */
+  const takenOutAfter = async (each: (sec: number) => void = () => {}, o: Partial<EpisodeFixEngineDeps> = {}) => {
     const runId = await press();
     await before(runId, 'grabbing');
     s.crash = 'unwritten';
     let last = 0;
     await pass({ maxSteps: 1, ...waiting((sec) => {
-      last = sec;
-      if (sec === 600) s.finish();
-      expect(s.jobs).toHaveLength(1);
-    }) });
-    expect([s.jobs, s.removed]).toEqual([[], [nzo('g1')]]);
-    expect(last).toBeGreaterThanOrEqual(600);
-    expect(last).toBeLessThan(630);
+      if (s.jobs.length > 0) last = sec;
+      each(sec);
+    }, o) });
+    return s.jobs.length === 0 ? last : null;
+  };
+
+  it('takes it out as soon as it has finished with Sonarr still away', async () => {
+    const at = await takenOutAfter((sec) => sec === 300 && s.finish());
+    expect(s.removed).toEqual([nzo('g1')]);
+    expect(at).toBeGreaterThanOrEqual(297);
+    expect(at).toBeLessThan(310);
     s.restart();
     s.round();
     untouched();
   });
+
+  it('waits for Sonarr for 10 minutes at most, however much is left of the download', async () => {
+    const at = await takenOutAfter();
+    expect(at).toBeGreaterThanOrEqual(590);
+    expect(at).toBeLessThan(610);
+  });
+
+  it.each<[string, () => void]>([
+    ['with a minute left at the speed it has', () => (s.fetching = () => ({ mb: 20_000, left: 8_000, speed: 100 }))],
+    ['with little left, slow as it is now, because a client can speed up', () => (s.fetching = () => ({ mb: 3_000, left: 1_500, speed: 1 }))],
+    ['with little left but repair blocks that it may never fetch', () => (s.fetching = () => ({ mb: 20_000, left: 5_000, speed: 1 }))],
+    ['when its size is not known', () => (s.fetching = () => ({ mb: NaN, left: NaN, speed: 1 }))],
+    ['when it is paused', () => s.jobs.forEach((j) => (j.state = 'paused'))],
+  ])('takes it out at once %s', async (_, how) => {
+    let once = true;
+    const at = await takenOutAfter(() => once && (once = false, how()));
+    expect(at).not.toBeNull();
+    expect(at).toBeLessThan(20);
+  });
+
+  it('does not throw a small download away for one answer of Sonarr that failed', async () => {
+    s.fetching = () => ({ mb: 900, left: 700, speed: 1 });
+    const runId = await press();
+    await before(runId, 'grabbing');
+    awayAfterGrab();
+    await pass({ maxSteps: 1, ...waiting((sec) => sec === 3 && s.restart()) });
+    expect([s.asked, s.jobs.length]).toEqual([[], 1]);
+  });
+
+  it('counts the time that Sonarr takes to fail: the next look may be as late', async () => {
+    s.fetching = () => ({ mb: 10_000, left: 5_000, speed: 25 });
+    const real = s.fetch;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      if (s.down) clock += 90_000;
+      return real(input as never, init);
+    }) as typeof fetch;
+    const at = await takenOutAfter();
+    expect(at).toBeLessThan(10);
+  });
+
+  it('asks both on while the client is silent too, and takes the job out as soon as the client is back', async () => {
+    let silent = true;
+    const client: FixDownloadClient = { ...s.client, jobs: () => (silent && s.down ? Promise.reject(new Error('timed out')) : s.client.jobs()) };
+    const at = await takenOutAfter((sec) => {
+      if (sec === 900) silent = false;
+    }, { downloadClient: client });
+    expect(at).toBeGreaterThanOrEqual(890);
+    expect(at).toBeLessThan(910);
+  });
+
+  it('hears a stop while it waits', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    awayAfterGrab();
+    let last = 0;
+    await pass({ maxSteps: 1, sleep: async (ms) => {
+      clock += ms;
+      last += ms / 1000;
+      if (last === 180) await stopNow(runId);
+    } });
+    expect(s.jobs).toEqual([]);
+    expect(last).toBeGreaterThanOrEqual(180);
+    expect(last).toBeLessThan(190);
+    s.restart();
+    expect((await follow(runId)).run.state).toBe('stopped');
+    untouched();
+  });
+
+  /**
+   * The review's moments: Sonarr never wrote the grab down and is away until `back`. The client has fetched the job at
+   * `fetched` and unpacks it until `ready`, all in seconds after the grab. Sonarr has a round the moment it is back.
+   */
+  async function moment(mb: number, fetched: number, ready: number, back: number) {
+    for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets]) await t.db.delete(table);
+    fresh();
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    const t0 = clock;
+    const at = () => (clock - t0) / 1000;
+    s.fetching = () => ({ mb, left: Math.max(0, mb * (1 - at() / fetched)), speed: mb / fetched });
+    let nextRound = back;
+    await advanceEpisodeFixRuns(deps({ maxSteps: 2, sleep: async (ms) => {
+      clock += ms;
+      for (const j of s.jobs) {
+        if (at() >= fetched && j.state === 'downloading') Object.assign(j, { state: 'done', sizeLeft: 0, busyUntil: new Date(t0 + ready * 1000) });
+      }
+      if (at() >= back && s.down) s.restart();
+      for (; !s.down && at() >= nextRound; nextRound += 60) if (s.jobs.every((j) => !j.busyUntil || j.busyUntil <= new Date(clock))) s.round();
+      s.work();
+    } }));
+    if (s.down) s.restart();
+    clock = Math.max(clock, t0 + ready * 1000);
+    s.finish();
+    s.round();
+    return s.holds(E);
+  }
+  it.each<[string, number, number, number, number, number, number]>([
+    ['3 GB in 5 minutes', 3_000, 300, 480, 200, 500, 7],
+    ['20 GB in 5 minutes', 20_000, 300, 480, 200, 500, 7],
+    ['40 GB in 10 minutes', 40_000, 600, 780, 500, 800, 14],
+    ['700 MB in 20 seconds', 700, 20, 30, 2, 60, 4],
+  ])('never loses the old file, whenever Sonarr comes back: %s', async (_, mb, fetched, ready, from, to, step) => {
+    promise = false;
+    const lost: number[] = [];
+    for (let back = from; back <= to; back += step) if ((await moment(mb, fetched, ready, back)) !== 'OLD') lost.push(back);
+    expect(lost).toEqual([]);
+  }, 180_000);
 
   it('does not count a download that it took out only because Sonarr did not answer, and may take that release again', async () => {
     const runId = await press();
@@ -2488,6 +2606,54 @@ describe('a held download that Sonarr does not list any more (N2)', () => {
     s.refuse.clear();
     expect((await follow(runId, 10)).run).toMatchObject({ state: 'stopped', ticketId: filed[0]!.id });
     expect(await t.db.select().from(ticketReplies)).toHaveLength(1);
+  });
+});
+
+describe('a held download that is gone from Sonarr and the client when the run has to end', () => {
+  /** Seconds until the run has ended, in one pass. */
+  const ended = async (runId: string, each: (sec: number) => void = () => {}) => {
+    const from = clock;
+    await pass(waiting(each));
+    return (await read(runId)).run.finishedAt === null ? null : (clock - from - 2 * MIN) / 1000;
+  };
+
+  it('ends a minute later, in the same pass, when Sonarr had recorded the grab', async () => {
+    const runId = await held();
+    s.jobs = [];
+    await stopNow(runId);
+    const after = await ended(runId);
+    expect(after).toBeGreaterThanOrEqual(60);
+    expect(after).toBeLessThan(75);
+    expect((await read(runId)).run.state).toBe('stopped');
+    expect(s.asked).toEqual([]);
+    untouched();
+  });
+
+  it('does not call it gone when the client lists it again in between', async () => {
+    const runId = await held();
+    const jobs = s.jobs.map((j) => ({ ...j, agedOut: true }));
+    s.jobs = [];
+    await stopNow(runId);
+    expect(await ended(runId, (sec) => sec === 45 && (s.jobs = jobs))).toBeNull();
+    expect((await read(runId)).attempts[0]!.missingSince).toBeNull();
+    expect(s.jobs).toHaveLength(1);
+  });
+
+  it('keeps to the 10 minutes when Sonarr never recorded the grab', async () => {
+    const runId = await held();
+    const [a] = (await read(runId)).attempts;
+    await t.db.update(episodeFixAttempts).set({ calls: a!.calls.map((c) => (c.kind === 'grab' ? { ...c, result: { ...c.result, recordedOn: [] } } : c)) });
+    s.jobs = [];
+    await stopNow(runId);
+    expect(await ended(runId)).toBeNull();
+  });
+
+  it('counts from the start again when a list could not be read', async () => {
+    const runId = await held();
+    s.jobs = [];
+    await stopNow(runId);
+    expect(await ended(runId, (sec) => sec === 45 && (s.down = true))).toBeNull();
+    expect((await read(runId)).attempts[0]!.missingSince).toBeNull();
   });
 });
 
@@ -2844,6 +3010,45 @@ describe('another download that may land on the episode or the spare one (edge c
     onlyTheirs();
   });
 
+  it('is not held up by one that Sonarr has imported, however new, onto the other episode it names', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    send([E, 104]);
+    s.event('downloadFolderImported', 'THEIRS', nzo('theirs'), 104);
+    s.jobs.pop();
+    await pass();
+    expect((await read(runId)).run.state).toBe('completed');
+  });
+
+  it('is held up by one that only its grab shows for 10 minutes, and for as long as the client lists it', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    send([E]);
+    s.jobs.at(-1)!.agedOut = true;
+    for (let i = 0; i < 8; i += 1) expect((await pass())?.waiting).toContain(nzo('theirs'));
+    s.jobs.pop();
+    expect((await pass())?.ended).toBe(true);
+    // Now one that the client does not list at all.
+    fresh();
+    await t.db.delete(episodeFixAttempts);
+    await t.db.delete(episodeFixRuns);
+    await t.db.delete(fixRequests);
+    const second = await press();
+    await before(second, 'cleaning');
+    send([E]);
+    s.jobs.pop();
+    const from = clock;
+    while (!(await read(second)).run.finishedAt) await pass();
+    expect(clock - from).toBeGreaterThanOrEqual(10 * MIN);
+    expect(clock - from).toBeLessThan(16 * MIN);
+  });
+
+  it('is not our own grab, also when Sonarr wrote that down once more without an id', async () => {
+    const runId = await held();
+    s.event('grabbed', s.releases[0]!.title, null, P);
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
   const searches = [
     ['EpisodeSearch', { episodeIds: [104, P] }],
     ['SeasonSearch', { seriesId: 77, seasonNumber: 1 }],
@@ -2868,6 +3073,18 @@ describe('another download that may land on the episode or the spare one (edge c
       expect((await toEnd(runId)).run.state).toBe('completed');
     },
   );
+
+  it('gives the old file to staff after 24 hours of a search that never ends, also when that began before the first scan', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    search('MissingEpisodeSearch', {});
+    const from = clock;
+    for (let i = 0; i < 80 && !(await read(runId)).run.finishedAt; i += 1) await pass({ pollMs: 10 * MIN });
+    expect((await read(runId)).run.state).toBe('needs_staff');
+    expect(clock - from).toBeGreaterThanOrEqual(FIX_CLEANING_MS - 30 * MIN);
+    expect(clock - from).toBeLessThan(FIX_CLEANING_MS + 60 * MIN);
+    expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
+  });
 
   it('does not wait for a search of another show or of other episodes', async () => {
     const runId = await press();
@@ -2968,7 +3185,20 @@ it('reads both lists of the download client, and the folder of a completed job o
   const jobs = await client.jobs();
   await client.remove('a');
   expect({ address: client.address, removed }).toEqual({ address: { host: 'sab.downloads', port: 8080 }, removed: ['a'] });
-  expect(jobs).toEqual([{ id: 'a', name: 'A', downloading: true }, { id: 'b', name: 'B', folder: '/dl/B' }, { id: 'c', name: 'C' }, { id: 'd', name: 'D' }]);
+  expect(jobs).toEqual([{ id: 'a', name: 'A' }, { id: 'b', name: 'B', folder: '/dl/B' }, { id: 'c', name: 'C' }, { id: 'd', name: 'D' }]);
+});
+
+it('finds a job that goes from the history back to the queue between two reads, and lists none twice', async () => {
+  const slot = (nzoId: string, left?: number) => ({ nzoId, name: nzoId, percentage: 5, status: 'Downloading', category: 'tv', ...(left === undefined ? {} : { mb: 100, mbLeft: left, mbPerSecond: 2 }) });
+  const done = (nzoId: string) => ({ nzoId, name: nzoId, status: 'Completed', storage: `/dl/${nzoId}`, category: 'tv', failMessage: null, completedAt: null });
+  const queues = [[slot('moves', 50), slot('ends', 1), slot('hands over', 1)], [slot('moves', 40), slot('comes back', 30)]];
+  const client = sabnzbdFixClient({ removeJob: async () => {}, getQueue: async () => queues.shift()!, listHistory: async () => [done('ends')] }, 'http://sab.downloads:8080');
+  expect(await client.jobs()).toEqual([
+    { id: 'moves', name: 'moves', left: { mb: 40, ofMb: 100, mbPerSecond: 2 } },
+    { id: 'ends', name: 'ends', folder: '/dl/ends' },
+    { id: 'hands over', name: 'hands over' },
+    { id: 'comes back', name: 'comes back', left: { mb: 30, ofMb: 100, mbPerSecond: 2 } },
+  ]);
 });
 
 describe('one slow run beside the others', () => {
@@ -3041,6 +3271,28 @@ describe('one slow run beside the others', () => {
     const { passes, failed } = await advanceEpisodeFixRuns(deps({ db, maxSteps: 1 }));
     expect(failed.map((f) => f.error)).toContain('the database is away');
     expect(new Set([...passes, ...failed].map((p) => p.runId))).toEqual(new Set([mine, second]));
+  });
+
+  it('waits for the pass under way before it reports that it could not take up another run', async () => {
+    const mine = await press();
+    const go = slow();
+    // Later than ours, which is then taken up first.
+    clock += 1_000;
+    await other(78);
+    let claims = 0;
+    const db = new Proxy(t.db, { get: (target, key) => {
+      if (key === 'transaction' && !asked.has('77') && (claims += 1) === 2) throw new Error('the database is away');
+      const value = Reflect.get(target, key) as unknown;
+      return typeof value === 'function' ? (value.bind(target) as unknown) : value;
+    } });
+    let over = false;
+    const worker = advanceEpisodeFixRuns(deps({ db })).catch((err: Error) => err.message).finally(() => (over = true));
+    expect(await askedFor('77')).toBe(true);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(over).toBe(false);
+    go();
+    expect(await worker).toBe('the database is away');
+    expect((await read(mine)).run.leaseUntil).toBeNull();
   });
 
   it('gives each run one step only when it was asked for one, however long another takes', async () => {

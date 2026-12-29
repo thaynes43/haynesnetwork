@@ -11,7 +11,7 @@
 //   tsx repair-guide.ts release-grab (--tmdb <id> | --tvdb <id> --episode S01E05) --key <row key from release-list>
 //   tsx repair-guide.ts queue-check
 //   tsx repair-guide.ts fix-plan --tvdb <id> --episode S06E03 [--search] [--json]
-//   tsx repair-guide.ts fix-open   (before a rollout or rollback: exit code 2 while a Fix run is open)
+//   tsx repair-guide.ts fix-open   (before a rollout or rollback: exit code 2 while a Fix run is open, 3 while the engine is on)
 //   tsx repair-guide.ts fix-start --tvdb <id> --episode S06E03   (then the `episode-fix` sync mode does the work)
 //   tsx repair-guide.ts fix-census [--concurrency <1-4>] [--json]
 //   tsx repair-guide.ts title-check (--backfill [--dry-run] [--json] | --flags <sonarr series id>)
@@ -256,7 +256,8 @@ in and deletes the old file last. It is refused while --fix-engine is off, which
 open run where it is and lists it; fix-stop still ends one and takes its download out. fix-show prints one run, its
 old file, its download client and job, the next step and what it did (docs/ops/020 is the run under supervision), or the last 20 without --run; a staff run files no ticket, so its report is here and on /admin/fixes. fix-stop
 asks a run to stop: before the swap it removes its own download and leaves the current file; after it, it finishes.
-fix-open only reads. Run it before every rollout or rollback: it lists the open runs and exits with 2 while there is one.
+fix-open only reads. Run it before every rollout or rollback: it lists the open runs and exits with 2 while there is one,
+and with 3 when there is none but the engine is on, so that one can start. Only 0 means go.
 Remedies: ${REPAIR_GUIDE_REMEDIES.join(', ')}.`;
 
 export interface RepairGuideArgs {
@@ -972,9 +973,9 @@ const FIX_REMEDY_TEXT: Record<FixRemedy, string> = {
 
 const inMiB = (n: number | null) => (n === null ? 'size unknown' : `${(n / 1_048_576).toFixed(1)} MiB`);
 
-/** `fix-open` (OPS-020): may the image be changed now? Exit code 2 while a Fix run is open (exported for the test). */
-export function openFixRunsCheck(runs: ReadonlyArray<{ id: string; state: string; createdAt: Date }>, engine: { on: boolean }): { code: 0 | 2; lines: string[] } {
-  if (runs.length === 0) return { code: 0, lines: ['No Fix run is open.', ...(engine.on ? ['The engine is on, so one can start at any moment. Before a rollout: settings --fix-engine off, then this check again.'] : [])] };
+/** `fix-open` (OPS-020): may the image be changed now? Exit code 2 while a Fix run is open, 3 while one can start (exported for the test). */
+export function openFixRunsCheck(runs: ReadonlyArray<{ id: string; state: string; createdAt: Date }>, engine: { on: boolean }): { code: 0 | 2 | 3; lines: string[] } {
+  if (runs.length === 0) return engine.on ? { code: 3, lines: ['No Fix run is open.', 'NOT YET: the engine is on, so one can start at any moment. Before a rollout: settings --fix-engine off, then this check again.'] } : { code: 0, lines: ['No Fix run is open.'] };
   return {
     code: 2,
     lines: [

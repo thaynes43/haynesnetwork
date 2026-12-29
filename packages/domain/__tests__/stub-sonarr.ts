@@ -59,7 +59,7 @@ interface History {
   episodeId: number;
   data: Record<string, string>;
 }
-interface Job {
+export interface Job {
   queueId: number;
   downloadId: string;
   title: string;
@@ -156,6 +156,8 @@ export class StubSonarr {
   /** Jobs this app removed in its client by itself, and every request it sent for that. */
   removed: string[] = [];
   asked: string[] = [];
+  /** What SABnzbd says of a job it is fetching: megabytes in all and left, and its speed in megabytes a second. A long way to go. */
+  fetching: (j: Job) => { mb: number; left: number; speed: number } = () => ({ mb: 10_000, left: 8_000, speed: 10 });
   private stale: Job[] = [];
   now: () => Date = () => new Date();
   /** The id of the job a grab makes, by the release's guid. */
@@ -235,7 +237,13 @@ export class StubSonarr {
       this.jobs = this.jobs.filter((j) => !hit.includes(j));
       return json(mode === 'queue' ? { status: hit.length > 0, nzo_ids: hit.map((j) => j.downloadId) } : { status: true });
     }
-    if (mode === 'queue') return json({ queue: { slots: own.map((j) => ({ nzo_id: j.downloadId, filename: j.title, percentage: '40', status: j.state === 'paused' ? 'Paused' : 'Downloading', cat: 'tv' })) } });
+    if (mode === 'queue') {
+      const slots = own.map((j) => {
+        const { mb, left } = this.fetching(j);
+        return { nzo_id: j.downloadId, filename: j.title, percentage: String(Math.floor(((mb - left) / mb) * 100)), mb: mb.toFixed(2), mbleft: left.toFixed(2), status: j.state === 'paused' ? 'Paused' : 'Downloading', cat: 'tv' };
+      });
+      return json({ queue: { kbpersec: (own[0] ? this.fetching(own[0]).speed * 1024 : 0).toFixed(2), slots } });
+    }
     const status = (j: Job) => (this.busy(j) ? 'Extracting' : j.state === 'failed' ? 'Failed' : 'Completed');
     return json({ history: { slots: own.map((j) => ({ nzo_id: j.downloadId, name: j.title, status: status(j), category: 'tv', storage: status(j) === 'Completed' ? `/dl/${j.downloadId}` : '', fail_message: '', completed: Math.floor(this.now().getTime() / 1000) })) } });
   }) as typeof fetch;
