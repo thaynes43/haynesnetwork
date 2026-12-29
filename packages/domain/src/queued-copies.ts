@@ -18,6 +18,8 @@ export interface QueuedCopies {
   unplaced: ReadonlyArray<{ seasonNumber: number | null; state: CopyState }>;
   /** Every download id in the queue, whatever its state. */
   listed: ReadonlySet<string>;
+  /** What each download that has not failed still holds, a stuck one too, by download id (null: a record names no episode). */
+  holds: ReadonlyMap<string, ReadonlyArray<number | null>>;
 }
 
 /** Reads the whole queue of the series, after `known` when a Fix reads it again: a copy seen once stays left out. */
@@ -34,10 +36,14 @@ export function copiesIn(queue: readonly SonarrQueueRecord[], known?: QueuedCopi
   const listed = new Set(known?.listed);
   const episodes = new Map(known?.episodes);
   const downloads = new Map(known?.downloads);
+  const holds = new Map(known?.holds);
   const unplaced: Array<QueuedCopies['unplaced'][number]> = [];
   for (const record of queue) {
     if (record.downloadId) listed.add(record.downloadId);
     const state = queueRecordState(record);
+    if (record.downloadId && state !== 'failed') {
+      holds.set(record.downloadId, [...new Set([...(holds.get(record.downloadId) ?? []), record.episodeId ?? null])]);
+    }
     if (state !== 'on_its_way' && state !== 'stopped') continue;
     if (record.episodeId == null) {
       unplaced.push({ seasonNumber: record.seasonNumber ?? null, state });
@@ -48,7 +54,23 @@ export function copiesIn(queue: readonly SonarrQueueRecord[], known?: QueuedCopi
       downloads.set(record.downloadId, [...new Set([...(downloads.get(record.downloadId) ?? []), record.episodeId])]);
     }
   }
-  return { episodes, downloads, unplaced, listed };
+  return { episodes, downloads, unplaced, listed, holds };
+}
+
+/**
+ * D-15 (OP1572) — what a download still holds in the queue besides this episode. Marking it failed would cost those, and
+ * the episode's Fix looks for its own episode only. A stuck download counts here: its file is in and can still be added.
+ */
+export function othersQueuedIn(copies: QueuedCopies, downloadId: string | null | undefined, episodeId: number): Array<number | null> {
+  return (downloadId ? (copies.holds.get(downloadId) ?? []) : []).filter((id) => id !== episodeId);
+}
+
+/** Those episodes as an answer or a record names them. */
+export function queuedLabels(
+  others: ReadonlyArray<number | null>,
+  children: ReadonlyArray<{ arrChildId: number; label: string }>,
+): string[] {
+  return [...new Set(others.map((id) => children.find((c) => c.arrChildId === id)?.label ?? 'another episode'))];
 }
 
 /** The *arr records a grab in its history before its queue shows it: a grab this new is a copy on its way. */

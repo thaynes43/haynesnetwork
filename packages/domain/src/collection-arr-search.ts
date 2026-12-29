@@ -164,6 +164,7 @@ export async function forceSearchArrCollection(
   // *arr is not answering.
   let used = 0;
   let unrecorded = 0;
+  let unrecordedInAll = 0;
   for (; looked < members.length && used < cap && unrecorded < cap; looked += 1) {
     if (looked % QUEUE_BATCH === 0) {
       try {
@@ -218,14 +219,19 @@ export async function forceSearchArrCollection(
       }
       // A single member's *arr/tombstone error must not abort the whole collection run.
       report.failed += 1;
-      unrecorded = used > usedBefore ? 0 : unrecorded + 1;
+      if (used > usedBefore) unrecorded = 0;
+      else {
+        unrecorded += 1;
+        unrecordedInAll += 1;
+      }
     }
   }
   report.notLookedAt = members.length - looked;
   if (report.notLookedAt === 0 || report.queueUnread) return report;
   // The cap stopped it. With the budget used up too, another press is refused: that is the reason to give.
   report.rateLimited ||= !input.requesterIsAdmin && (await mediaActionBudgetSpent({ db: input.db, requesterId: input.requesterId }));
-  // Each search on record puts its title behind these. A press stopped by titles that fail before that meets them again.
-  report.searchAgain = !report.rateLimited && used > 0 && unrecorded < cap;
+  // Each search on record puts its title behind these. The titles that failed before that all come first next time, one
+  // after another, so with `cap` of them another press could stop there before it reached a new one.
+  report.searchAgain = !report.rateLimited && used > 0 && unrecordedInAll < cap;
   return report;
 }

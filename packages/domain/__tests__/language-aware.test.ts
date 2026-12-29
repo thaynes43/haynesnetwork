@@ -990,6 +990,39 @@ describe('the language-aware Wrong language over embedded Postgres (DESIGN-055 D
         expect(refused).toMatchObject({ grabbedRelease: null, grabBlocked: false, mayFindOldRelease: same });
       });
 
+      // OP1572: the file's own download still has another episode's copy in the queue.
+      it.each([
+        { what: 'on its way', other: {} },
+        { what: 'stopped', other: { status: 'paused' } },
+        { what: 'finished but stuck', other: { status: 'completed', trackedDownloadState: 'importBlocked', trackedDownloadStatus: 'warning', sizeleft: 0 } },
+      ])("leaves the file's download alone while another episode's copy in it is $what", async ({ other }) => {
+        const half = queued({ episodeId: E12.id, downloadId: 'dl-pt', ...other });
+        const shown = await preview(stubArr({ queue: () => [half] }));
+        expect(shown).toMatchObject({ kind: 'language', grab: null, grabState: 'known', packKept: [], packQueued: [expect.stringMatching(/^S01E12/)], verdict: 'ok' });
+        const lastRead = { n: 0 };
+        await run(stubArr({ queue: (reads) => ((lastRead.n = reads), []) }));
+        await t.db.delete(fixRequests);
+        // Also when it shows up only just before the Fix would write.
+        for (const from of [0, lastRead.n]) {
+          const arr = stubArr({ queue: (reads) => (reads >= from ? [half] : []) });
+          const result = await run(arr);
+          expect(result).toMatchObject({ pathTaken: 'delete_search', grabBlocked: false, fileRemoved: true, grabbedRelease: expect.stringContaining('Kitsune') });
+          expect(arr.writes()).toEqual([`DELETE /api/v3/episodefile/${E05.fileId}`, 'POST /api/v3/release']);
+          const [fix] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, result.id));
+          expect(fix!.actionsTaken.find((a) => a.step === 'mark_failed')).toMatchObject({ skipped: true, episodes: [expect.stringMatching(/^S01E12/)], note: expect.stringContaining('still in the download queue') });
+          await t.db.delete(fixRequests);
+        }
+        // A plan the person saw with the download blocked is not run without it.
+        const plan = await preview(stubArr());
+        const changed = stubArr({ queue: (reads) => (reads >= lastRead.n ? [half] : []) });
+        await expect(
+          runFixRequest({ db: t.db, arr: changed.bundle, requesterId: memberId, ...e05(), reason: 'wrong_language', wantedLanguage: 'eng', planDigest: plan!.digest }),
+        ).rejects.toBeInstanceOf(FixPlanChangedError);
+        expect(changed.writes()).toEqual([]);
+        // The fallback search is not kept from the old release, and the answer says so.
+        expect(await run(stubArr({ queue: () => [half], grabStatus: 404 }))).toMatchObject({ grabbedRelease: null, grabBlocked: false, mayFindOldRelease: true });
+      });
+
       it('a fallback search after the old download was blocked cannot find it again', async () => {
         expect(await run(stubArr({ grabStatus: 404 }))).toMatchObject({ grabbedRelease: null, grabBlocked: true, mayFindOldRelease: false });
       });

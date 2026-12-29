@@ -56,10 +56,12 @@ import {
   heldPacksRefusal,
   leftOutStates,
   needsRedownloadSetting,
+  othersQueuedIn,
   readQueuedCopies,
   refuseUnplacedCopy,
   seasonCopiesRefusal,
   withJustGrabbed,
+  type QueuedCopies,
 } from './queued-copies';
 import { languagePlanApplies, readLanguagePlan } from './language-replace';
 import { languageVerdict, readFileAudio } from './language-check';
@@ -193,6 +195,15 @@ function nothingMarked(base: string, state: FileGrab['state']): FixActionEntry {
   return stepOk('mark_failed', `POST ${base}/history/failed`, { skipped: true, note: noMarkNote(state) });
 }
 
+/** D-15 (OP1572) — the audit step for a Fix that leaves the file's download alone, because the queue has more of it. */
+function leftInQueue(base: string, episodes: readonly string[]): FixActionEntry {
+  return stepOk('mark_failed', `POST ${base}/history/failed`, {
+    skipped: true,
+    episodes: [...episodes],
+    note: 'the download the current file came from is still in the download queue with these, so it is not marked failed: only the file is replaced',
+  });
+}
+
 const seasonsOf = (children: readonly MediaChildTarget[]): EpisodeSeasons =>
   new Map(children.flatMap((c) => (c.seasonNumber === null ? [] : [[c.arrChildId, c.seasonNumber] as const])));
 
@@ -254,8 +265,8 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
 
   // ADR-109 / DESIGN-055 D-08, D-09 (PLAN-077 P1) — the Repair Guide's guards, each behind its kill switch. Every
   // check here reads only, and refuses BEFORE the pending row: a refused Fix writes nothing and uses no budget.
-  if (kind === 'sonarr' || kind === 'radarr') {
-    const remedies = await getRepairGuideRemedies(input.db);
+  const remedies = kind === 'sonarr' || kind === 'radarr' ? await getRepairGuideRemedies(input.db) : null;
+  if (remedies && (kind === 'sonarr' || kind === 'radarr')) {
     // DESIGN-055 D-08 rule 4 (PLAN-077 P6): the Language Replace, which refuses a file that has the language itself.
     if (input.reason === 'wrong_language' && languagePlanApplies({ wantedLanguage: input.wantedLanguage, remedies })) {
       return runLanguageFix(input, { id: item.id, arrKind: kind, arrItemId: item.arrItemId }, remedies, {
@@ -317,7 +328,21 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
   }
 
   // D-15 (OP1559): the reads above take time, so the queue is read once more before anything is written.
-  await assertNoCopyOnItsWay(input.arr, { arrKind: kind, arrItemId: item.arrItemId, scope, episodeId: targetChildId });
+  const queued = await assertNoCopyOnItsWay(input.arr, { arrKind: kind, arrItemId: item.arrItemId, scope, episodeId: targetChildId });
+  // D-15 (OP1572): a download that still holds another episode in the queue is not marked. The planned Fix replaces only
+  // the file then, and checks what would replace it, whichever guards are on.
+  if (queued && remedies && (kind === 'sonarr' || kind === 'radarr')) {
+    const holdsMore = (downloadId: string | null) => othersQueuedIn(queued, downloadId, targetChildId!).length > 0;
+    if ([...queued.holds.keys()].some(holdsMore)) {
+      const history = await guardArrCall(`sonarr GET /history/series?seriesId=${item.arrItemId}`, () =>
+        input.arr.read.sonarr.getSeriesReleaseHistory(item.arrItemId),
+      );
+      const own = fileGrab(history, { episodeId: targetChildId!, fileId: episodeFileId });
+      if (own.state === 'known' && holdsMore(own.grab.downloadId)) {
+        return runGuardedFix(input, { id: item.id, arrKind: kind, arrItemId: item.arrItemId }, remedies, { scope, targetChildId, seasonNumber });
+      }
+    }
+  }
 
   // D-09: pending row + fix_requested event commit before any mutating *arr call.
   const { fixRequestId } = await createFixRequest({
@@ -1051,15 +1076,22 @@ async function runGuardedFix(
     ({ plan, children, copies } = await readPlan());
     refuseIfChanged(plan);
   }
-  if (plan.kind === 'language') throw new Error('runGuardedFix: the Language Replace runs in runLanguageFix');
 
-  // D-15 (OP1559): the plan can take a minute, so the queue is read once more before anything is written.
-  await assertNoCopyOnItsWay(input.arr, {
-    arrKind: kind,
-    arrItemId: item.arrItemId,
-    scope: resolved.scope,
-    episodeId: resolved.targetChildId,
-  });
+  // D-15 (OP1559): the plan can take a minute, so the queue is read once more before anything is written. When it shows
+  // more of the download to mark by then, the plan is made again without that mark (OP1572), which happens once at most.
+  for (;;) {
+    const queued = await assertNoCopyOnItsWay(input.arr, {
+      arrKind: kind,
+      arrItemId: item.arrItemId,
+      scope: resolved.scope,
+      episodeId: resolved.targetChildId,
+    });
+    if (!queued || plan.kind !== 'blocklist' || othersQueuedIn(queued, plan.grab?.downloadId, resolved.targetChildId!).length === 0) break;
+    copies = queued;
+    ({ plan, children } = await readPlan());
+    refuseIfChanged(plan);
+  }
+  if (plan.kind === 'language') throw new Error('runGuardedFix: the Language Replace runs in runLanguageFix');
 
   const targetLabel = plan.targetLabel;
   const { fixRequestId } = await createFixRequest({
@@ -1072,7 +1104,7 @@ async function runGuardedFix(
     targetArrChildId: resolved.targetChildId,
     seasonNumber: resolved.seasonNumber,
     episodeSeasons: seasonsOf(children),
-    leftOutEpisodeIds: copies ? [...leftOutStates(copies, children).keys()] : [],
+    leftOutEpisodeIds: resolved.scope === 'season' && copies ? [...leftOutStates(copies, children).keys()] : [],
     targetLabel,
     reason: input.reason,
     reasonText: input.reasonText ?? null,
@@ -1181,7 +1213,16 @@ async function runGuardedFix(
   }
 
   if (plan.kind === 'delete') {
-    const deleteEntries: FixActionEntry[] = [];
+    const deleteEntries: FixActionEntry[] = plan.packQueued
+      ? [
+          stepOk('resolve_grab', `GET ${base}/history (plan)`, {
+            grabHistoryId: plan.grab?.grabId ?? null,
+            ...(plan.grab?.sourceTitle ? { sourceTitle: plan.grab.sourceTitle } : {}),
+            hadFile: true,
+          }),
+          leftInQueue(base, plan.packQueued),
+        ]
+      : [];
     if (plan.file) {
       const endpoint =
         kind === 'sonarr' ? `DELETE ${base}/episodefile/${plan.file.fileId}` : `DELETE ${base}/moviefile/${plan.file.fileId}`;
@@ -1311,37 +1352,49 @@ async function runLanguageFix(
     arr: input.arr,
     arrItemId: item.arrItemId,
   });
-  const { plan, release, listKey, episodeSeasons } = await readLanguagePlan({
-    db: input.db,
-    arr: input.arr,
-    mediaItemId: item.id,
-    scope: resolved.scope,
-    targetChildId: resolved.targetChildId ?? undefined,
-    seasonNumber: resolved.seasonNumber ?? undefined,
-    remedies,
-    requesterId: input.requesterId,
-    requesterIsAdmin: input.requesterIsAdmin,
-    wantedLanguage: input.wantedLanguage!,
-  });
-  if (input.planDigest !== undefined && input.planDigest !== plan.digest) {
-    throw new FixPlanChangedError(
-      'Something changed since you looked, so nothing was done. Check the new preview before you confirm.',
-    );
-  }
-  if (plan.verdict === 'no_language_release' || release === null || release.indexerId === null) {
-    throw new FixRefusedError(
-      'no_language_release',
-      `No release with ${plan.wanted.name} audio is available that the library would take, so nothing was removed.`,
-    );
-  }
+  const readPlan = async (known?: QueuedCopies) => {
+    const read = await readLanguagePlan({
+      db: input.db,
+      arr: input.arr,
+      mediaItemId: item.id,
+      scope: resolved.scope,
+      targetChildId: resolved.targetChildId ?? undefined,
+      seasonNumber: resolved.seasonNumber ?? undefined,
+      remedies,
+      requesterId: input.requesterId,
+      requesterIsAdmin: input.requesterIsAdmin,
+      wantedLanguage: input.wantedLanguage!,
+      known,
+    });
+    const { plan, release, listKey, episodeSeasons } = read;
+    if (input.planDigest !== undefined && input.planDigest !== plan.digest) {
+      throw new FixPlanChangedError(
+        'Something changed since you looked, so nothing was done. Check the new preview before you confirm.',
+      );
+    }
+    if (plan.verdict === 'no_language_release' || release === null || release.indexerId === null) {
+      throw new FixRefusedError(
+        'no_language_release',
+        `No release with ${plan.wanted.name} audio is available that the library would take, so nothing was removed.`,
+      );
+    }
+    return { plan, release: { ...release, indexerId: release.indexerId }, listKey, episodeSeasons };
+  };
+  let read = await readPlan();
 
-  // D-15 (OP1559): the plan can take a minute, so the queue is read once more before anything is written.
-  await assertNoCopyOnItsWay(input.arr, {
-    arrKind: kind,
-    arrItemId: item.arrItemId,
-    scope: resolved.scope,
-    episodeId: resolved.targetChildId,
-  });
+  // D-15 (OP1559): the plan can take a minute, so the queue is read once more before anything is written. When it shows
+  // more of the download to mark by then, the plan is made again without that mark (OP1572), which happens once at most.
+  for (;;) {
+    const queued = await assertNoCopyOnItsWay(input.arr, {
+      arrKind: kind,
+      arrItemId: item.arrItemId,
+      scope: resolved.scope,
+      episodeId: resolved.targetChildId,
+    });
+    if (!queued || othersQueuedIn(queued, read.plan.grab?.downloadId, resolved.targetChildId!).length === 0) break;
+    read = await readPlan(queued);
+  }
+  const { plan, release, listKey, episodeSeasons } = read;
 
   const targetLabel = plan.targetLabel;
   const { fixRequestId } = await createFixRequest({
@@ -1368,6 +1421,7 @@ async function runLanguageFix(
       grabHistoryId: plan.grab?.grabId ?? null,
       ...(plan.grabState ? { grabState: plan.grabState } : {}),
       packKept: plan.packKept.map((e) => e.label),
+      ...(plan.packQueued ? { packQueued: plan.packQueued } : {}),
       // D-25: the plan read Redownload Failed; with it on, the download is not marked (no blind search beside the grab).
       redownloadKept: plan.redownloadKept,
       candidate: plan.candidate
@@ -1389,6 +1443,8 @@ async function runLanguageFix(
       throw err;
     }
     actions.push(stepOk('mark_failed', endpoint, { status: 200, grabHistoryId: plan.grab.grabId }));
+  } else if (plan.packQueued) {
+    actions.push(leftInQueue(base, plan.packQueued));
   } else if (plan.grabState === 'unknown' || plan.grabState === 'already_failed') {
     // DESIGN-005 D-15 rule 3's one exception: the file still goes (it was measured to lack the language, and a named
     // release takes its place), so the record says why its download was not marked.
@@ -1487,8 +1543,15 @@ function replacementRefused(replacement: PlanReplacement): 'same_release' | 'no_
 
 /** The refusals (DESIGN-055 D-09). Thrown before the pending row: nothing written, no budget used. */
 function refuseUnsafePlan(plan: FixPlan, remedies: RepairGuideRemedies, input: RunFixRequestInput): void {
-  if (plan.kind === 'delete' && plan.file && remedies.replacement_preview) {
+  if (plan.kind === 'delete' && plan.file) {
     const refused = replacementRefused(plan.replacement);
+    // OP1572: the old release cannot be blocked now, so there is no second way for the person to try.
+    if (refused && plan.packQueued) {
+      throw new FixRefusedError(
+        refused,
+        `Its download still holds ${plan.packQueued.join(', ')} in the download queue, and ${refused === 'same_release' ? 'deleting this file would download the same release again' : 'nothing better is available to replace this file'}, so nothing was changed. Staff can take a look.`,
+      );
+    }
     if (refused === 'same_release') {
       throw new FixRefusedError(
         'same_release',
@@ -1538,6 +1601,7 @@ function planSummary(plan: Exclude<FixPlan, { kind: 'language' }>): Record<strin
       fileId: plan.file?.fileId ?? null,
       fileName: plan.file?.name ?? null,
       insteadOfPack: plan.insteadOfPack,
+      ...(plan.packQueued ? { packQueued: plan.packQueued } : {}),
       replacement: {
         verdict: plan.replacement.verdict,
         title: plan.replacement.candidate?.title ?? null,

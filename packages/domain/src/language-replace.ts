@@ -23,6 +23,7 @@ import { resolveDb } from './db-client';
 import { FixRefusedError, LedgerItemTombstonedError, NotFoundError } from './errors';
 import { assertFixAllowed, type EpisodeSeasons } from './fix-requests';
 import { guardArrCall, listMediaChildren } from './media-children';
+import { othersQueuedIn, queuedLabels, readQueuedCopies, type QueuedCopies } from './queued-copies';
 import { resolveFixTarget } from './action-scope';
 import {
   assertNoCopyOnItsWay,
@@ -81,6 +82,11 @@ export interface LanguagePlan {
    * with a blind one (P6 decision 7): the download is then not marked, and only the file is replaced.
    */
   redownloadKept: boolean;
+  /**
+   * What the file's own download still holds in the queue besides this episode: the download is not marked then, and only
+   * the file is replaced (DESIGN-005 D-15, OP1572). Absent when it holds nothing.
+   */
+  packQueued?: string[];
   /** The release that replaces the file, or null (`no_language_release`). */
   candidate: LanguageCandidate | null;
   /** The candidate's opaque key (a hash of its indexer and guid; the guid never leaves the server). */
@@ -156,6 +162,8 @@ export interface LanguagePlanRead {
 
 export interface PlanLanguageInput extends PlanFixInput {
   wantedLanguage: string;
+  /** What an earlier reading of the queue for the same Fix saw. */
+  known?: QueuedCopies;
 }
 
 /** Throws the guide's refusals: the language is in the file, or the scope is a season. */
@@ -224,6 +232,7 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
   let grab: PlanGrab | null = null;
   let grabState: FileGrab['state'] | undefined;
   let packKept: PlanEpisode[] = [];
+  let packQueued: string[] = [];
   let current: CurrentFileIdentity | null = null;
   if (target.kind === 'sonarr') {
     const sonarr = input.arr.read.sonarr;
@@ -246,7 +255,11 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
     grabState = own.state;
     const cost = own.state === 'known' ? packCost(grabsBehindFiles(history, latest, children), onDisk, target.episodeId) : [];
     if (own.state === 'known' && cost.length === 0) {
-      grab = { grabId: own.grab.grabId, sourceTitle: own.grab.sourceTitle, releaseSource: own.grab.releaseSource };
+      const { grabId, sourceTitle, releaseSource, downloadId } = own.grab;
+      if (downloadId) {
+        packQueued = queuedLabels(othersQueuedIn(await readQueuedCopies(input.arr, target.seriesId, input.known), downloadId, target.episodeId), children);
+      }
+      if (packQueued.length === 0) grab = { grabId, sourceTitle, releaseSource, downloadId };
     } else if (cost.length > 0) {
       packKept = cost.map((id) => ({ episodeId: id, label: children.find((c) => c.arrChildId === id)?.label ?? `Episode ${id}` }));
     }
@@ -333,6 +346,7 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
     ...(grabState ? { grabState } : {}),
     packKept,
     redownloadKept,
+    ...(packQueued.length > 0 ? { packQueued } : {}),
     candidate: release ? { ...planRelease(release), languages: release.languages } : null,
     candidateKey,
     verdict: release ? 'ok' : 'no_language_release',

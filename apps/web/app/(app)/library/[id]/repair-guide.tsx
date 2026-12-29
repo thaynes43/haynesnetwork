@@ -53,6 +53,7 @@ import {
   goneLinesFor,
   heldBackText,
   languageUnblockedText,
+  packStaysWith,
   joinServerNames,
   languagePlans,
   orderPlayTargets,
@@ -1418,7 +1419,7 @@ function PlanView({
             )}
             {plan.file ? (
               <p className="muted">
-                {plan.insteadOfPack
+                {plan.insteadOfPack || plan.packQueued
                   ? 'Only this episode’s file is removed and searched again. The pack stays.'
                   : 'There is no download record to block, so the file is removed and searched again.'}
               </p>
@@ -1482,9 +1483,9 @@ function PlanView({
             </div>
           ) : null}
         </div>
-        {plan.packKept.length > 0 ? (
+        {packStaysWith(plan) ? (
           <p className="muted">
-            This file came in a pack that also holds {plan.packKept.map((e) => e.label).join(', ')}, so the pack stays
+            This file came in a pack that also holds {packStaysWith(plan)}, so the pack stays
             and only this file is replaced.
           </p>
         ) : plan.redownloadKept ? (

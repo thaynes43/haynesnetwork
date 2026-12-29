@@ -33,7 +33,7 @@ import {
   type OwnedSonarrImportInput,
   type OwnedSonarrImportPlan,
 } from './owned-sonarr-import';
-import { openSeasonFixHolds } from './fix-requests';
+import { openFixWaitsFor, type EpisodeSeasons } from './fix-requests';
 import {
   checkRadarrImport,
   checkSonarrImport,
@@ -442,21 +442,25 @@ async function buildPlan(input: ForceSearchPlanInput): Promise<InternalPlan> {
   const downloadId = picked.records[0]!.downloadId;
   // Every record of the download (a pack tracks other episodes too): the queue's own mapping.
   const downloadRecords = queue.filter((r) => (downloadId ? r.downloadId === downloadId : r.id === picked.records[0]!.id));
-  // What follows removes or imports the whole download. An open season Fix may still wait for another episode in it, which
-  // nothing would look for afterwards, so staff decide then (DESIGN-055 D-07, OP1571).
-  const act = async (next: InternalPlan, fileEpisodeIds: readonly number[] = []): Promise<InternalPlan> => {
-    const seasonOf = (id: number | null) => episodes.find((e) => e.id === id)?.seasonNumber ?? null;
-    const held = await openSeasonFixHolds({
+  // A removal takes the whole download, and the one search after it looks for the asked episode only. An import takes one
+  // file and leaves the rest of the download where it is. When an open Fix still waits for an episode that either would
+  // touch, staff decide (DESIGN-055 D-07, OP1571, OP1572).
+  const seasons: EpisodeSeasons = new Map(episodes.map((e) => [e.id, e.seasonNumber]));
+  const act = async (next: InternalPlan, fileEpisodeIds: readonly number[]): Promise<InternalPlan> => {
+    const records = next.state === 'remove_and_search' ? downloadRecords : [];
+    const held = await openFixWaitsFor({
       db: input.db,
       mediaItemId: item.id,
+      askedEpisodeId: target.id,
+      seasons,
       episodes: [
-        ...downloadRecords.map((r) => ({ episodeId: r.episodeId ?? null, seasonNumber: seasonOf(r.episodeId ?? null) ?? r.seasonNumber ?? null })),
-        ...fileEpisodeIds.map((episodeId) => ({ episodeId, seasonNumber: seasonOf(episodeId) })),
+        ...records.map((r) => ({ episodeId: r.episodeId ?? null, seasonNumber: seasons.get(r.episodeId ?? 0) ?? r.seasonNumber ?? null })),
+        ...fileEpisodeIds.map((episodeId) => ({ episodeId, seasonNumber: seasons.get(episodeId) ?? null })),
       ],
     });
     return finish(held ? { ...next, state: 'staff', removeWhy: null, ontoChoices: [], replaces: [], activeRequest: true } : next);
   };
-  if (picked.state === 'failed') return act({ ...plan, state: 'remove_and_search', removeWhy: 'failed' });
+  if (picked.state === 'failed') return act({ ...plan, state: 'remove_and_search', removeWhy: 'failed' }, []);
   if (!downloadId) return finish({ ...plan, state: 'staff' });
   const [candidates, series] = await guarded('manual import read', () =>
     Promise.all([input.arr.read.sonarr.getManualImport(downloadId), input.arr.read.sonarr.getSeriesById(seriesId)]),
@@ -499,7 +503,7 @@ async function buildPlan(input: ForceSearchPlanInput): Promise<InternalPlan> {
     }
   }
   const next = stateFor(check);
-  // An import takes the one file, on the episodes the check settled on. A removal takes every file, as Sonarr maps them.
+  // The episodes the check settled on for the one file, and those of every file, as Sonarr maps them.
   const checkedIds = check.file?.targetIds ?? [];
   const everyFileIds = candidates.flatMap((c) => (c.episodes ?? []).map((e) => e.id));
   if (check.verdict === 'title_mismatch' && check.reason === 'title_disagrees') {

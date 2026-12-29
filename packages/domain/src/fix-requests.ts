@@ -234,32 +234,65 @@ export async function openSeasonFixEpisodes(input: { db?: DbClient; mediaItemId:
   return new Set(open.flatMap((f) => actedOnEpisodeIds(f.actionsTaken)));
 }
 
+/** The episodes whose wrong files a Fix's wrong-content replacement removed, from its Watch Carry's detail; else none. */
+export function wrongContentSlot(carries: ReadonlyArray<{ detail: unknown }>, fixRequestId: string): number[] {
+  type Detail = { fixRequestId?: unknown; wrongContentDeletion?: { files?: unknown } | null } | null;
+  const detail = carries.map((c) => c.detail as Detail).find((d) => d?.fixRequestId === fixRequestId);
+  const files = detail?.wrongContentDeletion?.files;
+  const ids = (Array.isArray(files) ? files : []).flatMap((f: { episodeIds?: unknown } | null) => (Array.isArray(f?.episodeIds) ? f.episodeIds : []));
+  return [...new Set(ids.filter((id): id is number => Number.isInteger(id) && id > 0))].sort((a, b) => a - b);
+}
+
 /**
- * Whether an open season Fix of the title still holds one of these episodes (OP1571). A download is removed or imported
- * whole, so a caller about to do either asks for every episode in it. An episode, or a season, that is not known counts as
- * held.
+ * Whether an open file Fix of the title still waits for one of these episodes (OP1571, OP1572): what a Force Search on
+ * `askedEpisodeId` would touch when it removes or imports a download. The asked episode's own Fix does not count for that
+ * episode: a removal searches for it again, and an import brings its file. A Fix of one episode also waits for the others
+ * its wrong-content replacement removed. An episode, or a season, that is not known counts as waited for.
  */
-export async function openSeasonFixHolds(input: {
+export async function openFixWaitsFor(input: {
   db?: DbClient;
   mediaItemId: string;
+  askedEpisodeId: number;
   episodes: ReadonlyArray<{ episodeId: number | null; seasonNumber: number | null }>;
+  seasons: EpisodeSeasons;
 }): Promise<boolean> {
-  const open = await resolveDb(input.db)
-    .select({ season: fixRequests.targetSeason, actionsTaken: fixRequests.actionsTaken })
+  const db = resolveDb(input.db);
+  const open = await db
+    .select({
+      id: fixRequests.id,
+      scope: fixRequests.targetScope,
+      episodeId: fixRequests.targetArrChildId,
+      season: fixRequests.targetSeason,
+      reason: fixRequests.reason,
+      actionsTaken: fixRequests.actionsTaken,
+    })
     .from(fixRequests)
     .where(
       and(
         eq(fixRequests.mediaItemId, input.mediaItemId),
-        eq(fixRequests.targetScope, 'season'),
         inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
         sameWork(undefined),
       ),
     );
+  const carries = open.some((f) => f.scope === 'episode' && f.reason === 'wrong_content')
+    ? await db
+        .select({ detail: watchCarries.detail })
+        .from(watchCarries)
+        .where(and(eq(watchCarries.mediaItemId, input.mediaItemId), eq(watchCarries.kind, 'wrong_content')))
+    : [];
   return open.some((fix) => {
-    const leftOut = leftOutEpisodeIds(fix.actionsTaken);
-    return input.episodes.some(
-      (e) => (e.seasonNumber === null || e.seasonNumber === fix.season) && (e.episodeId === null || !leftOut.includes(e.episodeId)),
-    );
+    if (fix.scope === 'season') {
+      const leftOut = leftOutEpisodeIds(fix.actionsTaken);
+      return input.episodes.some(
+        (e) => (e.seasonNumber === null || e.seasonNumber === fix.season) && (e.episodeId === null || !leftOut.includes(e.episodeId)),
+      );
+    }
+    if (fix.scope !== 'episode' || fix.episodeId === null) return true;
+    const waited = [...new Set([fix.episodeId, ...wrongContentSlot(carries, fix.id)])].filter((id) => id !== input.askedEpisodeId);
+    return input.episodes.some((e) => {
+      if (e.episodeId !== null) return waited.includes(e.episodeId);
+      return waited.some((id) => e.seasonNumber === null || (input.seasons.get(id) ?? e.seasonNumber) === e.seasonNumber);
+    });
   });
 }
 

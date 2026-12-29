@@ -5,7 +5,8 @@
 //
 // The plan covers Sonarr and Radarr only (ADR-109 C-11: Lidarr keeps today's Fix). It applies the remedies that are on:
 // `replacement_preview` reads the release list before any delete; `season_guard` holds back packs and shows an
-// episode Fix's pack cost. With both off there is no plan, and Fix runs exactly as before.
+// episode Fix's pack cost. With both off there is no plan, and Fix runs exactly as before, but for one case: an episode
+// whose download still has another one in the queue is planned here whichever are on (DESIGN-005 D-15 rule 5).
 import { createHash } from 'node:crypto';
 import { mediaItems, type ArrKind, type DbClient, type FixReason } from '@hnet/db';
 import { eq } from 'drizzle-orm';
@@ -22,6 +23,7 @@ import {
   checkReplacement,
   fileGrab,
   latestGrabsByEpisode,
+  normalizeReleaseName,
   packCost,
   releaseCoversEpisode,
   splitSeasonByDownload,
@@ -36,6 +38,8 @@ import {
   episodesHeldBy,
   leftOutStates,
   needsRedownloadSetting,
+  othersQueuedIn,
+  queuedLabels,
   readQueuedCopies,
   refuseUnplacedCopy,
   seasonCopiesRefusal,
@@ -84,6 +88,8 @@ export interface PlanGrab {
   grabId: number;
   sourceTitle: string | null;
   releaseSource: string | null;
+  /** One episode only: its download, looked for in the queue once more right before the mark (OP1572). */
+  downloadId?: string | null;
 }
 
 export interface BlocklistPlan {
@@ -112,6 +118,13 @@ export interface DeletePlan {
   insteadOfPack: boolean;
   /** Season guard: the other on-disk episodes the episode's pack backs (what blocking it instead would cost). */
   packCost: PlanEpisode[];
+  /**
+   * One episode only: what the file's own download still holds in the queue, so the download is not marked and only the
+   * file is replaced (DESIGN-005 D-15, OP1572). Absent when there is no such download.
+   */
+  packQueued?: string[];
+  /** With `packQueued`: the grab that is not marked, for the record. */
+  grab?: PlanGrab;
   digest: string;
 }
 
@@ -415,7 +428,7 @@ export async function planFixWithEpisodes(
     const plan = await planSeason(input, item.arrItemId, resolved.seasonNumber!, children, history, latest, copies);
     return { plan, children, copies };
   }
-  return { plan: await planEpisode(input, item.arrItemId, resolved.targetChildId!, children, history, latest), children };
+  return { plan: await planEpisode(input, item.arrItemId, resolved.targetChildId!, children, history, latest, known), children };
 }
 
 async function planMovie(input: PlanFixInput, movieId: number): Promise<FixPlan> {
@@ -478,14 +491,16 @@ function episodeRef(children: readonly MediaChildTarget[], episodeId: number): P
  * mark or a delete can only cost that copy. Refused before anything is written. A queue that cannot be read throws
  * ArrUpstreamError, so the Fix writes nothing then either. A failed or import-blocked download does not hold a Fix up; a
  * paused or stalled one does, but as its own answer, because waiting does not end it. A Fix asks twice: when it starts,
- * and right before its row is written, because planning can take a minute.
+ * and right before its row is written, because planning can take a minute. Returns what it read, or null for a target
+ * whose queue does not matter.
  */
 export async function assertNoCopyOnItsWay(
   arr: Pick<ArrClientBundle, 'read'>,
   target: { arrKind: ArrKind; arrItemId: number; scope: FixScope; episodeId: number | null },
-): Promise<void> {
-  if (target.arrKind !== 'sonarr' || target.scope !== 'episode' || target.episodeId === null) return;
-  const state = (await readQueuedCopies(arr, target.arrItemId)).episodes.get(target.episodeId);
+): Promise<QueuedCopies | null> {
+  if (target.arrKind !== 'sonarr' || target.scope !== 'episode' || target.episodeId === null) return null;
+  const copies = await readQueuedCopies(arr, target.arrItemId);
+  const state = copies.episodes.get(target.episodeId);
   if (state === 'on_its_way') {
     throw new FixRefusedError(
       'on_its_way',
@@ -498,6 +513,7 @@ export async function assertNoCopyOnItsWay(
       'A new copy of this episode was found, but its download has stopped, so nothing was changed. Staff can get it going again.',
     );
   }
+  return copies;
 }
 
 /** Whether a season plan would act on an episode whose copy turned up after the plan was read. */
@@ -534,6 +550,80 @@ export function grabsBehindFiles(
   return out;
 }
 
+async function readEpisodeFile(input: PlanFixInput, seriesId: number, target: MediaChildTarget): Promise<FileRecord | null> {
+  if (target.episodeFileId === null || target.episodeFileId <= 0) return null;
+  const files = await guardArrCall(`sonarr GET /episodefile?seriesId=${seriesId}`, () =>
+    input.arr.read.sonarr.listEpisodeFileReleases(seriesId),
+  );
+  return files.find((f) => f.id === target.episodeFileId) ?? null;
+}
+
+/** The Replacement Preview for one episode's file: what the *arr would take once it is gone. */
+async function episodeReplacement(input: PlanFixInput, target: MediaChildTarget, current: CurrentFileIdentity): Promise<PlanReplacement> {
+  const releases = await releasesFor(input, `sonarr:episode:${target.arrChildId}`, () =>
+    guardArrCall(`sonarr GET /release?episodeId=${target.arrChildId}`, () =>
+      input.arr.read.sonarr.listEpisodeReleases(target.arrChildId),
+    ),
+  );
+  const check = checkReplacement(current, releases, {
+    covers: (r) =>
+      target.seasonNumber === null || target.episodeNumber === null
+        ? true
+        : releaseCoversEpisode(r, { seasonNumber: target.seasonNumber, episodeNumber: target.episodeNumber }),
+    episodeOfPack: true,
+  });
+  return {
+    verdict: check.verdict,
+    candidate: check.candidate ? planRelease(check.candidate) : null,
+    basis: check.basis,
+  };
+}
+
+/**
+ * DESIGN-005 D-15 (OP1572) — the file's own download still has another episode in the queue, so it is neither marked nor
+ * removed: only the file goes, and the episode is searched by id. Nothing keeps the old release from that search then, so
+ * the Replacement Preview always runs here, whichever guards are on: the file goes only when the *arr would take a
+ * different release. Its own queue check is in that answer: it turns down whatever is no better than the queued download.
+ */
+async function planBesideQueuedPack(
+  input: PlanFixInput,
+  seriesId: number,
+  target: MediaChildTarget,
+  children: readonly MediaChildTarget[],
+  history: readonly ArrReleaseHistoryRecord[],
+  grab: PlanGrab,
+  packQueued: string[],
+): Promise<DeletePlan> {
+  const file = await readEpisodeFile(input, seriesId, target);
+  if (!file || children.some((c) => c.arrChildId !== target.arrChildId && c.episodeFileId === file.id)) {
+    throw new FixRefusedError(
+      'nothing_safe',
+      `Its download still holds ${packQueued.join(', ')} in the download queue, and ${file ? 'its file holds another episode too' : 'its file could not be read'}, so nothing was changed. Staff can take a look.`,
+    );
+  }
+  const replacement = await episodeReplacement(input, target, fileIdentity(file, history));
+  // The download's own name too: a pack's files are often recorded under names of their own.
+  if (replacement.verdict === 'ok' && sameReleaseName(grab.sourceTitle, replacement.candidate?.title)) {
+    replacement.verdict = 'same_release';
+    replacement.basis = 'name';
+  }
+  return {
+    kind: 'delete',
+    scope: 'episode',
+    targetLabel: target.label,
+    file: planFile(file),
+    replacement,
+    insteadOfPack: false,
+    packCost: [],
+    packQueued,
+    grab,
+    digest: planDigest({ kind: 'delete', fileId: file.id, verdict: replacement.verdict, packQueued: true }),
+  };
+}
+
+const sameReleaseName = (a: string | null | undefined, b: string | null | undefined): boolean =>
+  !!a && !!b && normalizeReleaseName(a) !== '' && normalizeReleaseName(a) === normalizeReleaseName(b);
+
 async function planEpisode(
   input: PlanFixInput,
   seriesId: number,
@@ -541,11 +631,20 @@ async function planEpisode(
   children: readonly MediaChildTarget[],
   history: readonly ArrReleaseHistoryRecord[],
   latest: ReadonlyMap<number, EpisodeGrab>,
+  known: QueuedCopies | undefined,
 ): Promise<FixPlan> {
   const target = children.find((c) => c.arrChildId === episodeId);
   if (!target) throw new NotFoundError(`sonarr episode ${episodeId} not found on live series ${seriesId}`);
   const onDisk = children.filter((c) => c.hasFile).map((c) => c.arrChildId);
   const own = fileGrab(history, { episodeId, fileId: target.episodeFileId });
+  const planGrab: PlanGrab | null =
+    own.state === 'known'
+      ? { grabId: own.grab.grabId, sourceTitle: own.grab.sourceTitle, releaseSource: own.grab.releaseSource, downloadId: own.grab.downloadId }
+      : null;
+  if (planGrab?.downloadId) {
+    const queued = othersQueuedIn(await readQueuedCopies(input.arr, seriesId, known), planGrab.downloadId, episodeId);
+    if (queued.length > 0) return planBesideQueuedPack(input, seriesId, target, children, history, planGrab, queuedLabels(queued, children));
+  }
   const shared =
     input.remedies.season_guard && own.grab ? packCost(grabsBehindFiles(history, latest, children), onDisk, episodeId) : [];
   const insteadOfPack = shared.length > 0 && input.replaceFile === true;
@@ -553,10 +652,6 @@ async function planEpisode(
   const cost = own.state === 'known' ? shared : [];
 
   if (own.state !== 'no_record' && !insteadOfPack) {
-    const planGrab: PlanGrab | null =
-      own.state === 'known'
-        ? { grabId: own.grab.grabId, sourceTitle: own.grab.sourceTitle, releaseSource: own.grab.releaseSource }
-        : null;
     return {
       kind: 'blocklist',
       scope: 'episode',
@@ -570,33 +665,9 @@ async function planEpisode(
   }
 
   // The delete path: no grab history, or the person chose to replace just this episode instead of blocking its pack.
-  let file: FileRecord | null = null;
-  if (target.episodeFileId !== null && target.episodeFileId > 0) {
-    const files = await guardArrCall(`sonarr GET /episodefile?seriesId=${seriesId}`, () =>
-      input.arr.read.sonarr.listEpisodeFileReleases(seriesId),
-    );
-    file = files.find((f) => f.id === target.episodeFileId) ?? null;
-  }
-  let replacement = UNCHECKED;
-  if (file && input.remedies.replacement_preview) {
-    const releases = await releasesFor(input, `sonarr:episode:${episodeId}`, () =>
-      guardArrCall(`sonarr GET /release?episodeId=${episodeId}`, () =>
-        input.arr.read.sonarr.listEpisodeReleases(episodeId),
-      ),
-    );
-    const check = checkReplacement(fileIdentity(file, history), releases, {
-      covers: (r) =>
-        target.seasonNumber === null || target.episodeNumber === null
-          ? true
-          : releaseCoversEpisode(r, { seasonNumber: target.seasonNumber, episodeNumber: target.episodeNumber }),
-      episodeOfPack: true,
-    });
-    replacement = {
-      verdict: check.verdict,
-      candidate: check.candidate ? planRelease(check.candidate) : null,
-      basis: check.basis,
-    };
-  }
+  const file = await readEpisodeFile(input, seriesId, target);
+  const replacement =
+    file && input.remedies.replacement_preview ? await episodeReplacement(input, target, fileIdentity(file, history)) : UNCHECKED;
   return {
     kind: 'delete',
     scope: 'episode',

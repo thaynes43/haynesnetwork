@@ -257,6 +257,17 @@ describe('Search Missing on a collection longer than one press', () => {
     expect(reads).toBe(3);
   });
 
+  // Those titles come first next time, one after another: a press could stop there before it reached a new title.
+  it('promises no more titles once as many as it may search failed that way, in a row or not', async () => {
+    const t = await collection('sonarr', 7, [1, 3, 5].map((of) => ({ of, at: [1, 1] as [number, number] })));
+    t.stub.bundle.read.sonarr.listEpisodes = () => Promise.reject(new TypeError('fetch failed'));
+    expect(await t.run({ cap: 3 })).toMatchObject({ searched: 3, failed: 3, notLookedAt: 1, searchAgain: false });
+
+    const fewer = await collection('sonarr', 6, [1, 3].map((of) => ({ of, at: [1, 1] as [number, number] })));
+    fewer.stub.bundle.read.sonarr.listEpisodes = () => Promise.reject(new TypeError('fetch failed'));
+    expect(await fewer.run({ cap: 3 })).toMatchObject({ searched: 3, failed: 2, notLookedAt: 1, searchAgain: true });
+  });
+
   it('reads the queue 100 titles at a time, and only as far as it gets', async () => {
     const t = await collection('radarr', 104, upTo(101).map((of) => ({ of })));
     const reads = () => t.stub.callsFor('GET', '/api/v3/queue').filter((c) => c.url.searchParams.get('page') === '1').map((c) => c.url.searchParams.getAll('movieIds').length);

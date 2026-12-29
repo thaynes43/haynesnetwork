@@ -21,7 +21,7 @@ import type { ArrClientBundle } from './arr-clients';
 import { inTransaction, resolveDb } from './db-client';
 import { FixPlanChangedError, FixRefusedError } from './errors';
 import { seasonFixLeftOut } from './fix-guards';
-import { appendFixActions, OPEN_FIX_STATUSES, recordFixAction } from './fix-requests';
+import { appendFixActions, OPEN_FIX_STATUSES, recordFixAction, wrongContentSlot } from './fix-requests';
 import {
   appendRepairActions,
   OPEN_REPAIR_STATUSES,
@@ -1202,13 +1202,7 @@ export async function findOwnedSonarrImport(input: {
   const target = episodes.find((e) => e.id === input.targetEpisodeId);
   if (!target) refuse('The intended episode disappeared.');
   for (const f of fs) {
-    const linked = carries.find((c) => c.detail.fixRequestId === f.id);
-    const deletion = object(linked?.detail.wrongContentDeletion);
-    const slot = ids(
-      (Array.isArray(deletion.files) ? deletion.files : []).flatMap((v) =>
-        ids(object(v).episodeIds),
-      ),
-    );
+    const slot = wrongContentSlot(carries, f.id);
     const matches =
       f.targetArrChildId === target.id ||
       slot.includes(target.id) ||

@@ -284,6 +284,110 @@ describe.each([
   });
 });
 
+describe.each([
+  { guards: 'on', remedies: GUARDS_ON },
+  { guards: 'season guard only', remedies: { ...allRemediesOff(), season_guard: true } },
+  { guards: 'off', remedies: allRemediesOff() },
+])("an episode whose own download still holds another episode's copy, guards $guards (OP1572)", ({ guards, remedies }) => {
+  beforeEach(async () => {
+    await setRepairGuideRemedies({ db: tdb.db, remedies, actorId: null });
+  });
+  type Rec = Record<string, unknown>;
+  const PACK = 'Show.S01E01E02.1080p.WEB-DL-OLD';
+  const DONE: Rec = { status: 'completed', sizeleft: 0 };
+  const OTHER = { guid: 'g', indexerId: 1, title: 'Show.S01E01.1080p.WEB-DL-NEW', releaseGroup: 'NEW', approved: true, rejections: [], seasonNumber: 1, episodeNumbers: [1], size: 2 };
+  const SAME = { ...OTHER, title: PACK, releaseGroup: 'OLD', episodeNumbers: [1, 2] };
+  const STUCK: Rec = { ...DONE, trackedDownloadState: 'importBlocked', trackedDownloadStatus: 'warning' };
+
+  /** Episode 1 is on disk from a download of both; `other` is what the queue says of episode 2's half. */
+  const shared = (o: { other: Rec; reads?: (n: number) => boolean; releases?: unknown[]; oneFile?: boolean }) => {
+    let reads = 0;
+    return episode({
+      history: (s, e, fileId) => [
+        ...[e, e + 1].map((id, i) => grabHistoryJson(OLD + i, '2026-07-01T10:00:00Z', { episodeId: id, seriesId: s, downloadId: 'dl-pack', sourceTitle: PACK })),
+        importHistoryJson(601, '2026-07-01T11:00:00Z', { episodeId: e, fileId, downloadId: 'dl-pack' }),
+      ],
+      routes: [
+        {
+          path: '/api/v3/episode',
+          body: () => [1, 2].map((n) => episodeJson(nextSeries + n, 1, n, {
+            seriesId: nextSeries, ...(n === 1 || o.oneFile ? { episodeFileId: (nextSeries + 1) * 10 } : { hasFile: false, episodeFileId: 0 }),
+          })),
+        },
+        {
+          path: '/api/v3/queue',
+          body: () => historyPage((o.reads ?? (() => true))((reads += 1)) ? [queueRecord(nextSeries, nextSeries + 2, { downloadId: 'dl-pack', title: PACK, ...o.other })] : []),
+        },
+        { path: '/api/v3/release', body: o.releases ?? [OTHER] },
+      ],
+    });
+  };
+  const fix = (t: Awaited<ReturnType<typeof episode>>) => t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' });
+
+  it.each([
+    { what: 'on its way', other: {} },
+    { what: 'stopped', other: { status: 'paused' } },
+    { what: 'finished but stuck', other: STUCK },
+    { what: 'in a record that names no episode', other: { ...STUCK, episodeId: null } },
+  ])('$what: replaces only the bad file, leaves the download alone, and records why', async ({ other }) => {
+    const t = await shared({ other });
+    if (guards !== 'off') {
+      const { plan } = await t.api.fix.preview({ ...t.target, reason: 'wont_play_corrupt' });
+      expect(plan).toMatchObject({ kind: 'delete', insteadOfPack: false, packCost: [], packQueued: [other.episodeId === null ? 'another episode' : expect.stringMatching(/^S01E02/)] });
+    }
+    expect(await fix(t)).toMatchObject({ status: 'search_triggered', pathTaken: 'delete_search', grabBlocked: false, fileRemoved: true });
+    expect(t.writes()).toEqual([`DELETE /episodefile/${t.ep * 10}`, 'POST /command']);
+    expect(t.stub.callsFor('POST', '/api/v3/command')[0]!.body).toEqual({ name: 'EpisodeSearch', episodeIds: [t.ep] });
+    const [row] = await t.fixes();
+    expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'resolve_grab', grabHistoryId: OLD }));
+    expect(row!.actionsTaken).toContainEqual(
+      expect.objectContaining({ step: 'mark_failed', skipped: true, episodes: [expect.any(String)], note: expect.stringContaining('still in the download queue') }),
+    );
+  });
+
+  it('sees a copy the queue shows only just before the Fix would write', async () => {
+    // Every reading up to the last one before the row finds nothing.
+    let last = 0;
+    const probe = await shared({ other: STUCK, reads: (n) => ((last = n), false) });
+    await fix(probe);
+    expect(probe.writes()).toEqual([`POST /history/failed/${OLD}`, 'POST /command']);
+    const before = last;
+    const t = await shared({ other: STUCK, reads: (n) => n >= before });
+    await fix(t);
+    expect(t.writes()).toEqual([`DELETE /episodefile/${t.ep * 10}`, 'POST /command']);
+  });
+
+  it.each([
+    { what: 'the same release again', releases: [SAME, OTHER], refusal: 'same_release' },
+    { what: 'nothing', releases: [{ ...OTHER, approved: false, rejections: ['Release in queue is of equal or higher preference: WEBDL-1080p'] }], refusal: 'no_replacement' },
+  ])('changes nothing when Sonarr would take $what: staff', async ({ releases, refusal }) => {
+    const t = await shared({ other: STUCK, releases });
+    if (guards !== 'off') {
+      expect((await t.api.fix.preview({ ...t.target, reason: 'wont_play_corrupt' })).plan).toMatchObject({ kind: 'delete', replacement: { verdict: refusal } });
+    }
+    const err = await fix(t).catch((e: unknown) => e);
+    const shape = wireShape(err, 'fix.create');
+    expect(shape.data).toMatchObject({ appCode: 'FIX_REFUSED', refusal });
+    expect(shape.message).toMatch(/nothing was changed\. Staff can /);
+    expect(t.writes()).toEqual([]);
+    expect(await t.fixes()).toEqual([]);
+  });
+
+  it('changes nothing when the bad file holds the other episode too: staff', async () => {
+    const t = await shared({ other: STUCK, oneFile: true });
+    const err = await fix(t).catch((e: unknown) => e);
+    expect(wireShape(err, 'fix.create').data).toMatchObject({ appCode: 'FIX_REFUSED', refusal: 'nothing_safe' });
+    expect(t.writes()).toEqual([]);
+    expect(await t.fixes()).toEqual([]);
+  });
+
+  it('still marks the download when the other half has failed: nothing of it is coming', async () => {
+    const t = await shared({ other: { status: 'failed', trackedDownloadState: 'failed', trackedDownloadStatus: 'error' } });
+    expect(await fix(t)).toMatchObject({ pathTaken: 'blocklist_search', grabBlocked: true, fileRemoved: false });
+    expect(t.writes()).toEqual([`POST /history/failed/${OLD}`, 'POST /command']);
+  });
+});
+
 describe('an episode from a pack (OP1559 L6)', () => {
   /** Two episodes on disk from one download; `failed` adds Sonarr's record that it is already blocked. */
   const pack = (failed: boolean) =>

@@ -301,7 +301,8 @@ export type GuideRefusal = 'same_release' | 'no_replacement' | 'nothing_safe' | 
 /** When the preview itself is the answer: the Fix would refuse, so the guide offers no confirm (D-09). */
 export function refusalFor(plan: GuidePlan | null, remedies: GuideRemedies): GuideRefusal | null {
   if (!plan) return null;
-  if (plan.kind === 'delete' && plan.file && remedies.replacement_preview) {
+  // An episode whose download still holds another one in the queue is checked whichever remedies are on (OP1572).
+  if (plan.kind === 'delete' && plan.file && (remedies.replacement_preview || plan.packQueued)) {
     if (plan.replacement.verdict === 'same_release') return 'same_release';
     if (plan.replacement.verdict === 'no_replacement') return 'no_replacement';
   }
@@ -323,6 +324,11 @@ export function confirmLabelFor(plan: GuidePlan | null): string {
       : `Block ${plan.marks.length} downloads and search again`;
   }
   return plan.deletes.length === 1 ? 'Delete it and search again' : `Delete ${plan.deletes.length} files and search again`;
+}
+
+/** The other episodes of the pack a Language Replace leaves alone: on disk, or still in the queue (OP1572). */
+export function packStaysWith(plan: { packKept: ReadonlyArray<{ label: string }>; packQueued?: readonly string[] }): string | null {
+  return [...plan.packKept.map((e) => e.label), ...(plan.packQueued ?? [])].join(', ') || null;
 }
 
 /** DESIGN-055 D-08 (OP1559) — why a Language Replace blocks nothing, when no pack and no Redownload Failed explains it. */

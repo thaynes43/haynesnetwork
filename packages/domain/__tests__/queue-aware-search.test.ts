@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { fixRequests, ledgerEvents, repairRequests } from '@hnet/db/schema';
+import { fixRequests, ledgerEvents, repairRequests, watchCarries } from '@hnet/db/schema';
 import {
   FixPlanChangedError,
   FixRefusedError,
@@ -49,6 +49,7 @@ function stubArr() {
     radarrQueue: [] as Array<Record<string, unknown>>,
     candidates: [] as Array<Record<string, unknown>>,
     hasFile: new Set<number>(),
+    missing: new Set<number>([85215]),
     commandStatus: 'completed',
     calls: [] as Call[],
   };
@@ -66,7 +67,7 @@ function stubArr() {
     if (method === 'GET' && p === '/api/v3/episode') {
       return json(
         paper.episodes.map((e) => {
-          const hasFile = state.hasFile.has(e.id) || e.id !== 85215;
+          const hasFile = state.hasFile.has(e.id) || !state.missing.has(e.id);
           return { ...e, seriesId: 864, hasFile, monitored: true, ...(hasFile ? { episodeFileId: 9000 + e.episodeNumber } : {}) };
         }),
       );
@@ -229,20 +230,178 @@ describe('queue-aware Force Search (DESIGN-055 D-07)', () => {
   });
 
   // OP1571: a removal or an import acts on the whole download, so every episode in it counts, not only the one asked for.
+  const E4 = 85213;
+  const E5 = 85214;
+  const E6 = 85215;
+  const E8 = 85217;
+  const DOUBLE = 'The.Paper.2025.S02E05E06.1080p.WEB.H264-GRP';
+  const FAILED = { status: 'failed', trackedDownloadStatus: 'error', trackedDownloadState: 'failed', statusMessages: [] };
+  const DEFECT = [{ reason: 'Password protected', type: 'permanent' }];
+  const both = (o: Record<string, unknown> = {}) => [blockedRecord(o), blockedRecord({ id: 4402, episodeId: E5, ...o })];
+  /** One file; Sonarr maps it to these episodes. */
+  const oneFile = (ids: number[], reason = FOLDER_MSG) => [
+    paperCandidate({
+      path: `/downloads/tv/${DOUBLE}/${DOUBLE}.mkv`, relativePath: `${DOUBLE}.mkv`, folderName: DOUBLE, name: DOUBLE,
+      episodes: ids.map((id) => ({ id, seriesId: 864, seasonNumber: 2, episodeNumber: id - 85209, title: 'T', hasFile: false })),
+      rejections: [{ reason, type: 'permanent' }],
+    }),
+  ];
+
+  // OP1572: the same for an episode with a Fix of its own.
+  describe('a download that also holds an episode with an open Fix of its own', () => {
+    const ask = (arr: ReturnType<typeof stubArr>) => ({ db: t.db, arr: arr.bundle, requesterId: memberId, requesterIsAdmin: true, ...target() });
+    /** An episode's open Fix that has searched, while `run` runs. */
+    async function withFix(
+      o: { episodeId?: number; requesterId?: string | null; reason?: 'wont_play_corrupt' | 'missing_subtitles' | 'wrong_content'; slot?: number[] },
+      run: (fixRequestId: string) => Promise<void>,
+    ) {
+      const { fixRequestId } = await createFixRequest({
+        db: t.db, requesterId: o.requesterId === undefined ? memberId : o.requesterId, requesterIsAdmin: true, mediaItemId: paperItemId,
+        scope: 'episode', targetArrChildId: o.episodeId ?? E5, reason: o.reason ?? 'wont_play_corrupt',
+      });
+      const [carry] = o.slot
+        ? await t.db.insert(watchCarries).values({
+            kind: 'wrong_content', mediaItemId: paperItemId, seriesId: 864, status: 'verified', takenAt: new Date(),
+            detail: { fixRequestId, wrongContentDeletion: { version: 1, files: o.slot.map((id) => ({ episodeIds: [id] })) } },
+          }).returning()
+        : [];
+      try {
+        await t.db.update(fixRequests).set({ status: 'search_triggered' }).where(eq(fixRequests.id, fixRequestId));
+        await run(fixRequestId);
+      } finally {
+        await t.db.update(fixRequests).set({ status: 'closed_manually' }).where(eq(fixRequests.id, fixRequestId));
+        if (carry) await t.db.delete(watchCarries).where(eq(watchCarries.id, carry.id));
+      }
+    }
+
+    it.each([
+      { what: 'a failed download with a record for each', queue: both(FAILED), candidates: [], state: 'remove_and_search' },
+      { what: 'a failed download whose other record names no episode', queue: [blockedRecord(FAILED), blockedRecord({ id: 4402, episodeId: null, ...FAILED })], candidates: [], state: 'remove_and_search' },
+      { what: 'a defective download with a record for each', queue: both(), candidates: [paperCandidate({ rejections: DEFECT })], state: 'remove_and_search' },
+      { what: 'a sample for both, with one record', queue: [blockedRecord()], candidates: oneFile([E5, E6], 'Sample'), state: 'remove_and_search' },
+      { what: 'one good file for both', queue: both({ title: DOUBLE }), candidates: oneFile([E5, E6]), state: 'import' },
+    ])('$what goes to staff, and a press writes nothing', async ({ queue, candidates, state }) => {
+      const arr = stubArr();
+      Object.assign(arr.state, { queue, candidates });
+      const before = await planForceSearch(ask(arr));
+      expect(before).toMatchObject({ state });
+      const other = await createUser(t.db);
+      for (const requesterId of [memberId, other.id, null]) {
+        await withFix({ requesterId }, async () => {
+          const plan = await planForceSearch(ask(arr));
+          expect(plan).toMatchObject({ state: 'staff', activeRequest: true, removeWhy: null, ontoChoices: [] });
+          await expect(runForceSearch({ ...ask(arr), confirm: { digest: before.digest } })).rejects.toBeInstanceOf(FixPlanChangedError);
+          await expect(runForceSearch({ ...ask(arr), confirm: { digest: plan.digest } })).rejects.toBeInstanceOf(FixRefusedError);
+        });
+      }
+      expect(arr.state.calls.filter((c) => c.method !== 'GET')).toEqual([]);
+      // Once that Fix is closed, the press works again.
+      expect(await planForceSearch(ask(arr))).toMatchObject({ state });
+    });
+
+    it('counts every episode a wrong-content replacement waits for, not only the one it was opened on', async () => {
+      const arr = stubArr();
+      arr.state.queue = both(FAILED);
+      await withFix({ episodeId: E4, requesterId: null, reason: 'wrong_content' }, async () => {
+        expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'remove_and_search' });
+      });
+      await withFix({ episodeId: E4, requesterId: null, reason: 'wrong_content', slot: [E4, E5] }, async () => {
+        expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'staff', activeRequest: true });
+      });
+    });
+
+    it('is not held by a subtitle request, or by a Fix of an episode that is not in it', async () => {
+      const arr = stubArr();
+      arr.state.queue = both(FAILED);
+      await withFix({ reason: 'missing_subtitles' }, async () => {
+        expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'remove_and_search' });
+      });
+      await withFix({ episodeId: E4 }, async () => {
+        const plan = await planForceSearch(ask(arr));
+        expect(await runForceSearch({ ...ask(arr), confirm: { digest: plan.digest } })).toMatchObject({ outcome: 'removed_and_searched' });
+      });
+    });
+
+    it("leaves the asked episode's own Fix as it was: that Fix answers a press, and the staff view does not count it", async () => {
+      const arr = stubArr();
+      arr.state.queue = both(FAILED);
+      await withFix({ episodeId: E6 }, async () => {
+        expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'staff', activeRequest: true });
+        // Activity's row and the in-cluster tool ask for no person.
+        expect(await planForceSearch({ db: t.db, arr: arr.bundle, ...target() })).toMatchObject({ state: 'remove_and_search' });
+      });
+    });
+
+    it('imports one file of it while the Fix waits for the other', async () => {
+      const arr = stubArr();
+      Object.assign(arr.state, { queue: both(), candidates: [paperCandidate()] });
+      await withFix({}, async () => {
+        const plan = await planForceSearch(ask(arr));
+        expect(plan).toMatchObject({ state: 'import' });
+        expect(await runForceSearch({ ...ask(arr), confirm: { digest: plan.digest }, commandWait: WAIT })).toMatchObject({ outcome: 'imported' });
+        expect(arr.commands()).toEqual(['ManualImport']);
+      });
+    });
+  });
+
+  // OP1572 (L6): an import takes one file, a removal the whole download.
+  describe('what an import and a removal of one download each touch', () => {
+    async function withSeasonFix(seasonNumber: number, run: () => Promise<void>) {
+      const { fixRequestId } = await createFixRequest({
+        db: t.db, requesterId: memberId, requesterIsAdmin: true, mediaItemId: paperItemId, scope: 'season', seasonNumber, reason: 'wont_play_corrupt',
+      });
+      try {
+        await run();
+      } finally {
+        await t.db.update(fixRequests).set({ status: 'closed_manually' }).where(eq(fixRequests.id, fixRequestId));
+      }
+    }
+    const ask = (arr: ReturnType<typeof stubArr>) => ({ db: t.db, arr: arr.bundle, requesterId: memberId, requesterIsAdmin: true, ...target() });
+
+    it('a pack over two seasons: its file is imported beside a season Fix on the other season, but the pack is not removed', async () => {
+      const arr = stubArr();
+      arr.state.queue = [blockedRecord(), blockedRecord({ id: 4402, episodeId: 9101, seasonNumber: 1 })];
+      const otherFile = paperCandidate({ id: 2, path: '/downloads/tv/x/The.Paper.S01E01.mkv', relativePath: 'The.Paper.S01E01.mkv', name: 'The.Paper.S01E01', seasonNumber: 1, episodes: [{ id: 9101, seriesId: 864, seasonNumber: 1, episodeNumber: 1, title: 'P', hasFile: false }] });
+      await withSeasonFix(1, async () => {
+        arr.state.candidates = [paperCandidate({ rejections: DEFECT }), otherFile];
+        expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'staff', activeRequest: true });
+        arr.state.candidates = [paperCandidate(), otherFile];
+        const plan = await planForceSearch(ask(arr));
+        expect(plan).toMatchObject({ state: 'import', check: { file: { targetIds: [E6] } } });
+        expect(await runForceSearch({ ...ask(arr), confirm: { digest: plan.digest }, commandWait: WAIT })).toMatchObject({ outcome: 'imported' });
+      });
+      expect(arr.commands()).toEqual(['ManualImport']);
+    });
+
+    it('"import onto" is judged by the episodes it offers', async () => {
+      const arr = stubArr();
+      const named = paper.episodes.find((e) => e.id === E8)!;
+      const name = `The.Paper.2025.S02E06.${named.title.replace(/[^A-Za-z0-9]+/g, '.')}.2160p.WEB-DL-FLUX`;
+      arr.state.missing.add(E8);
+      arr.state.queue = [blockedRecord({ title: name }), blockedRecord({ id: 4402, episodeId: 9101, seasonNumber: 1, title: name })];
+      arr.state.candidates = [paperCandidate({ path: `/downloads/tv/${name}/${name}.mkv`, relativePath: `${name}.mkv`, folderName: name, name })];
+      const offered = { state: 'import_onto', ontoChoices: [{ episodeId: E8, suggested: true }, { episodeId: E6, grabTarget: true }] };
+      expect(await planForceSearch(ask(arr))).toMatchObject(offered);
+      // The other season's episode in the download is not touched by it.
+      await withSeasonFix(1, async () => {
+        expect(await planForceSearch(ask(arr))).toMatchObject(offered);
+      });
+      // A Fix that covers an offered episode is.
+      await withSeasonFix(2, async () => {
+        expect(await planForceSearch({ ...ask(arr), requesterId: undefined })).toMatchObject({ state: 'staff', activeRequest: true, ontoChoices: [] });
+      });
+      const { fixRequestId } = await createFixRequest({
+        db: t.db, requesterId: memberId, requesterIsAdmin: true, mediaItemId: paperItemId, scope: 'episode', targetArrChildId: E8, reason: 'wont_play_corrupt',
+      });
+      try {
+        expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'staff', activeRequest: true, ontoChoices: [] });
+      } finally {
+        await t.db.update(fixRequests).set({ status: 'closed_manually' }).where(eq(fixRequests.id, fixRequestId));
+      }
+    });
+  });
+
   describe('a download that also holds an episode an open season Fix acts on', () => {
-    const E5 = 85214;
-    const E6 = 85215;
-    const DOUBLE = 'The.Paper.2025.S02E05E06.1080p.WEB.H264-GRP';
-    const FAILED = { status: 'failed', trackedDownloadStatus: 'error', trackedDownloadState: 'failed', statusMessages: [] };
-    const both = (o: Record<string, unknown> = {}) => [blockedRecord(o), blockedRecord({ id: 4402, episodeId: E5, ...o })];
-    /** One file; Sonarr maps it to these episodes. */
-    const oneFile = (ids: number[], reason = FOLDER_MSG) => [
-      paperCandidate({
-        path: `/downloads/tv/${DOUBLE}/${DOUBLE}.mkv`, relativePath: `${DOUBLE}.mkv`, folderName: DOUBLE, name: DOUBLE,
-        episodes: ids.map((id) => ({ id, seriesId: 864, seasonNumber: 2, episodeNumber: id - 85209, title: 'T', hasFile: false })),
-        rejections: [{ reason, type: 'permanent' }],
-      }),
-    ];
     const cases = [
       { what: 'a failed download with a record for each', queue: both(FAILED), candidates: [], state: 'remove_and_search' },
       { what: 'a failed download whose other record names no episode', queue: [blockedRecord(FAILED), blockedRecord({ id: 4402, episodeId: null, seasonNumber: null, ...FAILED })], candidates: [], state: 'remove_and_search' },
