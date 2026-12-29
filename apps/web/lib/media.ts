@@ -277,6 +277,8 @@ export function actionPhaseCopy(input: {
   progressPct?: number;
   etaSeconds?: number;
   message?: string;
+  /** The request is still open, so nothing can be tried again yet. */
+  held?: boolean;
 }): string {
   const manager = ARR_MANAGER_NAMES[input.kind] ?? 'the manager';
   switch (input.phase) {
@@ -299,7 +301,9 @@ export function actionPhaseCopy(input: {
     case 'completed':
       return 'Done. The new copy is in.';
     case 'nothing_found':
-      return 'No release found yet. You can try again later.';
+      return input.held
+        ? 'No release found yet. A repair of this is still open, so it cannot search again.'
+        : 'No release found yet. You can try again later.';
     case 'stalled':
       return input.message
         ? `This seems stuck: ${input.message}`
@@ -309,6 +313,17 @@ export function actionPhaseCopy(input: {
     default:
       return 'Checking status…';
   }
+}
+
+/** OP1559 — the ticket for a request that ended without a new copy and still holds its episode. */
+export function heldTicketText(input: { targetLabel: string; status: string | null }): { subject: string; note: string } {
+  return {
+    subject: `Repair still open: ${input.targetLabel}`,
+    note: [
+      `A repair of ${input.targetLabel} has not brought a new copy, and it is still open, so nothing else can be tried from the app.`,
+      ...(input.status ? ['', `Status: ${input.status}`] : []),
+    ].join('\n'),
+  };
 }
 
 /** Ledger event type labels for the item timeline (D-07 normalized set). */

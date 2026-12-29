@@ -54,9 +54,11 @@ import { TrashPendingNotice, type TrashAccess } from '@/components/trash-shield'
 import { PROTECTED_TAG } from '@/lib/trash';
 import {
   ActionLiveChip,
+  AskStaffAboutHeld,
   useActionProgress,
   type ProgressSource,
   type SearchProgressInput,
+  type StaffAbout,
 } from '@/components/action-progress';
 import { FixDialog } from './fix-dialog';
 import type { GuideRemapStart } from './repair-guide';
@@ -131,13 +133,14 @@ interface LiveSearch {
  * would only CONFLICT) — the chip plus the re-enabled Force Search button as the retry.
  * The slot's min-width is reserved in CSS for its widest state (hard rule 9).
  */
-function ActionSlot({
+export function ActionSlot({
   fix,
   liveSearch,
   onSearchTerminal,
   onFixTerminal,
   fixButton,
   searchButton,
+  staffAbout,
   className,
 }: {
   fix: OpenFixRow | null;
@@ -146,6 +149,8 @@ function ActionSlot({
   onFixTerminal: () => void;
   fixButton: ReactNode;
   searchButton: ReactNode;
+  /** What an "Ask staff" ticket from this slot is about. */
+  staffAbout: StaffAbout;
   className?: string;
 }) {
   // A session search is the newest signal for the grain; else the caller's own open
@@ -174,7 +179,15 @@ function ActionSlot({
   );
   let liveNode: ReactNode = null;
   if (source !== null) {
-    if (liveSearch === null && (phase === 'completed' || (phase === 'failed' && !live.progress?.awaitingSync))) {
+    if (live.progress?.askStaff) {
+      // The request still holds the episode, so every button here could only be refused: staff take its place.
+      liveNode = (
+        <>
+          <ActionLiveChip {...live} />
+          <AskStaffAboutHeld about={staffAbout} progress={live.progress} />
+        </>
+      );
+    } else if (liveSearch === null && (phase === 'completed' || (phase === 'failed' && !live.progress?.awaitingSync))) {
       // The fix reached a real terminal — the buttons re-arm (live === null ⇒ resting shows).
       liveNode = null;
     } else if (liveSearch === null && (phase === 'nothing_found' || phase === 'stalled')) {
@@ -482,6 +495,8 @@ export function ItemDetail({
     seasonNumber?: number | null;
     fixButton: ReactNode;
     searchButton: ReactNode;
+    /** The episode's name, for an "Ask staff" ticket; the title when left out. */
+    label?: string;
     className?: string;
   }) => {
     const childId = input.childId ?? null;
@@ -497,6 +512,11 @@ export function ItemDetail({
         onFixTerminal={refresh}
         fixButton={input.fixButton}
         searchButton={input.searchButton}
+        staffAbout={{
+          mediaItemId,
+          episodeId: input.scope === 'episode' ? childId : null,
+          label: input.label ?? item.title,
+        }}
         className={input.className}
       />
     );
@@ -541,6 +561,7 @@ export function ItemDetail({
         {actionSlot({
           scope,
           childId: child.arrChildId,
+          label: child.label,
           fixButton: child.hasFile ? (
             <MediaAction
               action="fix"

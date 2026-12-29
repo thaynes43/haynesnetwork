@@ -33,6 +33,7 @@ const SUMMARY: Record<ForceSearchPlanState, string> = {
   import_onto:
     'The download names another episode. Force Search offers "Import this download onto..." for that episode.',
   remove_and_search: 'Failed or defective. Force Search would remove it with a blocklist and search once.',
+  has_file: 'The episode has its file now. Force Search would send nothing.',
   staff: 'Needs staff. The self-service tools would not touch this download.',
 };
 

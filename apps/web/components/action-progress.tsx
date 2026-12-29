@@ -6,6 +6,7 @@
 // render the live phase as a compact chip (button slots, table rows) or the full
 // dialog block (big meter + plain-language copy + retry + per-child roll-up).
 import { useEffect, useRef } from 'react';
+import Link from 'next/link';
 import { trpc } from '@/lib/trpc-client';
 import { PhaseChip, ProgressMeter } from '@hnet/ui';
 import {
@@ -13,10 +14,12 @@ import {
   actionPhaseCopy,
   actionPhaseTone,
   formatEta,
+  heldTicketText,
   isTerminalActionPhase,
   type ActionScope,
   type ArrKindName,
 } from '@/lib/media';
+import { ticketComposeHref } from '@/lib/ticket-compose-link';
 
 /** The D-21 wire shape both progress queries return. */
 export interface ActionProgressData {
@@ -28,6 +31,8 @@ export interface ActionProgressData {
   label?: string;
   awaitingSync?: boolean;
   retryAllowed?: boolean;
+  /** The request is still open and holds the target: a retry could only be refused, so staff are offered instead. */
+  askStaff?: true;
 }
 
 /** fix.searchProgress input — the same grain shape fix.forceSearch takes. */
@@ -223,12 +228,39 @@ function meterPct(progress: ActionProgressData): number | undefined {
   }
 }
 
+/** What a held action's ticket is about. */
+export interface StaffAbout {
+  mediaItemId: string;
+  episodeId: number | null;
+  label: string;
+}
+
+/** OP1559 — "Ask staff" about a request that ended without a new copy and still holds its episode. */
+export function AskStaffAboutHeld({ about, progress }: { about: StaffAbout; progress: ActionProgressData }) {
+  const text = heldTicketText({ targetLabel: about.label, status: progress.label ?? ACTION_PHASE_LABELS[progress.phase] ?? null });
+  return (
+    <Link
+      href={ticketComposeHref({
+        mediaItemId: about.mediaItemId,
+        episodeId: about.episodeId,
+        subject: text.subject,
+        note: text.note,
+        category: 'missing',
+      })}
+    >
+      Ask staff
+    </Link>
+  );
+}
+
 export interface ActionProgressBlockProps extends UseActionProgressResult {
   kind: ArrKindName;
   /** Re-issue the action on the never-stuck terminals (stalled/nothing_found/failed). */
   onRetry?: () => void;
   retryLabel?: string;
   retryPending?: boolean;
+  /** Who the "Ask staff" ticket is about, shown in the retry's place when only staff can move it on. */
+  staffAbout?: StaffAbout;
 }
 
 /**
@@ -245,6 +277,7 @@ export function ActionProgressBlock({
   onRetry,
   retryLabel = 'Search again',
   retryPending = false,
+  staffAbout,
 }: ActionProgressBlockProps) {
   const phase = progress?.phase ?? null;
   const terminal = phase !== null && isTerminalActionPhase(phase);
@@ -277,6 +310,7 @@ export function ActionProgressBlock({
                   progressPct: progress.progressPct,
                   etaSeconds: progress.etaSeconds,
                   message: progress.message,
+                  held: progress.askStaff,
                 })}
       </p>
       {/* The retry slot is ALWAYS rendered (reserved height) — it fills in on the
@@ -286,6 +320,8 @@ export function ActionProgressBlock({
           <button type="button" className="btn sm" disabled={retryPending} onClick={onRetry}>
             {retryPending ? 'Starting…' : retryLabel}
           </button>
+        ) : progress?.askStaff && staffAbout ? (
+          <AskStaffAboutHeld about={staffAbout} progress={progress} />
         ) : null}
       </div>
       {progress?.perChild !== undefined && progress.perChild.length > 0 ? (

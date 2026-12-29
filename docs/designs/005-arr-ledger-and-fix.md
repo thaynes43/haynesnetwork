@@ -1298,7 +1298,8 @@ searching → queued → grabbed → downloading → importing → completed    
 - `nothing_found` — no grab + no queue record within the **15-min found-nothing window**.
 - `stalled` — a non-terminal action past the **45-min stalled threshold** with no activity, OR a live
   record with `trackedDownloadStatus:'error'` / `importBlocked` / `importFailed` (immediate). Carries a
-  retry affordance (re-issue the same action).
+  retry affordance (re-issue the same action). When an open request still holds the episode, "Ask staff" stands in the
+  retry's reserved place instead (DESIGN-055 D-15, OP1559).
 - `failed` — the fix row is `failed`, or a `download_failed` milestone with an empty queue.
 
 **Derivation table** (single target — `(row status | search event) × queue × history → phase`, in
@@ -1395,7 +1396,7 @@ incl. the new `--color-progress` "in motion" blue) render in three surfaces:
   buttons — the anti-mashing lock is finally visible, and the `FixAlreadyOpenError` click can no
   longer happen. Buttons re-arm on `completed`/`failed`; on `nothing_found`/`stalled` (the fix row
   is still open server-side, so a fresh Fix would only 409) the chip pairs with the re-enabled
-  Force Search as the retry. Someone ELSE's open fix shows a static "Fix in progress" chip (the
+  Force Search as the retry, or with "Ask staff" where that could only be refused (DESIGN-055 D-15). Someone ELSE's open fix shows a static "Fix in progress" chip (the
   progress query is own-or-admin — never polled cross-user). Force-search locks are session-scoped
   (no durable row to rediscover on reload — accepted v1 trade-off).
 - **My Fixes** (`my-fixes-panel.tsx`): in-flight rows (bounded to the newest 8) poll at the slow

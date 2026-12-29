@@ -416,6 +416,26 @@ describe('the Seerr Issue bridge (embedded Postgres)', () => {
     },
   );
 
+  it('only the newest subtitle request of an episode counts: one that timed out sets aside an older failed one (OP1559 P4)', async () => {
+    await turnOn({ comment: false });
+    const seerr = fakeSeerr([baseIssue({ id: 3 })]);
+    await mirror(seerr);
+    const r = await createRepairRequest({ db: t.db, requesterId: memberId, mediaItemId: paperId, kind: 'import_download', scope: 'episode', seasonNumber: 2, targetChildIds: [85215], targetLabel: 'S02E06', preview: {}, seerrIssueId: 3 });
+    await recordRepairTransition({ db: t.db, repairRequestId: r.repairRequestId, transition: 'completed' });
+    const subs = async (episodeId: number, status: 'failed' | 'timed_out') => {
+      const { fixRequestId } = await createFixRequest({ db: t.db, requesterId: memberId, mediaItemId: paperId, scope: 'episode', targetArrChildId: episodeId, reason: 'missing_subtitles', seerrIssueId: 3 });
+      await t.db.update(fixRequests).set({ status }).where(eq(fixRequests.id, fixRequestId));
+    };
+    await subs(85215, 'failed');
+    // Another episode's request says nothing about this one.
+    await subs(85216, 'timed_out');
+    await pass(seerr);
+    expect(seerr.state.calls).toEqual([]);
+    await subs(85215, 'timed_out');
+    expect((await pass(seerr)).resolves).toEqual({ resolved: 1 });
+    expect(await writeRow(3, 'resolve')).toMatchObject({ state: 'done', repairRequestId: r.repairRequestId });
+  });
+
   it('a report about subtitles is never resolved by a repair of the file alone (OP1559 N3)', async () => {
     await turnOn({ comment: false });
     const seerr = fakeSeerr([baseIssue({ id: 3, issueType: 3 })]);

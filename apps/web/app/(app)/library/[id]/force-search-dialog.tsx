@@ -364,10 +364,11 @@ function QueueAwareForceSearch({
                 checkFailed={live.checkFailed}
                 kind={item.arrKind as ArrKindName}
                 onRetry={() => search.mutate({ ...done.input })}
+                staffAbout={{ mediaItemId: item.id, episodeId: done.input.targetChildId ?? null, label: done.targetLabel }}
                 retryLabel="Search again"
                 retryPending={search.isPending}
               />
-              {releasePickOn && live.progress?.phase === 'nothing_found' ? (
+              {releasePickOn && live.progress?.phase === 'nothing_found' && !live.progress.askStaff ? (
                 <section className="repair-guide__group release-pick__entry">
                   <h4>Nothing the library would take on its own turned up</h4>
                   <p className="muted">{PICK_ENTRY_NOTE}</p>
@@ -635,6 +636,16 @@ function QueueAwareForceSearch({
           </div>
         );
       }
+
+      case 'has_file':
+        return (
+          <div className="repair-guide__step">
+            {targetLine}
+            <h3 className="repair-guide__question">{heading}</h3>
+            <p>There is nothing to search for. Nothing was changed.</p>
+            {doneButton}
+          </div>
+        );
 
       case 'staff': {
         const why = staffText({

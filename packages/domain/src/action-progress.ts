@@ -15,12 +15,15 @@ import {
   type ArrKind,
   type DbClient,
 } from '@hnet/db';
-import { and, desc, eq, gte, inArray } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, ne } from 'drizzle-orm';
 import { resolveDb } from './db-client';
 import { NotFoundError } from './errors';
 import { guardArrCall, listMediaChildren, type MediaChildTarget } from './media-children';
 import { resolveSearchTarget, type SearchScope } from './action-scope';
 import type { ArrClientBundle } from './arr-clients';
+import { OPEN_FIX_STATUSES } from './fix-requests';
+import { OPEN_REPAIR_STATUSES } from './repair-requests';
+import { getRepairGuideRemedies } from './repair-guide-settings';
 import {
   episodeFixSearchEnd,
   isObservedEpisodeFix,
@@ -79,6 +82,8 @@ export interface ActionProgress {
   /** Continue polling until sync closes the Fix and releases the per-target lock. */
   awaitingSync?: boolean;
   retryAllowed?: boolean;
+  /** The request is still open and holds the target, so a retry could only be refused: staff are the way on (OP1559). */
+  askStaff?: true;
 }
 
 // ---------------------------------------------------------------------------
@@ -564,6 +569,79 @@ export interface ComputeFixProgressInput {
   asOf?: Date;
 }
 
+const ENDED_WITHOUT_A_COPY: readonly ActionPhase[] = ['nothing_found', 'stalled', 'failed'];
+
+/**
+ * OP1559 — an action on one Sonarr episode that ended without a new copy, while an open Fix or Repair Request still
+ * holds the episode: a queue-aware Force Search (DESIGN-055 D-07) starts nothing then, so the retry is not offered and
+ * staff are. A Release Pick or a staff replacement keeps its button: Force Search can still add their finished download.
+ * Without the `import_check` remedy Force Search takes no lock, and the retry works.
+ */
+async function withoutRefusedRetry(
+  db: ReturnType<typeof resolveDb>,
+  arr: Pick<ArrClientBundle, 'read'>,
+  progress: ActionProgress,
+  target: { arrKind: ArrKind; arrItemId: number; mediaItemId: string; episodeId: number | null },
+): Promise<ActionProgress> {
+  const { episodeId } = target;
+  if (target.arrKind !== 'sonarr' || episodeId === null || !ENDED_WITHOUT_A_COPY.includes(progress.phase)) return progress;
+  if (!(await getRepairGuideRemedies(db)).import_check) return progress;
+  const fixes = await db
+    .select({
+      scope: fixRequests.targetScope,
+      childId: fixRequests.targetArrChildId,
+      season: fixRequests.targetSeason,
+      actions: fixRequests.actionsTaken,
+    })
+    .from(fixRequests)
+    .where(
+      and(
+        eq(fixRequests.mediaItemId, target.mediaItemId),
+        inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+        ne(fixRequests.reason, 'missing_subtitles'),
+      ),
+    );
+  const repairs = await db
+    .select({
+      kind: repairRequests.kind,
+      scope: repairRequests.scope,
+      childIds: repairRequests.targetChildIds,
+      season: repairRequests.seasonNumber,
+    })
+    .from(repairRequests)
+    .where(
+      and(eq(repairRequests.mediaItemId, target.mediaItemId), inArray(repairRequests.status, [...OPEN_REPAIR_STATUSES])),
+    );
+  // `continues`: Force Search may still add this request's own finished download (owned-sonarr-import.ts).
+  const open = [
+    ...fixes.map((f) => ({
+      whole: f.scope === 'item',
+      episodes: f.scope === 'episode' ? [f.childId] : [],
+      season: f.scope === 'season' ? f.season : null,
+      continues: f.actions.some((a) => a.step === 'wrong_content_replace'),
+    })),
+    ...repairs.map((r) => ({
+      whole: false,
+      episodes: r.scope === 'episode' ? r.childIds : [],
+      season: r.scope === 'episode' ? null : r.season,
+      continues: r.kind === 'release_pick' && r.scope === 'episode',
+    })),
+  ];
+  // Only a season's own request, which holds every episode in it, needs the episode's season.
+  let season: number | null = null;
+  if (open.some((o) => o.season !== null)) {
+    const episodes = await guardArrCall(`sonarr GET /episode?seriesId=${target.arrItemId}`, () =>
+      arr.read.sonarr.listEpisodes(target.arrItemId),
+    );
+    season = episodes.find((e) => e.id === episodeId)?.seasonNumber ?? null;
+  }
+  const holding = open.filter(
+    (o) => o.whole || o.episodes.includes(episodeId) || (o.season !== null && o.season === season),
+  );
+  if (holding.length === 0 || (holding.length === 1 && holding[0]!.continues)) return progress;
+  return { ...progress, retryAllowed: false, askStaff: true };
+}
+
 /**
  * ADR-028 — the live Action Progress Phase for a Fix. Reads the fix row (authority for its own
  * terminals), live Sonarr command evidence where needed, the queue and sync-ingested milestones.
@@ -621,7 +699,8 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
     if (rowTerminal === 'completed') return { phase: 'completed', progressPct: 100 };
     if (rowTerminal === 'failed') return savedEpisodeFixSearchEnd(fix.actionsTaken, fix.status) ?? { phase: 'failed' };
     const ended = savedEpisodeFixSearchEnd(fix.actionsTaken, fix.status);
-    if (ended) return ended;
+    // An end that proves nothing leaves the row open, and holds the episode until the sweep or staff close it.
+    if (ended) return ended.retryAllowed ? ended : { ...ended, askStaff: true };
     let grab = savedEpisodeSearchGrab(fix.actionsTaken);
     if (!grab) {
       const observation = await observeEpisodeFixSearch(fix, input.arr.read.sonarr, now);
@@ -647,7 +726,9 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
     // Queue state can say imported even when its history links an old file. Sync alone closes the Fix.
     if (progress.phase === 'completed') return { ...progress, phase: 'importing' };
     if (progress.phase === 'failed' || progress.phase === 'stalled') {
-      return { ...progress, awaitingSync: true, retryAllowed: false };
+      // A failed download is settled by the next sync; one that is stuck can hold the episode for the 48 hours.
+      const stuck = progress.phase === 'stalled' ? { askStaff: true as const } : {};
+      return { ...progress, awaitingSync: true, retryAllowed: false, ...stuck };
     }
     return progress;
   }
@@ -704,7 +785,7 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
     }
   }
 
-  return derivePhaseForTarget({
+  const progress = derivePhaseForTarget({
     now,
     anchorAt,
     rowTerminal,
@@ -714,6 +795,12 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
     hasGrabbed,
     hasDownloadFailed: flags.hasDownloadFailed,
     lastActivityAt,
+  });
+  return withoutRefusedRetry(db, input.arr, progress, {
+    arrKind: kind,
+    arrItemId: fix.arrItemId,
+    mediaItemId: fix.mediaItemId,
+    episodeId: fix.targetScope === 'episode' ? childId : null,
   });
 }
 
@@ -839,7 +926,7 @@ export async function computeSearchProgress(
     }
   }
 
-  return derivePhaseForTarget({
+  const progress = derivePhaseForTarget({
     now,
     anchorAt,
     queueRecords: records,
@@ -847,6 +934,12 @@ export async function computeSearchProgress(
     hasGrabbed,
     hasDownloadFailed: flags.hasDownloadFailed,
     lastActivityAt,
+  });
+  return withoutRefusedRetry(db, input.arr, progress, {
+    arrKind: kind,
+    arrItemId: item.arrItemId,
+    mediaItemId: item.id,
+    episodeId: resolved.scope === 'episode' ? childId : null,
   });
 }
 

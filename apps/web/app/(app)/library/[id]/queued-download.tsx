@@ -73,7 +73,7 @@ export function FoundInQueue({
   found: FoundDownload;
   label: string;
   input: SearchProgressInput;
-  /** The download is no longer in the queue, so the title may have changed. */
+  /** The download left the queue or its file is in, so the title may have changed. */
   onLeft: () => void;
 }) {
   const { client } = trpc.useUtils();
@@ -93,7 +93,7 @@ export function FoundInQueue({
     refetchOnWindowFocus: false,
   });
   const now = followQueuedDownload(found, plan.data);
-  const left = now.state === 'left';
+  const left = now.state === 'left' || now.state === 'landed';
   const onLeftRef = useRef(onLeft);
   useEffect(() => {
     onLeftRef.current = onLeft;
@@ -107,6 +107,12 @@ export function FoundInQueue({
       return (
         <p role="status">
           <strong>The download has left the queue.</strong> The title shows what is in the library now.
+        </p>
+      );
+    case 'landed':
+      return (
+        <p role="status">
+          <strong>{label} has its file now.</strong>
         </p>
       );
     case 'needs_look':
