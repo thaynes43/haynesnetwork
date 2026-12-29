@@ -94,7 +94,7 @@ async function grabbing() {
   const run = await start();
   await claim();
   await moveEpisodeFixRun({ ...own(run.runId), to: 'choosing', set: { diagnosis: { cause: 'nothing_found' } } });
-  await openEpisodeFixAttempt({ ...own(run.runId), stagingEpisodeIds: [5], release: RELEASE });
+  await openEpisodeFixAttempt({ ...own(run.runId), stagingEpisodeIds: [5], stagingSeasonNumber: 0, release: RELEASE });
   return run;
 }
 
@@ -145,6 +145,19 @@ describe('another Fix or repair while a run is open', () => {
     await fix({ scope: 'season', targetArrChildId: null, seasonNumber: 2 });
     await repair([6]);
     await t.db.delete(repairRequests);
+  });
+
+  it('is refused on the spare episode and on its season too, where the files of the run lie', async () => {
+    await grabbing(); // The spare episode is 5, in season 0.
+    await expect(fix({ targetArrChildId: 5 })).rejects.toThrow('already open');
+    await expect(fix({ scope: 'season', targetArrChildId: null, seasonNumber: 0 })).rejects.toThrow('already open');
+    await expect(repair([5])).rejects.toThrow('already open');
+    const remap = (seasonNumber: number, scope: 'season' | 'episode', targetChildIds: number[]) =>
+      createRepairRequest({ db: t.db, requesterId: viewer, mediaItemId, kind: 'remap', scope, seasonNumber, targetChildIds, preview: {} });
+    await expect(remap(0, 'season', [])).rejects.toThrow('already open');
+    await expect(remap(0, 'episode', [5])).rejects.toThrow('already open');
+    await fix({ targetArrChildId: 6 });
+    await fix({ scope: 'season', targetArrChildId: null, seasonNumber: 2 });
   });
 
   it('is allowed again once the run has ended', async () => {
@@ -234,7 +247,7 @@ describe('moving on', () => {
     const { runId } = await grabbing();
     await patchEpisodeFixAttempt({ ...own(runId), set: { grabbed: true } });
     await closeEpisodeFixAttempt({ ...own(runId), outcome: 'rejected', reason: 'same file' });
-    await openEpisodeFixAttempt({ ...own(runId), stagingEpisodeIds: [5], release: { ...RELEASE, guid: 'g2', title: 'Other' } });
+    await openEpisodeFixAttempt({ ...own(runId), stagingEpisodeIds: [5], stagingSeasonNumber: 0, release: { ...RELEASE, guid: 'g2', title: 'Other' } });
     await finishEpisodeFixRun({ ...own(runId), state: 'stopped', reason: 'x', report: null });
     const seen = (now: Date) => recentEpisodeFixAttempts({ db: t.db, seriesId: SERIES, episodeIds: [2, 3], now });
     expect(await seen(NOW)).toEqual({ titles: [RELEASE.title, 'Other'], guids: ['g1', 'g2'], downloads: 1 });

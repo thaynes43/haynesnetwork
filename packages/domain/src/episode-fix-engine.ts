@@ -25,6 +25,7 @@ import { planFileFacts, planEpisodeFix, type EpisodeFixPlan, type SeerrRequestRe
 import type { FixDiagnosis } from './episode-fix-plan';
 import {
   beginEpisodeFixCall,
+  EpisodeFixHeldBackError,
   claimEpisodeFixRun,
   closeEpisodeFixAttempt,
   finishEpisodeFixRun,
@@ -187,6 +188,10 @@ export async function advanceEpisodeFixRun(deps: EpisodeFixEngineDeps, runId: st
     try {
       step = await pass.step(rec);
     } catch (err) {
+      if (err instanceof EpisodeFixHeldBackError) {
+        steps += 1;
+        continue;
+      }
       if (!isUpstream(err)) throw err;
       await pass.startAbsenceAgain();
       return result(false, errorText(err));
@@ -262,8 +267,9 @@ class Pass {
   private since(at: Date | string): number {
     return this.now().getTime() - new Date(at).getTime();
   }
-  private begin(kind: string, intent: Record<string, unknown>) {
-    return beginEpisodeFixCall({ ...this.own(), kind, intent });
+  /** `forward`: refused while the switch is off or after a Stop, checked together with saving the intent. */
+  private begin(kind: string, intent: Record<string, unknown>, forward = false) {
+    return beginEpisodeFixCall({ ...this.own(), kind, intent, forward });
   }
   private settle(callId: string, result: Record<string, unknown>) {
     return settleEpisodeFixCall({ ...this.own(), callId, result });
@@ -479,11 +485,12 @@ class Pass {
       if (late) return wait('Sonarr has a copy on its way');
       return this.decide('not_fixed', `No other release can be used (${plan.releases?.searched ?? 0} were found).${everyCopy}`);
     }
-    const stagingEpisodeIds = plan.place.kind === 'spare' ? plan.place.episodes.map((p) => p.episodeId) : [];
-    if (stagingEpisodeIds.length !== run.episodeIds.length) return this.decide('not_fixed', 'This show has no spare episode where a new copy could be checked first.');
+    const spares = plan.place.kind === 'spare' ? plan.place.episodes : [];
+    if (spares.length !== run.episodeIds.length) return this.decide('not_fixed', 'This show has no spare episode where a new copy could be checked first.');
     await openEpisodeFixAttempt({
       ...this.own(),
-      stagingEpisodeIds,
+      stagingEpisodeIds: spares.map((p) => p.episodeId),
+      stagingSeasonNumber: spares[0]!.seasonNumber,
       release: { guid: best.offer.guid, indexerId: best.offer.indexerId, title: best.title, body: { quality: best.offer.quality, languages: best.offer.languages } },
       note: { others: plan.releases!.ranked.length - 1, searched: plan.releases!.searched },
     });
@@ -522,7 +529,7 @@ class Pass {
       episodeIds: run.stagingEpisodeIds,
       historyAfter: Math.max(0, ...history.map((h) => h.id)),
       queued: [...new Set([...queue.flatMap((q) => (q.downloadId ? [q.downloadId] : [])), ...(await this.clientJobs()).filter((j) => normalizeReleaseName(j.name) === a.normalizedTitle).map((j) => j.id)])],
-    });
+    }, true);
     const body = a.release as { quality?: Record<string, unknown>; languages?: Array<Record<string, unknown>> };
     try {
       await this.write.grabRelease({
@@ -782,8 +789,7 @@ class Pass {
       return (await this.gone(id)) ? this.nextRelease('failed', 'Sonarr put the copy on the spare episode by itself, so it could not be told whether it is complete.') : wait('our download to leave the queue');
     }
 
-    // An import that was cut off can leave a file at P's name that Sonarr does not know. A scan shows it, whole or not.
-    if (this.unseenFile(a)) return this.scanForStaged(run);
+    if (this.mayHideACopy(a, run.stateAt)) return this.look(run);
 
     const empty = sends.filter((c) => c === open || c.result?.found === 'none').length;
     if (sends.length >= FIX_STAGE_SENDS || empty >= 2) {
@@ -822,20 +828,29 @@ class Pass {
       ...(file!.releaseType ? { releaseType: file!.releaseType } : {}),
       downloadId: id,
     };
-    await this.begin('stage', { path: file!.path, size: file!.size, episodeIds: run.stagingEpisodeIds, downloadId: id });
+    await this.begin('stage', { path: file!.path, size: file!.size, episodeIds: run.stagingEpisodeIds, downloadId: id }, true);
     return this.sendImport([entry]);
   }
 
-  /** Was a staging import sent whose file nobody has seen, and no scan since? */
-  private unseenFile(a: EpisodeFixAttemptRow): boolean {
-    const last = a.calls.filter((c) => c.kind === 'stage' || c.kind === 'stage_rescan').at(-1);
-    return a.stagedFileId === null && last?.kind === 'stage';
+  /**
+   * The spare episode reads empty, but one of our imports was sent. An import that was cut off, or that found its target
+   * name taken, leaves a file there without a record: it reports success, and only a later scan links the file (proven on the
+   * disposable Sonarr, probe of run 013). So nothing is decided on an empty spare episode before a scan of our own ended,
+   * in this state, after the last import. A copy that our own delete took away hides nothing.
+   */
+  private mayHideACopy(a: EpisodeFixAttemptRow, since: Date | string): boolean {
+    const last = a.calls.filter((c) => ['stage', 'exchange', 'undo', 'delete_staged', 'look'].includes(c.kind)).at(-1);
+    if (!last || (last.kind === 'delete_staged' && last.result?.gone === true)) return false;
+    return !(last.kind === 'look' && last.result?.status === 'completed' && new Date(last.at) >= new Date(since));
   }
-  private async scanForStaged(run: EpisodeFixRunRow): Promise<Step> {
-    const call = await this.begin('stage_rescan', { seriesId: run.seriesId });
+  /** Have Sonarr scan the show, and write down what each side holds after it: the command's own status proves nothing. */
+  private async look(run: EpisodeFixRunRow): Promise<Step> {
+    const call = await this.begin('look', { seriesId: run.seriesId });
     const status = await this.commandEnd((await this.write.rescanSeries(run.seriesId)).id);
-    await this.settle(call, { status });
-    return GO;
+    const { e, p } = await this.sides(run);
+    const seen = (side: Side) => side.file && { path: side.file.path, size: side.file.size };
+    await this.settle(call, { status, e: seen(e) ?? e.kind, p: seen(p) ?? p.kind });
+    return status === 'completed' ? GO : wait('Sonarr to look at the folder again');
   }
 
   /** Send one ManualImport and wait until none is queued or running. What it did is read by the state it returns to. */
@@ -916,7 +931,7 @@ class Pass {
     if (sides.p.kind === 'file') {
       if (!same(sides.p.file, staged)) return this.decide('not_fixed', 'The spare episode holds a file that is not ours. It was left alone.');
       if (!(await this.deleteStaged(run, sides.p.file))) return wait('our copy to be removed');
-    }
+    } else if (sides.p.kind === 'none' && this.mayHideACopy(a, run.stateAt)) return this.look(run);
     if (!(await this.gone(a.downloadId!))) return wait('our download to leave the queue');
     const failed = (a.checks as Partial<CopyCheckResult>).failed ?? [];
     if (failed.length === 0) return this.nextRelease('failed', 'Sonarr could not exchange the two files. The old one is back in place.');
@@ -983,6 +998,8 @@ class Pass {
       const files = sent.length > 0 ? (sent[0]!.intent.files as SonarrManualImportFile[]) : [await this.entry(run, sides.p.file!, run.episodeIds), await this.entry(run, sides.e.file!, run.stagingEpisodeIds)];
       return this.link(run, a, 'exchange', files, { e, p });
     }
+    // Everything was sent and the spare episode reads empty: look at the folder before anything is concluded from that.
+    if (p === 'none' && this.mayHideACopy(a, run.stateAt)) return this.look(run);
     if (e === 'new') return this.decide('needs_staff', 'The new copy is in place, and the old file is on the disk without a place in Sonarr. Nothing was deleted.');
     // The new file never came. The old one goes back, and what is left of the new one to P, where it can be removed.
     if (e === 'old') {
@@ -1011,7 +1028,8 @@ class Pass {
       this.holds(again.p, old, staged) === judged.p &&
       (!first || (again.e.file!.id === old.id && again.p.file!.id === staged.id));
     if (!asJudged || seriesIsBusy(commands, run.seriesId)) return GO;
-    await this.begin(kind, { files, before: judged });
+    // Nothing is half done while E has the old file and P the new one, so that is a start, a second try included.
+    await this.begin(kind, { files, before: judged }, kind === 'exchange' && judged.e === 'old' && judged.p === 'new');
     return this.sendImport(files);
   }
 
@@ -1120,7 +1138,7 @@ class Pass {
     const p = this.holds(sides.p, old, staged);
     if (e === 'new' && p === 'old') {
       const file = sides.p.file!;
-      const call = await this.begin('delete_old', { fileId: file.id, path: file.path, size: file.size, newFile: { id: sides.e.file!.id, size: sides.e.file!.size } });
+      const call = await this.begin('delete_old', { fileId: file.id, path: file.path, size: file.size, newFile: { id: sides.e.file!.id, size: sides.e.file!.size } }, true);
       return (await this.deleteFile(run, call, file.id)) ? GO : wait('the old file to be deleted');
     }
     const last = deletes.at(-1);
@@ -1180,7 +1198,7 @@ class Pass {
     if (!(await this.importsQuiet())) return wait('an import that is still running');
     const ourCopy = async (): Promise<FileOnDisk | 'unseen' | null> => {
       const [sides, history] = await Promise.all([this.sides(run), this.sonarr.getSeriesReleaseHistory(run.seriesId)]);
-      if (sides.p.kind === 'none' && this.unseenFile(a)) return 'unseen';
+      if (sides.p.kind === 'none' && this.mayHideACopy(a, run.ending!.at)) return 'unseen';
       if (sides.p.kind !== 'file') return null;
       const f = sides.p.file;
       const staged = this.staged(a);
@@ -1192,7 +1210,7 @@ class Pass {
     };
     // The copy first, so that the spare episode is not filled for as long as the download takes to go.
     const copy = await ourCopy();
-    if (copy === 'unseen') return this.scanForStaged(run);
+    if (copy === 'unseen') return this.look(run);
     if (copy) return (await this.deleteStaged(run, copy)) ? GO : wait('our copy to be removed');
     if (!(await this.gone(id))) return wait('our download to leave the queue');
     return (await ourCopy()) === null ? null : GO;

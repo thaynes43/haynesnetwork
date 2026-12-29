@@ -21,6 +21,7 @@ CREATE TABLE "episode_fix_runs" (
 	"old_size" bigint,
 	"diagnosis" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"staging_episode_ids" integer[] DEFAULT '{}'::integer[] NOT NULL,
+	"staging_season_number" integer,
 	"stop_requested_at" timestamp with time zone,
 	"ending" jsonb,
 	"deadline_at" timestamp with time zone NOT NULL,

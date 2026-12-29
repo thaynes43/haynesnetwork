@@ -1811,7 +1811,13 @@ replaced. The slow part, a copy that may cross file servers, happens here while 
 **The staged file must be exactly as large as the download.** If it is not, the run deletes it by the id read from P and
 stages again. If the download is gone, it tries the next release. This check comes before every other one. A copy cut off by
 a crash still reports the full runtime, the sound and the subtitles, because Sonarr reads them from the start of the file.
-Running the import again does not repair it: Sonarr finds the partial file at the target name, links it and reports success.
+Running the import again does not repair it: Sonarr finds the target name taken, imports nothing and reports success. It then
+queues a scan of its own, and that scan links the partial file. Until it has ended P reads empty, and the download stays in
+the client (measured on the disposable Sonarr, run 013).
+
+**An empty P proves nothing after an import of ours.** Whenever a staging import, an exchange or an undo was sent and P reads
+empty, the run has Sonarr scan the show, waits, and reads P again before it moves on or ends. It writes down what both sides
+held after the scan, because the command reports success also when Sonarr skipped it.
 
 After staging, Sonarr removes the job and its files from the download client, so P then holds the only copy of the new file.
 
@@ -2044,6 +2050,8 @@ The list is D-09's: Sonarr's own decisions with the current file ignored (P1 dec
 - already tried for this episode in 30 days, by normalized name or guid;
 - a season pack, or a release that covers other episodes;
 - on D-06's hard-refusal list;
+- a torrent, or without a stated protocol. **Usenet only for now**: a torrent keeps its id, goes on seeding, and may be linked
+  instead of copied, and the proof covered none of that. `fix-plan` lists these as dropped, with this reason;
 - named for another episode, or ambiguous (Title Evidence). For wrong content the name must agree, not just be silent.
 
 The rest are ordered by: name agrees before name silent; a different release group before the same one; then Sonarr's own
@@ -2095,7 +2103,7 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | Sonarr, the download client or an indexer is down | The run waits and retries reads until its 24 hours end, then `not_fixed`, once Sonarr answers again and shows that the current file is there. The current file is untouched. **A run with a download or a staged copy still in Sonarr does not end before that is removed**, however long Sonarr is down: once it ends, the janitor and Sonarr itself may import the download onto E, unchecked. Meanwhile the viewer sees the waiting text of the state table |
 | The app restarts, or two workers run | A lease on the run row lets one worker act. Every write has an intent row first. An unknown result is read back, never repeated blind |
 | Another copy of the episode is in the queue, and its download has stopped (paused, or stalled in the client) | It is somebody's download. The run ends `not_fixed` for staff before anything is downloaded, also when it is seen only right before the grab. Nothing is started or removed. Our own download is different: the 6-hour rule below applies to it. Test: `downloads and removes nothing beside a copy whose download was paused` |
-| Double press, or two people press | A unique open-run index per episode file. The second press joins the first. Another Fix or repair on any episode of the file, or on its season, is refused while the run is open, and a Force Search on any of them never offers the held download |
+| Double press, or two people press | A unique open-run index per episode file. The second press joins the first. Another Fix, repair or re-map on any episode of the file or on the Staging Episode, or on the season of either, is refused while the run is open, and a Force Search on any of them never offers the held download |
 | The grab is recorded on the wrong episode, or on none, also after a timeout | The download is removed at once. Next release. Tests: `removes a grab at once that timed out and was recorded on E`; `removes a download at once that Sonarr took but never wrote down, and takes the next release` |
 | Stop, or the deadline, while the outcome of a grab is unknown | The run waits until the grab is found and removed, or until 10 minutes passed in which nothing showed it. Tests: `a stop during a grab waits until the grab is found, and removes it`; `does not end on an unknown grab before 10 minutes in which nothing showed it` |
 | Stop, or the deadline, right after Sonarr started again | The run waits until Sonarr lists the download, and removes it. Tests: `does not end while the download is only out of the queue of a Sonarr that has just started`; `nor when its deadline passed while Sonarr was down` |
@@ -2106,7 +2114,8 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | Someone puts a file on P meanwhile | Staging stops before the import, because P is read just before. If it happens in the seconds between, Sonarr deletes that file, as the proof showed. Never E's. See the bypasses |
 | Someone repairs E by hand, or Sonarr upgrades it, before the exchange | E's file id no longer matches. The run removes its own copy and ends `superseded` |
 | The same, during the exchange | The newer file loses its record but not its bytes. The read-back sees a third file in the folder and ends `needs_staff` |
-| The exchange stops between its two entries | E holds the new file. The old file is on disk without a record, and a later scan can put it back on E. Both files are kept. The same exchange, sent once more after decision 6's checks, repaired it every time in the proof. If it does not: `needs_staff`, nothing deleted |
+| Stop is pressed, or the switch goes off, after a step has begun | The grab, the staging import, the first exchange and the delete of the old file are checked against both in the transaction that saves their intent. Refused there, nothing is sent. What finishes or takes back a started exchange is never held back. Test: `… is not sent when … came after the step had begun` |
+| The exchange stops between its two entries | E holds the new file. The old file is on disk without a record, and a later scan can put it back on E. Both files are kept. The same exchange, sent once more after decision 6's checks, repaired it every time in the proof. If it does not, a scan puts the old file back on E; the run then deletes its own copy and takes the next release. If the scan changes nothing: `needs_staff`, nothing deleted |
 | The first entry fails | Not an exchange. The old file may be on P or E. The run links the old file back to E, reads it back, then deletes the new one. If it cannot read that back: `needs_staff` |
 | The old file's delete fails | The new file is in place. The delete is retried after a fresh read. After 24 hours, a ticket |
 | The rename fails | The episode plays under a temporary name. Retried hourly; after 24 hours, a ticket |

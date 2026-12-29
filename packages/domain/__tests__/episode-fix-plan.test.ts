@@ -9,6 +9,7 @@ import { eq } from 'drizzle-orm';
 import {
   buildArrClientBundle,
   chooseReplacement,
+  RELEASE_DROP_TEXT,
   diagnoseEpisode,
   isTwin,
   parseRuntimeSeconds,
@@ -328,6 +329,12 @@ describe('choosing the release', () => {
   const why = (c: ReturnType<typeof choose>) => Object.fromEntries(c.dropped.map((d) => [d.title, d.why]));
   const silent = 'Ghosts.S06E03.1080p.WEB-DL-NEW';
   const agrees = 'Ghosts.S06E03.Charlie.Comes.Home.1080p.WEB-DL-TWO';
+
+  it('takes only Usenet releases, and says so', () => {
+    const c = choose([release('Ghosts.S06E03.Charlie.Comes.Home.1080p-A', { protocol: 'torrent' }), release('Ghosts.S06E03.Charlie.Comes.Home.1080p-B', { protocol: undefined }), release('Ghosts.S06E03.Charlie.Comes.Home.1080p-C')]);
+    expect(c.ranked.map((r) => r.group)).toEqual(['C']);
+    expect(c.dropped.map((d) => RELEASE_DROP_TEXT[d.why])).toEqual(Array(2).fill('is a torrent, or Sonarr does not say; this Fix takes only Usenet releases for now'));
+  });
 
   it('drops the current release, its group and quality, one already tried, a pack and another episode', () => {
     const c = choose(

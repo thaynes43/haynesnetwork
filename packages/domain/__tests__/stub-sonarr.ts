@@ -1,7 +1,8 @@
 // A stand-in for Sonarr 4.0.20.3012 and its download client, over HTTP, for the Checked Swap's tests. It does what the
 // disposable Sonarr did in the proof of 2026-12-29 (DESIGN-055 D-16, run 009), the misleading parts included:
 // - a command always ends `completed`/`successful`, also when nothing was imported or a partial file was linked;
-// - an import onto an episode with a file deletes that file first; a file already at the target name is linked as it is;
+// - an import onto an episode with a file deletes that file first; with a file already at the target name nothing is
+//   imported, and a scan that Sonarr queues afterwards links that file as it is;
 // - ManualImport commands with the same paths are joined; a queued one survives a restart, a running one does not;
 // - re-linking a file in the series folder gives it a new id and moves no bytes; with a download id it deletes the old file;
 // - a finished download whose grab names another episode is held, and imported the moment that no longer applies;
@@ -107,7 +108,7 @@ export class StubSonarr {
   /** Called between the two entries of an exchange. */
   between: (() => void) | null = null;
   /** Deletes of episode files and renames that do nothing. */
-  refuse = new Set<'delete' | 'rename' | 'remove' | 'grab' | 'copy' | 'first_entry'>();
+  refuse = new Set<'delete' | 'rename' | 'remove' | 'grab' | 'copy' | 'first_entry' | 'scan'>();
   /** Every write that reached Sonarr, in order. */
   sent: Array<{ what: string; body: unknown }> = [];
   bazarr = 0;
@@ -190,7 +191,7 @@ export class StubSonarr {
   /** Run what is queued. Everything it does looks like a success from outside. */
   work(): void {
     if (this.frozen || this.down) return;
-    for (const c of this.commands) {
+    for (const c of [...this.commands]) {
       if (c.status !== 'queued') continue;
       c.status = 'started';
       if (c.name === 'ManualImport') this.manualImport(c.body.files ?? []);
@@ -257,7 +258,10 @@ export class StubSonarr {
       const r = this.link(to, ids);
       for (const id of ids) this.event('downloadFolderImported', job.title, job.downloadId, id, { fileId: String(r.id) });
     } else {
-      this.link(to, ids); // A stray or partial file at the target name is linked, and the import counts as done.
+      // The target name is taken. The import counts as done, the job stays, and Sonarr queues a scan of its own, which
+      // links whatever lies there. Until that scan ends the episode reads empty (probe of run 013).
+      this.commands.push({ id: this.ids++, name: 'RescanSeries', status: 'queued', body: { seriesId: 77 } });
+      return;
     }
     this.jobs = this.jobs.filter((j) => j !== job);
   }
@@ -286,6 +290,7 @@ export class StubSonarr {
     });
   }
   rescan(): void {
+    if (this.refuse.has('scan')) return; // The root folder is not there: Sonarr skips the scan and reports success.
     for (const r of [...this.records]) {
       const c = this.disk.get(r.path);
       if (!c) this.unlink(r.id);

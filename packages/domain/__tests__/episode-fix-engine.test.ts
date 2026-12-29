@@ -608,9 +608,25 @@ describe('the general failure table', () => {
     expect(run.report).toContain('needs a person');
   });
 
-  it('ends needs_staff when the second half of the exchange never works, and keeps both files', async () => {
+  it('goes back to the old file when the second half of the exchange never works, and takes the next release', async () => {
     const runId = await press();
     await before(runId, 'exchanging');
+    for (let i = 0; i < 2; i += 1) {
+      s.crash = 'between';
+      await pass();
+      s.restart();
+    }
+    expect(s.holds(E)).toBe('NEW1');
+    const { run, attempts } = await toEnd(runId);
+    expect(attempts.map((a) => a.outcome)).toEqual(['failed', 'used']);
+    expect(run.state).toBe('completed');
+    expect(s.onDisk('NEW1')).toEqual([]);
+  });
+
+  it('ends needs_staff when that never works and a scan changes nothing either, and keeps both files', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    s.refuse.add('scan');
     for (let i = 0; i < 6 && !(await read(runId)).run.finishedAt; i += 1) {
       s.crash = 'between';
       await pass();
@@ -1077,6 +1093,102 @@ describe('endings (review of #1562)', () => {
   });
 });
 
+describe('an empty spare episode after an import of ours', () => {
+  const stop = (runId: string) => requestEpisodeFixStop({ db: t.db, runId, actorId: null, now: new Date(clock) });
+  const kinds = async (runId: string) => (await read(runId)).attempts[0]!.calls.map((c) => c.kind);
+
+  it('is looked at with a scan before the next step, because a partial file there has no record yet', async () => {
+    const runId = await held();
+    s.crash = 'cut';
+    await pass();
+    s.restart();
+    await pass({ maxSteps: 1 });
+    expect((await kinds(runId)).at(-1)).toBe('look');
+    expect((await read(runId)).attempts[0]!.calls.at(-1)!.result).toEqual({ status: 'completed', e: { path: OLD_PATH, size: 1_300_000 }, p: { path: P_PATH, size: 666_667 } });
+  });
+
+  it('is looked at before the run ends', async () => {
+    const runId = await held();
+    s.crash = 'cut';
+    await pass();
+    s.restart();
+    await stop(runId);
+    expect((await toEnd(runId)).run.state).toBe('stopped');
+    s.rescan();
+    untouched();
+    expect(s.disk.has(P_PATH)).toBe(false);
+  });
+
+  it('is looked at before a copy whose exchange was undone by scans is given up', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    for (let i = 0; i < 2; i += 1) {
+      await pass({ maxSteps: 1 });
+      // A scan put the old file back on E, and the new file lost its record.
+      const old = s.records.find((r) => r.path === OLD_PATH)!;
+      s.records = s.records.filter((r) => r.path !== P_PATH);
+      s.ep(P).episodeFileId = 0;
+      s.ep(E).episodeFileId = old.id;
+    }
+    s.releases = [];
+    const { run } = await toEnd(runId);
+    expect(run.state).toBe('not_fixed');
+    expect(s.onDisk('NEW1')).toEqual([]);
+    s.rescan();
+    untouched();
+  });
+});
+
+describe('what a stop and the switch hold back (M2)', () => {
+  /** Do something right before the engine saves the intent of a write: at its last read of the commands. */
+  const atLastLook = (runId: string, happens: () => Promise<unknown>, commandsRead: number) => {
+    const real = s.fetch;
+    let n = 0;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const answer = await real(input as never, init);
+      if ((init.method ?? 'GET') === 'GET' && String(input).endsWith('/command') && ++n === commandsRead) await happens();
+      return answer;
+    }) as typeof fetch;
+    return () => void (s.fetch = real);
+  };
+  const stop = (runId: string) => requestEpisodeFixStop({ db: t.db, runId, actorId: null, now: new Date(clock) });
+  const off = () => setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+
+  it.each([
+    ['staging', 'a stop', 2],
+    ['staging', 'the switch', 2],
+    ['exchanging', 'a stop', 3],
+    ['exchanging', 'the switch', 3],
+    ['cleaning', 'the switch', 2],
+  ] as const)('%s is not sent when %s came after the step had begun', async (state, what, commandsRead) => {
+    const runId = await press();
+    await before(runId, state);
+    if (state === 'staging') s.round();
+    const writes = s.sent.filter((x) => /ManualImport|episodefile/.test(x.what)).length;
+    const back = atLastLook(runId, () => (what === 'a stop' ? stop(runId) : off()), commandsRead);
+    await pass({ maxSteps: 1 });
+    back();
+    expect(s.sent.filter((x) => /ManualImport|episodefile/.test(x.what))).toHaveLength(writes);
+    expect(s.onDisk('OLD')).toHaveLength(1);
+    await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
+    expect((await toEnd(runId)).run.state).toBe(what === 'a stop' ? 'stopped' : 'completed');
+  });
+
+  it('a grab is not sent either', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    const real = s.fetch;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const answer = await real(input as never, init);
+      if (String(input).includes('/history/series')) await stop(runId);
+      return answer;
+    }) as typeof fetch;
+    await pass();
+    expect(s.jobs).toEqual([]);
+    expect((await read(runId)).run.state).toBe('stopped');
+  });
+});
+
 describe('refusals', () => {
   it('refuses an episode with no file at the start', async () => {
     await expect(press({ episodeId: P })).rejects.toThrow('This episode has no file');
@@ -1189,7 +1301,7 @@ describe('a stop after each state', () => {
     expect(run.state).toBe('completed');
     // A scan shows the partial file, the run deletes it, waits until Sonarr lists the download again, and stages it again.
     expect(attempts.map((a) => a.outcome)).toEqual(['used']);
-    expect(attempts[0]!.calls.map((c) => c.kind).slice(0, 5)).toEqual(['grab', 'stage', 'stage_rescan', 'delete_staged', 'stage']);
+    expect(attempts[0]!.calls.map((c) => c.kind).slice(0, 5)).toEqual(['grab', 'stage', 'look', 'delete_staged', 'stage']);
     expect(s.onDisk('NEW1')).toEqual([OLD_PATH]);
     expect([...s.disk.keys()]).toHaveLength(4);
   });

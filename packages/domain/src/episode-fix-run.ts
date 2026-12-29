@@ -27,6 +27,7 @@ import {
   type Transaction,
 } from '@hnet/db';
 import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { getAppSetting } from './app-settings';
 import { inTransaction, resolveDb } from './db-client';
 import { FixAlreadyOpenError, InvalidFixTransitionError, NotFoundError } from './errors';
 import { normalizeReleaseName } from './fix-guards';
@@ -343,6 +344,7 @@ export async function patchEpisodeFixRun(input: Owned & { set: EpisodeFixRunPatc
 export async function openEpisodeFixAttempt(
   input: Owned & {
     stagingEpisodeIds: number[];
+    stagingSeasonNumber: number;
     release: { guid: string; indexerId: number; title: string; body: Record<string, unknown> };
     note?: Record<string, unknown>;
   },
@@ -369,7 +371,7 @@ export async function openEpisodeFixAttempt(
     });
     await tx
       .update(episodeFixRuns)
-      .set({ state: 'grabbing', stateAt: now, updatedAt: now, stagingEpisodeIds: input.stagingEpisodeIds })
+      .set({ state: 'grabbing', stateAt: now, updatedAt: now, stagingEpisodeIds: input.stagingEpisodeIds, stagingSeasonNumber: input.stagingSeasonNumber })
       .where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'state', now, {
       from: run.state,
@@ -408,12 +410,27 @@ export async function patchEpisodeFixAttempt(input: Owned & { set: EpisodeFixAtt
   });
 }
 
-/** Save what is about to be sent. The returned id names the call in `settleEpisodeFixCall`. */
-export async function beginEpisodeFixCall(input: Owned & { kind: string; intent: Record<string, unknown> }): Promise<string> {
+/**
+ * Not sent: the switch went off, or a person asked the run to stop, after this step had begun. The pass looks again.
+ */
+export class EpisodeFixHeldBackError extends Error {
+  readonly code = 'EPISODE_FIX_HELD_BACK' as const;
+}
+
+/**
+ * Save what is about to be sent. The returned id names the call in `settleEpisodeFixCall`. `forward`: a call that starts
+ * something (a grab, a staging import, the first exchange, the delete of the old file). It is not saved, and so not sent,
+ * while the switch is off or, before the exchange, after a Stop. What finishes or takes back a started step is never held.
+ */
+export async function beginEpisodeFixCall(input: Owned & { kind: string; intent: Record<string, unknown>; forward?: boolean }): Promise<string> {
   const now = input.now ?? new Date();
   return inTransaction(input.db, async (tx) => {
     const run = await owned(tx, input);
     const attempt = await currentAttempt(tx, run.id);
+    if (input.forward) {
+      if ((await getAppSetting(tx, 'episode_fix_engine')) !== true) throw new EpisodeFixHeldBackError('the engine is off');
+      if (run.stopRequestedAt !== null && !attempt.calls.some((c) => c.kind === 'exchange')) throw new EpisodeFixHeldBackError('a person asked the run to stop');
+    }
     const id = `${input.kind}-${attempt.calls.length + 1}`;
     const call: EpisodeFixCall = { id, kind: input.kind, at: now.toISOString(), intent: input.intent };
     await tx

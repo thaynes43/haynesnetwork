@@ -153,7 +153,7 @@ function sameWork(reason: FixRequestReason | undefined) {
     : ne(fixRequests.reason, 'missing_subtitles');
 }
 
-/** DESIGN-055 D-16: an open Fix Run holds up a file repair on any episode of its file, and one on its season. */
+/** DESIGN-055 D-16: an open Fix Run holds up a file repair on any episode of its file or its Staging Episode, and on their seasons. */
 async function fixRunInTheWay(
   tx: Transaction,
   t: { mediaItemId: string; scope: FixScope; targetArrChildId: number | null; seasonNumber: number | null; reason?: FixRequestReason },

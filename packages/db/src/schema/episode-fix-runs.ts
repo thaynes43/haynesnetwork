@@ -82,6 +82,8 @@ export const episodeFixRuns = pgTable(
     diagnosis: jsonb('diagnosis').$type<Record<string, unknown>>().notNull().default({}),
     /** The Staging Episode(s), one per episode of the file. Empty until one is chosen. */
     stagingEpisodeIds: integer('staging_episode_ids').array().notNull().default(sql`'{}'::integer[]`),
+    /** Their season: a repair of that season would move or delete what the run puts there. */
+    stagingSeasonNumber: integer('staging_season_number'),
     stopRequestedAt: timestamp('stop_requested_at', { withTimezone: true }),
     /** Decided, and waiting until nothing of the run's own is left in Sonarr. A run never ends before that. */
     ending: jsonb('ending').$type<EpisodeFixEnding>(),

@@ -610,6 +610,7 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
 
 export type ReleaseDrop =
   | 'not_allowed'
+  | 'not_usenet'
   | 'needs_override'
   | 'pack_or_other_episodes'
   | 'same_release'
@@ -621,6 +622,7 @@ export type ReleaseDrop =
 
 export const RELEASE_DROP_TEXT: Record<ReleaseDrop, string> = {
   not_allowed: 'Sonarr or the hard-refusal list would not take it even with no file there',
+  not_usenet: 'is a torrent, or Sonarr does not say; this Fix takes only Usenet releases for now',
   needs_override: 'needs an override, which an episode with a file never gets',
   pack_or_other_episodes: 'does not hold exactly this episode',
   same_release: 'is the release the current file came from',
@@ -688,6 +690,8 @@ export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
     }
     if (row.reasons.some((r) => r.code === 'title_names_other_episode')) return 'named_for_another_episode';
     if (row.state === 'not_allowed') return 'not_allowed';
+    // A torrent keeps its id, goes on seeding and is copied or linked, none of which the Checked Swap was proven with.
+    if (release.protocol?.toLowerCase() !== 'usenet') return 'not_usenet';
     if (row.state === 'override' && onDisk) return 'needs_override';
     if (input.current && sameReleaseBasis(input.current, release)) return 'same_release';
     if (input.current && same(input.current.releaseGroup, release.releaseGroup) && same(input.current.qualityName, release.qualityName)) {

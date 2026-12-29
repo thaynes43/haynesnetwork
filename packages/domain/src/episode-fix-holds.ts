@@ -15,15 +15,16 @@ export const FIX_RUN_HOLD_REASON = 'Belongs to a one-press Fix, which decides wh
 /**
  * Is an open Fix Run at work on this target? A run covers every episode of its file, and its Fix Request names only one of
  * them, so another Fix or repair on the second half of a two-episode file, or on the season, has to ask here too: either
- * could delete or move the file while the run is replacing it. No episode and no season means the whole show.
+ * could delete or move the file while the run is replacing it. The same goes for the Staging Episodes and their season, where
+ * the new copy and then the old file lie. No episode and no season means the whole show.
  */
 export async function hasOpenFixRunOn(
   db: DbClient,
   target: { mediaItemId: string; episodeIds: readonly number[]; seasonNumber: number | null },
 ): Promise<boolean> {
   const at = [
-    ...(target.episodeIds.length > 0 ? [arrayOverlaps(episodeFixRuns.episodeIds, [...target.episodeIds])] : []),
-    ...(target.seasonNumber !== null ? [eq(episodeFixRuns.seasonNumber, target.seasonNumber)] : []),
+    ...(target.episodeIds.length > 0 ? [arrayOverlaps(episodeFixRuns.episodeIds, [...target.episodeIds]), arrayOverlaps(episodeFixRuns.stagingEpisodeIds, [...target.episodeIds])] : []),
+    ...(target.seasonNumber !== null ? [eq(episodeFixRuns.seasonNumber, target.seasonNumber), eq(episodeFixRuns.stagingSeasonNumber, target.seasonNumber)] : []),
   ];
   const [open] = await db
     .select({ id: episodeFixRuns.id })
