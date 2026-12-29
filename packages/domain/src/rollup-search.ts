@@ -31,13 +31,6 @@ export interface RollupSearch {
   fixing: boolean;
 }
 
-/** What was really sent. A season is in `failedSeasons` when its command failed, by id or as a season. */
-export interface RollupSent {
-  episodeIds: number[];
-  seasons: number[];
-  failedSeasons: number[];
-}
-
 /** Null when nothing of the season or show is in the queue: the ordinary season or show search is right then. */
 export async function planRollupSearch(input: {
   db?: DbClient;
@@ -102,31 +95,28 @@ export async function planRollupSearch(input: {
   };
 }
 
-/** Sends every search of the plan, past one that fails. `error` is the first failure. */
+/** Sends every search of the plan, past one that fails. `error` is the first failure, `commandName` null when nothing was sent. */
 export async function sendRollupSearch(
   sonarr: ArrClientBundle['write']['sonarr'],
   seriesId: number,
   plan: RollupSearch,
-): Promise<{ sent: RollupSent; commandName: string | null; error: ArrError | null }> {
-  const sent: RollupSent = { episodeIds: [], seasons: [], failedSeasons: [] };
+): Promise<{ commandName: string | null; failedSeasons: number[]; error: ArrError | null }> {
+  const failedSeasons: number[] = [];
   let commandName: string | null = null;
   let error: ArrError | null = null;
-  const send = async (seasons: number[], run: () => Promise<{ name: string }>): Promise<boolean> => {
+  const send = async (seasons: number[], run: () => Promise<{ name: string }>): Promise<void> => {
     try {
       commandName = (await run()).name;
-      return true;
     } catch (err) {
       if (!(err instanceof ArrError)) throw err;
       error ??= err;
-      sent.failedSeasons.push(...seasons);
-      return false;
+      failedSeasons.push(...seasons);
     }
   };
-  const ids = plan.episodes.map((e) => e.episodeId);
-  const seasonsById = [...new Set(plan.episodes.flatMap((e) => e.seasonNumber ?? []))];
-  if (ids.length > 0 && (await send(seasonsById, () => sonarr.searchEpisodes(ids)))) sent.episodeIds = ids;
-  for (const season of plan.seasons) {
-    if (await send([season], () => sonarr.searchSeason(seriesId, season))) sent.seasons.push(season);
+  if (plan.episodes.length > 0) {
+    const seasons = [...new Set(plan.episodes.flatMap((e) => e.seasonNumber ?? []))];
+    await send(seasons, () => sonarr.searchEpisodes(plan.episodes.map((e) => e.episodeId)));
   }
-  return { sent, commandName, error };
+  for (const season of plan.seasons) await send([season], () => sonarr.searchSeason(seriesId, season));
+  return { commandName, failedSeasons, error };
 }

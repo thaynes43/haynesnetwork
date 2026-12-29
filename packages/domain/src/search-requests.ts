@@ -7,13 +7,13 @@
 // (search-flow.ts) AFTER this audit row commits — the mutating *arr surface stays in
 // packages/domain (D-12/D-18).
 import { ledgerEvents, mediaItems, users, type ArrKind, type DbClient } from '@hnet/db';
-import { and, eq, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { FixRateLimitError, LedgerItemTombstonedError, NotFoundError } from './errors';
-import { inTransaction, resolveDb } from './db-client';
+import { inTransaction } from './db-client';
 import { countRecentFixBudget } from './fix-requests';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
 import { resolveSearchTarget, type SearchScope } from './action-scope';
-import type { RollupSearch, RollupSent } from './rollup-search';
+import type { RollupSearch } from './rollup-search';
 
 export interface CreateSearchRequestInput {
   db?: DbClient;
@@ -135,7 +135,8 @@ export async function recordSearchRequest(
             ? {
                 leftOut: input.rollup.leftOut,
                 unplaced: input.rollup.unplaced,
-                planned: { episodeIds: input.rollup.episodes.map((e) => e.episodeId), seasons: input.rollup.seasons },
+                plannedEpisodeIds: input.rollup.episodes.map((e) => e.episodeId),
+                plannedSeasons: input.rollup.seasons,
               }
             : {}),
         },
@@ -147,14 +148,4 @@ export async function recordSearchRequest(
 
     return { eventId: event.id, arrKind: item.arrKind };
   });
-}
-
-/** D-17 (OP1563): completes a season or show search's event with what was really sent, once every command was tried. */
-export async function recordRollupSent(input: { db?: DbClient; eventId: string; sent: RollupSent }): Promise<void> {
-  const { episodeIds, seasons, failedSeasons } = input.sent;
-  const sent = { searchedEpisodeIds: episodeIds, searchedSeasons: seasons, failedSeasons };
-  await resolveDb(input.db)
-    .update(ledgerEvents)
-    .set({ payload: sql`${ledgerEvents.payload} || ${JSON.stringify(sent)}::jsonb` })
-    .where(and(eq(ledgerEvents.id, input.eventId), eq(ledgerEvents.eventType, 'search_requested')));
 }

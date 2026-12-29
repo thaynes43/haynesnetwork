@@ -22,10 +22,11 @@ import { eq } from 'drizzle-orm';
 import { ArrError } from '@hnet/arr';
 import { ArrUpstreamError, LedgerItemTombstonedError, NotFoundError } from './errors';
 import { resolveDb } from './db-client';
-import { recordRollupSent, recordSearchRequest } from './search-requests';
+import { recordSearchRequest } from './search-requests';
 import { type ArrClientBundle } from './arr-clients';
 import { listMediaChildren } from './media-children';
 import { resolveSearchTarget, type SearchScope } from './action-scope';
+import { consoleDomainLogger } from './domain-logger';
 import { planRollupSearch, sendRollupSearch, type RollupSearch, type SearchLeftOutEpisode, type UnplacedDownload } from './rollup-search';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 import { queueAwareEligible, runQueueAwareForceSearch, type ForceSearchDownload, type ForceSearchOutcome } from './queue-aware-search';
@@ -244,10 +245,10 @@ async function searchOnce(
   try {
     const write = input.arr.write;
     if (opts.rollup) {
-      const { sent, commandName, error } = await sendRollupSearch(write.sonarr, item.arrItemId, opts.rollup);
-      await recordRollupSent({ db: input.db, eventId, sent });
+      const { commandName, failedSeasons, error } = await sendRollupSearch(write.sonarr, item.arrItemId, opts.rollup);
+      if (error) consoleDomainLogger.warn('[force-search] search_failed', { eventId, failedSeasons, nothingSent: commandName === null });
       if (commandName === null) throw error;
-      return { eventId, targetLabel, commandName, failedSeasons: sent.failedSeasons };
+      return { eventId, targetLabel, commandName, failedSeasons };
     }
     const command =
       scope === 'episode'

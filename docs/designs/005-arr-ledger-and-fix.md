@@ -842,12 +842,14 @@ deletes and marks nothing. When the queue cannot be read, nothing is sent.
    they are counted by season. It also names the seasons where only missing episodes are searched for (`missingOnly`), and
    says when the ones being fixed are too (`fixing`). After "Search again" on a finished season Fix this list takes the
    place of the Fix's own, so a stopped copy is named once.
-7. **One search fails after or before another:** the rest are still sent, and the result names the seasons whose search failed
-   (`failed`). It is an error only when nothing could be sent.
-8. The `search_requested` event is committed before the first command with `leftOut`, `unplaced` and what is `planned`. Once
-   every command was tried, `recordRollupSent` adds what was really sent to that same event: `searchedEpisodeIds`,
-   `searchedSeasons` and `failedSeasons`. An event without those was cut off part-way. The live status follows only what was
-   searched (D-20).
+7. **One search of several fails:** the rest are still sent, and the result names the seasons whose search failed
+   (`failed`). It is an error only when nothing could be sent. Either way one warning goes to the server log with the event
+   id and the season numbers (`[force-search] search_failed`).
+8. The `search_requested` event is committed before the first command and never changed after it, so it holds what was
+   **planned**: `leftOut`, `unplaced`, `plannedEpisodeIds` and `plannedSeasons`. A failure is not in it.
+9. The live status (D-20) follows the plan. A season's plan is one command, so a failure there is an error and nothing is
+   followed. A show has one headline and no line per season, so a failed season is never shown as searching by itself; when
+   nothing is grabbed the headline ends as `nothing_found` after the usual 15 minutes, failed seasons or not.
 
 It does not read the history, so a copy grabbed in the last moments that the queue does not show yet is searched again. The
 bulk "Search Missing" of a collection still sends `SeriesSearch` without reading the queue.

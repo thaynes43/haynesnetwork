@@ -1,10 +1,11 @@
 // OP1563 / DESIGN-005 D-17: Force Search on a season or a whole show and the download queue, end to end (router, domain,
 // embedded Postgres 16, a fetch-stubbed Sonarr). An episode with a copy on its way or stopped is not searched again, the
 // other missing ones are, and nothing is ever marked failed or deleted.
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { ArrHttpError } from '@hnet/arr';
 import * as schema from '@hnet/db/schema';
+import { FOUND_NOTHING_WINDOW_MS } from '@hnet/domain';
 import { bootMigratedDb, caller, createUser, makeCtx, seedMediaItem, sessionUser, wireShape, type TestDb } from './helpers';
 import { episodeJson, historyPage, stubArrBundle } from './arr-stubs';
 
@@ -92,7 +93,7 @@ describe('Force Search on a season', () => {
     expect(t.reads()).toEqual(['queue', 'episode']);
     expect(t.writes()).toEqual([]);
     const [event] = await t.events();
-    expect(event!.payload).toMatchObject({ scope: 'season', seasonNumber: 1, searchedEpisodeIds: [t.id(1, 4)], leftOut: [left(1, 2), left(1, 3, 'stopped')] });
+    expect(event!.payload).toMatchObject({ scope: 'season', seasonNumber: 1, plannedEpisodeIds: [t.id(1, 4)], leftOut: [left(1, 2), left(1, 3, 'stopped')] });
     // Only what was searched is followed.
     const live = await t.api.fix.searchProgress(t.season(1));
     expect(live.perChild?.map((c) => c.childId)).toEqual([t.id(1, 4)]);
@@ -152,7 +153,7 @@ describe('Force Search on a whole show', () => {
     // One press is one entry, and the copy that was left out is not this search's progress.
     const events = await t.events();
     expect(events).toHaveLength(1);
-    expect(events[0]!.payload).toMatchObject({ searchedEpisodeIds: [t.id(1, 3), t.id(1, 4)], searchedSeasons: [2, 3], failedSeasons: [] });
+    expect(events[0]!.payload).toMatchObject({ plannedEpisodeIds: [t.id(1, 3), t.id(1, 4)], plannedSeasons: [2, 3] });
     expect(await t.api.fix.searchProgress(t.whole)).toMatchObject({ phase: 'searching' });
   });
 
@@ -175,22 +176,48 @@ describe('Force Search on a whole show', () => {
     return t.api.fix.forceSearch(t.whole);
   };
 
-  it('carries on when one search fails, names its season, and records what was really sent', async () => {
+  it('carries on when one search fails, and names its season to the person and in the log', async () => {
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
     const season = await show([{ at: [1, 2] }]);
     expect(await refusing(season, (c) => c.seasonNumber === 2)).toMatchObject({ outcome: 'searched', failed: ['Season 2'] });
     expect(season.searched()).toHaveLength(2);
-    expect((await season.events())[0]!.payload).toMatchObject({ searchedEpisodeIds: [season.id(1, 3), season.id(1, 4)], searchedSeasons: [3], failedSeasons: [2] });
+    // The event is what was planned, committed before the first command and never changed after it.
+    const [event] = await season.events();
+    expect(event!.payload).toMatchObject({ plannedEpisodeIds: [season.id(1, 3), season.id(1, 4)], plannedSeasons: [2, 3] });
+    expect(JSON.stringify(event!.payload)).not.toContain('failed');
+    expect(warn.mock.calls.map(([line]) => JSON.parse(line as string) as unknown)).toEqual([
+      { level: 'warn', time: expect.any(String), msg: '[force-search] search_failed', eventId: event!.id, failedSeasons: [2], nothingSent: false },
+    ]);
 
     const byId = await show([{ at: [1, 2] }]);
     expect(await refusing(byId, (c) => c.name === 'EpisodeSearch')).toMatchObject({ outcome: 'searched', failed: ['Season 1'] });
-    expect((await byId.events())[0]!.payload).toMatchObject({ searchedEpisodeIds: [], searchedSeasons: [2, 3], failedSeasons: [1] });
+    warn.mockRestore();
+  });
+
+  it('does not show a search that failed as running for good', async () => {
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const t = await show([{ at: [1, 2] }]);
+    await refusing(t, (c) => c.seasonNumber === 2);
+    expect((await t.api.fix.searchProgress(t.whole)).phase).toBe('searching');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + FOUND_NOTHING_WINDOW_MS });
+    try {
+      const ended = await t.api.fix.searchProgress(t.whole);
+      expect(ended.phase).toBe('nothing_found');
+      expect(ended.perChild).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
   });
 
   it('is an error only when nothing could be sent', async () => {
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
     const t = await show([{ at: [1, 2] }]);
     const err = await refusing(t, () => true).catch((e: unknown) => e);
     expect(wireShape(err, 'fix.forceSearch').data).toMatchObject({ appCode: 'ARR_UPSTREAM_UNAVAILABLE' });
-    expect((await t.events())[0]!.payload).toMatchObject({ searchedEpisodeIds: [], searchedSeasons: [], failedSeasons: [1, 2, 3] });
+    expect((await t.events())[0]!.payload).toMatchObject({ plannedSeasons: [2, 3] });
+    expect(JSON.parse(warn.mock.calls[0]![0] as string)).toMatchObject({ failedSeasons: [1, 2, 3], nothingSent: true });
+    warn.mockRestore();
   });
 
   it('skips only the season whose download does not say which episodes it holds', async () => {
