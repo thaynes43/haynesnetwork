@@ -1057,7 +1057,7 @@ export function formatFixRun({ run, attempts, fix, current }: EpisodeFixRunRecor
     if (run.ending) lines.push(`Ending as ${run.ending.state}, once nothing of the run is left in Sonarr: ${run.ending.reason}`);
     lines.push(`In this state since ${run.stateAt.toISOString()}; ends by ${run.deadlineAt.toISOString()} at the latest, or once its own download is gone.`);
   }
-  if (!run.finishedAt) lines.push(`NEXT STEP: ${run.stopRequestedAt && !current?.calls.some((c) => c.kind === 'exchange') ? "take the run's own download and copy out, and end" : episodeFixNextStep({ run, current })}`);
+  if (!run.finishedAt) lines.push(`NEXT STEP: ${run.stopRequestedAt && !current?.calls.some((c) => c.kind === 'exchange') ? "take the run's own download and copy out, and end" : episodeFixNextStep({ run, current, attempts })}`);
   if (run.oldPath) lines.push(`The old file: ${run.oldPath} (${run.oldSize} bytes, Sonarr file ${run.oldFileId})`);
   if (run.stagingEpisodeIds.length > 0) lines.push(`Spare episode(s): ${run.stagingEpisodeIds.join(', ')}`);
   for (const a of attempts) {

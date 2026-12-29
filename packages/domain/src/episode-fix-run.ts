@@ -637,8 +637,19 @@ type Tried = Pick<EpisodeFixAttemptRow, 'calls' | 'grabbed' | 'checks' | 'outcom
 const grabSays = (a: Pick<Tried, 'calls'>, says: (result: Record<string, unknown>) => boolean) => a.calls.some((c) => c.kind === 'grab' && c.result !== undefined && says(c.result));
 /** Sonarr no longer had the release from its search. Nobody was asked for it. */
 export const fixReleaseForgotten = (a: Tried) => !a.grabbed && grabSays(a, (r) => r.forgotten === true);
-/** Sonarr answered the grab with a refusal, and neither its queue and history nor the client showed a download. */
-export const fixReleaseRefused = (a: Tried) => !a.grabbed && a.outcome === 'failed' && !fixReleaseForgotten(a) && grabSays(a, (r) => r.ok === false && typeof r.error === 'string');
+/** What Sonarr answered to a grab with a 5xx. Something may have been sent all the same, so it is looked for, and this is kept beside it. */
+export interface FixGrabError {
+  text: string;
+  /** Sonarr said that its download client was at fault, not the indexer. */
+  client: boolean;
+}
+export const fixGrabError = (a: Pick<Tried, 'checks'>) => (a.checks.grabError as FixGrabError | undefined) ?? null;
+/**
+ * Sonarr answered the grab with an error (4xx or 5xx) that does not name the download client, and neither its queue and
+ * history nor the client showed a download.
+ */
+export const fixReleaseRefused = (a: Tried) =>
+  !a.grabbed && a.outcome === 'failed' && !fixReleaseForgotten(a) && (grabSays(a, (r) => r.ok === false && typeof r.error === 'string') || fixGrabError(a)?.client === false);
 /** Its download was taken out only because Sonarr did not answer. Nothing is known against it, and nobody has it in full. */
 const unanswered = (a: Tried) => grabSays(a, (r) => r.unanswered === true);
 /** Does it count as a copy that was downloaded? Not when the client refused it as a duplicate. */

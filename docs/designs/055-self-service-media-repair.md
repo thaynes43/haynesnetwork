@@ -2153,13 +2153,31 @@ between them. A round that begins later does not find the job, so a Sonarr that 
 When the episode has the download by then, the run takes no other release. It ends `superseded` and says that it was this Fix's
 own download. A stopped run waits the same way and says the same.
 
-**A refused grab.** Sonarr answered with a 4xx, and neither Sonarr nor the client shows a download. That says little about the
-release: when an indexer is down or its limit is reached, it refuses every one. So:
+**A refused grab.** Sonarr answered with an error, and neither Sonarr nor the client shows a download. That says little about the
+release: when an indexer is down or its limit is reached, it refuses every one. After a 4xx nothing was sent, so one look is
+enough. After a 5xx something may have been, so it is looked for like a grab without an answer, for 10 minutes. What Sonarr
+4.0.20.3012 answers (its source, and the rig, runs 035 and 036):
+
+| At fault | Sonarr's answer | Counts as refused |
+|---|---|---|
+| The indexer: no longer has the release, is down, or its limit is reached | 409, "Getting release from indexer failed" | Yes |
+| The indexer sends an error text, or nothing usable, in place of the .nzb | 500, "Invalid NZB: ...", or the error of the XML reader | Yes |
+| The download client is away or answers with an error | 500. The message or the kind of the error names it ("Unable to connect to SABnzbd", `DownloadClientUnavailableException`) | No. The reason says so. The release stays out for 30 days, as before |
+| The download client answers without an error, and gives no job id | 409, word for word as for the indexer | Yes: it cannot be told apart. Not seen with the live settings |
+
+What a run does then:
 
 - a refused release stays out for the rest of the run, and not for a later press;
 - after three refusals in a row the run waits an hour after the last one, tries one more, and waits an hour again after each
   further refusal. It searches nothing in that hour, and hears a stop. The 8 releases and the 24 hours stay, so a run that is
   refused each time ends after about 5 hours;
+- **when a search finds nothing usable and the last grab was refused, the run waits until an hour after that refusal and searches
+  once more** (coordinator, 2026-12-29). Sonarr leaves an indexer out of its searches after any failure but a 404: for 1 minute
+  after the first, then 5, 15, 30 and 60 (`ProviderStatusServiceBase`, `EscalationBackOff`). With one usable indexer the first
+  refusal used to end the run, "0 were found". This is done once in a run. The time is saved in the run's `diagnosis`
+  (`searchAgainAt`) before the wait starts, so a lost worker neither forgets it nor searches again. A stop is heard at the next
+  pass, and the 24 hours win. `fix-show` says until when. When the second search finds nothing either, the reason says that Sonarr
+  or the indexer refused, and not that there is no other release;
 - **Sonarr has forgotten the search** when it answers 404 with "Couldn't find requested release in cache, try searching again".
   It keeps what a search found in memory for 30 minutes, and not beyond a restart (`ReleaseController`). The indexer was not
   asked then. The run searches again at once and may take the same release. That is one of the 8, and neither counts as a refusal
@@ -2352,6 +2370,7 @@ back to D-06's overridable rows, under the owner's Q-01 limits, with the server 
 | Downloads per episode in 30 days | 5, counted the same way |
 | Releases per press, those that were never downloaded included | 8 |
 | Refused grabs in a row | 3, then one an hour (decision 11) |
+| A search that finds nothing after a refused grab | One more, an hour after the refusal, once in a run |
 | Time per press | 24 hours |
 | A download with no progress | 6 hours, then the next release |
 | Hourly budget | One unit per press, as today; live release searches keep D-06's limit and wait for it |
@@ -2419,6 +2438,7 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | The download fails | Sonarr records it, blocks the release and removes the job, all in one round. The run takes the next release at its next pass (decision 3). Tests: describe `a download that Sonarr took out because it failed (decision 3)` |
 | The client refuses the release because it has completed it before | A failed download with its own reason, and no copy that counts (decision 11). Tests: describe `a job that had finished and stays in the archive of the client` |
 | Sonarr or the indexer refuses one grab after the other | An hour's wait after the third, then one an hour (decision 11). Tests: describe `grabs that Sonarr refuses (D-16, bounds)` |
+| The only indexer refuses a grab, and Sonarr then leaves it out of the next search | One more search an hour after the refusal (decision 11). Tests: describe `when nothing is left after a refusal, as when Sonarr leaves the indexer out of its next search` |
 | Sonarr is busy without a pause while the run waits for a round to end | It waits only for the rounds that can have seen its download (decision 11). Tests: `goes on while Sonarr is always busy with a new …`, `waits for the import that such a round queues at its end, also while later rounds come and go`, `a stop waits for such a round too, and says that the episode holds a copy that nobody has checked` |
 | Sonarr's own Redownload Failed is on | A run does not start, and an open run takes no new copy: a copy that is marked failed would make Sonarr search for P. Tests: `does not start while Sonarr searches after a failure by itself, takes no new copy once that is on, and blocks nothing` |
 | The stuck download of E also holds other episodes, or Sonarr does not say which | Staff, and it is not touched. Test: `never removes a stuck download that …` |

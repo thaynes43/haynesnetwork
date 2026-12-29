@@ -42,6 +42,7 @@ import {
   patchEpisodeFixRun,
   readEpisodeFixRun,
   fixCopyTried,
+  fixGrabError,
   fixReleaseForgotten,
   fixReleaseRefused,
   recentEpisodeFixAttempts,
@@ -53,6 +54,7 @@ import {
   tellStaffOfOpenEpisodeFixRun,
   type EpisodeFixAttemptPatch,
   type EpisodeFixRunRecord,
+  type FixGrabError,
 } from './episode-fix-run';
 import { FixAlreadyOpenError, NotFoundError } from './errors';
 import { normalizeReleaseName } from './fix-guards';
@@ -335,16 +337,41 @@ export async function listPausedEpisodeFixRuns(db?: DbClient, now = new Date()):
     .map(({ run, fix, current }) => ({ runId: run.id, state: run.state, episode: fix.targetLabel ?? `episode ${run.leadEpisodeId}`, release: current?.releaseTitle ?? null, downloadId: current?.downloadId ?? null }));
 }
 
+/** The attempts since the last one that was not refused, the newest first. One that Sonarr had forgotten says nothing about the indexer. */
+function refusedInARow(attempts: readonly EpisodeFixAttemptRow[]): EpisodeFixAttemptRow[] {
+  const lately = attempts.filter((a) => !fixReleaseForgotten(a)).reverse();
+  const other = lately.findIndex((a) => !fixReleaseRefused(a));
+  return other < 0 ? lately : lately.slice(0, other);
+}
+/** An hour after this refusal. By its answer, so that it is not before Sonarr uses the indexer again. */
+const hourAfter = (a: EpisodeFixAttemptRow) => {
+  const grab = lastCall(a, 'grab')!;
+  return new Date(new Date(grab.resultAt ?? grab.at).getTime() + FIX_REFUSED_WAIT_MS);
+};
+/** When the one more search of this run is due, or was: it is asked for once, and written down before the run waits for it. */
+const searchAgainAt = (run: EpisodeFixRunRecord['run']) => (run.diagnosis as { searchAgainAt?: string }).searchAgainAt ?? null;
+const ONE_MORE_SEARCH = (until: string) => `an hour to pass after a refused release, until ${until}, for one more search`;
+/** What a run that chooses a release waits for because of refused ones, if anything. */
+function waitsAfterRefusal({ run, attempts }: Pick<EpisodeFixRunRecord, 'run' | 'attempts'>, now: Date): string | null {
+  const again = searchAgainAt(run);
+  if (again && now < new Date(again)) return ONE_MORE_SEARCH(again);
+  const row = refusedInARow(attempts);
+  if (row.length < FIX_REFUSALS_IN_A_ROW || now >= hourAfter(row[0]!)) return null;
+  return `an hour to pass after ${row.length} refused releases in a row, until ${hourAfter(row[0]!).toISOString()}`;
+}
+
 /** What the run does next, in words, for the person who watches it with `--max-steps=1`. */
-export function episodeFixNextStep({ run, current: a }: Pick<EpisodeFixRunRecord, 'run' | 'current'>): string {
+export function episodeFixNextStep({ run, current: a, attempts }: Pick<EpisodeFixRunRecord, 'run' | 'current' | 'attempts'>, now = new Date()): string {
   if (run.finishedAt) return 'nothing: the run has ended';
   if (run.ending) return "take the run's own download and copy out, and end";
   const done = (kind: string) => a !== null && calls(a, kind).length > 0;
   switch (run.state) {
     case 'diagnosing':
       return 'read what is wrong with the file';
-    case 'choosing':
-      return 'search for a release and choose one';
+    case 'choosing': {
+      const waits = waitsAfterRefusal({ run, attempts }, now);
+      return waits ? `wait for ${waits}` : 'search for a release and choose one';
+    }
     case 'grabbing':
       return done('grab') ? 'read back where the grab went' : 'send the grab for the spare episode';
     case 'downloading':
@@ -554,7 +581,7 @@ class Pass {
         body: [
           `This Fix should have ended by ${run.deadlineAt.toISOString()} and is still open. It goes on by itself once it can.`,
           `It waits for: ${waiting ?? 'its next pass'}`,
-          `Next step: ${episodeFixNextStep(rec)}`,
+          `Next step: ${episodeFixNextStep(rec, this.now())}`,
           ...(run.ending ? [`It will end as ${run.ending.state}: ${run.ending.reason}`] : []),
           '',
           `Started with: ${run.oldPath} (${run.oldSize} bytes)`,
@@ -833,12 +860,8 @@ class Pass {
             : null;
     const everyCopy = allSame ? ' Every copy was the current file again, so the episode may be right already.' : '';
     if (spent) return this.decide('not_fixed', spent + everyCopy);
-    // One that Sonarr had forgotten says nothing about the indexer, so it neither counts nor ends the row.
-    const lately = rec.attempts.filter((a) => !fixReleaseForgotten(a)).reverse();
-    const other = lately.findIndex((a) => !fixReleaseRefused(a));
-    const row = other < 0 ? lately.length : other;
-    const last = row >= FIX_REFUSALS_IN_A_ROW ? lastCall(lately[0]!, 'grab') : null;
-    if (last && this.since(last.resultAt ?? last.at) < FIX_REFUSED_WAIT_MS) return wait(`an hour to pass after ${row} refused releases in a row`);
+    const waits = waitsAfterRefusal(rec, this.now());
+    if (waits) return wait(waits);
 
     const plan = await this.plan(run, true, tried);
     const refusal = this.refusal(plan);
@@ -849,7 +872,16 @@ class Pass {
       // Zero releases can mean that Sonarr has just taken one and waits for its downloader.
       const late = (await this.sonarr.getQueue(run.seriesId)).some((q) => this.isFor(run, q) && queueRecordState(q) === 'on_its_way');
       if (late) return wait('Sonarr has a copy on its way');
-      return this.decide('not_fixed', `No other release can be used (${plan.releases?.searched ?? 0} were found).${everyCopy}`);
+      const found = `${plan.releases?.searched ?? 0} were found`;
+      // After a grab that an indexer refused, Sonarr leaves that indexer out of its searches for a while. So an empty one says little.
+      const [refused] = refusedInARow(rec.attempts);
+      if (!refused) return this.decide('not_fixed', `No other release can be used (${found}).${everyCopy}`);
+      const until = hourAfter(refused);
+      if (searchAgainAt(run) === null && this.now() < until) {
+        await patchEpisodeFixRun({ ...this.own(), set: { diagnosis: { ...run.diagnosis, searchAgainAt: until.toISOString() } } });
+        return wait(ONE_MORE_SEARCH(until.toISOString()));
+      }
+      return this.decide('not_fixed', `Sonarr or the indexer refused the last release that was asked for, and a search after that found no other one that can be used (${found}). A new Fix can ask again when the indexer works.${everyCopy}`);
     }
     const spares = plan.place.kind === 'spare' ? plan.place.episodes : [];
     if (spares.length !== run.episodeIds.length) return this.decide('not_fixed', 'This show has no spare episode where a new copy could be checked first.');
@@ -984,6 +1016,10 @@ class Pass {
         // Sonarr keeps what a search found in memory, for 30 minutes and not beyond a restart. The next search finds it again.
         const forgotten = err.status === 404 && /requested release in cache/i.test(err.bodySnippet ?? '');
         await this.settle(call, { ok: false, error: episodeFixErrorText(err), ...(forgotten ? { forgotten } : {}) });
+      } else if (err instanceof ArrHttpError) {
+        // Sonarr passes on what its download client said, and its description names the kind of the error.
+        const client = /DownloadClient\w*Exception|SABnzbd|[Dd]ownload client/.test(err.bodySnippet ?? '');
+        await this.patch({ checks: { grabError: { text: episodeFixErrorText(err), client } satisfies FixGrabError } });
       }
     }
     this.grabBack = this.now().getTime();
@@ -1010,7 +1046,7 @@ class Pass {
           return wait('Sonarr or the download client to show the download');
         case 'nowhere':
           await this.settle(grab.id, { ok: false, found: false });
-          return this.nextRelease('failed', grab.result?.forgotten === true ? 'Sonarr no longer knew the release from its search, so it is searched for again.' : grab.result?.ok === false ? 'Sonarr or the indexer refused the release.' : 'Sonarr never took the release.');
+          return this.nextRelease('failed', notTaken(await this.attempt(), grab));
         case 'not_ours':
           await this.settle(grab.id, { ok: false, notOurs: found.ids });
           return this.decide('not_fixed', found.why);
@@ -2044,6 +2080,13 @@ class Pass {
   }
 }
 
+/** Why nothing came of a grab. */
+function notTaken(a: EpisodeFixAttemptRow, grab: EpisodeFixCall): string {
+  if (grab.result?.forgotten === true) return 'Sonarr no longer knew the release from its search, so it is searched for again.';
+  const error = fixGrabError(a);
+  if (error?.client) return 'Sonarr could not hand the release to the download client.';
+  return grab.result?.ok === false || error ? 'Sonarr or the indexer refused the release.' : 'Sonarr never took the release.';
+}
 /** SABnzbd fails a job at once, as "Duplicate NZB", when it has completed one of that name or content before. */
 const isDuplicate = (said: string | null) => /^\s*duplicate nzb\s*$/i.test(said ?? '');
 /** Why a download failed. */
