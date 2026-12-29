@@ -491,6 +491,8 @@ const OPEN_FIX = new Set(['pending', 'actioned', 'search_triggered']);
 /**
  * What earns a resolve: among the Repair Requests and Fixes that name this issue, none is still open and the newest has
  * completed. Null otherwise (nothing linked, something still running, or the newest failed, timed out or was closed).
+ * A subtitle request that ended without completing is left out when a repair of the file is linked too: nothing ever
+ * completes one, so it always runs out and says nothing about the repair (OP1559). On its own it still decides.
  */
 export async function resolveSourceFor(
   db: DbClient | undefined,
@@ -508,15 +510,29 @@ export async function resolveSourceFor(
     .from(repairRequests)
     .where(eq(repairRequests.seerrIssueId, seerrIssueId));
   const fixes = await exec
-    .select({ id: fixRequests.id, status: fixRequests.status, label: fixRequests.targetLabel, at: fixRequests.createdAt })
+    .select({
+      id: fixRequests.id,
+      status: fixRequests.status,
+      reason: fixRequests.reason,
+      label: fixRequests.targetLabel,
+      at: fixRequests.createdAt,
+    })
     .from(fixRequests)
     .where(eq(fixRequests.seerrIssueId, seerrIssueId));
   const all = [
-    ...repairs.map((r) => ({ ...r, source: 'repair' as const, open: OPEN_REPAIR.has(r.status) })),
-    ...fixes.map((f) => ({ ...f, kind: null, source: 'fix' as const, open: OPEN_FIX.has(f.status) })),
+    ...repairs.map((r) => ({ ...r, source: 'repair' as const, open: OPEN_REPAIR.has(r.status), subtitles: false })),
+    ...fixes.map((f) => ({
+      ...f,
+      kind: null,
+      source: 'fix' as const,
+      open: OPEN_FIX.has(f.status),
+      subtitles: f.reason === 'missing_subtitles',
+    })),
   ].sort((a, b) => a.at.getTime() - b.at.getTime() || a.id.localeCompare(b.id));
   if (all.length === 0 || all.some((r) => r.open)) return null;
-  const latest = all[all.length - 1]!;
+  const ranOut = (r: (typeof all)[number]) => r.subtitles && r.status !== 'completed';
+  const deciding = all.some((r) => !r.subtitles) ? all.filter((r) => !ranOut(r)) : all;
+  const latest = deciding[deciding.length - 1]!;
   if (latest.status !== 'completed') return null;
   return { kind: latest.source, id: latest.id, repairKind: latest.kind, targetLabel: latest.label };
 }

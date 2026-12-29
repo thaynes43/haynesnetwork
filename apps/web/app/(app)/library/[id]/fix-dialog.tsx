@@ -10,8 +10,8 @@
 // the item's action slot (D-21).
 import { useState, type ReactNode } from 'react';
 import { trpc } from '@/lib/trpc-client';
-import { describeGuideError } from '@/lib/app-error';
-import type { SearchPlanDownload } from '@/lib/force-search-guide';
+import { describeGuideError, downloadStopped } from '@/lib/app-error';
+import type { FoundDownload } from '@/lib/force-search-guide';
 import {
   EPISODE_REPLACEMENT_FAILED,
   EPISODE_REPLACEMENT_REASON,
@@ -33,7 +33,7 @@ import {
   type ProgressSource,
   type SearchProgressInput,
 } from '@/components/action-progress';
-import { RetryOnItsWay } from './queued-download';
+import { AskStaffAboutDownload, FoundInQueue } from './queued-download';
 import { RepairGuide, type GuidePlayTarget, type GuideRemapStart } from './repair-guide';
 import { titleFlagText } from '@/lib/remap-guide';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
@@ -148,7 +148,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
   // (whose found-nothing window already elapsed) — so the poll source swaps.
   const [retried, setRetried] = useState(false);
   /** "Search again" found a download that was already there. */
-  const [onItsWay, setOnItsWay] = useState<{ download: SearchPlanDownload | null } | null>(null);
+  const [onItsWay, setOnItsWay] = useState<FoundDownload | null>(null);
 
   // Only fetch the live picker when we need a target AND one wasn't handed in.
   const children = trpc.ledger.children.useQuery(
@@ -180,9 +180,9 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
     onError: (err) => setError(describeGuideError(err)),
     onSuccess: (result) => {
       setError(null);
-      if (result.outcome === 'on_its_way') {
-        // Nothing was searched, so there is no new search to follow: show what is already coming.
-        setOnItsWay({ download: result.download ?? null });
+      if (result.outcome === 'on_its_way' || result.outcome === 'stopped') {
+        // Nothing was searched, so there is no new search to follow: follow what is already there.
+        setOnItsWay({ state: result.outcome, download: result.download ?? null });
         onSubmitted();
         return;
       }
@@ -268,13 +268,35 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
       onClose={close}
       // Errors ride a pinned aria-live slot above the scrolling body so the alert never
       // squeezes the reason list into a cut-off scrollbox (owner UX nitpick).
-      banner={error ? <p className="alert">{error}</p> : null}
+      banner={
+        error ? (
+          <p className="alert">
+            {error}
+            {create.variables && downloadStopped(create.error) && error === describeGuideError(create.error) ? (
+              // A copy was found but its download has stopped: the way on is staff (DESIGN-005 D-15).
+              <>
+                {' '}
+                <AskStaffAboutDownload
+                  input={create.variables}
+                  label={
+                    preselected?.label ??
+                    (children.data ?? []).find((c) => c.arrChildId === create.variables?.targetChildId)?.label ??
+                    item.title
+                  }
+                  download={null}
+                />
+                .
+              </>
+            ) : null}
+          </p>
+        ) : null
+      }
     >
       {intro && !done ? intro : null}
       {done ? (
         <div className="fix-done">
           <p className="fix-done__lead">
-            {fixDoneLead({ ...done, language: null })}
+            {fixDoneLead({ ...done, language: null, foundInQueue: onItsWay !== null })}
           </p>
           {done.targetLabel ? <p className="muted">Target: {done.targetLabel}</p> : null}
           {isSubtitlePath ? (
@@ -284,22 +306,29 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
           ) : (
             <>
               {onItsWay ? (
-                <RetryOnItsWay download={onItsWay.download} label={done.targetLabel ?? item.title} />
-              ) : (
-                <ActionProgressBlock
-                  progress={live.progress}
-                  pending={live.pending}
-                  checkFailed={live.checkFailed}
-                  kind={item.arrKind as ArrKindName}
-                  onRetry={() => retrySearch.mutate({ ...done.searchInput })}
-                  retryLabel="Search again"
-                  retryPending={retrySearch.isPending}
+                <FoundInQueue
+                  found={onItsWay}
+                  label={done.targetLabel ?? item.title}
+                  input={done.searchInput}
+                  onLeft={() => onSubmitted()}
                 />
+              ) : (
+                <>
+                  <ActionProgressBlock
+                    progress={live.progress}
+                    pending={live.pending}
+                    checkFailed={live.checkFailed}
+                    kind={item.arrKind as ArrKindName}
+                    onRetry={() => retrySearch.mutate({ ...done.searchInput })}
+                    retryLabel="Search again"
+                    retryPending={retrySearch.isPending}
+                  />
+                  <p className="muted">
+                    You can close this — the live status stays on the item and under Library → My
+                    Fixes.
+                  </p>
+                </>
               )}
-              <p className="muted">
-                You can close this — the live status stays on the item and under Library → My
-                Fixes.
-              </p>
             </>
           )}
           <div className="form-actions">

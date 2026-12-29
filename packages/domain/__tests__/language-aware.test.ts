@@ -13,6 +13,7 @@ import { fixRequests, ledgerEvents, mediaPlexMatches, plexLibraries, repairReque
 import {
   FixPlanChangedError,
   FixRefusedError,
+  allRemediesOff,
   buildArrClientBundle,
   buildPlexClientBundle,
   canonicalLanguageCode,
@@ -231,8 +232,14 @@ function stubArr(
     fileGroup?: string;
     fileSceneName?: string;
     files?: Array<Record<string, unknown>>;
+    /** The queue's records, by how many times it was read before. */
+    queue?: (reads: number) => Array<Record<string, unknown>>;
+    queueStatus?: number;
+    /** Replaces the first episode's grab and import records. */
+    history?: Array<Record<string, unknown>>;
   } = {},
 ) {
+  let queueReads = 0;
   const calls: Array<{ method: string; path: string; body: unknown }> = [];
   const series = over.series ?? seriesBody();
   const episodes = over.episodes ?? EPISODES;
@@ -265,12 +272,16 @@ function stubArr(
     }
     if (sonarr && method === 'GET' && p === '/api/v3/episodefile') return json(files);
     if (sonarr && method === 'GET' && p === '/api/v3/history/series') {
-      return json([
+      return json(over.history ?? [
         { id: 501, episodeId: first.id, eventType: 'grabbed', date: '2026-10-01T00:00:00Z', sourceTitle: sceneName, downloadId: 'dl-pt', data: { releaseSource: 'Rss' } },
         { id: 502, episodeId: first.id, eventType: 'downloadFolderImported', date: '2026-10-01T01:00:00Z', sourceTitle: sceneName, downloadId: 'dl-pt', data: { fileId: String(first.fileId) } },
       ]);
     }
-    if (method === 'GET' && p === '/api/v3/queue') return json({ page: 1, pageSize: 200, totalRecords: 0, records: [] });
+    if (method === 'GET' && p === '/api/v3/queue') {
+      if (over.queueStatus) return json({ message: 'queue error' }, over.queueStatus);
+      const records = over.queue?.(queueReads++) ?? [];
+      return json({ page: 1, pageSize: 200, totalRecords: records.length, records });
+    }
     if (sonarr && method === 'GET' && p === '/api/v3/history') {
       const records = url.searchParams.get('episodeId') === String(first.id)
         ? [{ id: 501, seriesId: series.id, episodeId: first.id, eventType: 'grabbed', date: '2026-10-01T00:00:00Z', sourceTitle: sceneName, data: { releaseSource: 'Rss' } }]
@@ -926,6 +937,62 @@ describe('the language-aware Wrong language over embedded Postgres (DESIGN-055 D
       expect(grab.body).toEqual({ guid: 'guid-Regular.Show.The.Lost.Tapes.S01E05.Gumball.Machine.1080p.AMZN.WEB-DL.DDP5.1.H.264-Kitsune', indexerId: 3 });
       const [fix] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, result.id));
       expect(fix!.actionsTaken.map((a) => a.step)).toEqual(['created', 'guard_plan', 'mark_failed', 'delete_file', 'language_grab']);
+    });
+
+    describe('the queue and the download behind the file (DESIGN-005 D-15, OP1559)', () => {
+      const run = (arr: ReturnType<typeof stubArr>) =>
+        runFixRequest({ db: t.db, arr: arr.bundle, requesterId: memberId, ...e05(), reason: 'wrong_language', wantedLanguage: 'eng' });
+      const preview = (arr: ReturnType<typeof stubArr>) =>
+        previewRepairPlan({
+          db: t.db, arr: arr.bundle, ...e05(), wantedLanguage: 'eng', reason: 'wrong_language', requesterId: memberId,
+          remedies: { ...allRemediesOff(), language_check: true, language_search: true },
+        });
+      const queued = (o: Record<string, unknown> = {}) => ({
+        id: 1, seriesId: SERIES, episodeId: E05.id, seasonNumber: 1, downloadId: 'dl-new', title: 'New', status: 'downloading',
+        trackedDownloadState: 'downloading', trackedDownloadStatus: 'ok', size: 100, sizeleft: 40, ...o,
+      });
+      const GRAB = { id: 501, episodeId: E05.id, eventType: 'grabbed', date: '2026-10-01T00:00:00Z', sourceTitle: 'PT', downloadId: 'dl-pt', data: { releaseSource: 'Rss' } };
+      const IMPORT = { id: 502, episodeId: E05.id, eventType: 'downloadFolderImported', date: '2026-10-01T01:00:00Z', sourceTitle: 'PT', downloadId: 'dl-pt', data: { fileId: String(E05.fileId) } };
+      const FAILED = { id: 503, episodeId: E05.id, eventType: 'downloadFailed', date: '2026-10-02T00:00:00Z', sourceTitle: 'PT', downloadId: 'dl-pt', data: {} };
+
+      it('a copy on its way stops it before anything is written; so does one that turns up during the plan', async () => {
+        const there = stubArr({ queue: () => [queued()] });
+        await expect(preview(there)).rejects.toMatchObject({ reason: 'on_its_way' });
+        await expect(run(there)).rejects.toMatchObject({ reason: 'on_its_way' });
+        const late = stubArr({ queue: (reads) => (reads === 0 ? [] : [queued()]) });
+        await expect(run(late)).rejects.toMatchObject({ reason: 'on_its_way' });
+        expect([...there.writes(), ...late.writes()]).toEqual([]);
+        expect(await t.db.select().from(fixRequests)).toHaveLength(0);
+      });
+
+      it('a queue that cannot be read stops it too', async () => {
+        const arr = stubArr({ queueStatus: 500 });
+        await expect(run(arr)).rejects.toMatchObject({ code: 'ARR_UPSTREAM_UNAVAILABLE' });
+        expect(arr.writes()).toEqual([]);
+        expect(await t.db.select().from(fixRequests)).toHaveLength(0);
+      });
+
+      it.each([
+        { state: 'unknown', history: [GRAB], note: 'could not be identified', same: true },
+        { state: 'already_failed', history: [GRAB, IMPORT, FAILED], note: 'already marked failed', same: false },
+      ])('$state: marks nothing, still replaces the file, and says so', async ({ state, history, note, same }) => {
+        expect(await preview(stubArr({ history }))).toMatchObject({ kind: 'language', grab: null, grabState: state, packKept: [], redownloadKept: false, verdict: 'ok' });
+        const arr = stubArr({ history });
+        const result = await run(arr);
+        expect(result).toMatchObject({ pathTaken: 'delete_search', grabBlocked: false, fileRemoved: true, grabbedRelease: expect.stringContaining('Kitsune') });
+        expect(arr.writes()).toEqual([`DELETE /api/v3/episodefile/${E05.fileId}`, 'POST /api/v3/release']);
+        const [fix] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, result.id));
+        expect(fix!.actionsTaken.find((a) => a.step === 'mark_failed')).toMatchObject({ skipped: true, note: expect.stringContaining(note) });
+        await t.db.delete(fixRequests);
+
+        // The grab fails: an ordinary search runs, which nothing keeps from the old release unless it is blocked.
+        const refused = await run(stubArr({ history, grabStatus: 404 }));
+        expect(refused).toMatchObject({ grabbedRelease: null, grabBlocked: false, mayFindOldRelease: same });
+      });
+
+      it('a fallback search after the old download was blocked cannot find it again', async () => {
+        expect(await run(stubArr({ grabStatus: 404 }))).toMatchObject({ grabbedRelease: null, grabBlocked: true, mayFindOldRelease: false });
+      });
     });
 
     it('with the *arr’s own Redownload Failed on, the download is not marked: no blind search races the grab (D-25)', async () => {

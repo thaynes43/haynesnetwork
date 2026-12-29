@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appCodeOf, canTryAgain, describeGuideError, describeMutationError } from '../app-error';
+import { appCodeOf, canTryAgain, describeGuideError, describeMutationError, downloadStopped } from '../app-error';
 import { expediteErrorAction } from '../trash';
 
 describe('appCode error surfacing (DESIGN-003 D-13)', () => {
@@ -74,6 +74,13 @@ describe('appCode error surfacing (DESIGN-003 D-13)', () => {
     expect(describeGuideError(null)).toBe('Something went wrong. Try again in a little while.');
     const refused = { message: 'A new copy of this episode is already on its way, so nothing was changed.', data: { appCode: 'FIX_REFUSED' } };
     expect(describeGuideError(refused)).toBe(refused.message);
+  });
+
+  it('OP1559 M3: a refusal over a stopped download is told apart, so staff can be offered', () => {
+    expect(downloadStopped({ data: { appCode: 'FIX_REFUSED', refusal: 'download_stopped' } })).toBe(true);
+    expect(downloadStopped({ data: { appCode: 'FIX_REFUSED', refusal: 'on_its_way' } })).toBe(false);
+    expect(downloadStopped({ data: { appCode: 'FIX_REFUSED' } })).toBe(false);
+    expect(downloadStopped(null)).toBe(false);
   });
 
   it('OP1559: "Try again" is offered only where it can work', () => {

@@ -368,6 +368,39 @@ describe('the Seerr Issue bridge (embedded Postgres)', () => {
     expect(seerr.state.calls).toHaveLength(2);
   });
 
+  it('a subtitle request that ran out does not hold a repaired report open; one still open does (OP1559 L1)', async () => {
+    await turnOn({ comment: false });
+    const seerr = fakeSeerr([baseIssue({ id: 3 })]);
+    await mirror(seerr);
+    const r = await createRepairRequest({ db: t.db, requesterId: memberId, mediaItemId: paperId, kind: 'import_download', scope: 'episode', seasonNumber: 2, targetChildIds: [85215], targetLabel: 'S02E06', preview: {}, seerrIssueId: 3 });
+    await recordRepairTransition({ db: t.db, repairRequestId: r.repairRequestId, transition: 'completed' });
+    // Asked for after the repair, from the same report, so it is the newest of the two.
+    const subs = await createFixRequest({ db: t.db, requesterId: memberId, mediaItemId: paperId, scope: 'episode', targetArrChildId: 85215, reason: 'missing_subtitles', seerrIssueId: 3 });
+    await pass(seerr);
+    expect(seerr.state.calls).toEqual([]);
+    await t.db.update(fixRequests).set({ status: 'timed_out' }).where(eq(fixRequests.id, subs.fixRequestId));
+    expect((await pass(seerr)).resolves).toEqual({ resolved: 1 });
+    expect(await writeRow(3, 'resolve')).toMatchObject({ state: 'done', repairRequestId: r.repairRequestId });
+  });
+
+  it('a report that asked only for subtitles goes by the subtitle request; a failed repair stays with staff (OP1559 L1)', async () => {
+    await turnOn({ comment: false });
+    const seerr = fakeSeerr([baseIssue({ id: 3 })]);
+    await mirror(seerr);
+    const subs = await createFixRequest({ db: t.db, requesterId: memberId, mediaItemId: paperId, scope: 'episode', targetArrChildId: 85215, reason: 'missing_subtitles', seerrIssueId: 3 });
+    const set = (status: 'timed_out' | 'completed') => t.db.update(fixRequests).set({ status }).where(eq(fixRequests.id, subs.fixRequestId));
+    await set('timed_out');
+    await pass(seerr);
+    expect(seerr.state.calls).toEqual([]);
+    const r = await createRepairRequest({ db: t.db, requesterId: memberId, mediaItemId: paperId, kind: 'import_download', scope: 'episode', seasonNumber: 2, targetChildIds: [85215], preview: {}, seerrIssueId: 3 });
+    await recordRepairTransition({ db: t.db, repairRequestId: r.repairRequestId, transition: 'failed' });
+    await pass(seerr);
+    expect(seerr.state.calls).toEqual([]);
+    await t.db.delete(repairRequests);
+    await set('completed');
+    expect((await pass(seerr)).resolves).toEqual({ resolved: 1 });
+  });
+
   it('a resolve whose note posted but whose resolve failed retries the resolve without a second note', async () => {
     await turnOn({ comment: false });
     const seerr = fakeSeerr([baseIssue({ id: 3 })]);

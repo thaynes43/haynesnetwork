@@ -17,7 +17,9 @@ import {
   progressDetail,
   progressPercent,
   readsQueueFirst,
+  followQueuedDownload,
   removalGoneLine,
+  stoppedTicketText,
   replacedGoneLine,
   staffText,
   staffTicketText,
@@ -312,6 +314,44 @@ describe('the outcome line (D-07)', () => {
     expect(outcomeSearched('imported')).toBe(false);
     expect(outcomeSearched('importing')).toBe(false);
     expect(outcomeSearched('on_its_way')).toBe(false);
+  });
+});
+
+describe('OP1559 M3: a download that has stopped', () => {
+  const t = 'S02E06 · 125 Years Young';
+  it('is named as found but stopped, never as on its way', () => {
+    expect(stepHeading(plan({ state: 'stopped' }), t, null)).toBe('A copy was found, but its download has stopped');
+    expect(outcomeText({ outcome: 'stopped', removeWhy: null, targetLabel: t })).toBe('A copy was found, but its download has stopped.');
+    expect(outcomeSearched('stopped')).toBe(false);
+    expect(confirmText('stopped', null)).toBeNull();
+    expect(downloadStatusText({ status: 'paused', trackedState: 'downloading' })).toBe('Paused in the download client');
+    expect(downloadStatusText({ status: 'warning', trackedState: 'downloading' })).toBe('Stopped, or not getting any data');
+  });
+
+  it('asks staff with the download named', () => {
+    expect(stoppedTicketText({ targetLabel: t, download: { title: 'X-FLUX', messages: ['The download is stalled with no connections'] } })).toEqual({
+      subject: `Stopped download: ${t}`,
+      note: `A copy of ${t} was found, but its download has stopped. Please get it going again, or remove it so another copy can be found.\n\nDownload: X-FLUX\nThe download client says: The download is stalled with no connections`,
+    });
+    expect(stoppedTicketText({ targetLabel: t, download: null }).note).not.toContain('Download:');
+  });
+});
+
+describe('OP1559 L4: following the download "Search again" found', () => {
+  const found = { state: 'on_its_way' as const, download: plan().download };
+  const later = { ...plan().download!, progress: 0.9 };
+  it('shows what was found until the queue is read again, then the queue', () => {
+    expect(followQueuedDownload(found, undefined)).toEqual(found);
+    expect(followQueuedDownload(found, plan({ state: 'on_its_way', download: later }))).toEqual({ state: 'on_its_way', download: later });
+    expect(followQueuedDownload(found, plan({ state: 'stopped', download: later }))).toEqual({ state: 'stopped', download: later });
+  });
+  it('says when it left the queue, or needs a look', () => {
+    expect(followQueuedDownload(found, plan({ state: 'search', download: null }))).toEqual({ state: 'left', download: null });
+    for (const state of ['import', 'import_onto', 'remove_and_search', 'staff'] as const) {
+      expect(followQueuedDownload(found, plan({ state, download: later }))).toEqual({ state: 'needs_look', download: later });
+    }
+    // The queue is not read for this target any more (the remedy went off): keep what was found.
+    expect(followQueuedDownload(found, plan({ queueAware: false, state: 'search', download: null }))).toEqual(found);
   });
 });
 

@@ -1035,14 +1035,17 @@ Force Search reads the queue for its target before it searches:
 | Queue state for the target | What Force Search does | What it says |
 |---|---|---|
 | nothing | searches, as today; when the ADR-028 window ends `nothing_found`, offers "See every release" (D-06) | "Searching" |
-| downloading, queued or held by a delay profile | nothing | "Already on its way" with the progress |
-| finished, import blocked or pending | the **Import Check** below | per outcome |
+| downloading, queued or held by a delay profile; finished and about to be added (`importPending`, status `ok`) | nothing | "Already on its way" with the progress |
+| paused, or stalled or in error in the client (status `paused` or `warning`) | nothing | "A copy was found, but its download has stopped", with "Ask staff" |
+| finished, import blocked, or pending with a warning | the **Import Check** below | per outcome |
 | download failed | removes it with blocklist (`skipRedownload: true`) and searches once | "Removed a failed download and searched again" |
 
 **Amended 2026-12-29 (OP1559).** "See every release" is not offered on an episode that has a file, where the list could
 only answer that it has one; a movie is unchanged. When a press finds a download on its way, the answer carries that
 download, and "Search again" on a finished Fix or Force Search shows it (name, state, progress) instead of following a
-search that was never sent. The line above the live status says only what the press did, so it stays true once the
+search that was never sent. It reads the queue again every 5 seconds, like the other live lines, and says when the
+download stops, leaves the queue or needs Force Search's own step. A stopped download (outcome `stopped`) is a prefilled
+Helpdesk ticket away from staff, wherever a press meets it. The line above the live status says only what the press did, so it stays true once the
 result is known. Errors are plain sentences with no id and no API path, and "Try again" is offered only where it can
 work: not while a repair is open, after a refusal, over the hourly limit, or for a title that is gone.
 
@@ -1087,7 +1090,8 @@ already has a file) stay in #597 and PLAN-065.
    `importing`, and the sync completes the Repair Request from the ingested import (D-02); a failed command or no file
    after it is `failed`.
 4. **Which download.** A target's queue records are grouped by download: one on its way wins (a search would only be
-   refused), then a stuck one (`importBlocked`, `importPending`, `importFailed`), then a failed one (`failed`,
+   refused), then one that has stopped (2026-12-29, OP1559: `paused` or `warning`; nothing is written beside it), then a
+   stuck one (`importBlocked`, `importFailed`, `importPending` with a warning), then a failed one (`failed`,
    `failedPending`, status `failed`, tracked status `error`); the newest grab within a state.
 5. **Files.** Force Search judges only the file that holds its target (a pack's other files are not imported); the janitor
    needs every file of the download to pass and every tracked episode covered once. A sample beside the real file is
@@ -1197,7 +1201,9 @@ adds no ADR; CLAUDE.md hard rule 4 names the write.
    never taken again. It is not marked when it is a pack that also holds other on-disk episodes (the season guard), or
    when the *arr's own Redownload Failed would then search by itself (DESIGN-005 D-25, read in the plan): that blind
    search would race the language grab, so only the file is replaced (`redownloadKept`; ADR-098 keeps it off in Sonarr
-   and Radarr, PR #942 review). A step that fails after an earlier write records the whole trail. The replacement is
+   and Radarr, PR #942 review). For an episode it is not marked either when the download behind the file cannot be told
+   or is already blocked; the file is still replaced (2026-12-29, OP1559: the exception in DESIGN-005 D-15 rule 3). A
+   step that fails after an earlier write records the whole trail. The replacement is
    grabbed with the plain body. It is the first release, in the *arr's own order, that:
    - the *arr would take once the file is gone (approved, or rejected only for the existing file, T-315);
    - the *arr parsed as carrying the wanted language;
@@ -1369,7 +1375,8 @@ Error trigger.
 **Amended 2026-12-29 (OP1559), one episode only.** The plan reads the queue first and marks only the download the current
 file came from, or none (DESIGN-005 D-15 has the rules). A plan with nothing to mark says so, asks for no tick and
 confirms with "Search again". A pack's cost counts each on-disk episode by the download its own file came from, falling
-back to its latest grab. The season guard's split is unchanged and still goes by the latest grab.
+back to its latest grab, which is a guess and can leave such an episode out of the count. A pack that is already blocked
+is not offered for blocking again; replacing just this episode's file still is. The season guard's split is unchanged and still goes by the latest grab.
 
 ### D-10 The Seerr Issue mirror, its surfaces and its writes (ADR-111)
 
@@ -1529,7 +1536,10 @@ and resolve, as a dedicated Seerr user, never as the owner's account), with the 
    `releaseGrab`) from the guide's context; the staff tools never set it.
 7. **When the resolve happens:** among the Repair Requests and Fixes that name the issue, nothing is still open
    (`pending`, `actioned`, `search_triggered`) and the newest has `completed`, which is read, never assumed (D-02). A
-   failed, timed-out or closed newest record leaves the issue for staff. A Force Search on its own leaves no record with
+   failed, timed-out or closed newest record leaves the issue for staff. A Missing subtitles Fix that ended without
+   completing is left out when a repair or another Fix names the issue too (2026-12-29, OP1559): nothing completes one,
+   so it always times out and says nothing about the repair. While it is open it still holds the resolve, and on its own
+   it decides as before. A Force Search on its own leaves no record with
    an end, so it never resolves anything; nor does a Missing subtitles Fix, which rests at `search_triggered`. One
    resolve per issue, ever: a report the reporter reopens stays with staff.
 8. **The resolve** is the outcome note as a bridge comment, then `POST /api/v1/issue/{id}/resolved` (no body, as the

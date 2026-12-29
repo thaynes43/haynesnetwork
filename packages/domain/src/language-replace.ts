@@ -52,6 +52,7 @@ import {
   sameReleaseBasis,
   wouldTakeWithoutFile,
   type CurrentFileIdentity,
+  type FileGrab,
 } from './fix-guards';
 import { languageVerdict, readFileAudio } from './language-check';
 import { classifyReleases, readReleasePickTarget, releaseKey, releaseListKey, type ReleasePickTarget } from './release-pick';
@@ -71,6 +72,8 @@ export interface LanguagePlan {
   file: PlanFile | null;
   /** The download the file came from, blocked so it is not taken again; null when there is none, or it is a kept pack. */
   grab: PlanGrab | null;
+  /** One episode only: how the download behind the file was found, so the guide says why none is blocked (OP1559). */
+  grabState?: FileGrab['state'];
   /** The file came in a pack that also holds these on-disk episodes: the pack is not blocked, only this file goes. */
   packKept: PlanEpisode[];
   /**
@@ -217,6 +220,7 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
 
   let file: FileRecord | null = null;
   let grab: PlanGrab | null = null;
+  let grabState: FileGrab['state'] | undefined;
   let packKept: PlanEpisode[] = [];
   let current: CurrentFileIdentity | null = null;
   if (target.kind === 'sonarr') {
@@ -234,9 +238,11 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
     }
     const latest = latestGrabsByEpisode(history);
     const onDisk = children.filter((c) => c.hasFile).map((c) => c.arrChildId);
-    // DESIGN-005 D-15 (OP1559): only the download the current file came from, and not twice.
+    // DESIGN-005 D-15 (OP1559): only the download the current file came from, and not twice. With none to mark the file is
+    // still replaced (rule 3's exception): it was measured to lack the language, and a named release takes its place.
     const own = fileGrab(history, { episodeId: target.episodeId, fileId: child?.episodeFileId ?? null });
-    const cost = own.grab ? packCost(grabsBehindFiles(history, latest, children), onDisk, target.episodeId) : [];
+    grabState = own.state;
+    const cost = own.state === 'known' ? packCost(grabsBehindFiles(history, latest, children), onDisk, target.episodeId) : [];
     if (own.state === 'known' && cost.length === 0) {
       grab = { grabId: own.grab.grabId, sourceTitle: own.grab.sourceTitle, releaseSource: own.grab.releaseSource };
     } else if (cost.length > 0) {
@@ -322,6 +328,7 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
     wanted: { code: wanted, name: audioLanguageName(wanted) },
     file: file ? planFile(file) : null,
     grab,
+    ...(grabState ? { grabState } : {}),
     packKept,
     redownloadKept,
     candidate: release ? { ...planRelease(release), languages: release.languages } : null,

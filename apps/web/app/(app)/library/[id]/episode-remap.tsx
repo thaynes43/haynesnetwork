@@ -52,8 +52,10 @@ import {
   type ShiftChoice,
 } from '@/lib/remap-guide';
 import { PICK_ENTRY_SHORT_NOTE } from '@/lib/release-pick-guide';
+import type { SearchPlanDownload } from '@/lib/force-search-guide';
 import type { ActionTarget } from '@/lib/media';
 import { ActionLiveChip, useActionProgress, type SearchProgressInput } from '@/components/action-progress';
+import { AskStaffAboutDownload } from './queued-download';
 import { ReleasePick } from './release-pick';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
@@ -571,6 +573,8 @@ function VacatedEpisode({
 }) {
   const [input, setInput] = useState<SearchProgressInput | null>(null);
   const [note, setNote] = useState<string>('');
+  /** A copy was found but its download has stopped: staff can get it going (DESIGN-055 D-07). */
+  const [stopped, setStopped] = useState<SearchPlanDownload | true | null>(null);
   const search = trpc.fix.forceSearch.useMutation({
     onError: (err) => setNote(describeGuideError(err)),
     onSuccess: (r, variables) => {
@@ -578,7 +582,14 @@ function VacatedEpisode({
         setNote('');
         setInput({ mediaItemId: variables.mediaItemId, scope: variables.scope, targetChildId: variables.targetChildId });
       } else {
-        setNote(r.outcome === 'on_its_way' ? 'Already on its way.' : 'Found a finished download and added it.');
+        setNote(
+          r.outcome === 'on_its_way'
+            ? 'Already on its way.'
+            : r.outcome === 'stopped'
+              ? 'A copy was found, but its download has stopped.'
+              : 'Found a finished download and added it.',
+        );
+        if (r.outcome === 'stopped') setStopped(r.download ?? true);
       }
       onSearched();
     },
@@ -600,6 +611,16 @@ function VacatedEpisode({
       ) : null}
       <span className="muted remap-guide__vacated-note" role="status">
         {note}
+        {stopped ? (
+          <>
+            {' '}
+            <AskStaffAboutDownload
+              input={{ mediaItemId: itemId, scope: 'episode', targetChildId: episode.id }}
+              label={episode.label}
+              download={stopped === true ? null : stopped}
+            />
+          </>
+        ) : null}
       </span>
     </li>
   );

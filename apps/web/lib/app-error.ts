@@ -88,6 +88,12 @@ export function describeGuideError(err: unknown): string {
   return 'Something went wrong. Try again in a little while.';
 }
 
+/** DESIGN-005 D-15 (OP1559) — a Fix refused because a copy was found but its download has stopped: staff's to fix. */
+export function downloadStopped(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  return (err as { data?: { refusal?: unknown } | null }).data?.refusal === 'download_stopped';
+}
+
 /** Whether pressing the same thing again can help: not when the answer would be the same until something else changes. */
 export function canTryAgain(err: unknown): boolean {
   const code = appCodeOf(err);

@@ -28,8 +28,8 @@ import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { ConsumeLink } from '@hnet/ui';
 import { trpc, type RouterOutputs } from '@/lib/trpc-client';
 import { ticketComposeHref } from '@/lib/ticket-compose-link';
-import { appCodeOf, canTryAgain, describeGuideError } from '@/lib/app-error';
-import type { SearchPlanDownload } from '@/lib/force-search-guide';
+import { appCodeOf, canTryAgain, describeGuideError, downloadStopped } from '@/lib/app-error';
+import type { FoundDownload } from '@/lib/force-search-guide';
 import {
   FIX_REASON_LABELS,
   fixReasonsForKind,
@@ -50,6 +50,7 @@ import {
   firstGuideStep,
   fixDoneLead,
   goneLinesFor,
+  languageUnblockedText,
   joinServerNames,
   languagePlans,
   orderPlayTargets,
@@ -74,7 +75,7 @@ import {
   type SearchProgressInput,
 } from '@/components/action-progress';
 import { EpisodeRemap } from './episode-remap';
-import { RetryOnItsWay } from './queued-download';
+import { AskStaffAboutDownload, FoundInQueue } from './queued-download';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
 export type { GuideRemedies };
@@ -128,6 +129,7 @@ interface DoneState {
   /** What was done before the search (absent on a season Fix). */
   grabBlocked?: boolean;
   fileRemoved?: boolean;
+  mayFindOldRelease?: boolean;
 }
 
 type AudioPreview = RouterOutputs['fix']['audioPreference'];
@@ -242,7 +244,7 @@ export function RepairGuide({
   const [done, setDone] = useState<DoneState | null>(null);
   const [retried, setRetried] = useState(false);
   /** "Search again" found a download that was already there. */
-  const [onItsWay, setOnItsWay] = useState<{ download: SearchPlanDownload | null } | null>(null);
+  const [onItsWay, setOnItsWay] = useState<FoundDownload | null>(null);
   const [audioDone, setAudioDone] = useState<AudioResult | null>(null);
   // DESIGN-055 D-04 — the re-map chosen on "What's wrong?", and the question its Back returns to.
   const [remapPicked, setRemapPicked] = useState(false);
@@ -345,6 +347,7 @@ export function RepairGuide({
         grabbedRelease: result.grabbedRelease,
         grabBlocked: result.grabBlocked,
         fileRemoved: result.fileRemoved,
+        mayFindOldRelease: result.mayFindOldRelease,
         searchInput: {
           mediaItemId: variables.mediaItemId,
           scope: variables.scope,
@@ -360,9 +363,9 @@ export function RepairGuide({
     onError: (err) => setError(describeGuideError(err)),
     onSuccess: (result) => {
       setError(null);
-      if (result.outcome === 'on_its_way') {
-        // Nothing was searched, so there is no new search to follow: show what is already coming.
-        setOnItsWay({ download: result.download ?? null });
+      if (result.outcome === 'on_its_way' || result.outcome === 'stopped') {
+        // Nothing was searched, so there is no new search to follow: follow what is already there.
+        setOnItsWay({ state: result.outcome, download: result.download ?? null });
         onSubmitted();
         return;
       }
@@ -371,6 +374,14 @@ export function RepairGuide({
       onSubmitted();
     },
   });
+  /** A copy was found but its download has stopped: the way on is staff (DESIGN-005 D-15). */
+  const askStaffStopped = (
+    <AskStaffAboutDownload
+      input={{ mediaItemId: item.id, ...scopeInput }}
+      label={effectiveTarget?.label ?? item.title}
+      download={null}
+    />
+  );
   const isSubtitlePath = done?.pathTaken === 'bazarr_subtitle';
   const source: ProgressSource | null =
     open && done !== null && !isSubtitlePath
@@ -1022,7 +1033,10 @@ export function RepairGuide({
               </p>
             ) : preview.error && !canTryAgain(preview.error) ? (
               <>
-                <p role="status">{describeGuideError(preview.error)}</p>
+                <p role="status">
+                  {describeGuideError(preview.error)}
+                  {downloadStopped(preview.error) ? <> {askStaffStopped}.</> : null}
+                </p>
                 <div className="form-actions">
                   <button type="button" className="btn primary" onClick={close}>
                     Done
@@ -1150,7 +1164,11 @@ export function RepairGuide({
         return done ? (
           <div className="fix-done repair-guide__step">
             <p className="fix-done__lead">
-              {fixDoneLead({ ...done, language: languageName(wanted, audio.data?.languages ?? []) })}
+              {fixDoneLead({
+                ...done,
+                language: languageName(wanted, audio.data?.languages ?? []),
+                foundInQueue: onItsWay !== null,
+              })}
             </p>
             {done.targetLabel ? <p className="muted">Target: {done.targetLabel}</p> : null}
             {isSubtitlePath ? (
@@ -1158,22 +1176,29 @@ export function RepairGuide({
             ) : (
               <>
                 {onItsWay ? (
-                  <RetryOnItsWay download={onItsWay.download} label={done.targetLabel ?? item.title} />
-                ) : (
-                  <ActionProgressBlock
-                    progress={live.progress}
-                    pending={live.pending}
-                    checkFailed={live.checkFailed}
-                    kind={item.arrKind}
-                    onRetry={() => retrySearch.mutate({ ...done.searchInput })}
-                    retryLabel="Search again"
-                    retryPending={retrySearch.isPending}
+                  <FoundInQueue
+                    found={onItsWay}
+                    label={done.targetLabel ?? item.title}
+                    input={done.searchInput}
+                    onLeft={() => onSubmitted()}
                   />
+                ) : (
+                  <>
+                    <ActionProgressBlock
+                      progress={live.progress}
+                      pending={live.pending}
+                      checkFailed={live.checkFailed}
+                      kind={item.arrKind}
+                      onRetry={() => retrySearch.mutate({ ...done.searchInput })}
+                      retryLabel="Search again"
+                      retryPending={retrySearch.isPending}
+                    />
+                    <p className="muted">
+                      You can close this. The live status stays on the title and under{' '}
+                      <Link href="/my-fixes">My Fixes</Link>.
+                    </p>
+                  </>
                 )}
-                <p className="muted">
-                  You can close this. The live status stays on the title and under{' '}
-                  <Link href="/my-fixes">My Fixes</Link>.
-                </p>
               </>
             )}
             <div className="form-actions">
@@ -1192,7 +1217,14 @@ export function RepairGuide({
       title={`Fix ${item.title}`}
       onClose={close}
       className="modal--guide"
-      banner={error ? <p className="alert">{error}</p> : null}
+      banner={
+        error ? (
+          <p className="alert">
+            {error}
+            {downloadStopped(create.error) && error === describeGuideError(create.error) ? <> {askStaffStopped}.</> : null}
+          </p>
+        ) : null
+      }
     >
       <div className="repair-guide">
         {intro && done === null ? intro : null}
@@ -1429,7 +1461,7 @@ function PlanView({
             this release. Only the file is replaced.
           </p>
         ) : !plan.grab ? (
-          <p className="muted">There is no download record to block, so only the file is replaced.</p>
+          <p className="muted">{languageUnblockedText(plan)}</p>
         ) : null}
       </div>
     );

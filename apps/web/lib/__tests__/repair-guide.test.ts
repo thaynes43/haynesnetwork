@@ -13,6 +13,7 @@ import {
   filesLacking,
   firstGuideStep,
   goneLinesFor,
+  languageUnblockedText,
   joinServerNames,
   languagePlans,
   orderPlayTargets,
@@ -354,6 +355,19 @@ describe('Wrong language, language-aware (DESIGN-055 D-08, PLAN-077 P6)', () => 
   });
 });
 
+describe('OP1559 M1: why a Language Replace blocks nothing', () => {
+  it('says which it is, and never that there is no record when there is one', () => {
+    expect(languageUnblockedText({ grabState: 'unknown' })).toBe(
+      'We could not tell which download this file came from, so nothing is blocked. Only the file is replaced.',
+    );
+    expect(languageUnblockedText({ grabState: 'already_failed' })).toBe(
+      'The download this file came from is already blocked, so only the file is replaced.',
+    );
+    expect(languageUnblockedText({ grabState: 'no_record' })).toBe('There is no download record to block, so only the file is replaced.');
+    expect(languageUnblockedText({})).toBe('There is no download record to block, so only the file is replaced.');
+  });
+});
+
 describe('OP1559: what a finished Fix says it did', () => {
   const lead = (o: Partial<Parameters<typeof fixDoneLead>[0]>) =>
     fixDoneLead({ pathTaken: 'blocklist_search', grabbedRelease: null, language: null, ...o });
@@ -363,6 +377,17 @@ describe('OP1559: what a finished Fix says it did', () => {
     expect(lead({ pathTaken: 'delete_search', grabBlocked: false, fileRemoved: true })).toMatch(/^The old file was removed\. /);
     expect(lead({ pathTaken: 'delete_search', grabBlocked: true, fileRemoved: true })).toMatch(/^The bad release is blocked and the old file was removed\. /);
     expect(lead({ grabBlocked: false, fileRemoved: false })).toMatch(/^Nothing was removed or blocked\. /);
+  });
+
+  it('M1: says when the fallback search can pick the old release again', () => {
+    expect(lead({ pathTaken: 'delete_search', grabBlocked: false, fileRemoved: true, mayFindOldRelease: true })).toBe(
+      'The old file was removed. The old release is not blocked, so the search can pick it again. The status below shows how the search for a replacement is going.',
+    );
+    expect(lead({ pathTaken: 'delete_search', grabBlocked: true, fileRemoved: true, mayFindOldRelease: false })).not.toMatch(/pick it again/);
+  });
+
+  it('L4: points at the queued download once "Search again" has found one', () => {
+    expect(lead({ grabBlocked: true, foundInQueue: true })).toBe('The bad release is blocked.');
   });
 
   it('a season Fix carries no detail, so its path speaks', () => {

@@ -25,7 +25,7 @@ import { resolveSearchTarget, type SearchScope } from './action-scope';
 import { episodeLabel } from './media-children';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 import { createRepairRequest, recordRepairTransition } from './repair-requests';
-import { queueRecordState } from './queue-state';
+import { queueRecordState, type QueueRecordState } from './queue-state';
 import {
   findOwnedSonarrImport,
   planOwnedSonarrImport,
@@ -55,6 +55,8 @@ export type ForceSearchPlanState =
   | 'search'
   /** Something is downloading, queued, held by a delay profile or being imported: nothing to do. */
   | 'on_its_way'
+  /** A copy was found, but its download is paused or stalled: nothing is written, staff can get it going (OP1559). */
+  | 'stopped'
   /** A finished download passes the Import Check: import it. */
   | 'import'
   /** The download's title names another episode: the person may import it onto that one (or the grab's own target). */
@@ -184,7 +186,8 @@ function downloadSummary(records: QueueRecord[]): ForceSearchDownload {
 }
 
 /** Group a target's queue records by download, newest grab first; the D-07 priority picks one. */
-function pickDownload(records: QueueRecord[]): { state: 'failed' | 'stuck' | 'on_its_way'; records: QueueRecord[] } | null {
+function pickDownload(records: QueueRecord[]): { state: QueueRecordState; records: QueueRecord[] } | null {
+  const order: QueueRecordState[] = ['on_its_way', 'stopped', 'stuck', 'failed'];
   if (records.length === 0) return null;
   const byDownload = new Map<string, QueueRecord[]>();
   for (const r of records) {
@@ -193,17 +196,13 @@ function pickDownload(records: QueueRecord[]): { state: 'failed' | 'stuck' | 'on
   }
   const groups = [...byDownload.values()].map((rs) => ({
     records: rs,
-    state: rs.map(queueRecordState).includes('on_its_way')
-      ? ('on_its_way' as const)
-      : rs.map(queueRecordState).includes('stuck')
-        ? ('stuck' as const)
-        : ('failed' as const),
+    state: order.find((s) => rs.some((r) => queueRecordState(r) === s))!,
     added: Math.max(...rs.map((r) => Date.parse(r.added ?? '') || 0)),
   }));
-  // Something on its way wins (searching would only be refused); then a stuck download (a good file may be there);
-  // then a failed one. Within a state, the newest grab.
-  const rank = { on_its_way: 0, stuck: 1, failed: 2 } as const;
-  groups.sort((a, b) => rank[a.state] - rank[b.state] || b.added - a.added);
+  // Something on its way wins (searching would only be refused), then one that has stopped (it holds the search up just
+  // the same, and nothing is written beside it); then a stuck download (a good file may be there); then a failed one.
+  // Within a state, the newest grab.
+  groups.sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || b.added - a.added);
   return groups[0]!;
 }
 
@@ -301,7 +300,7 @@ async function buildPlan(input: ForceSearchPlanInput): Promise<InternalPlan> {
     if (!picked) return finish(plan);
     plan.download = downloadSummary(picked.records);
     plan.queueItemId = picked.records[0]!.id;
-    if (picked.state === 'on_its_way') return finish({ ...plan, state: 'on_its_way' });
+    if (picked.state === 'on_its_way' || picked.state === 'stopped') return finish({ ...plan, state: picked.state });
     if (picked.state === 'failed') return finish({ ...plan, state: 'remove_and_search', removeWhy: 'failed' });
     const downloadId = picked.records[0]!.downloadId;
     if (!downloadId) return finish({ ...plan, state: 'staff' });
@@ -396,7 +395,7 @@ async function buildPlan(input: ForceSearchPlanInput): Promise<InternalPlan> {
   if (!picked) return finish(plan);
   plan.download = downloadSummary(picked.records);
   plan.queueItemId = picked.records[0]!.id;
-  if (picked.state === 'on_its_way') return finish({ ...plan, state: 'on_its_way' });
+  if (picked.state === 'on_its_way' || picked.state === 'stopped') return finish({ ...plan, state: picked.state });
   if (picked.state === 'failed') return finish({ ...plan, state: 'remove_and_search', removeWhy: 'failed' });
   const downloadId = picked.records[0]!.downloadId;
   if (!downloadId) return finish({ ...plan, state: 'staff' });
@@ -502,6 +501,7 @@ export async function planForceSearch(input: ForceSearchPlanInput): Promise<Forc
 export type ForceSearchOutcome =
   | 'searched'
   | 'on_its_way'
+  | 'stopped'
   /** The ManualImport landed and the target has its file. */
   | 'imported'
   /** The ManualImport was sent and is still running; the sync completes the Repair Request when it lands. */
@@ -527,7 +527,7 @@ export interface QueueAwareSearchResult {
   fixRequestId: string | null;
   targetLabel: string | null;
   commandName: string | null;
-  /** On its way: the download that is already there (OP1559), so a "Search again" can show it. */
+  /** On its way or stopped: the download that is already there (OP1559), so a "Search again" can show it. */
   download?: ForceSearchDownload | null;
 }
 
@@ -596,9 +596,9 @@ export async function runQueueAwareForceSearch(
       'This download must cover all the episodes in its original request.',
     );
   }
-  if (plan.state === 'on_its_way') {
+  if (plan.state === 'on_its_way' || plan.state === 'stopped') {
     return {
-      outcome: 'on_its_way',
+      outcome: plan.state,
       eventId: null,
       repairRequestId:
         plan.ownedImport?.plan.parent.kind === 'release_pick'

@@ -123,6 +123,8 @@ export type FixRefusalReason =
   | 'nothing_safe'
   /** DESIGN-005 D-15 (OP1559): a copy of the episode is already in the download queue. */
   | 'on_its_way'
+  /** DESIGN-005 D-15 (OP1559): a copy was found, but its download is paused or stalled. Staff can get it going. */
+  | 'download_stopped'
   | 'needs_guide'
   | 'remap_refused'
   /** DESIGN-055 P4 decision 25: the staff second-copy Fix refused (staff tool only). */

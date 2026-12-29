@@ -324,6 +324,18 @@ export function confirmLabelFor(plan: GuidePlan | null): string {
   return plan.deletes.length === 1 ? 'Delete it and search again' : `Delete ${plan.deletes.length} files and search again`;
 }
 
+/** DESIGN-055 D-08 (OP1559) — why a Language Replace blocks nothing, when no pack and no Redownload Failed explains it. */
+export function languageUnblockedText(plan: { grabState?: string }): string {
+  switch (plan.grabState) {
+    case 'unknown':
+      return 'We could not tell which download this file came from, so nothing is blocked. Only the file is replaced.';
+    case 'already_failed':
+      return 'The download this file came from is already blocked, so only the file is replaced.';
+    default:
+      return 'There is no download record to block, so only the file is replaced.';
+  }
+}
+
 /**
  * DESIGN-005 D-15 (OP1559) — what a finished Fix did, and only that. The line stays on screen after the search has ended,
  * so it never says a search is running; the live status under it says how that went. A season Fix reports no detail, so
@@ -334,6 +346,10 @@ export function fixDoneLead(done: {
   grabBlocked?: boolean;
   fileRemoved?: boolean;
   grabbedRelease?: string | null;
+  /** A Language Replace fell back to a search, and nothing keeps that search from the old release. */
+  mayFindOldRelease?: boolean;
+  /** "Search again" found a download already in the queue, which is shown instead of a search. */
+  foundInQueue?: boolean;
   /** The wanted language's name, for a Language Replace. */
   language: string | null;
 }): string {
@@ -353,7 +369,13 @@ export function fixDoneLead(done: {
         : removed
           ? 'The old file was removed.'
           : 'Nothing was removed or blocked.';
-  return `${did} The status below shows how the search for a replacement is going.`;
+  return [
+    did,
+    done.mayFindOldRelease ? 'The old release is not blocked, so the search can pick it again.' : null,
+    done.foundInQueue ? null : 'The status below shows how the search for a replacement is going.',
+  ]
+    .filter((s) => s !== null)
+    .join(' ');
 }
 
 /** The create call's guide fields for a confirmed plan: the digest, and the choices the plan was built on. */

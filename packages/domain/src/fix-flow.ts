@@ -104,6 +104,8 @@ export interface RunFixRequestResult {
    * other path, and null when the grab failed and the Fix fell back to a search.
    */
   grabbedRelease?: string | null;
+  /** With that fallback search only: the old release is not blocked, so the search can pick it again (OP1559). */
+  mayFindOldRelease?: boolean;
 }
 
 const nowIso = () => new Date().toISOString();
@@ -273,6 +275,9 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
     targetLabel = child.label;
     episodeFileId = child.episodeFileId;
   }
+
+  // D-15 (OP1559): the reads above take time, so the queue is read once more before anything is written.
+  await assertNoCopyOnItsWay(input.arr, { arrKind: kind, arrItemId: item.arrItemId, scope, episodeId: targetChildId });
 
   // D-09: pending row + fix_requested event commit before any mutating *arr call.
   const { fixRequestId } = await createFixRequest({
@@ -894,6 +899,14 @@ async function runGuardedFix(
   refuseUnsafePlan(plan, remedies, input);
   if (plan.kind === 'language') throw new Error('runGuardedFix: the Language Replace runs in runLanguageFix');
 
+  // D-15 (OP1559): the plan can take a minute, so the queue is read once more before anything is written.
+  await assertNoCopyOnItsWay(input.arr, {
+    arrKind: kind,
+    arrItemId: item.arrItemId,
+    scope: resolved.scope,
+    episodeId: resolved.targetChildId,
+  });
+
   const targetLabel = plan.targetLabel;
   const { fixRequestId } = await createFixRequest({
     db: input.db,
@@ -1151,6 +1164,14 @@ async function runLanguageFix(
     );
   }
 
+  // D-15 (OP1559): the plan can take a minute, so the queue is read once more before anything is written.
+  await assertNoCopyOnItsWay(input.arr, {
+    arrKind: kind,
+    arrItemId: item.arrItemId,
+    scope: resolved.scope,
+    episodeId: resolved.targetChildId,
+  });
+
   const targetLabel = plan.targetLabel;
   const { fixRequestId } = await createFixRequest({
     db: input.db,
@@ -1173,6 +1194,7 @@ async function runLanguageFix(
       fileId: plan.file?.fileId ?? null,
       fileName: plan.file?.name ?? null,
       grabHistoryId: plan.grab?.grabId ?? null,
+      ...(plan.grabState ? { grabState: plan.grabState } : {}),
       packKept: plan.packKept.map((e) => e.label),
       // D-25: the plan read Redownload Failed; with it on, the download is not marked (no blind search beside the grab).
       redownloadKept: plan.redownloadKept,
@@ -1195,6 +1217,18 @@ async function runLanguageFix(
       throw err;
     }
     actions.push(stepOk('mark_failed', endpoint, { status: 200, grabHistoryId: plan.grab.grabId }));
+  } else if (plan.grabState === 'unknown' || plan.grabState === 'already_failed') {
+    // DESIGN-005 D-15 rule 3's one exception: the file still goes (it was measured to lack the language, and a named
+    // release takes its place), so the record says why its download was not marked.
+    actions.push(
+      stepOk('mark_failed', `POST ${base}/history/failed`, {
+        skipped: true,
+        note:
+          plan.grabState === 'already_failed'
+            ? 'the download the current file came from is already marked failed, so it is not marked again'
+            : 'the download the current file came from could not be identified, so nothing is marked failed',
+      }),
+    );
   }
   if (plan.file) {
     const endpoint =
@@ -1264,7 +1298,15 @@ async function runLanguageFix(
     transition: 'search_triggered',
     actions: [grabFailed, stepOk('trigger_search', searchEndpoint, { commandId: command.id, commandName: command.name })],
   });
-  return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, ...did, grabbedRelease: null };
+  return {
+    id: fixRequestId,
+    status: 'search_triggered',
+    pathTaken,
+    targetLabel,
+    ...did,
+    grabbedRelease: null,
+    mayFindOldRelease: plan.file !== null && !did.grabBlocked && plan.grabState !== 'already_failed',
+  };
 }
 
 function replacementRefused(replacement: PlanReplacement): 'same_release' | 'no_replacement' | null {

@@ -735,10 +735,15 @@ sequenceDiagram
 path that can mark or delete (the flow above, the guarded plan and the Language Replace), this replaces "the latest grab":
 
 1. **The queue is read before anything is written**, and by the preview too. When a copy of the episode is on its way
-   (any queue record that is neither failed nor stuck at import), the Fix writes nothing, uses no budget and answers
-   `FIX_REFUSED` (`on_its_way`): "A new copy of this episode is already on its way, so nothing was changed." When the
-   queue cannot be read it writes nothing either (`ARR_UPSTREAM_UNAVAILABLE`). A failed or import-blocked download does
-   not hold a Fix up. A subtitle request does not read the queue.
+   (a queue record that is downloading, waiting its turn, or finished and about to be added: `importPending` with
+   `trackedDownloadStatus` `ok`), the Fix writes nothing, uses no budget and answers
+   `FIX_REFUSED` (`on_its_way`): "A new copy of this episode is already on its way, so nothing was changed." When its
+   download has stopped (client status `paused` or `warning`, which is how a stalled torrent reads), waiting would never
+   end, so the answer is `FIX_REFUSED` (`download_stopped`), which says so and offers "Ask staff"; nothing is written
+   then either. When the queue cannot be read it writes nothing (`ARR_UPSTREAM_UNAVAILABLE`). A failed or import-blocked
+   download does not hold a Fix up. A subtitle request does not read the queue. The queue is read twice: when the Fix
+   starts, and again right before its row is written, because working out the plan can take up to a minute. The refusal's
+   reason reaches the client as `data.refusal`, beside `appCode`.
 2. **Only the download that imported the current file is marked failed.** The file's own import record in
    `GET /history/series` (`downloadFolderImported`, its `data.fileId`) names the `downloadId`; the record marked is the
    episode's newest grab of that download. The episode's newest grab is never a stand-in for it: it can be the good copy.
@@ -746,7 +751,13 @@ path that can mark or delete (the flow above, the guarded plan and the Language 
    download already marked failed since its grab (marking it again adds nothing), a file whose import record or grab is
    gone, and an episode with no file. It is recorded as `path_taken = blocklist_search` with a `mark_failed` step that
    says `skipped` and why. Deleting instead was rejected: it would remove a file on less evidence than before.
+   The admin list then reads "search only", not "blocklist+search".
    **An episode Sonarr has no grab for at all** keeps the delete path above (AC-08).
+   **The one exception is the Language Replace** (DESIGN-055 D-08 rule 4): with no download to mark it still deletes the
+   file, because the file was measured to lack the wanted language and a named replacement is in hand before anything is
+   removed. Its preview says why nothing is blocked, and the skipped `mark_failed` step records it. When the replacement
+   cannot be grabbed, the fallback search is an ordinary one: unless the old download is blocked it can pick the old
+   release again, and the result (`mayFindOldRelease`) and the guide say so.
 4. The result carries `grabBlocked` and `fileRemoved`, so the guide says only what was done.
 
 A failure after the Fix's row was written answers `FIX_RECORDED_FAILED`; `ARR_UPSTREAM_UNAVAILABLE` no longer claims a

@@ -249,6 +249,30 @@ describe('queue-aware Force Search (DESIGN-055 D-07)', () => {
     expect(arr.commands()).toEqual([]);
   });
 
+  it('a finished download about to be added is on its way, not stuck (OP1559 M3)', async () => {
+    const arr = stubArr();
+    arr.state.queue = [blockedRecord({ trackedDownloadStatus: 'ok', statusMessages: [] })];
+    expect(await planForceSearch({ db: t.db, arr: arr.bundle, ...target() })).toMatchObject({ state: 'on_its_way', check: null });
+    expect(await runForceSearch({ db: t.db, arr: arr.bundle, requesterId: memberId, ...target() })).toMatchObject({ outcome: 'on_its_way' });
+    expect(arr.commands()).toEqual([]);
+  });
+
+  it.each(['paused', 'warning'])('a %s download has stopped: the press shows it and writes nothing (OP1559 M3)', async (status) => {
+    const arr = stubArr();
+    const stopped = blockedRecord({ status, trackedDownloadStatus: 'ok', trackedDownloadState: 'downloading', sizeleft: 1.4e9, statusMessages: [], errorMessage: 'The download is stalled with no connections' });
+    // A failed download beside it is not removed either.
+    arr.state.queue = [stopped, blockedRecord({ id: 4402, downloadId: 'dl-failed', status: 'failed', trackedDownloadStatus: 'error', trackedDownloadState: 'failed' })];
+    const plan = await planForceSearch({ db: t.db, arr: arr.bundle, ...target() });
+    expect(plan).toMatchObject({ state: 'stopped', download: { downloadId: 'SABnzbd_nzo_paper', status } });
+    const result = await runForceSearch({ db: t.db, arr: arr.bundle, requesterId: memberId, ...target() });
+    expect(result).toMatchObject({ outcome: 'stopped', eventId: null, repairRequestId: null, commandName: null });
+    expect(result.download).toEqual(plan.download);
+    expect(arr.state.calls.every((c) => c.method === 'GET')).toBe(true);
+    // Another copy still moving wins: that one is on its way.
+    arr.state.queue = [stopped, blockedRecord({ id: 4403, downloadId: 'dl-moving', status: 'downloading', trackedDownloadStatus: 'ok', trackedDownloadState: 'downloading', sizeleft: 1 })];
+    expect(await planForceSearch({ db: t.db, arr: arr.bundle, ...target() })).toMatchObject({ state: 'on_its_way', download: { downloadId: 'dl-moving' } });
+  });
+
   it('a failed download is removed with blocklist (skipRedownload) and searched once, audited first', async () => {
     const arr = stubArr();
     arr.state.queue = [blockedRecord({ status: 'failed', trackedDownloadStatus: 'error', trackedDownloadState: 'failed', statusMessages: [] })];

@@ -125,6 +125,47 @@ describe.each([
     },
   );
 
+  it('sees a copy that turns up while the Fix is being planned, and writes nothing (OP1559 M2)', async () => {
+    let reads = 0;
+    const t = await episode({
+      routes: [
+        {
+          path: '/api/v3/queue',
+          // Empty when the Fix starts; the copy is there by the time it would write.
+          body: () => historyPage((reads += 1) === 1 ? [] : [queueRecord(nextSeries, nextSeries + 1)]),
+        },
+      ],
+    });
+    const err = await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' }).catch((e: unknown) => e);
+    expect(wireShape(err, 'fix.create')).toMatchObject({ message: ON_ITS_WAY, data: { appCode: 'FIX_REFUSED' } });
+    expect(t.writes()).toEqual([]);
+    expect(await t.fixes()).toEqual([]);
+  });
+
+  it('treats a finished download about to be added as a copy on its way (OP1559 M3)', async () => {
+    const t = await episode({
+      queue: (s, e) => [queueRecord(s, e, { status: 'completed', trackedDownloadState: 'importPending', trackedDownloadStatus: 'ok', sizeleft: 0 })],
+    });
+    const err = await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' }).catch((e: unknown) => e);
+    expect(wireShape(err, 'fix.create')).toMatchObject({ message: ON_ITS_WAY });
+    expect(t.writes()).toEqual([]);
+  });
+
+  it.each(['paused', 'warning'])('says a %s download has stopped, for staff, and writes nothing (OP1559 M3)', async (status) => {
+    const t = await episode({ queue: (s, e) => [queueRecord(s, e, { status })] });
+    const err = await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' }).catch((e: unknown) => e);
+    expect(wireShape(err, 'fix.create')).toMatchObject({
+      message: 'A new copy of this episode was found, but its download has stopped, so nothing was changed. Staff can get it going again.',
+      data: { appCode: 'FIX_REFUSED', refusal: 'download_stopped' },
+    });
+    if (guards === 'on') {
+      const preview = await t.api.fix.preview({ ...t.target, reason: 'wont_play_corrupt' }).catch((e: unknown) => e);
+      expect(wireShape(preview, 'fix.preview').data).toMatchObject({ appCode: 'FIX_REFUSED', refusal: 'download_stopped' });
+    }
+    expect(t.writes()).toEqual([]);
+    expect(await t.fixes()).toEqual([]);
+  });
+
   it('does not wait for a copy of another episode', async () => {
     const t = await episode({ queue: (s, e) => [queueRecord(s, e + 1)] });
     await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' });
@@ -240,6 +281,51 @@ describe.each([
     const err = await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' }).catch((e: unknown) => e);
     expect(wireShape(err, 'fix.create').data).toMatchObject({ code: 'BAD_GATEWAY', appCode: 'FIX_RECORDED_FAILED' });
     expect(await t.fixes()).toMatchObject([{ status: 'failed' }]);
+  });
+});
+
+describe('an episode from a pack (OP1559 L6)', () => {
+  /** Two episodes on disk from one download; `failed` adds Sonarr's record that it is already blocked. */
+  const pack = (failed: boolean) =>
+    episode({
+      history: (s, e, fileId) =>
+        [e, e + 1].flatMap((id, i) => [
+          grabHistoryJson(OLD + i, '2026-07-01T10:00:00Z', { episodeId: id, seriesId: s, downloadId: 'dl-pack' }),
+          importHistoryJson(601 + i, '2026-07-01T11:00:00Z', { episodeId: id, fileId: fileId + i, downloadId: 'dl-pack' }),
+          ...(failed
+            ? [{ ...grabHistoryJson(610 + i, '2026-07-02T10:00:00Z', { episodeId: id, seriesId: s, downloadId: 'dl-pack' }), eventType: 'downloadFailed' }]
+            : []),
+        ]),
+      routes: [
+        {
+          path: '/api/v3/episode',
+          body: () => [1, 2].map((n) => episodeJson(nextSeries + n, 1, n, { seriesId: nextSeries, episodeFileId: (nextSeries + 1) * 10 + n - 1 })),
+        },
+        {
+          path: '/api/v3/release',
+          body: [{ guid: 'g', indexerId: 1, title: 'Show.S01E01.1080p.WEB-DL-NEW', releaseGroup: 'NEW', approved: true, rejections: [], seasonNumber: 1, episodeNumbers: [1], size: 2 }],
+        },
+      ],
+    });
+  const preview = async (t: Awaited<ReturnType<typeof episode>>, replaceFile = false) =>
+    (await t.api.fix.preview({ ...t.target, reason: 'wont_play_corrupt', ...(replaceFile ? { replaceFile } : {}) })).plan;
+  beforeEach(async () => {
+    await setRepairGuideRemedies({ db: tdb.db, remedies: GUARDS_ON, actorId: null });
+  });
+
+  it('offers to block the pack while it is not blocked', async () => {
+    const t = await pack(false);
+    expect(await preview(t)).toMatchObject({ kind: 'blocklist', packCost: [{ episodeId: t.ep + 1 }] });
+    expect(await preview(t, true)).toMatchObject({ kind: 'delete', packCost: [{ episodeId: t.ep + 1 }] });
+  });
+
+  it('never offers to block a pack that is already blocked; replacing just this file still works', async () => {
+    const t = await pack(true);
+    expect(await preview(t)).toMatchObject({ kind: 'blocklist', grab: null, grabState: 'already_failed', packCost: [] });
+    const replace = await preview(t, true);
+    expect(replace).toMatchObject({ kind: 'delete', insteadOfPack: true, packCost: [] });
+    await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt', replaceFile: true });
+    expect(t.writes()).toEqual([`DELETE /episodefile/${t.ep * 10}`, 'POST /command']);
   });
 });
 

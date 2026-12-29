@@ -12,6 +12,7 @@ import {
   ARR_KIND_LABELS,
   FIX_REASON_LABELS,
   FIX_STATUS_LABELS,
+  fixPathText,
   fixStatusTone,
   formatWhen,
   type ArrKindName,
@@ -119,11 +120,7 @@ export default function AdminFixesPage() {
                   {fix.pathTaken ? (
                     <span className="muted">
                       {' '}
-                      {fix.pathTaken === 'bazarr_subtitle'
-                        ? 'bazarr subtitles'
-                        : fix.pathTaken === 'blocklist_search'
-                          ? 'blocklist+search'
-                          : 'delete+search'}
+                      {fixPathText({ pathTaken: fix.pathTaken, actionsTaken: fix.actionsTaken })}
                     </span>
                   ) : null}
                   {OPEN_FIX_STATUSES.has(fix.status) ? (

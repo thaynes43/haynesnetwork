@@ -567,7 +567,15 @@ const t = initTRPC.context<TRPCContext>().create({
     const cause = error.cause;
     for (const ErrorClass of APP_CODED_ERRORS) {
       if (cause instanceof ErrorClass) {
-        return { ...shape, data: { ...shape.data, appCode: cause.code } };
+        return {
+          ...shape,
+          data: {
+            ...shape.data,
+            appCode: cause.code,
+            // Why a Fix was refused, as its own word, so a guide can offer the right next step (DESIGN-005 D-15).
+            ...(cause instanceof FixRefusedError ? { refusal: cause.reason } : {}),
+          },
+        };
       }
     }
     return shape;

@@ -61,7 +61,7 @@ import {
   useActionProgress,
   type SearchProgressInput,
 } from '@/components/action-progress';
-import { QueuedDownload } from './queued-download';
+import { AskStaffAboutDownload, FoundInQueue, QueuedDownload } from './queued-download';
 import { ReleasePick } from './release-pick';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
@@ -119,7 +119,7 @@ interface DoneState {
   removeWhy: 'failed' | 'defect' | null;
   targetLabel: string;
   input: SearchProgressInput;
-  /** On its way: the download that is already there. */
+  /** On its way or stopped: the download that is already there. */
   download: SearchPlanDownload | null;
 }
 
@@ -339,16 +339,20 @@ function QueueAwareForceSearch({
       return (
         <div className="fix-done repair-guide__step">
           {targetLine}
-          <p className="fix-done__lead" role="status">
-            {outcomeText({ outcome: done.outcome, removeWhy: done.removeWhy, targetLabel: done.targetLabel })}
-          </p>
+          {done.outcome === 'on_its_way' || done.outcome === 'stopped' ? (
+            <FoundInQueue
+              found={{ state: done.outcome, download: done.download }}
+              label={done.targetLabel}
+              input={done.input}
+              onLeft={refreshItem}
+            />
+          ) : (
+            <p className="fix-done__lead" role="status">
+              {outcomeText({ outcome: done.outcome, removeWhy: done.removeWhy, targetLabel: done.targetLabel })}
+            </p>
+          )}
           {done.outcome === 'searched' ? (
             <p className="muted">Nothing was blocked or deleted. This was a search only.</p>
-          ) : done.outcome === 'on_its_way' ? (
-            <>
-              {done.download ? <QueuedDownload download={done.download} label={done.targetLabel} /> : null}
-              <p className="muted">Nothing was searched, so nothing is lost.</p>
-            </>
           ) : null}
           {searched ? (
             <>
@@ -452,6 +456,21 @@ function QueueAwareForceSearch({
           </div>
         );
       }
+
+      case 'stopped':
+        return (
+          <div className="repair-guide__step">
+            {targetLine}
+            <h3 className="repair-guide__question">{heading}</h3>
+            {data.download ? <QueuedDownload download={data.download} label={label} /> : null}
+            <p>
+              Nothing was searched or changed.{' '}
+              <AskStaffAboutDownload input={{ mediaItemId: item.id, ...scopeInput }} label={label} download={data.download} />{' '}
+              to get it going again.
+            </p>
+            {doneButton}
+          </div>
+        );
 
       case 'import': {
         const targets = importTargetLabels(
