@@ -567,14 +567,14 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
       files: 7,
       spares: { seriesWithPlain: 2, seriesWithPlainUnmonitored: 1, seriesWithUsable: 1, usableOnlyByCompletingASeason: 1, seerrRead: true, seriesWithNone: 1, continuingWithNone: 0, filesInSeriesWithNone: 3, largestWithNone: [{ title: 'Full', files: 3 }] },
       runtimes: { unknown: 0, sameSecond: 4, lengthSaysNothing: 4 },
-      twins: { roundedSizeFiles: 9, roundedSizeShows: ['Cops'], sameLengthPairsWithin: [{ bytes: 0, pairs: 0 }, { bytes: 4_096, pairs: 1 }], closeSizeOtherLength: 0, pairs: [{ show: 'Ghosts (US)', seriesId: 700, a: 'S06E03', b: 'S06E01', sizeDifference: 2408, runtimeSeconds: 1272 }] },
+      twins: { ignored: 9, manyInShow: ['Cops'], sameLengthPairsWithin: [{ bytes: 0, pairs: 0 }, { bytes: 4_096, pairs: 1 }], closeSizeOtherLength: 0, pairs: [{ show: 'Ghosts (US)', seriesId: 700, a: 'S06E03', b: 'S06E01', sizeDifference: 2408, runtimeSeconds: 1272 }] },
       settings: { ...settings, searchesAfterFailure: false },
       connections: [{ name: 'Chat', implementation: 'Discord', tagged: false, events: ['onGrab'] }],
     };
     const text = formatFixCensus(census);
     expect(text).toContain('Ghosts (US): S06E03 and S06E01, 2408 bytes apart, 1272 seconds');
     expect(text).toContain('at most 4 KiB apart: 1 pair(s)');
-    expect(text).toContain('9 file(s) in 1 show(s) (Cops)');
+    expect(text).toContain('9 more within 4 KiB are not believed');
     expect(text).toContain('1 only have a spare that would complete its season');
     expect(formatFixCensus({ ...census, spares: { ...census.spares, seerrRead: false } })).toContain('Seerr was not read');
     expect(text).toContain('Chat (Discord): onGrab');

@@ -14,6 +14,7 @@ import {
   planEpisodeFix,
   runFixCensus,
   runtimeNeighbours,
+  twinFiles,
   spareEpisodes,
   upsertMediaItemsBatch,
   type ArrClientBundle,
@@ -102,10 +103,19 @@ describe('Twin Files: the recorded Ghosts facts', () => {
     expect(isTwin(a, a)).toBe(false);
   });
 
-  it('ignores a rounded size, as in Cops, where equal sizes are chance', () => {
-    const rounded = file(1, { size: 65_536 * 4_000, runtimeSeconds: 1320 });
-    expect(isTwin(rounded, file(2, { size: 65_536 * 4_000, runtimeSeconds: 1320 }))).toBe(false);
-    expect(isTwin(rounded, file(2, { size: 65_536 * 4_000 + 10, runtimeSeconds: 1320 }))).toBe(false);
+  it('believes no pair of a file with two look-alikes, and none in a show with many', () => {
+    const at = (id: number, size: number, runtimeSeconds = 1320) => file(id, { size, runtimeSeconds });
+    const ids = (files: FixPlanFile[]) => twinFiles(files).pairs.map((p) => p.map((f) => f.id));
+    expect(ids([at(1, 10_000_000), at(2, 10_001_000), at(3, 20_000_000)])).toEqual([[1, 2]]);
+    // 2 looks like both 1 and 3, so none of the three counts; 4 and 5 still do.
+    const three = [at(1, 10_000_000), at(2, 10_003_000), at(3, 10_006_000), at(4, 30_000_000), at(5, 30_000_010)];
+    expect(ids(three)).toEqual([[4, 5]]);
+    expect(twinFiles(three)).toMatchObject({ ignored: 2, manyInShow: false });
+    const pairs = (n: number) => Array.from({ length: n }, (_, i) => [at(100 + i, 50_000_000 + i * 9_000), at(200 + i, 50_000_000 + i * 9_000)]).flat();
+    expect(ids(pairs(5))).toHaveLength(5);
+    expect(twinFiles(pairs(6))).toEqual({ pairs: [], ignored: 6, manyInShow: true });
+    const d = diagnoseEpisode(diagnosisInput({ episodes: [1, 2, 3].map((n) => episode(n, 1, n, { episodeFileId: n })), files: three.slice(0, 3) }));
+    expect(d).toMatchObject({ cause: 'nothing_found', twins: [] });
   });
 
   it('counts how many files of a season share a length', () => {
@@ -522,26 +532,26 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
   });
 
   it('counts the library: spares, equal lengths, twins, settings, and connections without their settings', async () => {
-    // A show of rounded sizes whose one spare would complete its season.
+    // A show of nearly one size whose one spare would complete its season.
     const cops: StubShow = {
       id: 704,
       title: 'Cops',
-      episodes: [...[1, 2].map((n) => ({ id: 950 + n, s: 1, e: n, file: { id: 9950 + n, size: 65_536 * 4_000, runTime: '31:00' } })), { id: 953, s: 1, e: 3 }],
+      episodes: [...[1, 2, 3, 4].map((n) => ({ id: 950 + n, s: 1, e: n, file: { id: 9950 + n, size: 260_000_000 + n, runTime: '31:00' } })), { id: 959, s: 1, e: 9 }],
     };
     const s = stubSonarr([GHOSTS_SHOW, FULL_SHOW, LENDER, cops]);
     const census = await runFixCensus({ arr: s.arr, now: NOW, concurrency: 2, seerr: { getRequests: async () => ({ pageInfo: { pages: 0, pageSize: 100, page: 1, results: 0 }, results: [] }) } });
     expect(census).toMatchObject({
       seriesRead: 4,
       seriesFailed: [],
-      files: 9,
+      files: 11,
       spares: { seriesWithPlain: 3, seriesWithPlainUnmonitored: 1, seriesWithUsable: 3, usableOnlyByCompletingASeason: 1, seerrRead: true, seriesWithNone: 1, continuingWithNone: 1, filesInSeriesWithNone: 2 },
-      runtimes: { unknown: 0, sameSecond: 6, lengthSaysNothing: 4 },
-      twins: { roundedSizeFiles: 2, roundedSizeShows: ['Cops'], closeSizeOtherLength: 0 },
+      runtimes: { unknown: 0, sameSecond: 8, lengthSaysNothing: 8 },
+      twins: { ignored: 6, manyInShow: ['Cops'], closeSizeOtherLength: 0 },
       settings: { recycleBinSet: false, mediaInfoOn: true, searchesAfterFailure: false },
     });
     expect(census.twins.pairs).toEqual([{ show: 'Ghosts (US)', seriesId: 700, a: 'S06E03', b: 'S06E01', sizeDifference: 2_408, runtimeSeconds: 1272 }]);
     // E02 and E04 have the same length and sit 5.8 MB apart: outside every bucket.
-    expect(census.twins.sameLengthPairsWithin.map((b) => b.pairs)).toEqual([0, 1, 1, 1]);
+    expect(census.twins.sameLengthPairsWithin.map((b) => b.pairs)).toEqual([0, 7, 7, 7]);
     expect((await runFixCensus({ arr: s.arr, now: NOW })).spares).toMatchObject({ seriesWithUsable: 2, seerrRead: false, usableOnlyByCompletingASeason: 0 });
     expect(census.connections).toEqual([{ name: 'Chat', implementation: 'Discord', tagged: false, events: ['onGrab'] }]);
     expect(JSON.stringify(census)).not.toContain('secret');

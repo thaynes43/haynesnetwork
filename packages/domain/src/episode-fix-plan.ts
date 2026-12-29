@@ -25,8 +25,8 @@ import { episodeTitleEvidence, parseReleaseName, type TitleVerdict } from './tit
  * sampled points (2026-12-29).
  */
 export const TWIN_SIZE_BYTES = 4 * 1024;
-/** A size that is a whole number of these was rounded by whoever made the file (Cops: to 64 KiB), so it can match by chance. */
-export const ROUNDED_SIZE_STEP = 4 * 1024;
+/** A show with more pairs that close has files of nearly one size (Cops 157, Whose Line 32, 2026-12-29): there it is chance. */
+export const TWIN_SHOW_PAIRS_MAX = 5;
 /** Sonarr gives a length in whole seconds, so two lengths up to 1 apart cannot be told apart. */
 export const RUNTIME_NEAR_SECONDS = 1;
 /** With this many other files of the season that near, a length says nothing about which episode a file is. */
@@ -87,18 +87,35 @@ export const episodeCodeOf = (e: { seasonNumber: number; episodeNumber: number }
 
 type Measured = Pick<FixPlanFile, 'id' | 'size' | 'runtimeSeconds'>;
 
-/** Whether a file's size was rounded, and so says nothing about which other file it matches. */
-export const hasRoundedSize = (f: Pick<FixPlanFile, 'size'>): boolean => !!f.size && f.size % ROUNDED_SIZE_STEP === 0;
-
 /**
- * Whether two files LIKELY hold the same content: nearly the same size AND the same length. Unknown on either side is no,
- * and so is a rounded size.
+ * Whether two files look the same: nearly the same size AND the same length. Unknown on either side is no. One such pair is
+ * only a hint; `twinFiles` says which pairs count.
  */
 export function isTwin(a: Measured, b: Measured): boolean {
   if (a.id === b.id) return false;
   if (!a.size || !b.size || a.runtimeSeconds === null || b.runtimeSeconds === null) return false;
-  if (hasRoundedSize(a) || hasRoundedSize(b)) return false;
   return a.runtimeSeconds === b.runtimeSeconds && Math.abs(a.size - b.size) <= TWIN_SIZE_BYTES;
+}
+
+/**
+ * The Twin Files of one show (every file of it goes in): pairs that LIKELY hold the same content. A file with more than one
+ * look-alike has none, and neither has a show with many pairs: nearly equal sizes are chance there.
+ */
+export function twinFiles<T extends Measured>(files: readonly T[]): { pairs: Array<[T, T]>; ignored: number; manyInShow: boolean } {
+  const sorted = files.filter((f) => f.size && f.runtimeSeconds !== null).sort((a, b) => a.size! - b.size!);
+  const near: Array<[T, T]> = [];
+  const partners = new Map<number, number>();
+  for (let i = 0; i < sorted.length; i += 1) {
+    for (let j = i + 1; j < sorted.length && sorted[j]!.size! - sorted[i]!.size! <= TWIN_SIZE_BYTES; j += 1) {
+      const pair: [T, T] = [sorted[i]!, sorted[j]!];
+      if (!isTwin(...pair)) continue;
+      near.push(pair);
+      for (const f of pair) partners.set(f.id, (partners.get(f.id) ?? 0) + 1);
+    }
+  }
+  const manyInShow = near.length > TWIN_SHOW_PAIRS_MAX;
+  const pairs = manyInShow ? [] : near.filter((pair) => pair.every((f) => partners.get(f.id) === 1));
+  return { pairs, ignored: near.length - pairs.length, manyInShow };
 }
 
 /** How many OTHER files have a length this near (the caller passes the files of one season). */
@@ -366,8 +383,9 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
   // 5. Twin Files
   const own = fileTitleVerdict(file, input.episodes);
   let twinSaysReplace = false;
-  for (const other of input.files) {
-    if (!isTwin(file, other)) continue;
+  for (const pair of twinFiles(input.files).pairs) {
+    if (!pair.some((f) => f.id === file.id)) continue;
+    const other = pair[0].id === file.id ? pair[1] : pair[0];
     const on = input.episodes.filter((e) => e.episodeFileId === other.id);
     if (on.length === 0) continue;
     const label = labelOf(on);

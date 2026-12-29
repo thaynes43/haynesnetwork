@@ -13,11 +13,11 @@ import {
   episodeCodeOf,
   episodesNamedBy,
   fixSlot,
-  hasRoundedSize,
   isPlainSpare,
   isTwin,
   parseRuntimeSeconds,
   runtimeNeighbours,
+  twinFiles,
   spareEpisodes,
   RUNTIME_VOID_NEIGHBOURS,
   TWIN_SIZE_BYTES,
@@ -272,7 +272,8 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
   if (file) {
     const unmeasured = files.filter((f) => f.id !== file.id && (f.runtimeSeconds === null || !f.size)).length;
     if (unmeasured > 0) couldNotTell.push(`Whether ${unmeasured} other file(s) of the show hold the same content: Sonarr has no length or size for them.`);
-    if (hasRoundedSize(file)) couldNotTell.push('Whether another file of the show holds the same content: the size of this file is a round number, so equal sizes prove nothing.');
+    const alike = files.filter((f) => isTwin(file, f)).length;
+    if (alike > 0 && diagnosis.twins.length === 0) couldNotTell.push(`Whether another file of the show holds the same content: ${alike} file(s) have nearly this size and length, in a show where that happens by chance.`);
     const seasonFiles = files.filter((f) => episodes.some((e) => e.episodeFileId === f.id && seasons.has(e.seasonNumber)));
     const twinIds = new Set(diagnosis.twins.map((t) => t.fileId));
     const near = runtimeNeighbours(file, seasonFiles.filter((f) => !twinIds.has(f.id)));
@@ -449,9 +450,10 @@ export interface FixCensus {
     lengthSaysNothing: number;
   };
   twins: {
-    /** Files whose size was rounded, and the shows they are in: left out of every count below. */
-    roundedSizeFiles: number;
-    roundedSizeShows: string[];
+    /** Pairs within TWIN_SIZE_BYTES that are not believed: a file with two look-alikes, or a show with many. */
+    ignored: number;
+    /** The shows with too many such pairs to believe any. */
+    manyInShow: string[];
     /** Same length and at most this many bytes apart, cumulative, pairs of files within one show. */
     sameLengthPairsWithin: Array<{ bytes: number; pairs: number }>;
     /** Pairs that close in size with DIFFERENT lengths: how often size alone would be wrong. */
@@ -487,7 +489,7 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
     files: 0,
     spares: { seriesWithPlain: 0, seriesWithPlainUnmonitored: 0, seriesWithUsable: 0, usableOnlyByCompletingASeason: 0, seerrRead: awaited !== null, seriesWithNone: 0, continuingWithNone: 0, filesInSeriesWithNone: 0, largestWithNone: [] },
     runtimes: { unknown: 0, sameSecond: 0, lengthSaysNothing: 0 },
-    twins: { roundedSizeFiles: 0, roundedSizeShows: [], sameLengthPairsWithin: TWIN_CENSUS_BUCKETS.map((b) => ({ bytes: b, pairs: 0 })), closeSizeOtherLength: 0, pairs: [] },
+    twins: { ignored: 0, manyInShow: [], sameLengthPairsWithin: TWIN_CENSUS_BUCKETS.map((b) => ({ bytes: b, pairs: 0 })), closeSizeOtherLength: 0, pairs: [] },
     settings: { ...settings, searchesAfterFailure: downloads.autoRedownloadFailed === true },
     connections,
   };
@@ -543,12 +545,13 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
         if (runtimeNeighbours(f, season) >= RUNTIME_VOID_NEIGHBOURS) out.runtimes.lengthSaysNothing += 1;
       }
     }
-    const rounded = files.filter(hasRoundedSize).length;
-    if (rounded > 0) {
-      out.twins.roundedSizeFiles += rounded;
-      out.twins.roundedSizeShows.push(s.title);
+    const twins = twinFiles(files.filter((f) => labels.has(f.id)));
+    out.twins.ignored += twins.ignored;
+    if (twins.manyInShow) out.twins.manyInShow.push(s.title);
+    for (const [a, b] of twins.pairs) {
+      out.twins.pairs.push({ show: s.title, seriesId: s.id, a: labels.get(a.id)!, b: labels.get(b.id)!, sizeDifference: b.size! - a.size!, runtimeSeconds: a.runtimeSeconds! });
     }
-    const sized = files.filter((f) => f.size && !hasRoundedSize(f) && f.runtimeSeconds !== null && labels.has(f.id)).sort((a, b) => a.size! - b.size!);
+    const sized = files.filter((f) => f.size && f.runtimeSeconds !== null && labels.has(f.id)).sort((a, b) => a.size! - b.size!);
     for (let i = 0; i < sized.length; i += 1) {
       for (let j = i + 1; j < sized.length && sized[j]!.size! - sized[i]!.size! <= widest; j += 1) {
         const a = sized[i]!;
@@ -559,9 +562,6 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
           continue;
         }
         for (const bucket of out.twins.sameLengthPairsWithin) if (difference <= bucket.bytes) bucket.pairs += 1;
-        if (isTwin(a, b)) {
-          out.twins.pairs.push({ show: s.title, seriesId: s.id, a: labels.get(a.id)!, b: labels.get(b.id)!, sizeDifference: difference, runtimeSeconds: a.runtimeSeconds! });
-        }
       }
     }
   };
@@ -580,7 +580,7 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
   };
   await Promise.all(Array.from({ length: Math.min(4, Math.max(1, input.concurrency ?? 2)) }, worker));
   out.spares.largestWithNone = out.spares.largestWithNone.sort((a, b) => b.files - a.files || a.title.localeCompare(b.title)).slice(0, 10);
-  out.twins.roundedSizeShows.sort((a, b) => a.localeCompare(b));
+  out.twins.manyInShow.sort((a, b) => a.localeCompare(b));
   out.twins.pairs.sort((a, b) => a.sizeDifference - b.sizeDifference || a.show.localeCompare(b.show) || a.a.localeCompare(b.a));
   return out;
 }
