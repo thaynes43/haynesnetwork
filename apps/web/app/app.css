@@ -1335,6 +1335,33 @@ button.motd__dismiss:hover {
 .empty-state p + p {
   margin-top: 6px;
 }
+/* DESIGN-026 D-12 — the empty search. The answer block keeps the height of one line and one row of buttons while the
+   other tabs are checked. A longer answer grows the card downwards, where nothing follows it (ADR-015). */
+.search-elsewhere p:first-child {
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+.search-elsewhere__answer {
+  min-height: 74px;
+  margin-top: 6px;
+}
+.search-elsewhere .search-elsewhere__answer p {
+  color: var(--color-text-muted);
+}
+.search-elsewhere__links {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.search-elsewhere__links .btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  text-decoration: none;
+}
 /* A designed empty/error state gives its lead line the full text colour so the title reads (the muted body
    sits under it). Scoped to the Activity panel so other single-line empty states are unaffected. */
 .activity-panel .empty-state strong {

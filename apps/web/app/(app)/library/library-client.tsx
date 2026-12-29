@@ -89,6 +89,7 @@ import { MyFixesPanel } from '@/components/my-fixes-panel';
 import { ActivityPanel } from './activity-panel';
 import { CHIP_LABELS, DateRangeChip, RatingChip, SelectChip } from '@/components/filter-chips';
 import { LetterJumpBar } from '@/components/letter-jump-bar';
+import { SearchElsewhere, type SearchScope } from '@/components/search-elsewhere';
 import { YtdlsubBrowser } from './ytdlsub-browser';
 import { BooksBrowser } from './books-browser';
 
@@ -223,12 +224,14 @@ function LibraryContent({
   mediaVisible,
   ytdlsubLibraries,
   coldStart,
+  canRequestBooks,
 }: {
   ytdlsubVisible: boolean;
   booksVisible: boolean;
   mediaVisible: MediaVisible;
   ytdlsubLibraries: YtdlsubLibsVisible;
   coldStart: ColdStart;
+  canRequestBooks: boolean;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -248,6 +251,13 @@ function LibraryContent({
     ACTIVITY_TAB,
     MY_FIXES_TAB,
   ];
+  // DESIGN-026 D-12 — what an empty search may point at: this account's own library tabs, and nothing else.
+  const searchScope: SearchScope = {
+    tabs: tabs.flatMap((t) =>
+      t.key === 'activity' || t.key === 'my-fixes' ? [] : [{ key: t.key, label: t.label }],
+    ),
+    canRequestBooks,
+  };
   const rawTab = searchParams.get('tab');
   // ADR-075 C-07 (PLAN-060) — the retired Audiobooks tab REDIRECTS to the unified Books wall with
   // the Audiobook format preselected; the wall-level view/sort/facet params ride unchanged (the old
@@ -359,6 +369,7 @@ function LibraryContent({
             label={activeTab.label}
             stored={storedViewFor(prefs.data, ARR_WALLS[activeTab.arrKind])}
             gates={gates}
+            searchScope={searchScope}
           />
         ) : activeTab.key === 'peloton' || activeTab.key === 'youtube' ? (
           // ADR-038 — the ytdl-sub Library sub-tabs (read direct from k8plex Plex; poster grid).
@@ -368,6 +379,7 @@ function LibraryContent({
             library={activeTab.key as YtdlsubTabKey}
             label={activeTab.label}
             stored={storedViewFor(prefs.data, activeTab.key as LibraryWallId)}
+            searchScope={searchScope}
           />
         ) : activeTab.key === 'books' || activeTab.key === 'comics' ? (
           // ADR-046 / ADR-075 — the Books Library sub-tabs (read the app-owned books_items ledger;
@@ -380,6 +392,7 @@ function LibraryContent({
             label={activeTab.label}
             stored={storedViewFor(prefs.data, activeTab.key as LibraryWallId)}
             gates={gates}
+            searchScope={searchScope}
           />
         ) : activeTab.key === 'activity' ? (
           // ADR-059 / DESIGN-030 (PLAN-048) — the cross-library Activity sub-tab (live in-flight + failures).
@@ -401,12 +414,14 @@ function MediaBrowser({
   label,
   stored,
   gates,
+  searchScope,
 }: {
   arrKind: ArrKindName;
   label: string;
   /** The caller's stored wall preference (null = none; undefined = still loading). */
   stored: WallView | null | undefined;
   gates: FacetGates;
+  searchScope: SearchScope;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -1079,10 +1094,18 @@ function MediaBrowser({
           <p className="alert" role="alert">
             Failed to load collections: {groupsQuery.error.message}
           </p>
+        ) : groups.length === 0 && groupQ !== '' ? (
+          <SearchElsewhere
+            open={wall}
+            label={grouping?.selectorLabel ?? label}
+            query={qParam}
+            searching={groupsRefreshing}
+            scope={searchScope}
+          />
         ) : groups.length === 0 ? (
           <section className="card empty-state" data-testid="collections-empty">
             <p className="muted">
-              {groupQ !== '' || ctype !== undefined
+              {ctype !== undefined
                 ? 'Nothing matches your filters.'
                 : 'No collections yet. New ones from Plex show up here on their own.'}
             </p>
@@ -1137,15 +1160,17 @@ function MediaBrowser({
         <p className="alert" role="alert">
           Failed to load the library: {search.error.message}
         </p>
+      ) : items.length === 0 && qParam.trim() !== '' ? (
+        <SearchElsewhere
+          open={wall}
+          label={drilled ? 'this collection' : label}
+          query={qParam}
+          searching={refreshing}
+          scope={searchScope}
+        />
       ) : items.length === 0 ? (
         <section className="card empty-state">
-          <p>
-            {qParam.trim() !== ''
-              ? `Nothing in ${label} matches “${qParam.trim()}”.`
-              : hasFilters
-                ? 'Nothing matches your filters.'
-                : `Nothing in ${label} yet.`}
-          </p>
+          <p>{hasFilters ? 'Nothing matches your filters.' : `Nothing in ${label} yet.`}</p>
         </section>
       ) : (
         <PosterGrid refreshing={refreshing}>
@@ -1250,12 +1275,14 @@ export function LibraryClient({
   mediaVisible,
   ytdlsubLibraries,
   coldStart,
+  canRequestBooks,
 }: {
   ytdlsubVisible: boolean;
   booksVisible: boolean;
   mediaVisible: MediaVisible;
   ytdlsubLibraries: YtdlsubLibsVisible;
   coldStart: ColdStart;
+  canRequestBooks: boolean;
 }) {
   return (
     <Suspense fallback={<p className="muted">Loading…</p>}>
@@ -1265,6 +1292,7 @@ export function LibraryClient({
         mediaVisible={mediaVisible}
         ytdlsubLibraries={ytdlsubLibraries}
         coldStart={coldStart}
+        canRequestBooks={canRequestBooks}
       />
     </Suspense>
   );

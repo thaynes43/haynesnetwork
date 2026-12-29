@@ -52,6 +52,8 @@ export default async function LibraryPage() {
     peloton: ytdlsubAllowed.has('peloton'),
     youtube: ytdlsubAllowed.has('youtube'),
   };
+  // DESIGN-026 D-12 — an empty search may offer Book lists, which lives behind the integrations section.
+  const canRequestBooks = effectiveSectionLevel(session.user.role, 'integrations') !== 'disabled';
   return (
     <LibraryClient
       ytdlsubVisible={ytdlsubVisible}
@@ -59,6 +61,7 @@ export default async function LibraryPage() {
       mediaVisible={mediaVisible}
       ytdlsubLibraries={ytdlsubLibraries}
       coldStart={coldStart}
+      canRequestBooks={canRequestBooks}
     />
   );
 }

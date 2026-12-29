@@ -83,6 +83,7 @@ import {
 } from '@/lib/library-view-registry';
 import { WantedCard } from './wanted-card';
 import { CollectionWantForceSearch } from './collection-want-forcesearch';
+import { SearchElsewhere, type SearchScope } from '@/components/search-elsewhere';
 import type { FacetGates } from './library-client';
 
 // ADR-075 (PLAN-060) — the Audiobooks wall retired: the unified Books wall receives mediaKind
@@ -112,6 +113,7 @@ export function BooksBrowser({
   label,
   stored,
   gates,
+  searchScope,
 }: {
   wall: LibraryWallId;
   mediaKind: BooksMediaKind;
@@ -119,6 +121,7 @@ export function BooksBrowser({
   /** The caller's stored wall preference (null = none; undefined = still loading). */
   stored: WallView | null | undefined;
   gates: FacetGates;
+  searchScope: SearchScope;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -942,14 +945,18 @@ export function BooksBrowser({
           <p className="alert" role="alert">
             Failed to load {label}: {groupsError.message}
           </p>
+        ) : showEmpty && qParam.trim() !== '' ? (
+          <SearchElsewhere
+            open={booksWall}
+            label={grouping?.selectorLabel ?? label}
+            query={qParam}
+            searching={groupsRefreshing}
+            scope={searchScope}
+          />
         ) : showEmpty ? (
           <section className="card empty-state">
             <p className="muted">
-              {qParam.trim().length > 0
-                ? 'Nothing matches your search.'
-                : collectionCards
-                  ? 'No collections yet.'
-                  : `No ${label.toLowerCase()} yet.`}
+              {collectionCards ? 'No collections yet.' : `No ${label.toLowerCase()} yet.`}
             </p>
           </section>
         ) : (
@@ -1008,17 +1015,23 @@ export function BooksBrowser({
         <p className="alert" role="alert">
           Failed to load {label}: {search.error.message}
         </p>
+      ) : showEmpty && qParam.trim() !== '' ? (
+        <SearchElsewhere
+          open={booksWall}
+          label={drilled ? 'this group' : label}
+          query={qParam}
+          searching={refreshing}
+          scope={searchScope}
+        />
       ) : showEmpty ? (
         <section
           className="card empty-state"
           data-testid={wantedState === 'only' ? 'wanted-empty' : undefined}
         >
           <p className="muted">
-            {qParam.trim().length > 0
-              ? 'Nothing matches your search.'
-              : wantedState === 'only'
-                ? `No wanted ${label.toLowerCase()} right now.`
-                : `No ${label.toLowerCase()} yet.`}
+            {wantedState === 'only'
+              ? `No wanted ${label.toLowerCase()} right now.`
+              : `No ${label.toLowerCase()} yet.`}
           </p>
         </section>
       ) : (
