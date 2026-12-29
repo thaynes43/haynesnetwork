@@ -279,6 +279,19 @@ export function leftOutEpisodeIds(actions: readonly FixActionEntry[]): number[] 
     .map((e) => e.episodeId);
 }
 
+/**
+ * Whether an open Fix is a season's and left out every one of `episodeIds`, so it holds none of them (OP1571). It records
+ * what it left out only as it acts: until then it holds the whole season.
+ */
+export function seasonFixLeftOut(
+  fix: { targetScope: string; actionsTaken: readonly FixActionEntry[] },
+  episodeIds: readonly number[],
+): boolean {
+  if (fix.targetScope !== 'season' || episodeIds.length === 0) return false;
+  const leftOut = leftOutEpisodeIds(fix.actionsTaken);
+  return episodeIds.every((id) => leftOut.includes(id));
+}
+
 /** The steps that name the episodes on disk a season Fix looked up, marked or deleted a file of. */
 const ACTED_ON_STEPS = new Set(['resolve_grab', 'mark_failed', 'delete_file']);
 

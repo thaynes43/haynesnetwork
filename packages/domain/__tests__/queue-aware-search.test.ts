@@ -6,12 +6,15 @@
 import { readFileSync } from 'node:fs';
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { ledgerEvents, repairRequests } from '@hnet/db/schema';
+import { fixRequests, ledgerEvents, repairRequests } from '@hnet/db/schema';
 import {
   FixPlanChangedError,
   FixRefusedError,
   buildArrClientBundle,
+  completeFixRequests,
+  createFixRequest,
   planForceSearch,
+  recordFixAction,
   runForceSearch,
   setRepairGuideRemedies,
   upsertMediaItemsBatch,
@@ -83,6 +86,7 @@ function stubArr() {
     if (method === 'GET' && p === '/api/v3/series/864') {
       return json({ ...(arrFixture('sonarr.series-byid') as Record<string, unknown>), id: 864, title: 'The Paper (2025)', year: 2025 });
     }
+    if (method === 'GET' && p === '/api/v3/history/series') return json([]);
     if (method === 'GET' && p === '/api/v3/manualimport') return json(state.candidates);
     if (method === 'POST' && p === '/api/v3/command') {
       const name = (body as { name: string }).name;
@@ -188,6 +192,40 @@ describe('queue-aware Force Search (DESIGN-055 D-07)', () => {
       .where(and(eq(ledgerEvents.mediaItemId, paperItemId)));
     expect(events.map((e) => e.type)).toEqual(expect.arrayContaining(['repair_requested', 'repair_completed']));
     expect(events.map((e) => e.type)).not.toContain('search_requested');
+  });
+
+  // OP1571: the copy was on its way when the season Fix left its episode out, and got stuck afterwards.
+  it('imports the stuck copy of an episode an open season Fix left out, and leaves that Fix alone', async () => {
+    const arr = stubArr();
+    arr.state.queue = [blockedRecord()];
+    arr.state.candidates = [paperCandidate()];
+    const { fixRequestId } = await createFixRequest({
+      db: t.db, requesterId: memberId, mediaItemId: paperItemId, scope: 'season', seasonNumber: 2, reason: 'wont_play_corrupt', leftOutEpisodeIds: [85215],
+    });
+    const status = async () => (await t.db.select().from(fixRequests).where(eq(fixRequests.id, fixRequestId)))[0]!.status;
+    try {
+      const asked = { db: t.db, arr: arr.bundle, requesterId: memberId, ...target() };
+      // Until the Fix acts, it holds the whole season.
+      expect(await planForceSearch(asked)).toMatchObject({ state: 'staff', activeRequest: true });
+      await recordFixAction({
+        db: t.db, fixRequestId, transition: 'actioned', pathTaken: 'blocklist_search',
+        actions: [{ step: 'left_out', at: new Date().toISOString(), ok: true, episodes: [{ episodeId: 85215, label: 'S02E06', state: 'on_its_way' }] }],
+      });
+      await recordFixAction({ db: t.db, fixRequestId, transition: 'search_triggered' });
+      const plan = await planForceSearch(asked);
+      expect(plan).toMatchObject({ state: 'import' });
+      const result = await runForceSearch({ ...asked, confirm: { digest: plan.digest }, commandWait: WAIT });
+      expect(result).toMatchObject({ outcome: 'imported' });
+      expect(arr.commands()).toEqual(['ManualImport']);
+      await t.db.insert(ledgerEvents).values({ mediaItemId: paperItemId, eventType: 'imported', source: 'sonarr', occurredAt: new Date(Date.now() + 1000), payload: { episodeId: 85215 } });
+      expect((await completeFixRequests({ db: t.db })).completed).toEqual([]);
+      expect(await status()).toBe('search_triggered');
+      // An episode the Fix did act on is still the Fix's.
+      arr.state.queue = [blockedRecord({ episodeId: 85214 })];
+      expect(await planForceSearch({ ...asked, targetChildId: 85214 })).toMatchObject({ state: 'staff', activeRequest: true });
+    } finally {
+      await t.db.update(fixRequests).set({ status: 'closed_manually' }).where(eq(fixRequests.id, fixRequestId));
+    }
   });
 
   it('an import over a file on disk names that file as gone afterwards (D-01 preview contract)', async () => {

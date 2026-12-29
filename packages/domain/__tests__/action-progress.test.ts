@@ -667,6 +667,12 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
       const season = await createFixRequest({ db: t.db, requesterId: memberId, requesterIsAdmin: true, mediaItemId: sonarrItemId, scope: 'season', seasonNumber: 7, reason: 'wont_play_corrupt' });
       expect(await searchProgress(91151)).toEqual({ phase: 'nothing_found', retryAllowed: false, askStaff: true });
       expect(await searchProgress(91152)).toEqual({ phase: 'nothing_found' });
+      // Not one it left out: Force Search works on that episode (OP1571).
+      await recordFixAction({
+        db: t.db, fixRequestId: season.fixRequestId, transition: 'actioned', pathTaken: 'blocklist_search',
+        actions: [{ step: 'left_out', at: new Date().toISOString(), ok: true, episodes: [{ episodeId: 91151, label: 'S07E01', state: 'on_its_way' }] }],
+      });
+      expect(await searchProgress(91151)).toEqual({ phase: 'nothing_found' });
       await closeFixManually({ db: t.db, fixRequestId: season.fixRequestId, actorId: memberId });
 
       // A Release Pick and a staff replacement keep Force Search: it can still add their finished download.

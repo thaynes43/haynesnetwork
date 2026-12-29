@@ -13,11 +13,11 @@
 //    per-item Force Search, gated exactly as the per-item path);
 //  • app-managed (books/audiobooks, librettoRecipeId known) → `collections.forceSearchCollection`
 //    (the shipped Libretto/LazyLibrarian on-demand leg, gated by the books force_search_book grant).
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import Link from 'next/link';
 import { MediaAction } from '@hnet/ui';
 import { trpc, type RouterOutputs } from '@/lib/trpc-client';
-import { collectionNotSearchedText } from '@/lib/force-search-guide';
+import { collectionNotLookedAtText, collectionNotSearchedText } from '@/lib/force-search-guide';
 import { describeMutationError } from '@/lib/app-error';
 import { Modal } from '@/components/modal';
 
@@ -31,8 +31,11 @@ interface Outcome {
   failed: number;
   rateLimited: boolean;
   unreachable: boolean;
-  /** Movies and TV: the download queue could not be read, so nothing was sent (OP1571). */
+  /** Movies and TV: the download queue could not be read, so nothing was sent from there on (OP1571). */
   queueUnread?: boolean;
+  /** Movies and TV: the titles this press did not get to, and whether another one goes on with them. */
+  notLookedAt?: number;
+  searchAgain?: boolean;
   /** Movies and TV: the titles some or all of which was not searched. */
   notSearched?: RouterOutputs['ledger']['forceSearchCollection']['notSearched'];
 }
@@ -58,6 +61,7 @@ export function CollectionForceSearch({
 }) {
   const [open, setOpen] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const listHeading = useId();
 
   const arrM = trpc.ledger.forceSearchCollection.useMutation({
     onSuccess: (res) => {
@@ -67,6 +71,8 @@ export function CollectionForceSearch({
         rateLimited: res.rateLimited,
         unreachable: false,
         queueUnread: res.queueUnread,
+        notLookedAt: res.notLookedAt,
+        searchAgain: res.searchAgain,
         notSearched: res.notSearched,
       });
       onDone?.();
@@ -99,6 +105,11 @@ export function CollectionForceSearch({
     setOutcome(null);
     active.reset();
   }
+
+  const isShow = target.provider === 'arr' && target.arrKind === 'sonarr';
+  // The first read of the queue failed: the lead says all there is to say.
+  const nothingRead = outcome?.queueUnread === true && outcome.searched + outcome.failed === 0 && !outcome.notSearched?.length;
+  const rest = outcome && !nothingRead ? collectionNotLookedAtText(outcome, noun) : null;
 
   const plural = missingCount === 1 ? '' : 's';
   const countLine =
@@ -136,29 +147,27 @@ export function CollectionForceSearch({
               <p className="fix-done__lead">
                 {outcome.unreachable
                   ? 'The collections service was unreachable, so nothing was searched. Try again in a bit.'
-                  : outcome.queueUnread
+                  : nothingRead
                     ? 'The download queue could not be read, so nothing was searched. Try again in a bit.'
                     : outcome.searched > 0
                       ? `Searching for ${outcome.searched} missing ${noun}${outcome.searched === 1 ? '' : 's'} now.`
-                      : outcome.notSearched?.length || outcome.failed > 0 || outcome.rateLimited
+                      : outcome.notSearched?.length || outcome.failed > 0 || rest
                         ? 'Nothing was searched.'
                         : 'Nothing to search — everything in this collection is already on the shelf.'}
               </p>
               {outcome.notSearched?.length ? (
-                <ul className="repair-guide__facts" data-testid="collection-not-searched">
-                  {outcome.notSearched.map((row) => (
-                    <li key={row.mediaItemId}>
-                      <Link href={`/library/${row.mediaItemId}`}>{row.title}</Link>:{' '}
-                      {collectionNotSearchedText(row, target.provider === 'arr' && target.arrKind === 'sonarr')}
-                    </li>
-                  ))}
-                </ul>
+                <>
+                  <p id={listHeading}>{isShow ? 'Not searched, or only in part:' : 'Not searched:'}</p>
+                  <ul className="repair-guide__facts" aria-labelledby={listHeading} data-testid="collection-not-searched">
+                    {outcome.notSearched.map((row) => (
+                      <li key={row.mediaItemId}>
+                        <Link href={`/library/${row.mediaItemId}`}>{row.title}</Link>: {collectionNotSearchedText(row, isShow)}
+                      </li>
+                    ))}
+                  </ul>
+                </>
               ) : null}
-              {outcome.rateLimited ? (
-                <p className="muted">
-                  You hit the hourly search limit, so the rest were left for later.
-                </p>
-              ) : null}
+              {rest ? <p className="muted">{rest}</p> : null}
               {outcome.failed > 0 ? (
                 <p className="muted">{outcome.failed} could not be searched and were skipped.</p>
               ) : null}

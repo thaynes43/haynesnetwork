@@ -18,13 +18,16 @@
 // ACCESS GATE (THE INVARIANT — a caller can only search what they can see) and passes them in; this
 // module owns only the cap + the per-item fan-out + the honest tally.
 //
-// OP1571: it reads the *arr's queue once for the whole collection first. A movie with a copy on its way or stopped is left
-// out, and so are such episodes of a show (rollup-search.ts). Nothing queued for a title sends exactly the search above.
+// OP1571: it reads the *arr's queue first, for 100 titles at a time. A movie with a copy on its way or stopped is left out,
+// and so are such episodes of a show (rollup-search.ts). Nothing queued for a title sends exactly the search above. A title
+// left out whole does not count towards the cap, and the router puts the titles searched longest ago last, so pressing
+// again goes on with the ones a press did not get to.
 import { mediaItems, type DbClient } from '@hnet/db';
 import { and, inArray, isNull } from 'drizzle-orm';
 import { resolveDb } from './db-client';
 import { consoleDomainLogger } from './domain-logger';
 import { FixRateLimitError } from './errors';
+import { mediaActionBudgetSpent } from './fix-requests';
 import { copiesIn, type QueuedCopies } from './queued-copies';
 import { leadQueueState } from './queue-state';
 import { runForceSearch } from './search-flow';
@@ -35,6 +38,9 @@ export const ARR_COLLECTION_FORCE_SEARCH_CAP = Number(
   process.env.ARR_COLLECTION_FORCE_SEARCH_CAP ?? 25,
 );
 
+/** Titles per read of the queue: every id goes into the URL. */
+const QUEUE_BATCH = 100;
+
 export interface ForceSearchArrCollectionInput {
   db?: DbClient;
   arr: ArrClientBundle;
@@ -42,9 +48,9 @@ export interface ForceSearchArrCollectionInput {
   /** Admins bypass the shared per-requester hourly budget (same rule as the per-item path, D-17). */
   requesterIsAdmin?: boolean;
   /** The collection's resolved MISSING member ids (monitored, not on disk, live) — access-gated by
-   *  the caller. Search order is the caller's (member/sort order). */
+   *  the caller. Search order is the caller's: never searched first, then searched longest ago. */
   mediaItemIds: readonly string[];
-  /** Per-call cap (default ARR_COLLECTION_FORCE_SEARCH_CAP). */
+  /** Per-call cap on the titles searched or failed (default ARR_COLLECTION_FORCE_SEARCH_CAP). */
   cap?: number;
 }
 
@@ -55,12 +61,16 @@ export interface ForceSearchArrCollectionReport {
   searched: number;
   /** Members whose *arr search failed (e.g. a tombstoned/unresolved item) — counted, never fatal. */
   failed: number;
-  /** True when a non-admin exhausted the shared hourly budget mid-run (the run stopped early). */
+  /** True when titles were left because a non-admin's shared hourly budget is used up. */
   rateLimited: boolean;
   /** The cap that bounded this run (surfaced so the UI can say "searched the first N"). */
   cap: number;
-  /** True when the *arr's queue could not be read, so nothing was sent (OP1571). */
+  /** True when the *arr's queue could not be read, so nothing was sent from there on (OP1571). */
   queueUnread: boolean;
+  /** The titles this run did not get to: the cap, the budget or an unreadable queue stopped it first (OP1571). */
+  notLookedAt: number;
+  /** Another press now goes on with those titles. */
+  searchAgain: boolean;
   /** The titles some or all of which was not searched, in counts: a collection can be long (OP1571). */
   notSearched: CollectionNotSearched[];
 }
@@ -84,7 +94,7 @@ interface CollectionQueue {
 }
 
 /**
- * OP1571 — one read of the *arr's queue for every title at once, not one per title. A tombstoned title is left to the
+ * OP1571 — one read of the *arr's queue for a batch of titles, not one per title. A tombstoned title is left to the
  * per-item search, which refuses it.
  */
 async function readCollectionQueue(input: { db?: DbClient; arr: ArrClientBundle; mediaItemIds: readonly string[] }): Promise<CollectionQueue> {
@@ -125,8 +135,8 @@ class QueueUnreadError extends Error {}
 /**
  * Force-search a movies/TV collection's missing members in bulk. Fans out the shipped per-item Force
  * Search (runForceSearch) over `mediaItemIds`, capped. Each member's audit row + budget draw + *arr
- * command are runForceSearch's single-writer transaction — this loop adds only the cap, the one queue
- * read and the tally. A queue that cannot be read sends nothing (`queueUnread`). Never throws for a
+ * command are runForceSearch's single-writer transaction — this loop adds only the cap, the queue
+ * reads and the tally. A queue that cannot be read sends nothing more (`queueUnread`). Never throws for a
  * single member's *arr error (counted into `failed`); a non-admin hitting the shared budget stops the
  * run (`rateLimited`), because every remaining member would fail the same way. Only an unexpected error
  * (not FixRateLimitError) from a member propagates via the per-item try/catch as a `failed` increment.
@@ -142,17 +152,24 @@ export async function forceSearchArrCollection(
     rateLimited: false,
     cap,
     queueUnread: false,
+    notLookedAt: 0,
+    searchAgain: false,
     notSearched: [],
   };
-  const members = input.mediaItemIds.slice(0, cap);
-  let queue: CollectionQueue;
-  try {
-    queue = await readCollectionQueue({ db: input.db, arr: input.arr, mediaItemIds: members });
-  } catch (error) {
-    if (!(error instanceof QueueUnreadError)) throw error;
-    return { ...report, queueUnread: true };
-  }
-  for (const mediaItemId of members) {
+  const members = input.mediaItemIds;
+  let queue: CollectionQueue = { shows: new Map(), movies: new Map() };
+  let looked = 0;
+  for (; looked < members.length && report.searched + report.failed < cap; looked += 1) {
+    if (looked % QUEUE_BATCH === 0) {
+      try {
+        queue = await readCollectionQueue({ db: input.db, arr: input.arr, mediaItemIds: members.slice(looked, looked + QUEUE_BATCH) });
+      } catch (error) {
+        if (!(error instanceof QueueUnreadError)) throw error;
+        report.queueUnread = true;
+        break;
+      }
+    }
+    const mediaItemId = members[looked]!;
     const movie = queue.movies.get(mediaItemId);
     if (movie) {
       const onItsWay = movie.state === 'on_its_way' ? 1 : 0;
@@ -193,5 +210,11 @@ export async function forceSearchArrCollection(
       report.failed += 1;
     }
   }
+  report.notLookedAt = members.length - looked;
+  if (report.notLookedAt === 0 || report.queueUnread) return report;
+  // The cap stopped it. With the budget used up too, another press is refused: that is the reason to give.
+  report.rateLimited ||= !input.requesterIsAdmin && (await mediaActionBudgetSpent({ db: input.db, requesterId: input.requesterId }));
+  // Each search goes on record, which puts its title behind these. With none sent, the same titles may come first again.
+  report.searchAgain = !report.rateLimited && report.searched > 0;
   return report;
 }

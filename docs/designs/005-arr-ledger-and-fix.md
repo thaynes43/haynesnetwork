@@ -1,8 +1,9 @@
 # DESIGN-005: *arr media ledger, Fix, and failsafe Restore — Phase 2
 
 - **Status:** Accepted
-- **Last updated:** 2026-12-29 (**D-09/D-15**, OP1571: a Fix and a Repair Request take the same title lock; a
-  collection's Search Missing reads the queue once and leaves out what has a copy).
+- **Last updated:** 2026-12-29 (**D-09/D-15**, OP1571: a Fix and a Repair Request take the same title lock, and a season
+  Fix does not hold up a repair of an episode it left out; a collection's Search Missing leaves out what has a copy in the
+  queue, and the next press goes on with the titles the last one did not get to).
   Before that 2026-12-29 (**D-15/D-17/D-20**, OP1563: Force Search on a season or a show leaves out the episodes
   that have a copy in the queue, searches what an open season Fix is for, and goes on past a failed search; a season Fix
   counts a copy grabbed a moment ago and only missing episodes that have aired).
@@ -530,15 +531,23 @@ are blocked. The refusal says that a fix that covers this, or part of it, is ope
 - *A left-out episode is not covered* (D-15 below). A season Fix records what it left out as it acts; from then on it does
   not hold those episodes, so Fix works on one once its copy is in. Until then the Fix holds the whole season. The other
   way round, an open Fix on an episode does not hold up a season Fix that leaves that episode out.
+- *Nor is it for a Repair Request* (OP1571). A repair of episodes that the season Fix left out, every one of them, opens
+  beside that Fix, and a season Fix opens beside such a repair. So Force Search can add a left-out episode's copy that got
+  stuck later (`findOwnedSonarrImport` and the other readers of open Fixes use the same rule, `seasonFixLeftOut`). That
+  import neither completes nor fails the season Fix, whose completion skips the episodes it left out. An Episode Re-map or
+  Season Re-map moves files across the season, so it and a season Fix still hold each other up.
 - *Two people at once.* The requester lock does not order two people, so `createFixRequest` takes a second
   `pg_advisory_xact_lock` per title (`fix_titles`, media item id), always straight after the requester lock.
   `createRepairRequest` takes the same two (`lockForNewRequest`, OP1571), so a Fix and a Repair Request also take turns, and
   each checks for the other's open rows after that: whichever comes second waits, then is refused. Nothing else takes the
   title lock. Both writers take the locks first in their transaction, also where a staff tool passes its own (the
-  Wrong-Content Replace, the Seerr bridge smoke test), so a caller that waits holds no row, and one that holds the title
-  lock waits for no other advisory lock. No two can wait for each other.
+  Wrong-Content Replace, the Seerr bridge smoke test), so a caller that waits holds no row. One of them takes another
+  advisory lock while it holds the title lock: the smoke test, when it saves its state (`seerr-bridge-smoke`). Whoever
+  holds that lock reads and writes the smoke test's own app setting, ends, and never waits for a requester or title lock.
+  So no two can wait for each other.
 - *Early.* The preview and the guarded Fix run the same check before any release search (`assertFixAllowed`), reading the
-  episode list only when a Fix of another scope is open on the title. The check in the transaction is the one that decides.
+  episode list, and for a season the queue, only when a Fix of another scope or a repair of one of the season's episodes is
+  open on the title. The check in the transaction is the one that decides.
 
 ### D-10 `restore_runs`
 
@@ -865,21 +874,32 @@ other episodes still wait. An episode of those that is on disk is not searched b
 
 It does not read the history, so a copy grabbed in the last moments that the queue does not show yet is searched again.
 
-**A collection's "Search Missing" reads the queue once (2026-12-29, OP1571; `collection-arr-search.ts`, DESIGN-043 D-02).**
-One `GET /queue` with every title's id (`getQueueOf`; `seriesIds` and `movieIds` are lists in Sonarr 4.0.20.3012 and Radarr
-6.4.4.10685), 200 records a page, then each title's own search:
+**A collection's "Search Missing" reads the queue first (2026-12-29, OP1571; `collection-arr-search.ts`, DESIGN-043 D-02).**
+One `GET /queue` with the ids of up to 100 titles (`getQueueOf`; `seriesIds` and `movieIds` are lists in Sonarr 4.0.20 and
+Radarr 7.1.2), 200 records a page, then each title's own search. The next 100 are read only when the press gets that far:
 
 - A show or movie with nothing queued: exactly the `SeriesSearch` or `MoviesSearch` it sent before.
 - A show with copies: rules 2 to 8 above, from that one read. That is the episode list and, unless the whole show is held by
   a download that names no season, the series, then the searches that are left.
 - A movie with a copy on its way or stopped: left out. A failed or stuck download is not a copy.
 - A title with nothing left to search sends nothing, records no event and uses no budget.
-- The queue cannot be read (an error, a timeout, a dropped connection): nothing is sent for any title, the result says so
-  (`queueUnread`) and one warning goes to the server log.
+- The queue cannot be read (an error, a timeout, a dropped connection): nothing is sent from there on, the result says so
+  (`queueUnread`) and one warning goes to the server log. What an earlier 100 sent stays sent.
 
-For 25 titles with nothing queued that is 26 requests where it was 25. The cap, the budget, one event per searched title and
+*No title stays out of reach.* A press sends at most 25 searches (`ARR_COLLECTION_FORCE_SEARCH_CAP`).
+
+- The cap counts the titles searched and the titles whose search failed. A title left out whole does not count.
+- The titles go in the order of their last `search_requested` event, by anyone, on any part of the title: never searched
+  first, then searched longest ago, then by sort title and id. So the next press starts with the ones the last press did not
+  get to. The order is one lookup per title on the ledger's own indexes (measured on 376,500 events: 6 ms for 40 titles,
+  76 ms for 800), with no migration.
+- The result counts those titles (`notLookedAt`). The dialog says so, and adds "Search again to go on with them" only when
+  that is so (`searchAgain`): something was searched, the queue could be read and the hourly budget is not used up. A budget
+  the press used up exactly is reported as the hourly limit, because another press would be refused.
+
+For 25 titles with nothing queued that is 26 requests where it was 25. The budget, one event per searched title and
 "one title's failure does not stop the rest" are unchanged. The result counts per title what was not searched (`notSearched`:
-episodes on their way, stopped, a download that names no episode, seasons whose search failed), and the dialog lists it with a
+episodes on their way, stopped, a download that names no episode, seasons whose search failed), and the dialog lists it under "Not searched" (for shows "Not searched, or only in part") with a
 link to each title, where its own Force Search says which episodes they are.
 
 **The Repair Guide's guards (ADR-109 C-03, DESIGN-055 D-08, D-09; PLAN-077 P1, 2026-10-12).** For Sonarr and Radarr,

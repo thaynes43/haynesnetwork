@@ -491,6 +491,23 @@ export function followQueuedDownload(
 }
 
 /**
+ * DESIGN-043 D-02 (OP1571): the titles a collection's "Search Missing" did not get to, and why; null when there are none.
+ * "Search again" only where the next press does go on with them.
+ */
+export function collectionNotLookedAtText(
+  outcome: { notLookedAt?: number; searchAgain?: boolean; rateLimited: boolean; queueUnread?: boolean },
+  noun: string,
+): string | null {
+  const n = outcome.notLookedAt ?? 0;
+  if (n === 0) return null;
+  const one = n === 1;
+  const titles = `${n} more missing ${noun}${one ? '' : 's'}`;
+  if (outcome.queueUnread) return `The download queue could not be read for ${titles}, so ${one ? 'it was' : 'they were'} not searched. Try again in a bit.`;
+  if (outcome.rateLimited) return `You hit the hourly search limit, so ${titles} ${one ? 'was' : 'were'} left for later.`;
+  return `${titles} ${one ? 'was' : 'were'} not looked at this time.${outcome.searchAgain ? ` Search again to go on with ${one ? 'it' : 'them'}.` : ''}`;
+}
+
+/**
  * DESIGN-043 D-02 (OP1571): what a collection's "Search Missing" did not search, one line per title, in counts. Each reads
  * on from the title.
  */

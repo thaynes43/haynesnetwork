@@ -4,7 +4,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 import * as schema from '@hnet/db/schema';
-import { forceSearchArrCollection, setRoleMediaActionBudget, syncPlexCollections, upsertPlexLibraries } from '@hnet/domain';
+import { forceSearchArrCollection, recordSearchRequest, setRoleMediaActionBudget, syncPlexCollections, upsertPlexLibraries } from '@hnet/domain';
 import { bootMigratedDb, caller, createUser, makeCtx, seedMediaItem, sessionUser, type TestDb } from './helpers';
 import { episodeJson, historyPage, stubArrBundle, type ArrStubRoute } from './arr-stubs';
 
@@ -77,8 +77,15 @@ async function collection(kind: 'sonarr' | 'radarr', n: number, queue: Queued[] 
     const u = await createUser(tdb.db, user);
     return caller(makeCtx(tdb.db, sessionUser(u), stub.bundle)).ledger.forceSearchCollection({ ratingKey: `c-${base}`, arrKind: kind });
   };
+  /** The domain search itself, on the titles in their own order, with a smaller cap. */
+  const run = async (o: { cap?: number; requesterId?: string } = {}) =>
+    forceSearchArrCollection({
+      db: tdb.db, arr: stub.bundle, cap: o.cap, mediaItemIds: items.map((i) => i.id),
+      requesterId: o.requesterId ?? (await createUser(tdb.db, { admin: true })).id, requesterIsAdmin: o.requesterId === undefined,
+    });
   return {
-    press, stub, items, arrId, episodeId,
+    press, run, stub, items, arrId, episodeId,
+    sentMovies: () => stub.callsFor('POST', '/api/v3/command').map((c) => (c.body as { movieIds: number[] }).movieIds[0]! - base),
     title: (i: number) => items[i - 1]!.title,
     sent: () => stub.callsFor('POST', '/api/v3/command').map((c) => c.body),
     reads: () => stub.calls.filter((c) => c.method === 'GET').map((c) => c.url.pathname.split('/')[3]),
@@ -154,7 +161,7 @@ describe('Search Missing on a TV collection', () => {
     expect(dropped.sent()).toEqual([]);
   });
 
-  it('reads the queue only for the shows it may search, and not at all when there are none', async () => {
+  it('reads the queue once for up to 100 shows, and not at all when there are none', async () => {
     const t = await collection('sonarr', 3);
     const admin = await createUser(tdb.db, { admin: true });
     const run = (mediaItemIds: string[]) =>
@@ -162,7 +169,7 @@ describe('Search Missing on a TV collection', () => {
     expect(await run([])).toMatchObject({ candidates: 0, searched: 0, queueUnread: false });
     expect(t.stub.calls).toEqual([]);
     expect(await run(t.items.map((i) => i.id))).toMatchObject({ candidates: 3, searched: 2 });
-    expect(t.stub.callsFor('GET', '/api/v3/queue')[0]!.url.searchParams.getAll('seriesIds')).toHaveLength(2);
+    expect(t.stub.callsFor('GET', '/api/v3/queue').map((c) => c.url.searchParams.getAll('seriesIds').length)).toEqual([3]);
   });
 
   it('stops at the hourly budget as before, and a show left out does not use any of it', async () => {
@@ -197,5 +204,76 @@ describe('Search Missing on a movie collection', () => {
     const t = await collection('radarr', 2, [], { queueStatus: 500 });
     expect(await t.press()).toMatchObject({ searched: 0, queueUnread: true });
     expect(t.sent()).toEqual([]);
+  });
+});
+
+// A press sends at most `cap` searches. What it did not get to has to come first next time, or it is never searched.
+describe('Search Missing on a collection longer than one press', () => {
+  const upTo = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+
+  it('goes on with the titles the last press did not get to, for whoever presses', async () => {
+    const t = await collection('radarr', 30);
+    expect(await t.press()).toMatchObject({ candidates: 30, searched: 25, notLookedAt: 5, searchAgain: true, rateLimited: false });
+    expect(t.sentMovies()).toEqual(upTo(25));
+    expect(await t.press()).toMatchObject({ candidates: 30, searched: 25, notLookedAt: 5 });
+    // The five that were left, then the ones searched longest ago.
+    expect(t.sentMovies().slice(25)).toEqual([26, 27, 28, 29, 30, ...upTo(20)]);
+  });
+
+  it('puts a title searched from its own page behind the others', async () => {
+    const t = await collection('radarr', 3);
+    const { id: requesterId } = await createUser(tdb.db, { admin: true });
+    for (const i of [1, 0]) await recordSearchRequest({ db: tdb.db, requesterId, requesterIsAdmin: true, mediaItemId: t.items[i]!.id });
+    expect(await t.press()).toMatchObject({ searched: 3, notLookedAt: 0, searchAgain: false });
+    expect(t.sentMovies()).toEqual([3, 2, 1]);
+  });
+
+  it('counts only searched and failed titles towards the cap', async () => {
+    const t = await collection('radarr', 6, [{ of: 1 }, { of: 2, status: 'paused' }, { of: 4 }]);
+    const report = await t.run({ cap: 2 });
+    expect(report).toMatchObject({ candidates: 6, searched: 2, notLookedAt: 1, searchAgain: true });
+    expect(report.notSearched.map((r) => r.title)).toEqual([1, 2, 4].map(t.title));
+    expect(t.sentMovies()).toEqual([3, 5]);
+
+    const broken = await collection('radarr', 3, [], { routes: [{ method: 'POST', path: '/api/v3/command', status: 500, body: {} }] });
+    // Nothing went out, so it does not promise that another press gets further.
+    expect(await broken.run({ cap: 2 })).toMatchObject({ searched: 0, failed: 2, notLookedAt: 1, searchAgain: false });
+  });
+
+  it('reads the queue 100 titles at a time, and only as far as it gets', async () => {
+    const t = await collection('radarr', 104, upTo(101).map((of) => ({ of })));
+    const reads = () => t.stub.callsFor('GET', '/api/v3/queue').filter((c) => c.url.searchParams.get('page') === '1').map((c) => c.url.searchParams.getAll('movieIds').length);
+    expect(await t.run({ cap: 2 })).toMatchObject({ searched: 2, notLookedAt: 1, queueUnread: false });
+    expect(t.sentMovies()).toEqual([102, 103]);
+    expect(reads()).toEqual([100, 4]);
+
+    const short = await collection('radarr', 101);
+    expect(await short.run({ cap: 1 })).toMatchObject({ searched: 1, notLookedAt: 100 });
+    expect(short.stub.callsFor('GET', '/api/v3/queue')).toHaveLength(1);
+  });
+
+  it('stops where the queue can no longer be read, and keeps what it did', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const t = await collection('radarr', 102, upTo(99).map((of) => ({ of })));
+    const { radarr } = t.stub.bundle.read;
+    const read = radarr.getQueueOf.bind(radarr);
+    let n = 0;
+    radarr.getQueueOf = (ids) => ((n += 1) === 1 ? read(ids) : Promise.reject(new TypeError('fetch failed')));
+    const report = await t.run();
+    expect(report).toMatchObject({ searched: 1, queueUnread: true, notLookedAt: 2, searchAgain: false });
+    expect(report.notSearched).toHaveLength(99);
+    expect(t.sentMovies()).toEqual([100]);
+  });
+
+  it('does not say another press goes on when the hourly budget is used up', async () => {
+    const t = await collection('radarr', 4);
+    const member = await createUser(tdb.db);
+    const admin = await createUser(tdb.db, { admin: true });
+    const [role] = await tdb.db.select({ roleId: schema.users.roleId }).from(schema.users).where(eq(schema.users.id, member.id));
+    const budget = (fixPerHour: number) => setRoleMediaActionBudget({ db: tdb.db, roleId: role!.roleId!, actorId: admin.id, fixPerHour });
+    await budget(3);
+    expect(await t.run({ cap: 2, requesterId: member.id })).toMatchObject({ searched: 2, notLookedAt: 2, rateLimited: false, searchAgain: true });
+    await budget(4);
+    expect(await t.run({ cap: 2, requesterId: member.id })).toMatchObject({ searched: 2, notLookedAt: 2, rateLimited: true, searchAgain: false });
   });
 });

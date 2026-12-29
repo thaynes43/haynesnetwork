@@ -441,7 +441,9 @@ export const ledgerRouter = router({
    * per-requester hourly budget drawn per member inside runForceSearch/recordSearchRequest (admins
    * bypass) — NO new grant. Audit is per member (the 'search_requested' ledger event, same-tx as the
    * *arr command). Returns the honest tally (candidates/searched/failed/rateLimited/cap), what was
-   * left out because it is in the download queue already, and whether that queue could be read (OP1571).
+   * left out because it is in the download queue already, whether that queue could be read, and how many
+   * titles this press did not get to (OP1571). The titles go in the order of their last search on record,
+   * never searched first, so the next press goes on with those.
    */
   forceSearchCollection: authedProcedure
     .input(
@@ -464,12 +466,17 @@ export const ledgerRouter = router({
         ];
         if (accessCond !== null) conds.push(accessCond);
         const result = await ctx.db.execute<{ id: string }>(
-          sql`SELECT DISTINCT mi.id
-                FROM plex_collections pc
-                JOIN plex_collection_members pcm ON pcm.collection_id = pc.id AND pcm.held = FALSE
-                JOIN media_items mi ON mi.id = pcm.media_item_id
-               WHERE pc.rating_key = ${input.ratingKey}
-                 AND ${sql.join(conds, sql` AND `)}`,
+          sql`SELECT wanted.id
+                FROM (SELECT DISTINCT mi.id, mi.sort_title
+                        FROM plex_collections pc
+                        JOIN plex_collection_members pcm ON pcm.collection_id = pc.id AND pcm.held = FALSE
+                        JOIN media_items mi ON mi.id = pcm.media_item_id
+                       WHERE pc.rating_key = ${input.ratingKey}
+                         AND ${sql.join(conds, sql` AND `)}) wanted
+               ORDER BY (SELECT max(le.occurred_at)
+                           FROM ledger_events le
+                          WHERE le.media_item_id = wanted.id AND le.event_type = 'search_requested') NULLS FIRST,
+                        wanted.sort_title, wanted.id`,
         );
         const rows = result.rows ?? (result as unknown as { id: string }[]);
         const report = await forceSearchArrCollection({

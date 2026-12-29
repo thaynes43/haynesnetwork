@@ -32,6 +32,7 @@ import {
 import { inTransaction } from './db-client';
 import { seerrIssueLinkFor } from './seerr-issue-link';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
+import { seasonFixLeftOut } from './fix-guards';
 import { FIX_TIMEOUT_HORIZON_MS, OPEN_FIX_STATUSES, countRecentFixBudget, lockForNewRequest } from './fix-requests';
 
 /** D-02: the statuses that hold the one-open-repair-per-grain rule. */
@@ -140,10 +141,14 @@ function openCheckOptions(kind: RepairRequestKind, scope: RepairRequestScope) {
   };
 }
 
-/** The open Fix Request on a repair's grain (D-02, shared both ways), if any. */
+/**
+ * The open Fix Request on a repair's grain (D-02, shared both ways), if any. `leftOutOk`: the target episodes of an
+ * episode repair, which a season Fix that left them all out does not hold (DESIGN-005 D-15, OP1571).
+ */
 async function findOpenFixForRepair(
   tx: Transaction,
   grain: { mediaItemId: string; seasonNumber: number | null; episodeIds: readonly number[] },
+  leftOutOk: readonly number[],
 ): Promise<{ id: string } | undefined> {
   const ids = grain.episodeIds.filter((n) => Number.isInteger(n));
   const conditions = [
@@ -151,8 +156,8 @@ async function findOpenFixForRepair(
     ...(ids.length > 0 ? [sql`${fixRequests.targetArrChildId} = ANY (${intArray(ids)})`] : []),
   ];
   const grainMatch = conditions.length === 0 ? sql`true` : sql`(${sql.join(conditions, sql` OR `)})`;
-  const [open] = await tx
-    .select({ id: fixRequests.id })
+  const open = await tx
+    .select({ id: fixRequests.id, targetScope: fixRequests.targetScope, actionsTaken: fixRequests.actionsTaken })
     .from(fixRequests)
     .where(
       and(
@@ -162,9 +167,8 @@ async function findOpenFixForRepair(
         ne(fixRequests.reason, 'missing_subtitles'),
         grainMatch,
       ),
-    )
-    .limit(1);
-  return open;
+    );
+  return open.find((fix) => !seasonFixLeftOut(fix, leftOutOk));
 }
 
 /**
@@ -218,7 +222,7 @@ export async function createRepairRequest(input: CreateRepairRequestInput): Prom
     if (openRepair) {
       throw new FixAlreadyOpenError(`A repair for this ${input.scope === 'item' ? 'movie' : 'season'} is already open.`);
     }
-    const openFix = input.kind === 'audio_preference' ? undefined : await findOpenFixForRepair(tx, grain);
+    const openFix = input.kind === 'audio_preference' ? undefined : await findOpenFixForRepair(tx, grain, input.scope === 'episode' ? input.targetChildIds : []);
     if (openFix) {
       throw new FixAlreadyOpenError(`A fix for this ${input.scope === 'item' ? 'movie' : 'season'} is already open.`);
     }
