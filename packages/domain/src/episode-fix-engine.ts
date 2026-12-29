@@ -593,7 +593,13 @@ class Pass {
   }
   private async removeOwn(run: EpisodeFixRunRow, downloadId: string): Promise<boolean> {
     const [record] = this.queueOf(await this.sonarr.getQueue(run.seriesId), downloadId);
-    return record ? this.removeDownload(run, 'remove_download', record, downloadId) : true;
+    if (record) return this.removeDownload(run, 'remove_download', record, downloadId);
+    // Not listed. Ours to call gone when we removed it or Sonarr imported it; else an empty queue may only mean that
+    // Sonarr has just started, and a run that ended then would leave its download behind.
+    const a = (await readEpisodeFixRun({ db: this.deps.db, runId: run.id })).current;
+    if (!a || a.stagedFileId !== null || lastCall(a, 'remove_download')?.result?.gone === true) return true;
+    if (a.missingSince === null) await this.patch({ missingSince: this.now() });
+    return a.missingSince !== null && this.since(a.missingSince) >= FIX_QUEUE_GONE_MS;
   }
   /** A removal that did not work is tried again after a while, not on every pass. */
   private async triedJustNow(kind: string): Promise<boolean> {
@@ -710,6 +716,9 @@ class Pass {
       return a.downloadSize === null ? this.nextRelease('failed', 'Sonarr put the copy on the spare episode by itself, so it could not be told whether it is complete.') : GO;
     }
 
+    // An import that was cut off can leave a file at P's name that Sonarr does not know. A scan shows it, whole or not.
+    if (this.unseenFile(a)) return this.scanForStaged(run);
+
     const empty = sends.filter((c) => c === open || c.result?.found === 'none').length;
     if (sends.length >= FIX_STAGE_SENDS || empty >= 2) {
       return (await this.removeOwn(run, id)) ? this.nextRelease('failed', 'Sonarr could not put a complete copy on the spare episode.') : wait('our download to leave the queue');
@@ -719,8 +728,12 @@ class Pass {
     const files = (await this.sonarr.getManualImport(id)).filter((c) => !(c.rejections ?? []).some((r) => /^sample$/i.test(r.reason.trim())));
     if (files.length === 0) {
       if (this.queueOf(queue, id).length > 0) return wait("the download's files");
-      return this.nextRelease('failed', 'The download is gone from the download client.');
+      // Right after a start Sonarr lists nothing until its first round, so an empty queue is not a lost download yet.
+      if (a.missingSince === null) await this.patch({ missingSince: this.now() });
+      else if (this.since(a.missingSince) >= FIX_QUEUE_GONE_MS) return this.nextRelease('failed', 'The download is gone from the download client.');
+      return wait('Sonarr to list the download again');
     }
+    if (a.missingSince !== null) await this.patch({ missingSince: null });
     const [file] = files;
     if (files.length > 1 || !file!.size || !file!.quality) {
       return (await this.removeOwn(run, id)) ? this.nextRelease('failed', files.length > 1 ? `The download holds ${files.length} videos.` : 'Sonarr could not read the download.') : wait('our download to leave the queue');
@@ -748,6 +761,18 @@ class Pass {
     };
     await this.begin('stage', { path: file!.path, size: file!.size, episodeIds: run.stagingEpisodeIds, downloadId: id });
     return this.sendImport([entry]);
+  }
+
+  /** Was a staging import sent whose file nobody has seen, and no scan since? */
+  private unseenFile(a: EpisodeFixAttemptRow): boolean {
+    const last = a.calls.findLast((c) => c.kind === 'stage' || c.kind === 'stage_rescan');
+    return a.stagedFileId === null && last?.kind === 'stage';
+  }
+  private async scanForStaged(run: EpisodeFixRunRow): Promise<Step> {
+    const call = await this.begin('stage_rescan', { seriesId: run.seriesId });
+    const status = await this.commandEnd((await this.write.rescanSeries(run.seriesId)).id);
+    await this.settle(call, { status });
+    return GO;
   }
 
   /** Send one ManualImport and wait until none is queued or running. What it did is read by the state it returns to. */
@@ -1066,6 +1091,7 @@ class Pass {
     if (!(await this.importsQuiet())) return wait('an import that is still running');
     if (!(await this.removeOwn(run, id))) return wait('our download to leave the queue');
     const [sides, history] = await Promise.all([this.sides(run), this.sonarr.getSeriesReleaseHistory(run.seriesId)]);
+    if (sides.p.kind === 'none' && this.unseenFile(a)) return this.scanForStaged(run);
     if (sides.p.kind !== 'file') return null;
     const f = sides.p.file;
     const staged = this.staged(a);

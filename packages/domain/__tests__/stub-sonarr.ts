@@ -94,8 +94,11 @@ export class StubSonarr {
   down = false;
   /** Where the grab is recorded, when not where it was asked. */
   recordGrabOn: number[] | null = null;
-  /** What happens once inside the next ManualImport: `cut` stops the copy, `between` stops after its first entry. */
-  crash: 'cut' | 'between' | null = null;
+  /**
+   * What happens once inside the next ManualImport: `cut` stops the copy, `unrecorded` stops it after the copy
+   * and the clean-up of the download, before the file is recorded, and `between` stops after its first entry.
+   */
+  crash: 'cut' | 'unrecorded' | 'between' | null = null;
   /** Called between the two entries of an exchange. */
   between: (() => void) | null = null;
   /** Deletes of episode files and renames that do nothing. */
@@ -166,6 +169,7 @@ export class StubSonarr {
 
   /** One round of Sonarr's monitor (every minute): import what is finished, unless its grab names another episode. */
   round(): void {
+    this.forgets = false;
     for (const j of [...this.jobs]) {
       if (j.state !== 'done') continue;
       const named = this.namedBy(j.file.path) ?? this.namedBy(j.title);
@@ -188,7 +192,10 @@ export class StubSonarr {
       c.status = 'completed';
     }
   }
+  /** Right after a start Sonarr lists no download and offers none to import, until its first round (rig run 011). */
+  private forgets = false;
   restart(): void {
+    this.forgets = true;
     this.commands = this.commands.filter((c) => c.status === 'queued');
     this.down = false;
   }
@@ -226,6 +233,13 @@ export class StubSonarr {
     if (this.crash === 'cut') {
       this.crash = null;
       this.disk.set(to, { ...job.file.content, size: Math.floor(job.file.content.size / 3), partOf: job.file.content.size });
+      this.down = true;
+      return;
+    }
+    if (this.crash === 'unrecorded') {
+      this.crash = null;
+      this.disk.set(to, job.file.content);
+      this.jobs = this.jobs.filter((j) => j !== job);
       this.down = true;
       return;
     }
@@ -327,13 +341,13 @@ export class StubSonarr {
       }
       if (path === '/config/mediamanagement') return json({ recycleBin: '', enableMediaInfo: this.mediaInfoOn, autoUnmonitorPreviouslyDownloadedEpisodes: false, copyUsingHardlinks: true });
       if (path === '/config/downloadclient') return json({ autoRedownloadFailed: this.redownloadFailed });
-      if (path === '/queue') return page(this.jobs.flatMap((j) => this.queueRecords(j)));
+      if (path === '/queue') return page(this.forgets ? [] : this.jobs.flatMap((j) => this.queueRecords(j)));
       if (path === '/release') return json(this.releases.map((r) => this.release(r)));
       if (path === '/rename') {
         return json(this.records.filter((r) => r.seasonNumber === Number(q.get('seasonNumber')) && this.proper(r) !== r.path).map((r) => ({ seriesId: 77, seasonNumber: r.seasonNumber, episodeNumbers: [], episodeFileId: r.id, existingPath: r.path, newPath: this.proper(r) })));
       }
       if (path === '/manualimport' && q.get('downloadId')) {
-        const j = this.jobs.find((x) => x.downloadId === q.get('downloadId') && x.state === 'done');
+        const j = this.forgets ? undefined : this.jobs.find((x) => x.downloadId === q.get('downloadId') && x.state === 'done');
         return json(j ? [{ id: 1, path: j.file.path, name: j.title, folderName: j.title, size: j.file.content.size, quality: Q('WEBDL-1080p'), languages: EN, releaseGroup: 'NEW', downloadId: j.downloadId, rejections: [{ reason: 'Episode was not found in the grabbed release', type: 'permanent' }] }] : []);
       }
       if (path === '/manualimport') {

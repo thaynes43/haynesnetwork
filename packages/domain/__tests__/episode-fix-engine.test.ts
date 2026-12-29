@@ -900,10 +900,35 @@ describe('a stop after each state', () => {
     s.restart();
     const { run, attempts } = await toEnd(runId);
     expect(run.state).toBe('completed');
-    // The second import linked the partial file, and Sonarr removed the job as done: the run deleted it and took the next release.
-    expect(attempts.map((a) => a.outcome)).toEqual(['failed', 'used']);
-    expect(attempts[0]!.calls.map((c) => c.kind)).toContain('delete_staged');
-    expect(s.onDisk('NEW2')).toEqual([OLD_PATH]);
+    // A scan shows the partial file, the run deletes it, waits until Sonarr lists the download again, and stages it again.
+    expect(attempts.map((a) => a.outcome)).toEqual(['used']);
+    expect(attempts[0]!.calls.map((c) => c.kind).slice(0, 5)).toEqual(['grab', 'stage', 'stage_rescan', 'delete_staged', 'stage']);
+    expect(s.onDisk('NEW1')).toEqual([OLD_PATH]);
+    expect([...s.disk.keys()]).toHaveLength(4);
+  });
+
+  it('uses a copy that was whole on the disk before Sonarr was killed, and had no record', async () => {
+    const runId = await held();
+    s.crash = 'unrecorded';
+    await pass();
+    s.restart();
+    const { run, attempts } = await toEnd(runId);
+    expect(run.state).toBe('completed');
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]!.calls.filter((c) => c.kind === 'stage')).toHaveLength(1);
+    expect(s.onDisk('NEW1')).toEqual([OLD_PATH]);
+  });
+
+  it('leaves no partial file behind when it is stopped after a Sonarr killed in the staging copy', async () => {
+    const runId = await held();
+    s.crash = 'cut';
+    await pass();
+    s.restart();
+    await requestEpisodeFixStop({ db: t.db, runId, actorId: null });
+    expect((await toEnd(runId)).run.state).toBe('stopped');
+    untouched();
+    expect(s.disk.has(P_PATH)).toBe(false);
+    expect(s.jobs).toEqual([]);
   });
 });
 
