@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { and, eq, inArray } from 'drizzle-orm';
 import * as schema from '@hnet/db/schema';
 import { forceSearchArrCollection, recordSearchRequest, setRoleMediaActionBudget, syncPlexCollections, upsertPlexLibraries } from '@hnet/domain';
-import { bootMigratedDb, caller, createUser, makeCtx, seedMediaItem, sessionUser, type TestDb } from './helpers';
+import { bootMigratedDb, caller, createUser, makeCtx, openFixRun, seedMediaItem, sessionUser, type TestDb } from './helpers';
 import { episodeJson, historyPage, stubArrBundle, type ArrStubRoute } from './arr-stubs';
 
 let tdb: TestDb;
@@ -135,6 +135,24 @@ describe('Search Missing on a TV collection', () => {
     expect(events.find((e) => e.mediaItemId === t.items[0]!.id)!.payload).toMatchObject({
       scope: 'show', plannedEpisodeIds: [t.episodeId(1, [1, 3])], plannedSeasons: [2],
     });
+  });
+
+  it.each([{ queued: false }, { queued: true }])('leaves out an episode that is being repaired and its spare one (its download in the queue: $queued)', async ({ queued }) => {
+    const t = await collection('sonarr', 3, queued ? [{ of: 1, at: [1, 1] }] : []);
+    const id = (at: [number, number]) => t.episodeId(1, at);
+    const end = await openFixRun(tdb.db, { mediaItemId: t.items[0]!.id, seriesId: t.arrId(1), seasonNumber: 1, episodeIds: [id([1, 1])], spare: { episodeId: id([1, 2]), seasonNumber: 1 } });
+    const res = await t.press();
+    await end();
+    expect(res).toMatchObject({ candidates: 3, searched: 3, failed: 0 });
+    expect(res.notSearched).toEqual([{ mediaItemId: t.items[0]!.id, title: t.title(1), onItsWay: 0, stopped: 0, beingRepaired: 2, unplaced: null, failedSeasons: 0 }]);
+    expect(t.sent()).toHaveLength(4);
+    expect(t.sent()).toEqual(expect.arrayContaining([
+      { name: 'EpisodeSearch', episodeIds: [id([1, 3])] },
+      { name: 'SeasonSearch', seriesId: t.arrId(1), seasonNumber: 2 },
+      { name: 'SeriesSearch', seriesId: t.arrId(2) },
+      { name: 'SeriesSearch', seriesId: t.arrId(3) },
+    ]));
+    expect(t.reads().filter((r) => r === 'queue')).toHaveLength(1);
   });
 
   it('counts the seasons of a show whose search failed, and goes on with the other shows', async () => {

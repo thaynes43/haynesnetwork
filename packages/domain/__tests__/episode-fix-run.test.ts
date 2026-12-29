@@ -323,6 +323,26 @@ describe('what a Force Search or a Fix may touch while a run is open', () => {
     expect(await waits([[3, 1], [5, 0]], 6)).toBe(false);
   });
 
+  it('a season Fix goes ahead only when it leaves out every episode of the file and the spare one', async () => {
+    const runId = await onEverything();
+    const fix = (seasonNumber: number, leftOutEpisodeIds: number[]) =>
+      createFixRequest({ db: t.db, requesterId: viewer, mediaItemId, scope: 'season', seasonNumber, reason: 'wont_play_corrupt', episodeSeasons: seasons, leftOutEpisodeIds });
+    for (const season of [1, 0]) for (const out of [[], [3], [3, 4], [5], [4, 5, 6]]) await expect(fix(season, out)).rejects.toThrow('A fix for this season is already open.');
+    await fix(1, [3, 4, 5, 6]);
+    await fix(0, [3, 4, 5]);
+    // The run goes on beside them, and both stay open.
+    expect((await readEpisodeFixRun({ db: t.db, runId })).run.finishedAt).toBeNull();
+    expect((await t.db.select().from(fixRequests)).map((f) => f.targetSeason).sort()).toEqual([0, 1, null]);
+  });
+
+  it('before it has a spare episode, a run holds its own episodes only', async () => {
+    await start({ episodeIds: [3, 4] });
+    const fix = (leftOutEpisodeIds: number[]) =>
+      createFixRequest({ db: t.db, requesterId: viewer, mediaItemId, scope: 'season', seasonNumber: 1, reason: 'wont_play_corrupt', episodeSeasons: seasons, leftOutEpisodeIds });
+    await expect(fix([3])).rejects.toThrow(FixAlreadyOpenError);
+    await fix([3, 4]);
+  });
+
   it('the second search of a Fix, for others in the download it marked, never takes one of them', async () => {
     await onEverything();
     const others = [3, 4, 5, 6].map((episodeId) => ({ episodeId, seasonNumber: seasons.get(episodeId)! }));

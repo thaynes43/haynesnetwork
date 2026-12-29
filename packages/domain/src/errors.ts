@@ -125,6 +125,8 @@ export type FixRefusalReason =
   | 'on_its_way'
   /** DESIGN-005 D-15 (OP1559): a copy was found, but its download is paused or stalled. Staff can get it going. */
   | 'download_stopped'
+  /** DESIGN-055 D-16: a season Fix with nothing left beside the episodes that open Fix Runs hold. */
+  | 'being_repaired'
   | 'needs_guide'
   | 'remap_refused'
   /** DESIGN-055 P4 decision 25: the staff second-copy Fix refused (staff tool only). */

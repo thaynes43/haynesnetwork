@@ -993,7 +993,7 @@ class Pass {
   /**
    * Take our download out: through Sonarr when it lists it, because Sonarr also removes the folder of a finished one, and in
    * the client itself when it does not. A held one is left to Sonarr for 10 minutes. One that nothing holds is looked for
-   * every few seconds, within this pass. True only when a removal of ours was read back, or when it is lost by the rule above.
+   * every few seconds, within this pass: until 2 minutes after the client last listed it. True only when a removal of ours was read back, or when it is lost by the rule above.
    */
   private async gone(downloadId: string): Promise<boolean> {
     const grab = lastCall(await this.attempt(), 'grab');
@@ -1001,6 +1001,7 @@ class Pass {
     const elsewhere = grab !== null && this.elsewhere(grab);
     const proof = ((grab?.result?.recordedOn as unknown[] | undefined) ?? []).length > 0 ? 'grab' : 'name';
     const from = this.now().getTime();
+    let listed = from;
     for (;;) {
       const a = await this.attempt();
       const { record, job } = await this.whereIs(downloadId).catch(async (err: unknown) => {
@@ -1009,7 +1010,9 @@ class Pass {
         if (job) await this.removeJob(job, proof, { loose, sonarrAway: true });
         throw err;
       });
-      const waited = this.now().getTime() - from;
+      const looked = this.now().getTime();
+      const waited = looked - from;
+      if (job) listed = looked;
       if (record || job) {
         if (a.missingSince !== null || (record && a.unlistedSince !== null)) await this.patch({ missingSince: null, ...(record ? { unlistedSince: null } : {}) });
       }
@@ -1024,8 +1027,9 @@ class Pass {
       } else if (!loose || waited >= FIX_LOOSE_LOOK_MS) {
         return elsewhere ? false : this.lost(downloadId);
       }
-      // By the time of this look, not of now: a removal through Sonarr that took longer is still followed by one in the client.
-      if (!loose || this.now().getTime() >= this.until || waited >= FIX_LOOSE_PASS_MS) return false;
+      // As long as the client lists it, the search goes on to the end of the pass: a delete is ignored while a job is unpacked.
+      // Otherwise by the time of this look, not of now: a removal through Sonarr that took longer is still followed by one more.
+      if (!loose || this.now().getTime() >= this.until || looked - listed >= FIX_LOOSE_PASS_MS) return false;
       await this.nap();
     }
   }

@@ -5,7 +5,7 @@
 // like a stuck import, and the queue janitor's `importable` cell would import it onto E, unchecked. These reads let the
 // janitor, Activity and the ledger tell a run's own download apart. Read-only; the writer is episode-fix-run.ts.
 import { episodeFixAttempts, episodeFixRuns, type DbClient } from '@hnet/db';
-import { and, arrayOverlaps, desc, eq, inArray, isNull, ne, or } from 'drizzle-orm';
+import { and, arrayContained, arrayOverlaps, desc, eq, inArray, isNull, ne, not, or } from 'drizzle-orm';
 import { resolveDb } from './db-client';
 import { normalizeReleaseName } from './fix-guards';
 
@@ -17,21 +17,41 @@ export const FIX_RUN_HOLD_REASON = 'Belongs to a one-press Fix, which decides wh
  * them, so another Fix or repair on the second half of a two-episode file, or on the season, has to ask here too: either
  * could delete or move the file while the run is replacing it. The same goes for the Staging Episodes and their season, where
  * the new copy and then the old file lie. No episode and no season means the whole show.
+ *
+ * `leavingOut`: the episodes the asker does not touch. A run whose every episode is among them is not in its way.
  */
 export async function hasOpenFixRunOn(
   db: DbClient,
-  target: { mediaItemId: string; episodeIds: readonly number[]; seasonNumber: number | null; exceptRunId?: string },
+  target: { mediaItemId: string; episodeIds: readonly number[]; seasonNumber: number | null; exceptRunId?: string; leavingOut?: readonly number[] },
 ): Promise<boolean> {
   const at = [
     ...(target.episodeIds.length > 0 ? [arrayOverlaps(episodeFixRuns.episodeIds, [...target.episodeIds]), arrayOverlaps(episodeFixRuns.stagingEpisodeIds, [...target.episodeIds])] : []),
     ...(target.seasonNumber !== null ? [eq(episodeFixRuns.seasonNumber, target.seasonNumber), eq(episodeFixRuns.stagingSeasonNumber, target.seasonNumber)] : []),
   ];
+  const out = [...(target.leavingOut ?? [])];
+  const apart = out.length > 0 ? and(arrayContained(episodeFixRuns.episodeIds, out), arrayContained(episodeFixRuns.stagingEpisodeIds, out)) : undefined;
   const [open] = await db
     .select({ id: episodeFixRuns.id })
     .from(episodeFixRuns)
-    .where(and(eq(episodeFixRuns.mediaItemId, target.mediaItemId), isNull(episodeFixRuns.finishedAt), target.exceptRunId ? ne(episodeFixRuns.id, target.exceptRunId) : undefined, or(...at)))
+    .where(and(eq(episodeFixRuns.mediaItemId, target.mediaItemId), isNull(episodeFixRuns.finishedAt), target.exceptRunId ? ne(episodeFixRuns.id, target.exceptRunId) : undefined, apart ? not(apart) : undefined, or(...at)))
     .limit(1);
   return open !== undefined;
+}
+
+/**
+ * The episodes that open Fix Runs hold, by title: every episode of each file being fixed, and the Staging Episodes. A
+ * search or a Fix of a season or a show leaves them out, whether or not the run's download is in the queue. A title no run
+ * is on is not in the answer.
+ */
+export async function episodesHeldByFixRuns(input: { db?: DbClient; mediaItemIds: readonly string[] }): Promise<ReadonlyMap<string, ReadonlySet<number>>> {
+  const held = new Map<string, Set<number>>();
+  if (input.mediaItemIds.length === 0) return held;
+  const open = await resolveDb(input.db)
+    .select({ mediaItemId: episodeFixRuns.mediaItemId, episodeIds: episodeFixRuns.episodeIds, stagingEpisodeIds: episodeFixRuns.stagingEpisodeIds })
+    .from(episodeFixRuns)
+    .where(and(inArray(episodeFixRuns.mediaItemId, [...input.mediaItemIds]), isNull(episodeFixRuns.finishedAt)));
+  for (const run of open) held.set(run.mediaItemId, new Set([...(held.get(run.mediaItemId) ?? []), ...run.episodeIds, ...run.stagingEpisodeIds]));
+  return held;
 }
 
 /** One release a Fix Run sent for. */

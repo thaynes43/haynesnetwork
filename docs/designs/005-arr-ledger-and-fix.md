@@ -1,7 +1,9 @@
 # DESIGN-005: *arr media ledger, Fix, and failsafe Restore — Phase 2
 
 - **Status:** Accepted
-- **Last updated:** 2026-12-29 (**D-09/D-15**, OP1572: a Fix on one episode leaves its file's download alone while
+- **Last updated:** 2026-12-29 (**D-15**, OP1562: a season Fix and a search of a season, show or collection leave out the
+  episodes that an open one-press Fix holds).
+  Before that 2026-12-29 (**D-09/D-15**, OP1572: a Fix on one episode leaves its file's download alone while
   another episode's copy in it is still coming, and searches for the missing episodes too when their copy in it is stuck;
   Force Search leaves a download to staff while any open Fix waits for another episode in it, but not for the Fix that
   marked that download failed itself).
@@ -935,6 +937,17 @@ deletes and marks nothing. When the queue cannot be read, nothing is sent.
 9. The live status (D-20) follows the plan. A season's plan is one command, so a failure there is an error and nothing is
    followed. A show has one headline and no line per season, so a failed season is never shown as searching by itself; when
    nothing is grabbed the headline ends as `nothing_found` after the usual 15 minutes, failed seasons or not.
+
+**The episodes an open one-press Fix holds are left out too (2026-12-29, OP1562, DESIGN-055 D-16, Proposed).** That is every
+episode of the file being fixed, and the spare episode it uses. It holds for all three: a season Fix, a Force Search on a
+season or show, and a collection's Search Missing.
+
+- They count like episodes with a copy, by the same rules, whether or not a download for them is in the queue. Their state is
+  `being_repaired`, whatever the queue says of them, because the queue lists the one-press Fix's own download as a copy.
+- A season Fix or a search that leaves out everything answers with that: `FIX_REFUSED` with `being_repaired`, or `on_its_way`
+  with the episodes in `leftOut`. No event is written and no budget is used. A collection counts them (`beingRepaired`).
+- With no one-press Fix open on the title nothing changes: the same requests to Sonarr, and one more read of our own database
+  (one per 100 titles for a collection).
 
 Known limit: rule 2 does not cover an open Fix of one episode, or a season Fix that completed on its first import while its
 other episodes still wait. An episode of those that is on disk is not searched beside a copy.

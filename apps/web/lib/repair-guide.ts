@@ -432,14 +432,18 @@ export const andList = (names: readonly string[]) =>
   names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 
 /**
- * DESIGN-005 D-15 (OP1563) — the episodes a season Fix leaves out because a new copy was already found. A stopped one
+ * DESIGN-005 D-15 (OP1563) — the episodes a season Fix leaves out because a new copy was already found or they are being repaired. A stopped one
  * has its own line, since staff are the way on for it.
  */
 export function leftOutLines(
   leftOut: readonly LeftOutEpisode[] | undefined,
 ): Array<{ text: string; stopped: LeftOutEpisode | null }> {
   const coming = (leftOut ?? []).filter((e) => e.state === 'on_its_way').map((e) => e.label);
+  const repaired = (leftOut ?? []).filter((e) => e.state === 'being_repaired').map((e) => e.label);
   return [
+    ...(repaired.length > 0
+      ? [{ text: `${andList(repaired)} ${plural(repaired.length, 'is being repaired, so nothing is changed for it', 'are being repaired, so nothing is changed for them')}.`, stopped: null }]
+      : []),
     ...(coming.length > 0
       ? [
           {
@@ -457,6 +461,24 @@ export function leftOutLines(
   ];
 }
 
+const whyLeftOut = (leftOut: readonly LeftOutEpisode[]) => {
+  const repaired = leftOut.filter((e) => e.state === 'being_repaired').length;
+  return { repaired: repaired > 0, copies: repaired < leftOut.length };
+};
+
+/** The preview's heading over those lines. */
+export function leftOutHeading(leftOut: readonly LeftOutEpisode[]): string {
+  const { repaired, copies } = whyLeftOut(leftOut);
+  return `Left alone: ${!repaired ? 'a new copy was already found' : copies ? 'a new copy was found, or being repaired' : 'being repaired'}`;
+}
+
+/** Why a season Fix of a season with nothing else on disk only searches. */
+export function onlyMissingText(leftOut: readonly LeftOutEpisode[]): string {
+  const { repaired, copies } = whyLeftOut(leftOut);
+  const why = !repaired ? 'already has a new copy found' : copies ? 'already has a new copy found or is being repaired' : 'is being repaired';
+  return `Only the missing episodes are searched for, because every episode here ${why}.`;
+}
+
 /** Why a season Fix leaves a pack alone, and what to do instead. */
 export function heldBackText(h: {
   chosen: ReadonlyArray<{ label: string }>;
@@ -467,8 +489,10 @@ export function heldBackText(h: {
   const list = (episodes: ReadonlyArray<{ label: string }>) => episodes.map((e) => e.label).join(', ');
   const from = `${list(h.chosen)} came in a pack that also holds ${list(h.others)}`;
   const stopped = h.others.filter((e) => e.state === 'stopped').map((e) => e.label);
-  const coming = h.others.filter((e) => e.state !== 'stopped').map((e) => e.label);
+  const repaired = h.others.filter((e) => e.state === 'being_repaired').map((e) => e.label);
+  const coming = h.others.filter((e) => e.state !== 'stopped' && e.state !== 'being_repaired').map((e) => e.label);
   const copies = [
+    repaired.length > 0 ? `${andList(repaired)} ${plural(repaired.length, 'is', 'are')} being repaired. ` : '',
     coming.length > 0 ? `${andList(coming)} already ${plural(coming.length, 'has a new copy on its way', 'have new copies on their way')}. ` : '',
     stopped.length > 0
       ? `${plural(stopped.length, 'A new copy', 'New copies')} of ${andList(stopped)} ${plural(stopped.length, 'was found, but its download has', 'were found, but their downloads have')} stopped, and staff can get ${plural(stopped.length, 'it', 'them')} going again. `
@@ -479,10 +503,10 @@ export function heldBackText(h: {
     : `${from}, which you marked fine. Blocking it would cost those too, so fix ${plural(h.chosen.length, 'that episode on its own', 'those episodes one at a time')} from the episode list.`;
 }
 
-/** A season Fix that searched past a pack without blocking it; null when it did not. */
-export function packKeptText(labels: readonly string[] | undefined): string | null {
+/** A season Fix that searched past a pack without blocking it; null when it did not. `forRepair`: for an episode being repaired. */
+export function packKeptText(labels: readonly string[] | undefined, forRepair = false): string | null {
   if (!labels || labels.length === 0) return null;
-  return `${andList(labels)} came in a pack that also holds an episode with a new copy already found. That pack is not blocked, so the search can pick it again.`;
+  return `${andList(labels)} came in a pack that also holds an episode ${forRepair ? 'that is being repaired' : 'with a new copy already found'}. That pack is not blocked, so the search can pick it again.`;
 }
 
 /** The create call's guide fields for a confirmed plan: the digest, and the choices the plan was built on. */

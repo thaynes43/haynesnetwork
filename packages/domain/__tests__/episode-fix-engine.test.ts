@@ -22,6 +22,7 @@ import {
   sabnzbdFixClient,
   setEpisodeFixEngine,
   setRepairGuideRemedies,
+  leftFolders,
   startEpisodeFix,
   startEpisodeFixRun,
   upsertMediaItemsBatch,
@@ -2065,6 +2066,23 @@ describe('a download that nothing holds (N3)', () => {
     expect((await read(runId)).attempts[0]!.calls.at(-1)).toMatchObject({ kind: 'remove_job', result: { gone: true } });
   });
 
+  it('goes on as long as the client lists a job that it is unpacking, also when each request takes 100 seconds', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.recordGrabOn = [E];
+    const from = clock;
+    // Sonarr passes each delete on, takes 100 seconds over it, lets go of the job, and lists it again on its next round.
+    const slow = deps();
+    const remove = slow.arr.write.sonarr.deleteQueueItem.bind(slow.arr.write.sonarr);
+    slow.arr.write.sonarr.deleteQueueItem = async (...a) => {
+      clock += 100_000;
+      return remove(...a);
+    };
+    await pass({ arr: slow.arr, maxSteps: 1, ...waiting(() => s.jobs.forEach((j) => Object.assign(j, { unlisted: false, busyUntil: new Date(from + 5.5 * MIN) }))) });
+    expect(s.jobs).toEqual([]);
+    expect((await read(runId)).attempts[0]!.calls.at(-1)).toMatchObject({ kind: 'remove_download', result: { gone: true } });
+  });
+
   it('and on the next pass, without the wait of 10 minutes, as long as the run is not overdue', async () => {
     const runId = await press();
     await before(runId, 'grabbing');
@@ -2333,6 +2351,14 @@ describe('the folder of a finished job that was removed in the client itself (L5
     expect(s.removed).toEqual(['nzo-g1']);
     expect(run.report).not.toContain('/dl/');
   });
+});
+
+it('names a folder as left over only once its job is gone, and only when the job had one', () => {
+  const removal = (result: Record<string, unknown> | null) => ({ kind: 'remove_job', result });
+  const attempt = (...calls: unknown[]) => ({ calls }) as Parameters<typeof leftFolders>[0][number];
+  const still = removal({ gone: false, folder: '/dl/still-there' });
+  expect(leftFolders([attempt(still), attempt(removal(null), removal({ gone: true }))])).toEqual([]);
+  expect(leftFolders([attempt(still, removal({ gone: true, folder: '/dl/gone' }))])).toEqual([expect.stringMatching(/^Left on the download disk: \/dl\/gone\./)]);
 });
 
 describe('a held download that Sonarr does not list any more (N2)', () => {

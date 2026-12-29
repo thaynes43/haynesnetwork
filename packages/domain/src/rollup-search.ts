@@ -1,12 +1,13 @@
 // DESIGN-005 D-17 (OP1563): what a Force Search on a season or a whole show sends when copies of some of its episodes are
-// already in the download queue. search-flow.ts writes the audit event between the plan and the sending.
+// already in the download queue, or when an open Fix Run holds some (DESIGN-055 D-16). search-flow.ts writes the audit
+// event between the plan and the sending.
 import type { DbClient } from '@hnet/db';
 import { ArrHttpError } from '@hnet/arr';
 import type { ArrClientBundle } from './arr-clients';
-import type { LeftOutEpisode } from './fix-guards';
+import type { CopyState, LeftOutEpisode } from './fix-guards';
 import { openSeasonFixEpisodes } from './fix-requests';
 import { guardArrCall, hasAired, listMediaChildren, type MediaChildTarget } from './media-children';
-import { readQueuedCopies, type QueuedCopies } from './queued-copies';
+import { readLeftOutCopies, type QueuedCopies } from './queued-copies';
 
 export interface SearchLeftOutEpisode extends LeftOutEpisode {
   seasonNumber: number | null;
@@ -15,7 +16,7 @@ export interface SearchLeftOutEpisode extends LeftOutEpisode {
 /** A season (or the show) not searched at all, because a queued download there names no episode. */
 export interface UnplacedDownload {
   label: string;
-  state: LeftOutEpisode['state'];
+  state: CopyState;
 }
 
 export interface RollupSearch {
@@ -31,18 +32,18 @@ export interface RollupSearch {
   fixing: boolean;
 }
 
-/** Null when nothing of the season or show is in the queue: the ordinary season or show search is right then. */
+/** Null when nothing of the season or show is in the queue or being repaired: the ordinary season or show search is right then. */
 export async function planRollupSearch(input: {
   db?: DbClient;
   arr: Pick<ArrClientBundle, 'read'>;
   item: { id: string; arrItemId: number; title: string };
   /** Null for the whole show. */
   seasonNumber: number | null;
-  /** The show's part of a queue the caller has read already. */
+  /** The show's part of a queue the caller has read already, with the episodes being repaired (`withHeldByRun`). */
   copies?: QueuedCopies;
 }): Promise<RollupSearch | null> {
   const { arr, item, seasonNumber } = input;
-  const copies = input.copies ?? (await readQueuedCopies(arr, item.arrItemId));
+  const copies = input.copies ?? (await readLeftOutCopies({ db: input.db, arr, mediaItemId: item.id, seriesId: item.arrItemId }));
   if (copies.episodes.size === 0 && copies.unplaced.length === 0) return null;
   const covers = (season: number | null) => seasonNumber === null || season === seasonNumber;
   const children = (await listMediaChildren({ db: input.db, arr, mediaItemId: item.id })).filter((c) => covers(c.seasonNumber));
@@ -51,7 +52,7 @@ export async function planRollupSearch(input: {
     return state ? [{ episodeId: c.arrChildId, label: c.label, state, seasonNumber: c.seasonNumber }] : [];
   });
   /** By season; null is a download that names no season either, which may hold any episode. */
-  const unknown = new Map<number | null, LeftOutEpisode['state']>();
+  const unknown = new Map<number | null, CopyState>();
   for (const u of copies.unplaced) {
     if (u.seasonNumber !== null && !covers(u.seasonNumber)) continue;
     if (unknown.get(u.seasonNumber) !== 'stopped') unknown.set(u.seasonNumber, u.state);

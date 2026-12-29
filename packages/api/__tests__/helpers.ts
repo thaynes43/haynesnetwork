@@ -21,6 +21,11 @@ import {
   silentDomainLogger,
   type StaticWatchlistFixture,
   createStaticReleaseBlockArr,
+  claimEpisodeFixRun,
+  finishEpisodeFixRun,
+  moveEpisodeFixRun,
+  openEpisodeFixAttempt,
+  startEpisodeFixRun,
 } from '@hnet/domain';
 import {
   SEEDED_ROLE_IDS,
@@ -375,4 +380,27 @@ export async function seedWatchlistRegistry(
     sleep: async () => {},
   });
   if (report.status !== 'ok') throw new Error(`seed registry run failed: ${report.status}`);
+}
+
+/**
+ * DESIGN-055 D-16: an open Fix Run on `episodeIds` that sent for a release under the spare episode. Returns what ends it.
+ */
+export async function openFixRun(
+  db: Database,
+  at: { mediaItemId: string; seriesId: number; seasonNumber: number; episodeIds: number[]; spare: { episodeId: number; seasonNumber: number } },
+): Promise<() => Promise<void>> {
+  const { runId } = await startEpisodeFixRun({
+    db, mediaItemId: at.mediaItemId, requesterId: null, seriesId: at.seriesId, seasonNumber: at.seasonNumber,
+    episodeId: at.episodeIds[0]!, episodeIds: at.episodeIds, oldFile: { id: 1, path: '/tv/old.mkv', size: 1 }, label: 'The episode',
+  });
+  const own = { db, runId, owner: 'a-worker' };
+  if ((await claimEpisodeFixRun({ db, owner: own.owner })) !== runId) throw new Error('openFixRun: another run is open');
+  await moveEpisodeFixRun({ ...own, to: 'choosing', set: { diagnosis: { cause: 'nothing_found' } } });
+  await openEpisodeFixAttempt({
+    ...own, stagingEpisodeIds: [at.spare.episodeId], stagingSeasonNumber: at.spare.seasonNumber,
+    release: { guid: 'g', indexerId: 1, title: 'Show.NEW', body: {} },
+  });
+  return async () => {
+    await finishEpisodeFixRun({ ...own, state: 'stopped', reason: 'Stopped.', report: null });
+  };
 }

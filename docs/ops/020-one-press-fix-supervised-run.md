@@ -1,6 +1,6 @@
 # OPS-020: One-press Fix, one episode under supervision
 
-- **Status:** Draft (2026-12-29, commands written out after the third review, points of the final review added). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). Not run on the live Sonarr yet.
+- **Status:** Draft (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). Not run on the live Sonarr yet.
 - **Scope:** the first live replacements, one episode at a time, with a person watching each step. No schedule and no button uses this.
 - **Normative basis:** ADR-130, DESIGN-055 D-16.
 - **Repos:** this app. The Sonarr and SABnzbd settings live in those apps.
@@ -26,7 +26,25 @@ The image that runs must already have this engine. In an older one `fix-show` is
    lost**. Agree with whoever may merge or release today. If a rollout or rollback cannot wait: stop the run (section 2), take
    steps until `fix-show` says that it has ended, and only then change the image. Once the two files were exchanged a stop
    does not end the run: finish it, or put the old file back first (section 4).
-3. **Nothing else at work.** No other repair on this show, and nobody downloads for it. No other run is open:
+3. **Nothing else at work.** No other repair on this show, and nobody downloads for it. **Until the run has ended, nobody uses
+   Force Search, Search Missing or Fix on the site for this show, nobody requests it in Seerr, and nobody searches it in
+   Sonarr.** Pick a show and an hour when that is unlikely, and tell whoever could do it. A copy found by such a search can
+   replace the episode unchecked.
+
+   *What the site prevents by itself.* A Force Search on a season or the show, Search Missing on a collection, and a Fix of a
+   season leave out the episode and the spare episode, and search the others. A Fix of either episode, or another repair of
+   them, is refused. So is a Force Search on either one, but only while the `import_check` remedy is on. This has to show it on:
+
+   ```sh
+   kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts settings
+   ```
+
+   *What it does not.* Seerr and Sonarr search by themselves: a request, a button there, or a new release that Sonarr finds
+   on its own. A show on a watchlist can become a request in Seerr. On the site, "Force Search" on a failed import in
+   Activity, "Add and search" in the ledger for a show that Sonarr does not monitor, and the hourly clean-up (at :25) when another download for one of the two episodes failed or is broken, can
+   still search for it. So start with nothing for this show in Sonarr's queue and no failed import of it in Activity.
+
+   No other run is open:
 
    ```sh
    kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-show

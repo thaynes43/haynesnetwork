@@ -10,7 +10,9 @@ import {
   confirmLabelFor,
   fixDoneLead,
   heldBackText,
+  leftOutHeading,
   leftOutLines,
+  onlyMissingText,
   packKeptText,
   episodeReplacementChoice,
   filesLacking,
@@ -425,6 +427,24 @@ describe('OP1563: what a season Fix leaves out', () => {
     );
     expect(heldBackText({ chosen, others: [{ label: 'S01E02', state: 'stopped' }], copyFound: true })).toBe(
       'S01E01 came in a pack that also holds S01E02. A new copy of S01E02 was found, but its download has stopped, and staff can get it going again. Blocking the pack could disturb that, so fix that episode on its own from the episode list.',
+    );
+  });
+
+  it('says which episodes are being repaired (DESIGN-055 D-16)', () => {
+    const [repaired, coming] = [[1, 4].map((n) => ({ episodeId: n, label: `S01E0${n}`, state: 'being_repaired' as const })), ep(2, 'on_its_way')];
+    expect(leftOutLines(repaired)).toEqual([{ text: 'S01E01 and S01E04 are being repaired, so nothing is changed for them.', stopped: null }]);
+    expect(leftOutLines([repaired[0]!]).map((l) => l.text)).toEqual(['S01E01 is being repaired, so nothing is changed for it.']);
+    expect(heldBackText({ chosen: [{ label: 'S01E03' }], others: [repaired[0]!], copyFound: true })).toBe(
+      'S01E03 came in a pack that also holds S01E01. S01E01 is being repaired. Blocking the pack could disturb that, so fix that episode on its own from the episode list.',
+    );
+    expect(leftOutHeading([coming])).toBe('Left alone: a new copy was already found');
+    expect(leftOutHeading(repaired)).toBe('Left alone: being repaired');
+    expect(leftOutHeading([coming, ...repaired])).toBe('Left alone: a new copy was found, or being repaired');
+    expect(onlyMissingText([coming])).toBe('Only the missing episodes are searched for, because every episode here already has a new copy found.');
+    expect(onlyMissingText([coming, ...repaired])).toBe('Only the missing episodes are searched for, because every episode here already has a new copy found or is being repaired.');
+    expect(onlyMissingText(repaired)).toBe('Only the missing episodes are searched for, because every episode here is being repaired.');
+    expect(packKeptText(['S01E03'], true)).toBe(
+      'S01E03 came in a pack that also holds an episode that is being repaired. That pack is not blocked, so the search can pick it again.',
     );
   });
 

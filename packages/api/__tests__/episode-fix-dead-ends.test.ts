@@ -436,6 +436,8 @@ describe.each([
     const [row] = await t.fixes();
     expect(row!.targetArrChildId).toBe(t.ep);
     expect(row!.actionsTaken.filter((a) => a.step === 'trigger_search')).toHaveLength(1);
+    // On record from the start, before the search: no one-press Fix takes that episode (DESIGN-055 D-16).
+    expect(row!.actionsTaken[0]).toMatchObject({ step: 'created', alsoSearches: [second(t).episodeId] });
     expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'search_others', ok: true, episodes: [second(t)] }));
     // Which download it was, so that Force Search on the other episode can remove it.
     expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'mark_failed', ok: true, downloadId: 'dl-pack' }));

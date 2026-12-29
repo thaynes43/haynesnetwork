@@ -14,6 +14,7 @@ import {
   joinLabels,
   outcomeSearched,
   outcomeText,
+  collectionNotSearchedText,
   searchLeftOutLines,
   searchNotes,
   progressDetail,
@@ -360,6 +361,22 @@ describe('the outcome line (D-07)', () => {
       text: 'A download for Season 1 has stopped, and the media manager does not say which episodes it holds, so Season 1 was not searched. Staff can get it going again.',
       stopped: { label: 'Season 1', episodeId: null },
     });
+  });
+
+  it('says which episodes are being repaired (DESIGN-055 D-16)', () => {
+    const ep = (n: number, state: 'on_its_way' | 'being_repaired' = 'being_repaired') => ({ episodeId: n, label: `S01E0${n}`, state, seasonNumber: 1 });
+    expect(searchLeftOutLines({ leftOut: [ep(1)] }, 'The Show')).toEqual([{ text: 'S01E01 is being repaired, so it was not searched.', stopped: null }]);
+    expect(searchLeftOutLines({ leftOut: [ep(1), ep(2, 'on_its_way'), ep(3)] }, 'The Show').map((l) => l.text)).toEqual([
+      'S01E01 and S01E03 are being repaired, so they were not searched.',
+      'S01E02 already has a new copy on its way, so it was not searched again.',
+    ]);
+    expect(searchNotes({ missingOnly: ['Season 1'], leftOut: [ep(1)] })).toEqual(['While an episode is being repaired, only missing episodes are searched for in Season 1.']);
+    expect(searchNotes({ missingOnly: ['Season 1'], leftOut: [ep(1), ep(2, 'on_its_way')] })).toEqual([
+      'While a copy is in the queue or an episode is being repaired, only missing episodes are searched for in Season 1.',
+    ]);
+    const row = { mediaItemId: 'x', title: 'The Show', onItsWay: 0, stopped: 0, unplaced: null, failedSeasons: 0 };
+    expect(collectionNotSearchedText({ ...row, beingRepaired: 1 }, true)).toBe('1 episode is being repaired.');
+    expect(collectionNotSearchedText({ ...row, onItsWay: 1, beingRepaired: 2 }, true)).toBe('1 episode already has a new copy on its way. 2 episodes are being repaired.');
   });
 
   it('OP1563: says what is searched in a season with a copy, and which seasons failed', () => {

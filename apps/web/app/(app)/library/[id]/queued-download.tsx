@@ -22,6 +22,7 @@ import {
   type StoppedDownload,
 } from '@/lib/force-search-guide';
 import { alsoSearchedLines, leftOutLines, packKeptText, type LeftOutEpisode } from '@/lib/repair-guide';
+import type { copyInQueue } from '@/lib/app-error';
 import { ticketComposeHref } from '@/lib/ticket-compose-link';
 import { SLOW_POLL_MS, type SearchProgressInput } from '@/components/action-progress';
 
@@ -125,12 +126,14 @@ export function SeasonLeftOut({
   mediaItemId,
   leftOut,
   packKept,
+  packKeptForRepair,
 }: {
   mediaItemId: string;
   leftOut: LeftOutEpisode[] | undefined;
   packKept: string[] | undefined;
+  packKeptForRepair: boolean | undefined;
 }) {
-  const kept = packKeptText(packKept);
+  const kept = packKeptText(packKept, packKeptForRepair);
   return (
     <>
       <LeftOutEpisodes mediaItemId={mediaItemId} leftOut={leftOut} />
@@ -153,7 +156,7 @@ export function AlsoSearched({ done }: { done: { alsoSearched?: string[]; notAls
 }
 
 /**
- * DESIGN-005 D-15 — a Fix refused because a copy is already in the queue: what is true, with "Done" in place of the form.
+ * DESIGN-005 D-15 — a Fix refused because a copy is already in the queue, or what it covers is being repaired: what is true, with "Done" in place of the form.
  * It is information, or a warning when that download has stopped, never an error. Rendered with the dialog and empty until
  * then, so the live region exists before its text does and a screen reader says it.
  */
@@ -163,7 +166,7 @@ export function FixRefusedOutcome({
   askStaff,
   onDone,
 }: {
-  refusal: 'on_its_way' | 'download_stopped' | null;
+  refusal: ReturnType<typeof copyInQueue>;
   message: string;
   askStaff: ReactNode;
   onDone: () => void;

@@ -6,7 +6,7 @@ import { eq } from 'drizzle-orm';
 import { ArrHttpError, ArrTimeoutError } from '@hnet/arr';
 import * as schema from '@hnet/db/schema';
 import { FOUND_NOTHING_WINDOW_MS } from '@hnet/domain';
-import { bootMigratedDb, caller, createUser, makeCtx, seedMediaItem, sessionUser, wireShape, type TestDb } from './helpers';
+import { bootMigratedDb, caller, createUser, makeCtx, openFixRun, seedMediaItem, sessionUser, wireShape, type TestDb } from './helpers';
 import { episodeJson, historyPage, stubArrBundle } from './arr-stubs';
 
 let tdb: TestDb;
@@ -70,6 +70,54 @@ async function show(queue: Queued[] = [], queueStatus = 200, monitoredSeasons = 
 }
 
 const left = (s: number, e: number, state = 'on_its_way') => expect.objectContaining({ seasonNumber: s, label: `S0${s}E0${e} · Episode ${e}`, state });
+
+describe('Force Search while a one-press Fix is at work on an episode (DESIGN-055 D-16)', () => {
+  type At = [number, number];
+  /** A run on `on`, with `spare` as its spare episode; `queue` as Sonarr lists it. */
+  const held = async (on: At[], spare: At, queue: Queued[] = []) => {
+    const t = await show(queue);
+    const end = await openFixRun(tdb.db, {
+      mediaItemId: t.item.id, seriesId: t.series, seasonNumber: on[0]![0], episodeIds: on.map((at) => t.id(...at)), spare: { episodeId: t.id(...spare), seasonNumber: spare[0] },
+    });
+    return { ...t, end };
+  };
+  const repaired = (s: number, e: number) => left(s, e, 'being_repaired');
+
+  it.each<{ queue: string; records: Queued[] }>([
+    { queue: 'does not show', records: [] },
+    { queue: 'shows downloading', records: [{ at: [1, 1] }] },
+    { queue: 'shows paused', records: [{ at: [1, 1], status: 'paused' }] },
+    { queue: 'shows finished', records: [{ at: [1, 1], status: 'completed', state: 'importBlocked' }] },
+  ])('a season leaves out the episode and the spare one, whose download the queue $queue', async ({ records }) => {
+    const t = await held([[1, 1]], [1, 2], records);
+    const result = await t.api.fix.forceSearch(t.season(1));
+    expect(t.searched()).toEqual([{ name: 'EpisodeSearch', episodeIds: [t.id(1, 3), t.id(1, 4)] }]);
+    expect(result).toMatchObject({ outcome: 'searched', leftOut: [repaired(1, 1), repaired(1, 2)], missingOnly: ['Season 1'] });
+    const [event] = (await t.events()).filter((e) => e.eventType === 'search_requested');
+    expect(event!.payload).toMatchObject({ plannedEpisodeIds: [t.id(1, 3), t.id(1, 4)], leftOut: [repaired(1, 1), repaired(1, 2)] });
+    // The season of neither is searched as ever, and so is this one once the run is over.
+    await t.api.fix.forceSearch(t.season(3));
+    await t.end();
+    if (records.length === 0) await t.api.fix.forceSearch(t.season(1));
+    expect(t.searched().slice(1)).toEqual([3, ...(records.length === 0 ? [1] : [])].map((seasonNumber) => ({ name: 'SeasonSearch', seriesId: t.series, seasonNumber })));
+  });
+
+  it('a show searches both seasons by episode and the others as seasons', async () => {
+    const t = await held([[1, 1]], [2, 1]);
+    const result = await t.api.fix.forceSearch(t.whole);
+    expect(t.searched()).toEqual([
+      { name: 'EpisodeSearch', episodeIds: [t.id(1, 2), t.id(1, 3), t.id(1, 4), t.id(2, 2)] },
+      { name: 'SeasonSearch', seriesId: t.series, seasonNumber: 3 },
+    ]);
+    expect(result).toMatchObject({ outcome: 'searched', leftOut: [repaired(1, 1), repaired(2, 1)] });
+  });
+
+  it('a season with nothing else to look for is not searched, and no budget is used', async () => {
+    const t = await held([[3, 1]], [1, 2]);
+    expect(await t.api.fix.forceSearch(t.season(3))).toMatchObject({ outcome: 'on_its_way', eventId: null, commandName: null, leftOut: [repaired(3, 1)] });
+    expect([t.searched(), (await t.events()).filter((e) => e.eventType === 'search_requested')]).toEqual([[], []]);
+  });
+});
 
 describe('Force Search on a season', () => {
   it('with nothing of that season in the queue, is still the one season search, so packs are found', async () => {

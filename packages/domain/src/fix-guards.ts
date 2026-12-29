@@ -269,11 +269,17 @@ export function noMarkNote(state: FileGrab['state']): string | null {
   }
 }
 
-/** An episode a season Fix leaves out, because a copy of it is already in the download queue (DESIGN-005 D-15, OP1563). */
+/** Where an episode's copy in the download queue stands. */
+export type CopyState = 'on_its_way' | 'stopped';
+
+/**
+ * An episode a season Fix or a season search leaves out: a copy of it is already in the download queue (DESIGN-005 D-15,
+ * OP1563), or an open Fix Run holds it, as the episode being fixed or as its Staging Episode (DESIGN-055 D-16).
+ */
 export interface LeftOutEpisode {
   episodeId: number;
   label: string;
-  state: 'on_its_way' | 'stopped';
+  state: CopyState | 'being_repaired';
 }
 
 /** The episodes a season Fix's audit trail says it left out. */

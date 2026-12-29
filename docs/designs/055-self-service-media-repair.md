@@ -4,7 +4,7 @@
   approved in PLAN-077's order, one phase per release, each verified live before the next)
 - **Implementation amendment, 2026-10-14:** driving-agent design review authorized P4 decision 40 implementation
   at 09:36Z. This is not a new owner ADR ruling or approval for live execution. Accepted ADRs stay unchanged.
-- **Last updated:** 2026-12-29 (OP1572, D-07: a download goes to staff while any open Fix waits for another episode that a removal or an import would touch, and an import counts only its own file, and a Fix is not waited for on a download it marked failed itself; D-08 and D-09: a Fix leaves a download alone while another episode's copy in it is still coming, searches for the missing episodes too when their copy in it is stuck, and gives the queued download as the reason when it is the reason). Before that 2026-12-29 (OP1571, D-02: a Repair Request and a Fix take the same title lock, and a season Fix does not hold up a repair of an episode it left out; D-07: a download that also holds an episode such a Fix still acts on goes to staff). Before that 2026-12-29 (OP1563, D-09 and D-15: a pack held for a copy says whether that copy is on its way or stopped, and Force Search on a season or a show leaves out the episodes with a copy, but searches the ones an open season Fix is for). Before that 2026-12-29 (OP1563, D-09 and D-15: a season Fix leaves out an episode whose new copy was already found, and file Fixes that overlap are refused). Before that 2026-12-29 (D-16 proposed: one-press Fix for one episode, ADR-130, OP1562). Before that 2026-12-29 (OP1559, the small dead ends: D-02, D-06, D-07, D-09 and D-15). Before that 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
+- **Last updated:** 2026-12-29 (OP1562, D-09 and D-16: a season Fix and a search of a season, show or collection leave out the episodes an open Fix Run holds). Before that 2026-12-29 (OP1572, D-07: a download goes to staff while any open Fix waits for another episode that a removal or an import would touch, and an import counts only its own file, and a Fix is not waited for on a download it marked failed itself; D-08 and D-09: a Fix leaves a download alone while another episode's copy in it is still coming, searches for the missing episodes too when their copy in it is stuck, and gives the queued download as the reason when it is the reason). Before that 2026-12-29 (OP1571, D-02: a Repair Request and a Fix take the same title lock, and a season Fix does not hold up a repair of an episode it left out; D-07: a download that also holds an episode such a Fix still acts on goes to staff). Before that 2026-12-29 (OP1563, D-09 and D-15: a pack held for a copy says whether that copy is on its way or stopped, and Force Search on a season or a show leaves out the episodes with a copy, but searches the ones an open season Fix is for). Before that 2026-12-29 (OP1563, D-09 and D-15: a season Fix leaves out an episode whose new copy was already found, and file Fixes that overlap are refused). Before that 2026-12-29 (D-16 proposed: one-press Fix for one episode, ADR-130, OP1562). Before that 2026-12-29 (OP1559, the small dead ends: D-02, D-06, D-07, D-09 and D-15). Before that 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
   missing, is a pick for all of them). Before that 2026-10-13 (P4 decision 25, issue #928: the staff Second-Copy Fix). Before that 2026-10-13 (P5 decision 15: another movie's release is refused; P5 decisions 1-14 after D-06: the Release Pick as built, the season list narrowed to the episode, Q-07's override half resolved, the Release List, the open check per episode, the follow-through). Before that 2026-10-13 (P4 decisions 18 to 24, the owner's ruling on Q-11: staff's Season Re-map puts every file of a season where its own name says, passing cycles through a parking episode, after a Plex check, a watch-state check and an evidence spot-check). Before that 2026-10-13 (Q-10 ruled A, ADR-113: the Mislabel Block's mislabelled-name terms, D-05 "Q-10 ruling decisions"). Before that 2026-10-13 (P4 decisions after D-05: the Episode Re-map as built, no discard, the Title Check and the Mislabel Block as built; decisions 15 to 17: a flag the person cannot act on goes to staff, a library's own names are no evidence, staff run the re-map from the cluster). Before that 2026-10-12 (P3 decisions after D-11: the Seerr Issue mirror, the title page reports, the `/r/seerr/<id>` link, the admin list and Activity's Import Check row; P2 decisions in D-02, D-05 and D-07; P1 decisions in D-08 and D-09; D-12 and Q-04 and Q-09 amended: the readiness gate is the owner's judgment, ADR-112)
 - **Satisfies:** PRD-001 R-262..R-271, US-18, US-19, AC-40..AC-45; governed by ADR-109 (repair in place), ADR-110
   (episode-title evidence; amended by ADR-113, mislabelled-name terms), ADR-111 (Seerr issue bridge and readiness gate). Extends DESIGN-005 (Fix D-15, Force Search
@@ -1461,6 +1461,9 @@ missing episodes". With none missing, or when only episodes with a copy were cho
 warning as an episode Fix, with "Done". Leaving episodes out changes the plan's digest. "A Fix already open on the grain" (decision 7) now includes a Fix of another scope that covers the same
 episode (DESIGN-005 D-09).
 
+**Amended 2026-12-29 (OP1562, Proposed with D-16).** The episodes that an open Fix Run holds are left out the same way, as
+"being repaired", also when they were not chosen. With nothing else left the Fix is refused with `being_repaired`.
+
 ### D-10 The Seerr Issue mirror, its surfaces and its writes (ADR-111)
 
 **Table `seerr_issues`** (BC-05), guard-listed: `seerr_issue_id` int PK · `issue_type` smallint (1 video, 2 audio, 3
@@ -2062,8 +2065,8 @@ needs a second key. The choice is made apart from the address it is compared wit
 nothing we can watch holds the download, and it is taken back.
 
 *Taking a download back.* Through Sonarr when Sonarr lists it. A download that nothing holds is looked for every 3 seconds
-in the same pass, for up to 2 minutes. A removal that took longer is followed by one more look, so a job that Sonarr let go of
-is then removed in the client itself.
+in the same pass, until 2 minutes after the client last listed it. A removal that took longer is followed by one more look, so
+a job that Sonarr let go of is then removed in the client itself.
 
 **A delete can be ignored.** SABnzbd does nothing with a delete while it verifies, repairs or unpacks a job, and answers with
 success. Sonarr believes it and drops the job from its own list until its next round. So the answer counts for nothing. As
@@ -2443,19 +2446,26 @@ the old file is gone.
 
 ADR-028 keeps Force Search lock-free, and D-15 records the gap: a season search runs even when one of its episodes is
 being fixed. With a one-press Fix that is worse, because Sonarr's search could grab and natively import a file onto the
-episode, unchecked, deleting the current one. The rule, applied in the domain writer so every caller gets it:
+episode, unchecked, deleting the current one. The rule. The rows for a season, a show and a collection are built with the
+engine; the first and the last are partly built, as written below the table:
 
 | Force Search on | A Fix run is open on | What happens |
 |---|---|---|
-| One episode | That episode | No search. The press shows the Fix's progress |
-| A season | One or more of its episodes | One `EpisodeSearch` for the season's other monitored, aired episodes that have no file or are below the wanted quality. The Fix's episode and P are left out. "Searching the rest of the season. Episode 3 is already being fixed, so we left it out." |
-| A show | Any | The same for each affected season; a normal season search for the others |
+| One episode | That episode, or P | No search. With step 3 the press shows the Fix's progress |
+| A season | One or more of its episodes, or P | One `EpisodeSearch` for the season's other missing episodes (monitored, aired, no file), as beside a copy in the queue (DESIGN-005 D-15). Every episode of the Fix's file and P are left out: "S01E03 is being repaired, so it was not searched." |
+| A show, or a collection's Search Missing | Any | The same for each affected season; a normal season search for the others |
 | Anything | None | As today |
 | Staff's in-cluster tools | The run's episode or P | Refused until the run ends or staff stop it |
 
-A season or show search is never refused. Two costs are accepted. A search by episode cannot take a season pack. It also makes
-one indexer search per episode instead of one per season, and nearly every episode counts: only 1.3% of files meet both
-cutoffs. In the other direction, a Fix pressed during a running search
+*As built (`episodesHeldByFixRuns`, `withHeldByRun`).* The held episodes join those with a copy in the queue, so everything
+that leaves out one kind leaves out the other, whether or not the run's download is in the queue. A season Fix does too: it
+deletes no file of theirs, marks no pack that Sonarr would answer with a search for one, and searches the others by id. Under
+the title's lock it is refused when a run holds an episode it did not leave out. With no run open the same commands are sent
+as before, after one more read of our own database. A Force Search on the held episode itself, or on P, sends nothing while
+the `import_check` remedy is on: D-07 finds the open request and answers with staff. With that remedy off it does search.
+
+A season or show search is never refused. Two costs are accepted. A search by episode cannot take a season pack. And an episode
+that has a file is not searched for a better one until the Fix is over. In the other direction, a Fix pressed during a running search
 waits for it (diagnosis row 2).
 
 Sonarr's own RSS grabs are not under this rule. They are mostly stopped already, because Sonarr maps the held download
@@ -2471,6 +2481,21 @@ holds, or for its P, or remove or import a download that holds one:
 - The search that Force Search makes up for after a removal (`search_again`) is only for episodes of a Fix that is still open.
   No run can start on such an episode or take it as P.
 - The run's own download is never a stuck copy to any of them. Each looks only into the download its own file came from.
+
+**What can still search for a held episode.** Nobody else's search is stopped here, and each would need its own rule:
+
+| Search | When it reaches E or P |
+|---|---|
+| The janitor after removing a bad download (`bad_release`, DESIGN-046) | A download that is not the run's holds the episode, and the *arr still monitors it. The search names every monitored episode of that download |
+| The janitor's failed-download retry (DESIGN-046 D-24) | The same, for a download that failed. A failure of the run's own download is skipped |
+| "Force Search" on a failed import in Activity (admins and roles with that action) | It sends what the failure names: that episode, or the whole show when it names none. It reads neither the queue nor the runs |
+| The ledger's Add and search (ledger editors) | Only when the show is unmonitored in Sonarr or not in it. It is then a search of the whole show |
+| Force Search on that one episode with `import_check` off | Always |
+| A search for a neighbour | An indexer's release of two episodes can hold the neighbour and E |
+| Seerr, Sonarr's own pages, Sonarr's RSS | Always: they do not pass through this app |
+
+The site itself sends no request to Seerr. A title on a watchlist does become one there, for people whose watchlist sync is on.
+For the first runs a person keeps these away (OPS-020 section 1). The janitor and Activity need the rule before a button does.
 
 #### Where the old choices go
 
@@ -2602,7 +2627,7 @@ Sonarr or storage setting. It does not cover a new series or root folder in Sona
 |---|---|---|
 | 1. Read-only | `fix-plan` in the in-cluster tool: diagnosis, chosen release and P for one episode, plus `fix-census`: spare episodes, equal runtimes, size twins and Sonarr's connections. New fields on the file and config readers | The recorded facts of Ghosts S06E01 and S06E03 (repaired since) give the right plan as a fixture, and the plans for five live episodes read right. The bounds and the Twin File limit are set from the census (done for the limit) |
 | 2. The engine, staff only | Tables, writer, worker, the audited switch (off), the CronJob (haynes-ops, with the live run), the exclusions for janitor, Activity and ledger. Started from the tool only. A show with no usable spare episode goes to staff | Every fixture test named in the failure table, then one owner-approved live episode, with a planned stop after each state |
-| 3. One-press Fix, on disk | The press, progress, ticket, named actions and the Force Search rule, in one release behind the `one_press_fix` switch, with the Feed rule for P (Notifications, point 4). Replacement only. Fix is never offered again where it can only be refused (coordinator, 2026-12-29) | A viewer account repairs one real episode |
+| 3. One-press Fix, on disk | The press, progress, ticket, named actions and what is left of the Force Search rule (one episode shows the Fix's progress; the janitor, Activity), in one release behind the `one_press_fix` switch, with the Feed rule for P (Notifications, point 4). Replacement only. Fix is never offered again where it can only be refused (coordinator, 2026-12-29) | A viewer account repairs one real episode |
 | 4. Missing episodes, audio and subtitles | Diagnosis rows 4, 7 and 8 | One live case of each |
 | 5. Wrong-content extras | Watch Carry, and keeping the old file on the episode it belongs to | One live case |
 | 6. Season and movie Fixes read the queue first | Today both still mark the newest grab as failed, which blocks it, without reading the queue. So they can block a good copy that is on its way. They get the same first look as an episode (D-07, D-15), and wait for what is coming | One season and one movie with a download on its way: nothing is blocked |

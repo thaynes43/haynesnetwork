@@ -32,7 +32,7 @@ import { resolveFixTarget, type FixScope, type SearchScope } from './action-scop
 import type { ArrClientBundle } from './arr-clients';
 import { actedOnEpisodeIds, leftOutEpisodeIds, markedDownloadIds, otherEpisodeIds } from './fix-guards';
 import { guardArrCall } from './media-children';
-import { leftOutStates, readQueuedCopies } from './queued-copies';
+import { leftOutStates, readLeftOutCopies } from './queued-copies';
 import {
   endLeavesFixOpen,
   findHeldFixGrab,
@@ -175,10 +175,13 @@ function sameWork(reason: FixRequestReason | undefined) {
     : ne(fixRequests.reason, 'missing_subtitles');
 }
 
-/** DESIGN-055 D-16: an open Fix Run holds up a file repair on any episode of its file or its Staging Episode, and on their seasons. */
+/**
+ * DESIGN-055 D-16: an open Fix Run holds up a file repair on any episode of its file or its Staging Episode, and on their
+ * seasons, except a season Fix that leaves out every episode the run holds.
+ */
 async function fixRunInTheWay(
   tx: Transaction,
-  t: { mediaItemId: string; scope: FixScope; targetArrChildId: number | null; seasonNumber: number | null; reason?: FixRequestReason; askingRunId?: string },
+  t: { mediaItemId: string; scope: FixScope; targetArrChildId: number | null; seasonNumber: number | null; reason?: FixRequestReason; askingRunId?: string; leftOutEpisodeIds?: readonly number[] },
 ): Promise<boolean> {
   if (t.reason === 'missing_subtitles') return false;
   return hasOpenFixRunOn(tx, {
@@ -186,6 +189,7 @@ async function fixRunInTheWay(
     episodeIds: t.scope === 'episode' && t.targetArrChildId !== null ? [t.targetArrChildId] : [],
     seasonNumber: t.scope === 'season' ? t.seasonNumber : null,
     exceptRunId: t.askingRunId,
+    leavingOut: t.scope === 'season' ? t.leftOutEpisodeIds : undefined,
   });
 }
 
@@ -767,7 +771,8 @@ export async function assertFixAllowed(input: {
           sameWork(input.reason),
         ),
       );
-    if (open || (await fixRunInTheWay(tx, input))) {
+    // A season's plan leaves out what a run holds; its Fix is checked against that when it is recorded.
+    if (open || (!(input.scope === 'season' && readable) && (await fixRunInTheWay(tx, input)))) {
       throw new FixAlreadyOpenError(`A fix for this ${targetNoun(input.scope)} is already open.`);
     }
     if (input.reason === 'missing_subtitles') return { others: [], repairs: [] };
@@ -785,9 +790,9 @@ export async function assertFixAllowed(input: {
   const episodes = await guardArrCall(`sonarr GET /episode?seriesId=${arrItemId}`, () =>
     arr.read.sonarr.listEpisodes(arrItemId),
   );
-  // An episode with a copy in the queue is left out of a season Fix, so its own open Fix does not hold the season up.
+  // An episode with a copy in the queue, or being repaired, is left out of a season Fix, so its own open Fix does not hold the season up.
   const files = episodes.map((e) => ({ arrChildId: e.id, episodeFileId: e.episodeFileId ?? null }));
-  const leftOut = input.scope === 'season' ? leftOutStates(await readQueuedCopies(arr, arrItemId), files) : new Map();
+  const leftOut = input.scope === 'season' ? leftOutStates(await readLeftOutCopies({ db: input.db, arr, mediaItemId: input.mediaItemId, seriesId: arrItemId }), files) : new Map();
   if (repairs.some((r) => repairHoldsFix(r, input.scope, [...leftOut.keys()]))) refuseRepair();
   refuseOverlap(
     others,
