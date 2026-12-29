@@ -202,7 +202,8 @@ export const bookListsRouter = router({
     const state = stateFor(ctx.user);
     const views = await getListRequestViews({ db: ctx.db, userId: ctx.user.id });
     const slot = (format: ListRequestFormatView) => ({
-      /** False while this format has no row: a request from before ADR-128, until the next pass adds it. */
+      /** False while this format has no row: a request from before ADR-128, until the next pass adds it (never beside
+       *  a parked row). */
       requested: format.requestId !== null,
       ...state(format.state),
     });

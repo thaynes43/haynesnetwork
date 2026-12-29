@@ -9,6 +9,7 @@ import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type FormEvent,
@@ -25,18 +26,20 @@ import {
   LABEL_TONE,
   REQUEST_WORDS,
   bookByline,
+  currentRequests,
   bookSearchInput,
   elsewhereLinks,
   type BookCandidateWire,
   type BookFormat,
   type BookFormatState,
+  type BookRequestEntry,
 } from '@/lib/book-lists';
 import { trpc, type RouterOutputs } from '@/lib/trpc-client';
 
 type SearchResult = RouterOutputs['bookLists']['search'];
 type ListSummary = RouterOutputs['bookLists']['lists'][number];
 type FoundBook = Extract<SearchResult, { outcome: 'ok' }>['books'][number];
-type RequestEntry = RouterOutputs['bookLists']['requests'][number];
+type RequestEntry = BookRequestEntry;
 /** What a format slot needs to know about its book, wherever the row is. */
 interface SlotBook {
   book: { workKey: string; title: string };
@@ -58,6 +61,7 @@ function BookRow({
   formats,
   action,
   note,
+  noteId,
 }: {
   book: { workKey: string; title: string; authors: string[] };
   coverUrl: string | null;
@@ -66,6 +70,8 @@ function BookRow({
   action?: ReactNode;
   /** Left out where a row never speaks (My requests), which then holds no message line. */
   note?: string | null;
+  /** So a control in the row can be described by its message. */
+  noteId?: string;
 }) {
   return (
     <li className="bl-row" data-testid="book-row" data-work={book.workKey}>
@@ -98,7 +104,7 @@ function BookRow({
       </div>
       {/* Always one line tall (two on a phone), so a message never moves the rows below it (ADR-015). */}
       {note !== undefined ? (
-        <p className="bl-row__note" role="status">
+        <p className="bl-row__note" role="status" id={noteId}>
           {note}
         </p>
       ) : null}
@@ -161,7 +167,7 @@ const openFormats = (states: Record<BookFormat, BookFormatState>) =>
 /** What the row says before a press when only one format is left to look for; nothing otherwise. */
 function useRequestHint(found: SlotBook): string | null {
   const requestsQ = trpc.bookLists.requests.useQuery();
-  const entry = requestsQ.data?.find((r) => r.workKey === found.book.workKey);
+  const entry = currentRequests(requestsQ.data).find((r) => r.workKey === found.book.workKey);
   const states = formatStates(found, entry, false);
   const [left, ...rest] = openFormats(states);
   if (!left || rest.length > 0 || !found.requestable) return null;
@@ -175,6 +181,9 @@ interface RequestSlotsProps {
   saved?: boolean | null;
   save?: () => Promise<unknown>;
   onNote: (note: string | null) => void;
+  /** The row's message line, and whether it shows the one-format hint right now (another message may stand there). */
+  noteId: string;
+  noteIsHint: boolean;
 }
 
 /**
@@ -182,7 +191,7 @@ interface RequestSlotsProps {
  * columns, or the one left. A press fills the same boxes with the states, so it only changes the words (ADR-015). A
  * request needs a saved book (D-04), so asking for an unsaved one saves it first.
  */
-function RequestSlots({ found, saved, save, onNote }: RequestSlotsProps) {
+function RequestSlots({ found, saved, save, onNote, noteId, noteIsHint }: RequestSlotsProps) {
   const utils = trpc.useUtils();
   const requestsQ = trpc.bookLists.requests.useQuery();
   const request = trpc.bookLists.request.useMutation();
@@ -192,8 +201,9 @@ function RequestSlots({ found, saved, save, onNote }: RequestSlotsProps) {
   const [target, setTarget] = useState<BookFormat | null>(null);
   const pressed = useRef(false);
   const stateRef = useRef<HTMLElement>(null);
+  const hintId = useId();
   const { book, requestable } = found;
-  const entry = requestsQ.data?.find((r) => r.workKey === book.workKey);
+  const entry = currentRequests(requestsQ.data).find((r) => r.workKey === book.workKey);
   const states = formatStates(found, entry, sent);
   const open = openFormats(states);
   const answered = target !== null && states[target].label !== null;
@@ -233,7 +243,9 @@ function RequestSlots({ found, saved, save, onNote }: RequestSlotsProps) {
     }
     // Also after an error: a lost reply may still have made the request, and then there is nothing to report.
     await utils.bookLists.requests.invalidate();
-    const mine = utils.bookLists.requests.getData()?.find((r) => r.workKey === book.workKey);
+    const mine = currentRequests(utils.bookLists.requests.getData()).find(
+      (r) => r.workKey === book.workKey,
+    );
     const made = looking.every((format) => mine?.formats[format].requested);
     const failed = problem !== null && !made;
     if (failed) pressed.current = false;
@@ -242,8 +254,23 @@ function RequestSlots({ found, saved, save, onNote }: RequestSlotsProps) {
   };
 
   const first = open[0];
+  // With one format left the button says which, through the row's message (or a hidden copy while another message
+  // stands there).
+  const left = open.length === 1 && requestable ? first : undefined;
+  const hint = left
+    ? REQUEST_WORDS.onlyOther(
+        left === 'ebook' ? 'audiobook' : 'ebook',
+        states[left === 'ebook' ? 'audiobook' : 'ebook'].label === 'In your library',
+      )
+    : null;
+  const describedBy = hint ? (noteIsHint ? noteId : hintId) : undefined;
   return (
     <>
+      {hint && !noteIsHint ? (
+        <span id={hintId} hidden>
+          {hint}
+        </span>
+      ) : null}
       {FORMATS.map((format) => {
         if (states[format].label)
           return (
@@ -275,6 +302,7 @@ function RequestSlots({ found, saved, save, onNote }: RequestSlotsProps) {
             disabled={requestsQ.isPending || saved === null}
             aria-disabled={busy || undefined}
             aria-label={`${busy ? REQUEST_WORDS.busy : REQUEST_WORDS.button}: ${book.title}`}
+            aria-describedby={describedBy}
             onClick={() => void press()}
           >
             {busy ? REQUEST_WORDS.busy : REQUEST_WORDS.button}
@@ -471,6 +499,7 @@ function FoundRow({
   const saved = lists?.find((l) => l.id === listId)?.workKeys.includes(book.workKey) ?? false;
   const savedAnywhere = lists?.some((l) => l.workKeys.includes(book.workKey)) ?? null;
   const hint = useRequestHint(found);
+  const noteId = useId();
   const saveLabel = saved ? 'Saved' : add.isPending ? 'Saving…' : 'Save';
   const save = () => add.mutateAsync({ listId, book: book as BookCandidateWire });
   const onSave = async () => {
@@ -489,7 +518,17 @@ function FoundRow({
       coverUrl={found.coverUrl}
       detail={bookByline(book.authors, book.firstPublishYear)}
       note={note ?? hint}
-      formats={<RequestSlots found={found} saved={savedAnywhere} save={save} onNote={setNote} />}
+      noteId={noteId}
+      formats={
+        <RequestSlots
+          found={found}
+          saved={savedAnywhere}
+          save={save}
+          onNote={setNote}
+          noteId={noteId}
+          noteIsHint={note === null && hint !== null}
+        />
+      }
       action={
         <button
           type="button"
@@ -700,6 +739,7 @@ function ListRow({
 }) {
   const [note, setNote] = useState<string | null>(null);
   const hint = useRequestHint(item);
+  const noteId = useId();
   const remove = trpc.bookLists.removeItem.useMutation({
     onSuccess: onRemoved,
     onError: (error) => setNote(failure(error, 'That didn’t come off the list. Try again.')),
@@ -710,7 +750,15 @@ function ListRow({
       coverUrl={item.coverUrl}
       detail={bookByline(item.book.authors, item.book.firstPublishYear)}
       note={note ?? hint}
-      formats={<RequestSlots found={item} onNote={setNote} />}
+      noteId={noteId}
+      formats={
+        <RequestSlots
+          found={item}
+          onNote={setNote}
+          noteId={noteId}
+          noteIsHint={note === null && hint !== null}
+        />
+      }
       action={
         <ConfirmButton
           className="btn danger bl-save"
@@ -733,7 +781,7 @@ function ListRow({
 
 function RequestsTab({ onFind }: { onFind: () => void }) {
   const requestsQ = trpc.bookLists.requests.useQuery(undefined, { refetchOnWindowFocus: true });
-  const rows = requestsQ.data;
+  const rows = requestsQ.data ? currentRequests(requestsQ.data) : undefined;
   if (!rows)
     return (
       <p role="status">
@@ -768,8 +816,9 @@ function RequestsTab({ onFind }: { onFind: () => void }) {
 
 /**
  * One book, its ebook and audiobook side by side, and the day it was first asked for. There is nothing to press: a
- * format with no row yet (a request from before ADR-128) reads "In your library" when it is, and otherwise waits for the
- * hourly pass to add it.
+ * format with no row (a request from before ADR-128) reads "In your library" when it is, and otherwise "not requested
+ * yet". The hourly pass adds that row, except beside a parked request, which gets none; a press in Find or My lists
+ * still can.
  */
 function RequestRow({ entry }: { entry: RequestEntry }) {
   return (

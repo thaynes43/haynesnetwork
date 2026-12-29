@@ -8,7 +8,7 @@
 // providers (Hardcover / Trakt / …) slot in as sibling cards.
 import { useRouter } from 'next/navigation';
 import { KindIcon } from '@/components/kind-icon';
-import { REQUEST_WORDS } from '@/lib/book-lists';
+import { REQUEST_WORDS, currentRequests } from '@/lib/book-lists';
 import { trpc } from '@/lib/trpc-client';
 import { isFirstSyncPending } from '@/lib/integrations-coverage';
 
@@ -94,7 +94,7 @@ function BookListsCard() {
   const requestsQ = trpc.bookLists.requests.useQuery();
   const saved = new Set(listsQ.data?.flatMap((list) => list.workKeys)).size;
   // One entry per book, however many formats were asked for (DESIGN-056 D-08).
-  const requested = requestsQ.data?.length ?? 0;
+  const requested = currentRequests(requestsQ.data).length;
   return (
     <button
       type="button"

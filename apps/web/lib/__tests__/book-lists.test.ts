@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { REQUEST_WORDS, bookByline, bookSearchInput, elsewhereLinks } from '../book-lists';
+import {
+  REQUEST_WORDS,
+  bookByline,
+  bookSearchInput,
+  currentRequests,
+  elsewhereLinks,
+} from '../book-lists';
 
 describe('bookSearchInput', () => {
   it.each([
@@ -74,5 +80,41 @@ describe('REQUEST_WORDS (ADR-128)', () => {
       expect(words).not.toMatch(/—|–/);
       expect(words).not.toMatch(/LazyLibrarian|pairing|work key|format pairing|origin|twin/i);
     }
+  });
+});
+
+describe('currentRequests (ADR-128 rollout)', () => {
+  const slot = { requested: true, label: 'Looking for it' as const, libraryItemId: null };
+  const current = {
+    workKey: 'OL100W',
+    title: 'The Paper Moon',
+    authors: ['Alex Example'],
+    coverUrl: null,
+    requestedAt: '2026-12-29T10:00:00.000Z',
+    formats: { ebook: slot, audiobook: { ...slot, requested: false, label: null } },
+  };
+  // What a pod from before ADR-128 answers: one entry per format, and no `formats`.
+  const old = {
+    id: 'req-1',
+    workKey: 'OL200W',
+    format: 'ebook',
+    title: 'A / B / C',
+    authors: ['Alex Example'],
+    coverUrl: null,
+    requestedAt: '2026-12-28T10:00:00.000Z',
+    label: 'Looking for it',
+    libraryItemId: null,
+  };
+  it('reads an older server’s entries as none, and keeps the current ones', () => {
+    expect(currentRequests([old, { ...old, id: 'req-2', format: 'audiobook' }])).toEqual([]);
+    expect(currentRequests([old, current])).toEqual([current]);
+    expect(currentRequests([{ ...current, formats: { ebook: slot } }])).toEqual([]);
+    expect(currentRequests([null, 'x', { ...current, formats: null }])).toEqual([]);
+    expect(currentRequests(undefined)).toEqual([]);
+  });
+  it('lets every reader of a slot run on an older answer without throwing', () => {
+    const entry = currentRequests([old]).find((r) => r.workKey === old.workKey);
+    expect(entry?.formats.ebook).toBeUndefined();
+    expect(currentRequests([old]).length).toBe(0);
   });
 });

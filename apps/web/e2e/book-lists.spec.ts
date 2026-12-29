@@ -376,9 +376,13 @@ test('a book with one format in the library looks for the other only, and says s
     await expect(held).toHaveAttribute('href', /\/library\/books\/.+\?from=book-lists$/);
     const button = book.getByTestId('request-book');
     await expect(button).toHaveAttribute('data-formats', 'ebook');
-    await expect(note(book)).toHaveText(
-      'Your library has the audiobook, so Request book looks for the ebook only.',
-    );
+    const onlyEbook = 'Your library has the audiobook, so Request book looks for the ebook only.';
+    await expect(note(book)).toHaveText(onlyEbook);
+    // The button says which format it looks for, through the row's message, and still while another message stands.
+    await expect(button).toHaveAccessibleDescription(onlyEbook);
+    await book.getByTestId('book-save').click();
+    await expect(note(book)).toHaveText('Saved to your list.');
+    await expect(button).toHaveAccessibleDescription(onlyEbook);
     await button.scrollIntoViewIfNeeded();
     const before = await boxOf(button);
     const rowBefore = await boxOf(book);
@@ -467,6 +471,58 @@ for (const [format, other, work, title] of [
     }
   });
 }
+
+test('an older server’s My requests answer during a rollout reads as no requests, and nothing breaks', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  // Rewrite this person's real answer into the shape a pod from before ADR-128 sends: one entry per format, no `formats`.
+  await page.route('**/api/trpc/**', async (route) => {
+    const url = new URL(route.request().url());
+    const names = decodeURIComponent(url.pathname.split('/api/trpc/')[1] ?? '').split(',');
+    const at = names.indexOf('bookLists.requests');
+    if (at < 0) return route.continue();
+    const response = await route.fetch();
+    const body = (await response.json()) as Array<{ result?: { data?: unknown } }>;
+    const entries = (body[at]?.result?.data ?? []) as Array<{
+      workKey: string;
+      formats: Record<
+        string,
+        { requested: boolean; label: string | null; libraryItemId: string | null }
+      >;
+      [key: string]: unknown;
+    }>;
+    body[at] = {
+      result: {
+        data: entries.flatMap(({ formats, ...entry }) =>
+          Object.entries(formats)
+            .filter(([, slot]) => slot.requested)
+            .map(([format, slot]) => ({
+              ...entry,
+              id: `${entry.workKey}-${format}`,
+              format,
+              label: slot.label,
+              libraryItemId: slot.libraryItemId,
+            })),
+        ),
+      },
+    };
+    await route.fulfill({ response, json: body });
+  });
+  await signIn(page, 'admin');
+  await open(page, '/integrations/book-lists?tab=requests');
+  await expect(page.getByTestId('requests-empty')).toBeVisible();
+  await tab(page, 'find');
+  await search(page, 'Paper Moon', 'Alex Example');
+  // The row still reads its states from the search answer, and offers nothing it has already asked for.
+  await expect(row(page).getByTestId('format-ebook')).toHaveText('Ebook: Looking for it');
+  await expect(row(page).getByTestId('format-audiobook')).toHaveText('Audiobook: Looking for it');
+  await expect(row(page).getByTestId('request-book')).toHaveCount(0);
+  await tab(page, 'lists');
+  await expect(page.getByRole('heading', { name: 'Book lists' })).toBeVisible();
+  expect(errors).toEqual([]);
+});
 
 test('fits a phone and a desktop in every tab', async ({ page }) => {
   await signIn(page, 'reader');

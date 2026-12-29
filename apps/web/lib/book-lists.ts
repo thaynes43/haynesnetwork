@@ -11,7 +11,27 @@ export type BookFormatState = Extract<
 >['books'][number]['states']['ebook'];
 export type BookLabel = NonNullable<BookFormatState['label']>;
 
+export type BookRequestEntry = RouterOutputs['bookLists']['requests'][number];
+
 export const FORMAT_NAME: Record<BookFormat, string> = { ebook: 'Ebook', audiobook: 'Audiobook' };
+
+/**
+ * My requests as this page reads them. During a rollout an older server answers one entry per format with no `formats`
+ * (before ADR-128); such an entry counts as no entry, so nothing reads a slot that is not there.
+ */
+export function currentRequests(data: readonly unknown[] | null | undefined): BookRequestEntry[] {
+  if (!Array.isArray(data)) return [];
+  return data.filter((entry): entry is BookRequestEntry => {
+    const formats = (entry as { formats?: unknown } | null)?.formats as
+      Record<string, unknown> | null | undefined;
+    return (
+      typeof formats === 'object' &&
+      formats !== null &&
+      FORMAT_KEYS.every((format) => typeof formats[format] === 'object' && formats[format] !== null)
+    );
+  });
+}
+const FORMAT_KEYS = ['ebook', 'audiobook'] as const;
 export const LABEL_TONE: Record<BookLabel, 'ok' | 'info' | 'muted'> = {
   'In your library': 'ok',
   Arriving: 'info',
@@ -49,7 +69,8 @@ export const REQUEST_WORDS = {
   failed: 'That request didn’t go through. Try again.',
   notOnList: 'This book is no longer on your lists. Save it again to request it.',
   notEnglish: 'not in English',
-  /** My requests, for a format a request from before ADR-128 has no row for until the hourly pass adds it. */
+  /** My requests, for a format with no row: a request from before ADR-128 until the hourly pass adds it (never beside
+   *  a parked row). */
   notYet: 'not requested yet',
   requestedOn: (iso: string) =>
     `Requested ${new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`,
