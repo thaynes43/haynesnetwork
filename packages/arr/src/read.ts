@@ -359,6 +359,31 @@ abstract class ArrReadClientBase {
     }
     return all;
   }
+
+  /**
+   * The queue of the given series or movies, every page. None asks nothing: without the filter it would be the whole queue.
+   *
+   * Sorted by title, because the default is the time left, which changes between two pages. `title` is one of the sort
+   * keys `QueueController.GetQueue` allows in both (Sonarr 4.0.20.3012, Radarr 6.4.4.10685); `id` is not. The queue can
+   * still move between two pages, so a record is kept once. A page past the end is the last page again there, which adds
+   * nothing and ends it.
+   */
+  protected async getQueueOfParents<R extends { id: number }>(
+    record: z.ZodType<R>,
+    param: 'seriesIds' | 'movieIds',
+    ids: readonly number[],
+  ): Promise<R[]> {
+    const byId = new Map<number, R>();
+    if (ids.length === 0) return [];
+    for (let page = 1; ; page += 1) {
+      const res = await this.http.requestJson('GET', 'queue', pagedSchema(record), {
+        query: { page, pageSize: QUEUE_PAGE_SIZE, [param]: ids, sortKey: 'title', sortDirection: 'ascending' },
+      });
+      const before = byId.size;
+      for (const r of res.records) if (!byId.has(r.id)) byId.set(r.id, r);
+      if (byId.size === before || byId.size >= res.totalRecords) return [...byId.values()];
+    }
+  }
 }
 
 /** Sonarr v3 read client (D-01: live 4.0.x, `/api/v3`). */
@@ -479,21 +504,14 @@ export class SonarrClient extends ArrReadClientBase {
    * record back to its episode/season target via `episodeId`/`seasonNumber`. Returns just the
    * records (percent = `(size - sizeleft) / size`). Every page: a show with several packs queued has one record per
    * episode, and a Fix must not miss one (DESIGN-005 D-15, OP1563).
-   *
-   * Sorted by title, because Sonarr's default is the time left, which changes between two pages. `title` is one of the
-   * sort keys `QueueController.GetQueue` allows (Sonarr 4.0.20.3012); `id` is not. The queue can still move between two
-   * pages, so a record is kept once. A page past the end is the last page again there, which adds nothing and ends it.
    */
-  async getQueue(seriesId: number): Promise<SonarrQueueRecord[]> {
-    const byId = new Map<number, SonarrQueueRecord>();
-    for (let page = 1; ; page += 1) {
-      const res = await this.http.requestJson('GET', 'queue', pagedSchema(sonarrQueueRecordSchema), {
-        query: { page, pageSize: QUEUE_PAGE_SIZE, seriesIds: seriesId, sortKey: 'title', sortDirection: 'ascending' },
-      });
-      const before = byId.size;
-      for (const record of res.records) if (!byId.has(record.id)) byId.set(record.id, record);
-      if (byId.size === before || byId.size >= res.totalRecords) return [...byId.values()];
-    }
+  getQueue(seriesId: number): Promise<SonarrQueueRecord[]> {
+    return this.getQueueOf([seriesId]);
+  }
+
+  /** The same for several series in one read (OP1571): `seriesIds` is a list there (Sonarr 4.0.20.3012). */
+  getQueueOf(seriesIds: readonly number[]): Promise<SonarrQueueRecord[]> {
+    return this.getQueueOfParents(sonarrQueueRecordSchema, 'seriesIds', seriesIds);
   }
 
   /** DESIGN-046 D-02 (PLAN-065) — the WHOLE Sonarr queue, paged (the janitor reads every errored grab). */
@@ -678,6 +696,11 @@ export class RadarrClient extends ArrReadClientBase {
       query: { page: 1, pageSize: QUEUE_PAGE_SIZE, movieIds: movieId },
     });
     return page.records;
+  }
+
+  /** The queue of several movies in one read (OP1571): `movieIds` is a list there (Radarr 6.4.4.10685). */
+  getQueueOf(movieIds: readonly number[]): Promise<RadarrQueueRecord[]> {
+    return this.getQueueOfParents(radarrQueueRecordSchema, 'movieIds', movieIds);
   }
 
   /** DESIGN-046 D-02 (PLAN-065) — the WHOLE Radarr queue, paged (the janitor reads every errored grab). */

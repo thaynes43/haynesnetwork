@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { fixRequests, ledgerEvents, mediaItems, repairRequests, watchCarries } from '@hnet/db';
 import {
   buildArrClientBundle,
@@ -812,6 +813,29 @@ describe('parent-owned Sonarr Import Check (bounded, single worker)', () => {
     ]);
     expect(results.every((r) => r.outcome === 'importing')).toBe(true);
     expect(s.state.writes.filter((w) => w.path === '/api/v3/command')).toHaveLength(1);
+  });
+  // OP1571: a pick can open on an episode a season Fix left out, so its download must import too.
+  it('is not held up by a season Fix that left every target out, and is by one that did not', async () => {
+    const s = await setup(stub(), 'release_pick');
+    const find = () => findOwnedSonarrImport({ ...s.input, mediaItemId: itemIds[549]!, targetEpisodeId: 49199 });
+    const [fix] = await t.db
+      .insert(fixRequests)
+      .values({ mediaItemId: itemIds[549]!, requesterId: null, reason: 'wont_play_corrupt', targetScope: 'season', targetSeason: 3, status: 'search_triggered', pathTaken: 'blocklist_search', actionsTaken: [] })
+      .returning();
+    const leaveOut = (ids: number[]) =>
+      t.db
+        .update(fixRequests)
+        .set({ actionsTaken: [{ step: 'left_out', at: new Date().toISOString(), ok: true, episodes: ids.map((episodeId) => ({ episodeId, label: 'E', state: 'on_its_way' })) }] })
+        .where(eq(fixRequests.id, fix!.id));
+    await leaveOut([1]);
+    expect(await find()).not.toHaveProperty('parent');
+    await expect(planOwnedSonarrImport(s.input)).rejects.toThrow(/Another Fix/);
+    await leaveOut(s.targets);
+    expect(await find()).toMatchObject({ parent: s.input.parent });
+    const plan = await planOwnedSonarrImport(s.input);
+    expect((await runOwnedSonarrImport({ ...s.input, digest: plan.digest, evidence })).verified).toBe(true);
+    const [after] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, fix!.id));
+    expect(after!.status).toBe('search_triggered');
   });
   it('keeps other open parents guarded and refuses a target with a new existing file', async () => {
     const s = await setup();

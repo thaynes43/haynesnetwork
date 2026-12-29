@@ -21,6 +21,7 @@ import type { SonarrManualImportCandidate, SonarrManualImportFile } from '@hnet/
 import type { ArrClientBundle } from './arr-clients';
 import { inTransaction, resolveDb } from './db-client';
 import { FixPlanChangedError, FixRefusedError } from './errors';
+import { seasonFixLeftOut } from './fix-guards';
 import { appendFixActions, OPEN_FIX_STATUSES, recordFixAction } from './fix-requests';
 import {
   appendRepairActions,
@@ -407,7 +408,7 @@ async function assertNoOtherParent(
         !(input.parent.kind === 'fix' && f.id === input.parent.id) &&
         (targetIds.includes(f.targetArrChildId ?? -1) ||
           f.targetScope === 'item' ||
-          (f.targetScope === 'season' && seasons.includes(f.targetSeason ?? -1))),
+          (f.targetScope === 'season' && seasons.includes(f.targetSeason ?? -1) && !seasonFixLeftOut(f, targetIds))),
     )
   )
     refuse('Another Fix owns these episodes.');
@@ -1221,7 +1222,7 @@ export async function findOwnedSonarrImport(input: {
       slot.includes(target.id) ||
       runs.some((r) => r.fixRequestId === f.id && r.episodeIds.includes(target.id)) ||
       f.targetScope === 'item' ||
-      (f.targetScope === 'season' && f.targetSeason === target.seasonNumber);
+      (f.targetScope === 'season' && f.targetSeason === target.seasonNumber && !seasonFixLeftOut(f, [target.id]));
     if (!matches) continue;
     parents.push({
       parent: { kind: 'fix', id: f.id },

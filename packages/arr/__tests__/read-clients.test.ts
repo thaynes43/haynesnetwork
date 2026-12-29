@@ -633,6 +633,24 @@ describe('queue read client (getQueue, PLAN-015 D-20)', () => {
     expect(records[0]!.movieId).toBe(2010);
   });
 
+  // OP1571: Sonarr 4.0.20 and Radarr 6.4.4 bind `seriesIds` and `movieIds` as lists, so one read can cover a collection.
+  it('getQueueOf reads one queue for several parents, page by page, and asks nothing for none', async () => {
+    const all = Array.from({ length: 250 }, (_, i) => queueRecord({ id: i + 1, seriesId: 1 + (i % 3), movieId: 1 + (i % 3), episodeId: i }));
+    for (const [Client, param] of [[SonarrClient, 'seriesIds'], [RadarrClient, 'movieIds']] as const) {
+      const q = pagingQueue(all);
+      const client = new Client({ baseUrl: 'http://arr.test', fetchImpl: q.fetchImpl, ...TEST_OPTS });
+      expect(await client.getQueueOf([1, 2, 3])).toHaveLength(250);
+      expect(q.calls.map((u) => u.searchParams.get('page'))).toEqual(['1', '2']);
+      for (const u of q.calls) {
+        expect(u.searchParams.getAll(param)).toEqual(['1', '2', '3']);
+        expect(u.searchParams.get('sortKey')).toBe('title');
+      }
+      // No filter would be the whole queue.
+      expect(await client.getQueueOf([])).toEqual([]);
+      expect(q.calls).toHaveLength(2);
+    }
+  });
+
   it('lidarr: hits /api/v1/queue, filters by artistIds, keeps artistId/albumId', async () => {
     const stub = stubFetch([
       { path: '/api/v1/queue', body: paged([queueRecord({ artistId: 5973, albumId: 41 })]) },

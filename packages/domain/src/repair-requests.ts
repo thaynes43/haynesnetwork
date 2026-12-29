@@ -33,7 +33,8 @@ import { hasOpenFixRunOn } from './episode-fix-holds';
 import { inTransaction } from './db-client';
 import { seerrIssueLinkFor } from './seerr-issue-link';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
-import { FIX_TIMEOUT_HORIZON_MS, OPEN_FIX_STATUSES, countRecentFixBudget } from './fix-requests';
+import { seasonFixLeftOut } from './fix-guards';
+import { FIX_TIMEOUT_HORIZON_MS, OPEN_FIX_STATUSES, countRecentFixBudget, lockForNewRequest } from './fix-requests';
 
 /** D-02: the statuses that hold the one-open-repair-per-grain rule. */
 export const OPEN_REPAIR_STATUSES = ['pending', 'actioned'] as const satisfies readonly RepairRequestStatus[];
@@ -141,10 +142,14 @@ function openCheckOptions(kind: RepairRequestKind, scope: RepairRequestScope) {
   };
 }
 
-/** The open Fix Request on a repair's grain (D-02, shared both ways), if any. */
+/**
+ * The open Fix Request on a repair's grain (D-02, shared both ways), if any. `leftOutOk`: the target episodes of an
+ * episode repair, which a season Fix that left them all out does not hold (DESIGN-005 D-15, OP1571).
+ */
 async function findOpenFixForRepair(
   tx: Transaction,
   grain: { mediaItemId: string; seasonNumber: number | null; episodeIds: readonly number[] },
+  leftOutOk: readonly number[],
 ): Promise<{ id: string } | undefined> {
   const ids = grain.episodeIds.filter((n) => Number.isInteger(n));
   const conditions = [
@@ -152,8 +157,8 @@ async function findOpenFixForRepair(
     ...(ids.length > 0 ? [sql`${fixRequests.targetArrChildId} = ANY (${intArray(ids)})`] : []),
   ];
   const grainMatch = conditions.length === 0 ? sql`true` : sql`(${sql.join(conditions, sql` OR `)})`;
-  const [open] = await tx
-    .select({ id: fixRequests.id })
+  const open = await tx
+    .select({ id: fixRequests.id, targetScope: fixRequests.targetScope, actionsTaken: fixRequests.actionsTaken })
     .from(fixRequests)
     .where(
       and(
@@ -163,22 +168,19 @@ async function findOpenFixForRepair(
         ne(fixRequests.reason, 'missing_subtitles'),
         grainMatch,
       ),
-    )
-    .limit(1);
-  return open;
+    );
+  return open.find((fix) => !seasonFixLeftOut(fix, leftOutOk));
 }
 
 /**
  * DESIGN-055 D-02 — the single writer opening a Repair Request: the pending row (actionsTaken[0] = the requester
  * snapshot) and its `repair_requested` ledger event in ONE transaction, before any *arr call. Guards inside the same
- * transaction, under the per-requester advisory lock createFixRequest uses: the shared hourly budget (admins bypass),
- * one open repair or fix per grain, no repair on a tombstoned item.
+ * transaction, under the two locks createFixRequest takes (`lockForNewRequest`): the shared hourly budget (admins
+ * bypass), one open repair or fix per grain, no repair on a tombstoned item.
  */
 export async function createRepairRequest(input: CreateRepairRequestInput): Promise<{ repairRequestId: string }> {
   return inTransaction(input.db, async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext('fix_requests'), hashtext(${input.requesterId ?? 'staff-tool'}))`,
-    );
+    await lockForNewRequest(tx, input);
     let requester: { id: string; email: string | null; displayName: string | null; roleId: string | null } | null = null;
     if (input.requesterId !== null) {
       const [row] = await tx
@@ -223,7 +225,7 @@ export async function createRepairRequest(input: CreateRepairRequestInput): Prom
     }
     const openFix =
       input.kind !== 'audio_preference' &&
-      ((await findOpenFixForRepair(tx, grain)) !== undefined ||
+      ((await findOpenFixForRepair(tx, grain, input.scope === 'episode' ? input.targetChildIds : [])) !== undefined ||
         (await hasOpenFixRunOn(tx, { mediaItemId: grain.mediaItemId, episodeIds: grain.episodeIds.filter(Number.isInteger), seasonNumber: input.scope === 'season' ? grain.seasonNumber : null })));
     if (openFix) {
       throw new FixAlreadyOpenError(`A fix for this ${input.scope === 'item' ? 'movie' : 'season'} is already open.`);

@@ -6,12 +6,15 @@
 import { readFileSync } from 'node:fs';
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { ledgerEvents, repairRequests } from '@hnet/db/schema';
+import { fixRequests, ledgerEvents, repairRequests } from '@hnet/db/schema';
 import {
   FixPlanChangedError,
   FixRefusedError,
   buildArrClientBundle,
+  completeFixRequests,
+  createFixRequest,
   planForceSearch,
+  recordFixAction,
   runForceSearch,
   setRepairGuideRemedies,
   upsertMediaItemsBatch,
@@ -83,6 +86,7 @@ function stubArr() {
     if (method === 'GET' && p === '/api/v3/series/864') {
       return json({ ...(arrFixture('sonarr.series-byid') as Record<string, unknown>), id: 864, title: 'The Paper (2025)', year: 2025 });
     }
+    if (method === 'GET' && p === '/api/v3/history/series') return json([]);
     if (method === 'GET' && p === '/api/v3/manualimport') return json(state.candidates);
     if (method === 'POST' && p === '/api/v3/command') {
       const name = (body as { name: string }).name;
@@ -188,6 +192,101 @@ describe('queue-aware Force Search (DESIGN-055 D-07)', () => {
       .where(and(eq(ledgerEvents.mediaItemId, paperItemId)));
     expect(events.map((e) => e.type)).toEqual(expect.arrayContaining(['repair_requested', 'repair_completed']));
     expect(events.map((e) => e.type)).not.toContain('search_requested');
+  });
+
+  // OP1571: the copy was on its way when the season Fix left its episode out, and got stuck afterwards.
+  it('imports the stuck copy of an episode an open season Fix left out, and leaves that Fix alone', async () => {
+    const arr = stubArr();
+    arr.state.queue = [blockedRecord()];
+    arr.state.candidates = [paperCandidate()];
+    const { fixRequestId } = await createFixRequest({
+      db: t.db, requesterId: memberId, mediaItemId: paperItemId, scope: 'season', seasonNumber: 2, reason: 'wont_play_corrupt', leftOutEpisodeIds: [85215],
+    });
+    const status = async () => (await t.db.select().from(fixRequests).where(eq(fixRequests.id, fixRequestId)))[0]!.status;
+    try {
+      const asked = { db: t.db, arr: arr.bundle, requesterId: memberId, ...target() };
+      // Until the Fix acts, it holds the whole season.
+      expect(await planForceSearch(asked)).toMatchObject({ state: 'staff', activeRequest: true });
+      await recordFixAction({
+        db: t.db, fixRequestId, transition: 'actioned', pathTaken: 'blocklist_search',
+        actions: [{ step: 'left_out', at: new Date().toISOString(), ok: true, episodes: [{ episodeId: 85215, label: 'S02E06', state: 'on_its_way' }] }],
+      });
+      await recordFixAction({ db: t.db, fixRequestId, transition: 'search_triggered' });
+      const plan = await planForceSearch(asked);
+      expect(plan).toMatchObject({ state: 'import' });
+      const result = await runForceSearch({ ...asked, confirm: { digest: plan.digest }, commandWait: WAIT });
+      expect(result).toMatchObject({ outcome: 'imported' });
+      expect(arr.commands()).toEqual(['ManualImport']);
+      await t.db.insert(ledgerEvents).values({ mediaItemId: paperItemId, eventType: 'imported', source: 'sonarr', occurredAt: new Date(Date.now() + 1000), payload: { episodeId: 85215 } });
+      expect((await completeFixRequests({ db: t.db })).completed).toEqual([]);
+      expect(await status()).toBe('search_triggered');
+      // An episode the Fix did act on is still the Fix's.
+      arr.state.queue = [blockedRecord({ episodeId: 85214 })];
+      expect(await planForceSearch({ ...asked, targetChildId: 85214 })).toMatchObject({ state: 'staff', activeRequest: true });
+    } finally {
+      await t.db.update(fixRequests).set({ status: 'closed_manually' }).where(eq(fixRequests.id, fixRequestId));
+    }
+  });
+
+  // OP1571: a removal or an import acts on the whole download, so every episode in it counts, not only the one asked for.
+  describe('a download that also holds an episode an open season Fix acts on', () => {
+    const E5 = 85214;
+    const E6 = 85215;
+    const DOUBLE = 'The.Paper.2025.S02E05E06.1080p.WEB.H264-GRP';
+    const FAILED = { status: 'failed', trackedDownloadStatus: 'error', trackedDownloadState: 'failed', statusMessages: [] };
+    const both = (o: Record<string, unknown> = {}) => [blockedRecord(o), blockedRecord({ id: 4402, episodeId: E5, ...o })];
+    /** One file; Sonarr maps it to these episodes. */
+    const oneFile = (ids: number[], reason = FOLDER_MSG) => [
+      paperCandidate({
+        path: `/downloads/tv/${DOUBLE}/${DOUBLE}.mkv`, relativePath: `${DOUBLE}.mkv`, folderName: DOUBLE, name: DOUBLE,
+        episodes: ids.map((id) => ({ id, seriesId: 864, seasonNumber: 2, episodeNumber: id - 85209, title: 'T', hasFile: false })),
+        rejections: [{ reason, type: 'permanent' }],
+      }),
+    ];
+    const cases = [
+      { what: 'a failed download with a record for each', queue: both(FAILED), candidates: [], state: 'remove_and_search' },
+      { what: 'a failed download whose other record names no episode', queue: [blockedRecord(FAILED), blockedRecord({ id: 4402, episodeId: null, seasonNumber: null, ...FAILED })], candidates: [], state: 'remove_and_search' },
+      { what: 'a defective download with a record for each', queue: both(), candidates: [paperCandidate({ rejections: [{ reason: 'Password protected', type: 'permanent' }] })], state: 'remove_and_search' },
+      { what: 'a sample for both, with one record', queue: [blockedRecord()], candidates: oneFile([E5, E6], 'Sample'), state: 'remove_and_search' },
+      { what: 'one good file for both', queue: both({ title: DOUBLE }), candidates: oneFile([E5, E6]), state: 'import' },
+    ];
+
+    it.each(cases)('$what goes to staff, and a press writes nothing', async ({ queue, candidates, state }) => {
+      const arr = stubArr();
+      Object.assign(arr.state, { queue, candidates });
+      const { fixRequestId } = await createFixRequest({
+        db: t.db, requesterId: memberId, requesterIsAdmin: true, mediaItemId: paperItemId, scope: 'season', seasonNumber: 2, reason: 'wont_play_corrupt', leftOutEpisodeIds: [E5, E6],
+      });
+      const leaveOut = (ids: number[]) =>
+        t.db.update(fixRequests).set({
+          status: 'search_triggered',
+          actionsTaken: [{ step: 'left_out', at: new Date().toISOString(), ok: true, episodes: ids.map((episodeId) => ({ episodeId, label: 'E', state: 'on_its_way' })) }],
+        }).where(eq(fixRequests.id, fixRequestId));
+      try {
+        const asked = { db: t.db, arr: arr.bundle, requesterId: memberId, requesterIsAdmin: true, ...target() };
+        // Every episode in it left out: the Fix has no part in this download.
+        if (!queue.some((r) => r.episodeId === null)) {
+          await leaveOut([E5, E6]);
+          expect(await planForceSearch(asked)).toMatchObject({ state });
+        }
+        const before = await planForceSearch(asked);
+        await leaveOut([E6]);
+        const plan = await planForceSearch(asked);
+        expect(plan).toMatchObject({ state: 'staff', activeRequest: true, removeWhy: null, ontoChoices: [], download: { downloadId: 'SABnzbd_nzo_paper' } });
+        if (before.state !== 'staff') {
+          await expect(runForceSearch({ ...asked, confirm: { digest: before.digest } })).rejects.toBeInstanceOf(FixPlanChangedError);
+        }
+        await expect(runForceSearch({ ...asked, confirm: { digest: plan.digest } })).rejects.toThrow('A download for this is stuck and needs staff to look at it.');
+        expect(arr.state.calls.filter((c) => c.method !== 'GET')).toEqual([]);
+        // A Fix of another season holds none of it.
+        if (!queue.some((r) => r.episodeId === null)) {
+          await t.db.update(fixRequests).set({ targetSeason: 1 }).where(eq(fixRequests.id, fixRequestId));
+          expect(await planForceSearch(asked)).toMatchObject({ state });
+        }
+      } finally {
+        await t.db.update(fixRequests).set({ status: 'closed_manually' }).where(eq(fixRequests.id, fixRequestId));
+      }
+    });
   });
 
   it('an import over a file on disk names that file as gone afterwards (D-01 preview contract)', async () => {

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.132.1](https://github.com/thaynes43/haynesnetwork/compare/v0.132.0...v0.132.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* search missing leaves out what is already downloading, and a fix and a repair cannot overlap ([#1124](https://github.com/thaynes43/haynesnetwork/issues/1124)) ([e0a82a9](https://github.com/thaynes43/haynesnetwork/commit/e0a82a9d89fd43d6975a22e0ee34dd4db2a28c53))
+
 ## [0.132.0](https://github.com/thaynes43/haynesnetwork/compare/v0.131.0...v0.132.0) (2026-12-29)
 
 

@@ -116,23 +116,32 @@ export async function countRecentFixBudget(
   return (fixes?.count ?? 0) + (searches?.count ?? 0) + (repairs?.count ?? 0);
 }
 
+/** Whether this member's next Fix or Force Search would be refused for the hourly budget. It only informs: no lock. */
+export async function mediaActionBudgetSpent(input: { db?: DbClient; requesterId: string }): Promise<boolean> {
+  return inTransaction(input.db, async (tx) => {
+    const [user] = await tx.select({ roleId: users.roleId }).from(users).where(eq(users.id, input.requesterId));
+    const limit = await effectiveMediaActionBudget({ db: tx, roleId: user?.roleId ?? null });
+    return limit !== null && (await countRecentFixBudget(tx, input.requesterId)) >= limit;
+  });
+}
+
 /**
- * ADR-109 C-04 / DESIGN-055 D-02 (PLAN-077 P2) — the open Repair Request on a Fix's grain, if any: the open check is
+ * ADR-109 C-04 / DESIGN-055 D-02 (PLAN-077 P2) — the open Repair Requests on a Fix's grain: the open check is
  * shared both ways. A movie Fix meets any open repair on the movie; a season Fix one on that season; an episode Fix one
- * that acts on its episode. (repair-requests.ts runs the reverse check.)
+ * that acts on its episode. `repairHoldsFix` then says which of them count. (repair-requests.ts runs the reverse check.)
  */
-async function findOpenRepairForFix(
+async function openRepairsForFix(
   tx: Transaction,
   grain: { mediaItemId: string; scope: string; targetArrChildId: number | null; seasonNumber: number | null },
-): Promise<{ id: string } | undefined> {
+): Promise<OpenRepair[]> {
   const grainMatch =
     grain.scope === 'season' && grain.seasonNumber !== null
       ? sql`${repairRequests.seasonNumber} = ${grain.seasonNumber}`
       : grain.targetArrChildId !== null && Number.isInteger(grain.targetArrChildId)
         ? sql`${repairRequests.targetChildIds} @> ${sql.raw(`ARRAY[${grain.targetArrChildId}]::integer[]`)}`
         : sql`true`;
-  const [open] = await tx
-    .select({ id: repairRequests.id })
+  return tx
+    .select({ scope: repairRequests.scope, targetChildIds: repairRequests.targetChildIds })
     .from(repairRequests)
     .where(
       and(
@@ -142,9 +151,15 @@ async function findOpenRepairForFix(
         // DESIGN-055 P6 decision 4: an Audio Preference touches no file, so it never holds up a Fix.
         ne(repairRequests.kind, 'audio_preference'),
       ),
-    )
-    .limit(1);
-  return open;
+    );
+}
+
+type OpenRepair = { scope: string; targetChildIds: readonly number[] };
+
+/** Whether an open repair on a Fix's grain holds it up: not a repair of episodes that a season Fix leaves out (OP1571). */
+function repairHoldsFix(repair: OpenRepair, fixScope: string, leftOut: readonly number[]): boolean {
+  const { scope, targetChildIds } = repair;
+  return fixScope !== 'season' || scope !== 'episode' || targetChildIds.length === 0 || !targetChildIds.every((id) => leftOut.includes(id));
 }
 
 /**
@@ -235,6 +250,35 @@ export async function openSeasonFixEpisodes(input: { db?: DbClient; mediaItemId:
   return new Set(open.flatMap((f) => actedOnEpisodeIds(f.actionsTaken)));
 }
 
+/**
+ * Whether an open season Fix of the title still holds one of these episodes (OP1571). A download is removed or imported
+ * whole, so a caller about to do either asks for every episode in it. An episode, or a season, that is not known counts as
+ * held.
+ */
+export async function openSeasonFixHolds(input: {
+  db?: DbClient;
+  mediaItemId: string;
+  episodes: ReadonlyArray<{ episodeId: number | null; seasonNumber: number | null }>;
+}): Promise<boolean> {
+  const open = await resolveDb(input.db)
+    .select({ season: fixRequests.targetSeason, actionsTaken: fixRequests.actionsTaken })
+    .from(fixRequests)
+    .where(
+      and(
+        eq(fixRequests.mediaItemId, input.mediaItemId),
+        eq(fixRequests.targetScope, 'season'),
+        inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+        sameWork(undefined),
+      ),
+    );
+  return open.some((fix) => {
+    const leftOut = leftOutEpisodeIds(fix.actionsTaken);
+    return input.episodes.some(
+      (e) => (e.seasonNumber === null || e.seasonNumber === fix.season) && (e.episodeId === null || !leftOut.includes(e.episodeId)),
+    );
+  });
+}
+
 function refuseOverlap(open: readonly FixGrain[], grain: FixGrain, seasons: EpisodeSeasons | undefined): void {
   const other = open.find((o) => fixesOverlap(o, grain, seasons));
   if (!other) return;
@@ -248,6 +292,22 @@ function refuseOverlap(open: readonly FixGrain[], grain: FixGrain, seasons: Epis
 /** What a refusal calls the target: an id or an "item" means nothing to the person reading it. */
 function targetNoun(scope: FixScope): string {
   return scope === 'item' ? 'movie' : scope;
+}
+
+/**
+ * DESIGN-005 D-09 / DESIGN-055 D-02 — the locks a new Fix or Repair Request opens under, held to the end of its
+ * transaction: the requester's, for the hourly budget, then the title's, so two people on one title take turns and the
+ * second sees what the first opened (OP1563, OP1571). Only createFixRequest and createRepairRequest call it, and it is the
+ * first thing in the transaction, also where a caller passes its own, so whoever waits here holds no row.
+ * One caller takes another advisory lock after these: the Seerr bridge smoke test, its own (`seerr-bridge-smoke`). Whoever
+ * holds that one reads and writes the smoke test's app setting, ends, and never waits for these two. So no two can wait for
+ * each other.
+ */
+export async function lockForNewRequest(tx: Transaction, input: { requesterId: string | null; mediaItemId: string }): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext('fix_requests'), hashtext(${input.requesterId ?? 'staff-tool'}))`,
+  );
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fix_titles'), hashtext(${input.mediaItemId}))`);
 }
 
 export interface CreateFixRequestInput {
@@ -306,17 +366,13 @@ export interface CreateFixRequestResult {
  * submissions can't slip past (R-47): hourly rate limit (admins bypass), one open fix
  * per (media_item_id, target_arr_child_id), kind-specific target validation (D-15),
  * and no fixes on tombstoned items (nothing to fix in the *arr). A second lock, per title, covers two
- * people at once. It is taken only here and always after the requester's, so no two calls can wait for each other.
+ * people at once (`lockForNewRequest`).
  */
 export async function createFixRequest(
   input: CreateFixRequestInput,
 ): Promise<CreateFixRequestResult> {
   return inTransaction(input.db, async (tx) => {
-    // Serialize this requester's submissions for the rate-limit count (D-09).
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext('fix_requests'), hashtext(${input.requesterId ?? 'staff-tool'}))`,
-    );
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fix_titles'), hashtext(${input.mediaItemId}))`);
+    await lockForNewRequest(tx, input);
 
     let requester: { id: string; email: string | null; displayName: string | null; roleId: string | null } | null = null;
     if (input.requesterId !== null) {
@@ -394,13 +450,13 @@ export async function createFixRequest(
     if (open || (await fixRunInTheWay(tx, { mediaItemId: input.mediaItemId, scope, targetArrChildId, seasonNumber, reason: input.reason }))) {
       throw new FixAlreadyOpenError(`A fix for this ${targetNoun(scope)} is already open.`);
     }
-    const openRepair = input.reason === 'missing_subtitles' ? undefined : await findOpenRepairForFix(tx, {
+    const openRepairs = input.reason === 'missing_subtitles' ? [] : await openRepairsForFix(tx, {
       mediaItemId: input.mediaItemId,
       scope,
       targetArrChildId,
       seasonNumber,
     });
-    if (openRepair) {
+    if (openRepairs.some((r) => repairHoldsFix(r, scope, input.leftOutEpisodeIds ?? []))) {
       throw new FixAlreadyOpenError(`A repair for this ${targetNoun(scope)} is already open.`);
     }
     if (input.reason !== 'missing_subtitles') {
@@ -473,11 +529,19 @@ export async function assertFixAllowed(input: {
   seasonNumber: number | null;
   /** Absent: a file repair (a subtitle request is never planned). */
   reason?: FixReason;
-  /** Reads the live episode list, only when a Fix of another grain is open on the title (OP1563). Absent: not checked early. */
+  /**
+   * Reads the live episode list and, for a season, the queue, only when a Fix of another grain or a repair of an episode in
+   * the season is open on the title (OP1563, OP1571). Absent: such a Fix is not checked early, and such a repair refuses.
+   */
   arr?: Pick<ArrClientBundle, 'read'>;
   arrItemId?: number;
 }): Promise<void> {
-  const others = await inTransaction(input.db, async (tx) => {
+  const refuseRepair = (): never => {
+    throw new FixAlreadyOpenError(`A repair for this ${targetNoun(input.scope)} is already open.`);
+  };
+  const { arr, arrItemId } = input;
+  const readable = arr !== undefined && arrItemId !== undefined;
+  const { others, repairs } = await inTransaction(input.db, async (tx) => {
     if (input.requesterId !== null && !input.requesterIsAdmin) {
       const [requester] = await tx
         .select({ roleId: users.roleId })
@@ -505,25 +569,25 @@ export async function assertFixAllowed(input: {
     if (open || (await fixRunInTheWay(tx, input))) {
       throw new FixAlreadyOpenError(`A fix for this ${targetNoun(input.scope)} is already open.`);
     }
-    const openRepair = input.reason === 'missing_subtitles' ? undefined : await findOpenRepairForFix(tx, {
+    if (input.reason === 'missing_subtitles') return { others: [], repairs: [] };
+    const repairs = await openRepairsForFix(tx, {
       mediaItemId: input.mediaItemId,
       scope: input.scope,
       targetArrChildId: input.targetArrChildId,
       seasonNumber: input.seasonNumber,
     });
-    if (openRepair) {
-      throw new FixAlreadyOpenError(`A repair for this ${targetNoun(input.scope)} is already open.`);
-    }
-    return input.reason === 'missing_subtitles' ? [] : openFixesOfOtherGrain(tx, input.mediaItemId, input);
+    // An episode's repair may be one the season Fix leaves out, which only the live queue can say.
+    if (repairs.some((r) => !readable || repairHoldsFix(r, input.scope, r.targetChildIds))) refuseRepair();
+    return { others: await openFixesOfOtherGrain(tx, input.mediaItemId, input), repairs };
   });
-  const { arr, arrItemId } = input;
-  if (others.length === 0 || arr === undefined || arrItemId === undefined) return;
+  if (!readable || (others.length === 0 && repairs.length === 0)) return;
   const episodes = await guardArrCall(`sonarr GET /episode?seriesId=${arrItemId}`, () =>
     arr.read.sonarr.listEpisodes(arrItemId),
   );
   // An episode with a copy in the queue is left out of a season Fix, so its own open Fix does not hold the season up.
   const files = episodes.map((e) => ({ arrChildId: e.id, episodeFileId: e.episodeFileId ?? null }));
   const leftOut = input.scope === 'season' ? leftOutStates(await readQueuedCopies(arr, arrItemId), files) : new Map();
+  if (repairs.some((r) => repairHoldsFix(r, input.scope, [...leftOut.keys()]))) refuseRepair();
   refuseOverlap(
     others,
     { scope: input.scope, targetArrChildId: input.targetArrChildId, seasonNumber: input.seasonNumber, leftOutEpisodeIds: [...leftOut.keys()] },
