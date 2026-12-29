@@ -1,8 +1,10 @@
 // DESIGN-055 D-07, D-15 — where one *arr queue record stands. Force Search, the Fix's own queue check, the open request
 // Force Search finds (owned-sonarr-import.ts) and the Release Pick all read the same answer; none keeps its own list.
-// Four readers differ on purpose, because they answer another question: the janitor (queue-cleanup.ts: what it may
-// remove, Lidarr's states included), the live phase chip (action-progress.ts, ADR-028's phases), Activity's stages
-// (activity/arr-adapter.ts, ADR-059) and the owned import's refusal of a failed download (owned-sonarr-import.ts).
+// Five readers differ on purpose, because they answer another question: the janitor (queue-cleanup.ts: what it may
+// remove, Lidarr's states included), the staff census of those same stuck imports (`queue-check` in
+// packages/sync/src/scripts/repair-guide.ts, which must match the janitor's class), the live phase chip
+// (action-progress.ts, ADR-028's phases), Activity's stages (activity/arr-adapter.ts, ADR-059) and the owned import's
+// refusal of a failed download (owned-sonarr-import.ts).
 const FAILED_STATES = new Set(['failed', 'failedpending']);
 const STUCK_STATES = new Set(['importblocked', 'importpending', 'importfailed']);
 const STOPPED_STATUSES = new Set(['paused', 'warning']);

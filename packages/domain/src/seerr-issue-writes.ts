@@ -492,9 +492,10 @@ const OPEN_FIX = new Set(['pending', 'actioned', 'search_triggered']);
  * What earns a resolve: among the Repair Requests and Fixes that name this issue, none is still open and the newest has
  * completed. Null otherwise (nothing linked, something still running, or the newest failed, timed out or was closed).
  * A subtitle request that timed out is left out when a repair of the file is linked too: nothing ever completes one, so
- * it always runs out and says nothing about the repair (OP1559). One that failed or that staff closed still counts, and
- * on its own a subtitle request decides. A report about subtitles is resolved only by a subtitle request that completed,
- * never by a repair of the file alone.
+ * it always runs out and says nothing about the repair (OP1559). One that failed or that staff closed still counts,
+ * until a later subtitle request for the same target supersedes it. On its own a subtitle request decides. A report about
+ * subtitles is resolved only by a subtitle request that completed, never by a repair of the file alone; nothing completes
+ * one today, so staff close those reports.
  */
 export async function resolveSourceFor(
   db: DbClient | undefined,
@@ -516,19 +517,23 @@ export async function resolveSourceFor(
       id: fixRequests.id,
       status: fixRequests.status,
       reason: fixRequests.reason,
+      scope: fixRequests.targetScope,
+      childId: fixRequests.targetArrChildId,
+      season: fixRequests.targetSeason,
       label: fixRequests.targetLabel,
       at: fixRequests.createdAt,
     })
     .from(fixRequests)
     .where(eq(fixRequests.seerrIssueId, seerrIssueId));
   const all = [
-    ...repairs.map((r) => ({ ...r, source: 'repair' as const, open: OPEN_REPAIR.has(r.status), subtitles: false })),
+    ...repairs.map((r) => ({ ...r, source: 'repair' as const, open: OPEN_REPAIR.has(r.status), subtitles: null })),
     ...fixes.map((f) => ({
       ...f,
       kind: null,
       source: 'fix' as const,
       open: OPEN_FIX.has(f.status),
-      subtitles: f.reason === 'missing_subtitles',
+      /** What a subtitle request was about: a later one for the same target supersedes it. */
+      subtitles: f.reason === 'missing_subtitles' ? `${f.scope}:${f.childId}:${f.season}` : null,
     })),
   ].sort((a, b) => a.at.getTime() - b.at.getTime() || a.id.localeCompare(b.id));
   if (all.length === 0 || all.some((r) => r.open)) return null;
@@ -537,8 +542,9 @@ export async function resolveSourceFor(
     .from(seerrIssues)
     .where(eq(seerrIssues.seerrIssueId, seerrIssueId));
   const aboutSubtitles = issue?.issueType === 3;
-  const ranOut = (r: (typeof all)[number]) => r.subtitles && r.status === 'timed_out';
-  const deciding = !aboutSubtitles && all.some((r) => !r.subtitles) ? all.filter((r) => !ranOut(r)) : all;
+  const counts = (r: (typeof all)[number], i: number) =>
+    r.subtitles === null || (r.status !== 'timed_out' && !all.slice(i + 1).some((x) => x.subtitles === r.subtitles));
+  const deciding = !aboutSubtitles && all.some((r) => r.subtitles === null) ? all.filter(counts) : all;
   const latest = deciding[deciding.length - 1]!;
   if (latest.status !== 'completed' || (aboutSubtitles && !latest.subtitles)) return null;
   return { kind: latest.source, id: latest.id, repairKind: latest.kind, targetLabel: latest.label };

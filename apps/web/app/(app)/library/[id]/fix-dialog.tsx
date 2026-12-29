@@ -322,6 +322,11 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
                     onRetry={() => retrySearch.mutate({ ...done.searchInput })}
                     retryLabel="Search again"
                     retryPending={retrySearch.isPending}
+                    staffAbout={{
+                      mediaItemId: item.id,
+                      episodeId: item.arrKind === 'sonarr' ? (done.searchInput.targetChildId ?? null) : null,
+                      label: done.targetLabel ?? item.title,
+                    }}
                   />
                   <p className="muted">
                     You can close this — the live status stays on the item and under Library → My

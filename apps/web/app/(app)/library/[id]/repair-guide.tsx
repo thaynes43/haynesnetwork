@@ -1192,6 +1192,11 @@ export function RepairGuide({
                       onRetry={() => retrySearch.mutate({ ...done.searchInput })}
                       retryLabel="Search again"
                       retryPending={retrySearch.isPending}
+                      staffAbout={{
+                        mediaItemId: item.id,
+                        episodeId: item.arrKind === 'sonarr' ? (done.searchInput.targetChildId ?? null) : null,
+                        label: done.targetLabel ?? item.title,
+                      }}
                     />
                     <p className="muted">
                       You can close this. The live status stays on the title and under{' '}
