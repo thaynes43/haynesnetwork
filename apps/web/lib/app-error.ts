@@ -11,7 +11,7 @@ const APP_CODE_COPY: Record<string, string> = {
   CONCURRENT_TRANSITION: 'That user’s role changed under you — refresh and try again.',
   // DESIGN-005 D-17 — media ledger / fix / restore codes.
   FIX_RATE_LIMIT_EXCEEDED: 'You have reached your hourly limit of media actions. Give it a little while and try again.',
-  FIX_ALREADY_OPEN: 'A fix or repair for this is already open, so nothing was changed.',
+  FIX_ALREADY_OPEN: 'A fix or repair that covers this, or part of it, is already open, so nothing was changed.',
   FIX_TARGET_REQUIRED: 'Pick the episode or album that needs fixing first.',
   LEDGER_ITEM_TOMBSTONED: 'This item is no longer in the media manager — nothing to fix.',
   // OP1559 — nothing about a record here: most of these failures happen before anything is written.

@@ -10,6 +10,7 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { signIn } from './support/helpers';
 import { readRuntimeEnv } from './support/env';
+import { closeOpenFixes } from './support/open-fixes';
 import { repairGuideGrabIdFor, type RecordedArrWrite } from './support/stub-arr';
 
 const REMEDY_LABELS = [
@@ -81,7 +82,11 @@ test.describe.configure({ mode: 'serial' });
 
 test.describe('the Repair Guide (ADR-109 / DESIGN-055, PLAN-077 P1)', () => {
   test.beforeAll(async ({ browser }) => {
-    await asAdmin(browser, (page) => setRemedies(page, true));
+    await asAdmin(browser, async (page) => {
+      // A season Fix is refused while an episode in it is being fixed (OP1563), and library.spec.ts leaves one waiting.
+      await closeOpenFixes(page);
+      await setRemedies(page, true);
+    });
   });
 
   test.afterAll(async ({ browser }) => {
@@ -90,24 +95,7 @@ test.describe('the Repair Guide (ADR-109 / DESIGN-055, PLAN-077 P1)', () => {
       // Switch every remedy off FIRST (later specs expect today's Fix dialog), then close the season Fix this file
       // opened so no later spec meets an open fix.
       await setRemedies(page, false);
-      await page.goto('/admin/fixes');
-      // The list loads after the page; counting the close buttons before it arrives found none and left the season
-      // Fix open for later specs (seen by seerr-bridge.spec.ts, PLAN-077 P7).
-      await expect(page.locator('.admin-table tbody tr').first()).toBeVisible();
-      const row = page
-        .locator('.admin-table tbody tr')
-        .filter({ hasText: 'Breaking Prod' })
-        .filter({ hasText: 'Season 1' });
-      const closeButtons = row.getByRole('button', { name: /Close the open fix/ });
-      if ((await closeButtons.count()) > 0) {
-        // The two-step ConfirmButton (ADR-014): arm, wait past its double-click guard, confirm.
-        await closeButtons.first().click();
-        const confirmClose = row.getByRole('button', { name: /Confirm closing the fix/ });
-        await expect(confirmClose).toBeVisible();
-        await page.waitForTimeout(350);
-        await confirmClose.click();
-        await expect(row.getByRole('button', { name: /Close the open fix|Confirm closing the fix/ })).toHaveCount(0);
-      }
+      await closeOpenFixes(page);
     });
   });
 

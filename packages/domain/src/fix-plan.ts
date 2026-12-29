@@ -27,6 +27,7 @@ import {
   type CurrentFileIdentity,
   type EpisodeGrab,
   type FileGrab,
+  type LeftOutEpisode,
   type ReplacementVerdict,
   type SameReleaseBasis,
 } from './fix-guards';
@@ -132,7 +133,15 @@ export interface SeasonPlan {
   /** Downloads to mark failed: every on-disk episode they back was chosen. */
   marks: SeasonMark[];
   /** Packs left alone: they also back on-disk episodes the person marked fine. */
-  heldBack: Array<{ sourceTitle: string | null; chosen: PlanEpisode[]; others: PlanEpisode[] }>;
+  heldBack: Array<{
+    sourceTitle: string | null;
+    chosen: PlanEpisode[];
+    others: PlanEpisode[];
+    /** One of the others has a copy in the download queue, and marking this download could disturb it (OP1563). */
+    copyFound?: boolean;
+  }>;
+  /** Episodes with a copy in the download queue: nothing is marked, deleted or searched for them (OP1563). */
+  leftOut: LeftOutEpisode[];
   /** Chosen episodes with no download record while others have one: left for an episode Fix. */
   noRecord: PlanEpisode[];
   /** Delete mode: the files the Fix deletes (each passed its Replacement Preview). */
@@ -345,6 +354,11 @@ const UNCHECKED: PlanReplacement = { verdict: 'unchecked', candidate: null, basi
  * the caller never deletes on an unread preview).
  */
 export async function planFix(input: PlanFixInput): Promise<FixPlan> {
+  return (await planFixWithEpisodes(input)).plan;
+}
+
+/** The plan with the live episode list it was made from (empty for a movie). */
+export async function planFixWithEpisodes(input: PlanFixInput): Promise<{ plan: FixPlan; children: MediaChildTarget[] }> {
   const db = resolveDb(input.db);
   const [item] = await db
     .select({
@@ -368,17 +382,19 @@ export async function planFix(input: PlanFixInput): Promise<FixPlan> {
     seasonNumber: input.seasonNumber,
   });
 
-  if (item.arrKind === 'radarr') return planMovie(input, item.arrItemId);
+  if (item.arrKind === 'radarr') return { plan: await planMovie(input, item.arrItemId), children: [] };
 
+  // Read before anything else: planning can take a minute, and a season with only copies on their way needs no more.
+  const copies = resolved.scope === 'season' ? await readQueuedCopies(input.arr, item.arrItemId) : new Map();
   const children = await listMediaChildren({ db: input.db, arr: input.arr, mediaItemId: item.id });
   const history = await guardArrCall(`sonarr GET /history/series?seriesId=${item.arrItemId}`, () =>
     input.arr.read.sonarr.getSeriesReleaseHistory(item.arrItemId),
   );
   const latest = latestGrabsByEpisode(history);
   if (resolved.scope === 'season') {
-    return planSeason(input, item.arrItemId, resolved.seasonNumber!, children, history, latest);
+    return { plan: await planSeason(input, item.arrItemId, resolved.seasonNumber!, children, history, latest, copies), children };
   }
-  return planEpisode(input, item.arrItemId, resolved.targetChildId!, children, history, latest);
+  return { plan: await planEpisode(input, item.arrItemId, resolved.targetChildId!, children, history, latest), children };
 }
 
 async function planMovie(input: PlanFixInput, movieId: number): Promise<FixPlan> {
@@ -448,22 +464,68 @@ export async function assertNoCopyOnItsWay(
   target: { arrKind: ArrKind; arrItemId: number; scope: FixScope; episodeId: number | null },
 ): Promise<void> {
   if (target.arrKind !== 'sonarr' || target.scope !== 'episode' || target.episodeId === null) return;
-  const queue = await guardArrCall(`sonarr GET /queue?seriesIds=${target.arrItemId}`, () =>
-    arr.read.sonarr.getQueue(target.arrItemId),
-  );
-  const states = queue.filter((r) => r.episodeId === target.episodeId).map(queueRecordState);
-  if (states.includes('on_its_way')) {
+  const state = (await readQueuedCopies(arr, target.arrItemId)).get(target.episodeId);
+  if (state === 'on_its_way') {
     throw new FixRefusedError(
       'on_its_way',
       'A new copy of this episode is already on its way, so nothing was changed. If it is still wrong once the new copy is in, use Fix again.',
     );
   }
-  if (states.includes('stopped')) {
+  if (state === 'stopped') {
     throw new FixRefusedError(
       'download_stopped',
       'A new copy of this episode was found, but its download has stopped, so nothing was changed. Staff can get it going again.',
     );
   }
+}
+
+/** Episodes of a series with a copy in the download queue that a Fix must not touch, and where that copy stands. */
+export type QueuedCopies = ReadonlyMap<number, LeftOutEpisode['state']>;
+
+export async function readQueuedCopies(arr: Pick<ArrClientBundle, 'read'>, seriesId: number): Promise<QueuedCopies> {
+  const queue = await guardArrCall(`sonarr GET /queue?seriesIds=${seriesId}`, () => arr.read.sonarr.getQueue(seriesId));
+  const copies = new Map<number, LeftOutEpisode['state']>();
+  for (const record of queue) {
+    const state = queueRecordState(record);
+    if (record.episodeId == null || (state !== 'on_its_way' && state !== 'stopped')) continue;
+    if (state === 'on_its_way' || !copies.has(record.episodeId)) copies.set(record.episodeId, state);
+  }
+  return copies;
+}
+
+/** The same, with every episode that shares a file with one of them: deleting that file would delete theirs too. */
+export function withSharedFiles(copies: QueuedCopies, children: readonly MediaChildTarget[]): QueuedCopies {
+  const all = new Map(copies);
+  for (const c of children) {
+    const state = copies.get(c.arrChildId);
+    if (!state || !c.episodeFileId) continue;
+    for (const o of children) if (o.episodeFileId === c.episodeFileId && !all.has(o.arrChildId)) all.set(o.arrChildId, state);
+  }
+  return all;
+}
+
+/** A season Fix in which every episode has a copy coming (OP1563): the episode Fix's own answer, for all of them. */
+export function seasonCopiesRefusal(leftOut: readonly LeftOutEpisode[]): FixRefusedError {
+  return leftOut.some((e) => e.state === 'stopped')
+    ? new FixRefusedError(
+        'download_stopped',
+        'New copies of these episodes were found, but a download has stopped, so nothing was changed. Staff can get it going again.',
+      )
+    : new FixRefusedError(
+        'on_its_way',
+        'New copies of these episodes are already on their way, so nothing was changed. If an episode is still wrong once its new copy is in, use Fix again.',
+      );
+}
+
+/** Whether a season plan would act on an episode whose copy turned up after the plan was read. */
+export function seasonPlanTouches(plan: SeasonPlan, copies: QueuedCopies, children: readonly MediaChildTarget[]): boolean {
+  const touched = new Set([
+    ...plan.searchEpisodeIds,
+    ...plan.deletes.map((d) => d.episode.episodeId),
+    ...plan.marks.flatMap((m) => m.grabbedEpisodeIds),
+    ...(plan.wholeSeason ? children.filter((c) => c.seasonNumber === plan.seasonNumber).map((c) => c.arrChildId) : []),
+  ]);
+  return [...withSharedFiles(copies, children).keys()].some((id) => touched.has(id));
 }
 
 /**
@@ -567,6 +629,7 @@ async function planSeason(
   children: readonly MediaChildTarget[],
   history: readonly ArrReleaseHistoryRecord[],
   latest: ReadonlyMap<number, EpisodeGrab>,
+  queued: QueuedCopies,
 ): Promise<SeasonPlan> {
   const seasonEpisodes = children.filter((c) => c.seasonNumber === seasonNumber);
   if (seasonEpisodes.length === 0) {
@@ -575,12 +638,20 @@ async function planSeason(
   const onDisk = seasonEpisodes.filter((c) => c.hasFile).map((c) => c.arrChildId);
   // Without the season guard (or with no choice named) the Fix covers every on-disk episode, as today.
   const named = input.remedies.season_guard && input.episodeIds !== undefined;
-  const chosenIds = named ? onDisk.filter((id) => input.episodeIds!.includes(id)) : onDisk;
-  const wholeSeason = chosenIds.length === onDisk.length && onDisk.length > 0;
+  const wantedIds = named ? onDisk.filter((id) => input.episodeIds!.includes(id)) : onDisk;
+  const wholeSeason = wantedIds.length === onDisk.length && onDisk.length > 0;
+  // OP1563: an episode with a copy in the queue is left out, and so is one that shares its file.
+  const copies = withSharedFiles(queued, children);
+  const chosenIds = wantedIds.filter((id) => !copies.has(id));
+  const leftOut = (named ? seasonEpisodes.filter((c) => wantedIds.includes(c.arrChildId)) : seasonEpisodes).flatMap((c) => {
+    const state = copies.get(c.arrChildId);
+    return state ? [{ episodeId: c.arrChildId, label: c.label, state }] : [];
+  });
+  if (wantedIds.length > 0 && chosenIds.length === 0) throw seasonCopiesRefusal(leftOut);
   // Guard off: every backing download is marked and episodes without a record are simply searched (today's Fix).
   const split = input.remedies.season_guard
     ? splitSeasonByDownload(latest, onDisk, chosenIds)
-    : { ...splitSeasonByDownload(latest, onDisk, onDisk), noRecord: [] };
+    : { ...splitSeasonByDownload(latest, chosenIds, chosenIds), noRecord: [] };
   const ref = (id: number) => episodeRef(children, id);
   const anyRecord = chosenIds.some((id) => latest.has(id));
 
@@ -601,6 +672,12 @@ async function planSeason(
           if (h.eventType === 'grabbed' && h.downloadId === d.downloadId && h.episodeId !== null) grabbed.add(h.episodeId);
         }
       }
+      // Marking fails the whole download, and the *arr may then search every episode it was grabbed for (D-25).
+      const coming = [...grabbed].filter((id) => copies.has(id));
+      if (coming.length > 0) {
+        heldBack.push({ sourceTitle: d.sourceTitle, chosen: d.episodeIds.map(ref), others: coming.map(ref), copyFound: true });
+        continue;
+      }
       marks.push({
         grabId: d.grabId,
         downloadKey: d.downloadKey,
@@ -611,7 +688,12 @@ async function planSeason(
       });
     }
     for (const h of split.heldBack) {
-      heldBack.push({ sourceTitle: h.sourceTitle, chosen: h.chosen.map(ref), others: h.others.map(ref) });
+      heldBack.push({
+        sourceTitle: h.sourceTitle,
+        chosen: h.chosen.map(ref),
+        others: h.others.map(ref),
+        ...(h.others.some((id) => copies.has(id)) ? { copyFound: true } : {}),
+      });
     }
     for (const id of split.noRecord) noRecord.push(ref(id));
     searchEpisodeIds = marks.flatMap((m) => m.episodes.map((e) => e.episodeId));
@@ -657,11 +739,21 @@ async function planSeason(
   }
 
   // Today's season Fix searches the whole season when everything on disk was chosen and acted on.
-  const actedOnAll =
+  const heldForCopy = heldBack.filter((h) => h.copyFound);
+  const actedOnRest =
     wholeSeason &&
-    heldBack.length === 0 &&
+    heldBack.length === heldForCopy.length &&
     noRecord.length === 0 &&
     refused.length === 0;
+  const actedOnAll = actedOnRest && leftOut.length === 0 && heldForCopy.length === 0;
+  if (actedOnRest && !actedOnAll) {
+    // A season search would search the left-out episodes too, so the rest of the season is searched by id: what is on
+    // disk, and what is missing and monitored, as the season search does.
+    const kept = new Set(heldForCopy.flatMap((h) => h.chosen.map((e) => e.episodeId)));
+    searchEpisodeIds = seasonEpisodes
+      .filter((c) => (c.hasFile || c.monitored) && !copies.has(c.arrChildId) && !kept.has(c.arrChildId))
+      .map((c) => c.arrChildId);
+  }
   const actionable = mode === 'blocklist' ? marks.length > 0 : deletes.length > 0;
   return {
     kind: 'season',
@@ -671,6 +763,7 @@ async function planSeason(
     chosen: chosenIds.map(ref),
     marks,
     heldBack,
+    leftOut,
     noRecord,
     deletes,
     refused,
@@ -683,6 +776,7 @@ async function planSeason(
       marks: marks.map((m) => m.grabId).sort((a, b) => a - b),
       deletes: deletes.map((d) => d.file.fileId).sort((a, b) => a - b),
       search: actedOnAll ? 'season' : [...searchEpisodeIds].sort((a, b) => a - b),
+      ...(leftOut.length > 0 ? { leftOut: leftOut.map((e) => e.episodeId) } : {}),
     }),
   };
 }
@@ -848,6 +942,8 @@ export async function previewFix(
     scope: resolved.scope,
     targetArrChildId: resolved.targetChildId,
     seasonNumber: resolved.seasonNumber,
+    arr: input.arr,
+    arrItemId: item.arrItemId,
   });
   return planFix(input);
 }

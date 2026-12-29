@@ -378,6 +378,58 @@ export function fixDoneLead(done: {
     .join(' ');
 }
 
+type SeasonGuidePlan = Extract<GuidePlan, { kind: 'season' }>;
+export type LeftOutEpisode = SeasonGuidePlan['leftOut'][number];
+
+/** "HaynesTower and HaynesOps". */
+export const andList = (names: readonly string[]) =>
+  names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+
+/**
+ * DESIGN-005 D-15 (OP1563) — the episodes a season Fix leaves out because a new copy was already found. A stopped one
+ * has its own line, since staff are the way on for it.
+ */
+export function leftOutLines(
+  leftOut: readonly LeftOutEpisode[] | undefined,
+): Array<{ text: string; stopped: LeftOutEpisode | null }> {
+  const coming = (leftOut ?? []).filter((e) => e.state === 'on_its_way').map((e) => e.label);
+  return [
+    ...(coming.length > 0
+      ? [
+          {
+            text: `${andList(coming)} already ${plural(coming.length, 'has a new copy on its way', 'have new copies on their way')}, so nothing is changed for ${plural(coming.length, 'it', 'them')}.`,
+            stopped: null,
+          },
+        ]
+      : []),
+    ...(leftOut ?? [])
+      .filter((e) => e.state === 'stopped')
+      .map((e) => ({
+        text: `A new copy of ${e.label} was found, but its download has stopped, so nothing is changed for it. Staff can get it going again.`,
+        stopped: e,
+      })),
+  ];
+}
+
+/** Why a season Fix leaves a pack alone, and what to do instead. */
+export function heldBackText(h: {
+  chosen: ReadonlyArray<{ label: string }>;
+  others: ReadonlyArray<{ label: string }>;
+  copyFound?: boolean;
+}): string {
+  const list = (episodes: ReadonlyArray<{ label: string }>) => episodes.map((e) => e.label).join(', ');
+  const from = `${list(h.chosen)} came in a pack that also holds ${list(h.others)}`;
+  return h.copyFound
+    ? `${from}. Blocking it could disturb a new copy that was already found, so fix ${plural(h.chosen.length, 'that episode on its own', 'those episodes one at a time')} from the episode list.`
+    : `${from}, which you marked fine. Blocking it would cost those too, so fix ${plural(h.chosen.length, 'that episode on its own', 'those episodes one at a time')} from the episode list.`;
+}
+
+/** A season Fix that searched past a pack without blocking it; null when it did not. */
+export function packKeptText(labels: readonly string[] | undefined): string | null {
+  if (!labels || labels.length === 0) return null;
+  return `${andList(labels)} came in a pack that also holds an episode with a new copy already found. That pack is not blocked, so the search can pick it again.`;
+}
+
 /** The create call's guide fields for a confirmed plan: the digest, and the choices the plan was built on. */
 export function confirmFieldsFor(plan: GuidePlan, episodeIds: number[] | undefined): Record<string, unknown> {
   return {

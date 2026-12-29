@@ -270,6 +270,7 @@ export async function runSecondCopyFix(input: RunSecondCopyFixInput): Promise<Se
       mediaItemId: input.mediaItemId,
       scope: 'episode',
       targetArrChildId: plan.episode.id,
+      episodeSeasons: new Map([[plan.episode.id, input.seasonNumber]]),
       targetLabel: plan.episode.label,
       reason: 'wrong_content',
     }));

@@ -22,6 +22,7 @@ import { guardArrCall, listMediaChildren, type MediaChildTarget } from './media-
 import { resolveSearchTarget, type SearchScope } from './action-scope';
 import type { ArrClientBundle } from './arr-clients';
 import { OPEN_FIX_STATUSES } from './fix-requests';
+import { leftOutEpisodeIds } from './fix-guards';
 import { OPEN_REPAIR_STATUSES } from './repair-requests';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 import {
@@ -743,7 +744,8 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
       arr: input.arr,
       mediaItemId: fix.mediaItemId,
     });
-    const seasonChildren = children.filter((c) => c.seasonNumber === fix.targetSeason);
+    const leftOut = leftOutEpisodeIds(fix.actionsTaken);
+    const seasonChildren = children.filter((c) => c.seasonNumber === fix.targetSeason && !leftOut.includes(c.arrChildId));
     if (seasonChildren.length > 0) {
       return projectRollup(seasonChildren, queue, events, now, anchorAt);
     }

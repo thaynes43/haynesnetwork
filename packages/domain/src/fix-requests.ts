@@ -12,7 +12,7 @@ import {
   type FixStatus,
   type Transaction,
 } from '@hnet/db';
-import { and, eq, gt, gte, inArray, ne, sql } from 'drizzle-orm';
+import { and, eq, gt, gte, inArray, ne, notInArray, sql } from 'drizzle-orm';
 import type { SonarrClient } from '@hnet/arr/read';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -26,6 +26,9 @@ import { inTransaction, resolveDb } from './db-client';
 import { seerrIssueLinkFor } from './seerr-issue-link';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
 import { resolveFixTarget, type FixScope, type SearchScope } from './action-scope';
+import type { ArrClientBundle } from './arr-clients';
+import { leftOutEpisodeIds } from './fix-guards';
+import { guardArrCall } from './media-children';
 import {
   endLeavesFixOpen,
   findHeldFixGrab,
@@ -150,6 +153,52 @@ function sameWork(reason: FixReason | undefined) {
     : ne(fixRequests.reason, 'missing_subtitles');
 }
 
+/** The live episode list's seasons, by episode id: read from Sonarr by the caller, never taken from a client. */
+export type EpisodeSeasons = ReadonlyMap<number, number>;
+
+type FixGrain = { scope: string; targetArrChildId: number | null; seasonNumber: number | null };
+
+/** Whether two file Fixes of one title cover the same episode. An episode whose season is not known counts as covered. */
+function fixesOverlap(a: FixGrain, b: FixGrain, seasons: EpisodeSeasons | undefined): boolean {
+  if (a.scope === 'item' || b.scope === 'item') return true;
+  if (a.scope === b.scope) return a.targetArrChildId === b.targetArrChildId && a.seasonNumber === b.seasonNumber;
+  const [season, episode] = a.scope === 'season' ? [a, b] : [b, a];
+  const known = episode.targetArrChildId === null ? undefined : seasons?.get(episode.targetArrChildId);
+  return known === undefined || season.seasonNumber === null || known === season.seasonNumber;
+}
+
+/**
+ * DESIGN-005 D-09 (OP1563) — the open file Fixes of the title that are not on this Fix's own grain but may cover the same
+ * episodes. A subtitle request takes no part, on either side.
+ */
+async function openFixesOfOtherGrain(tx: Transaction, mediaItemId: string, grain: FixGrain): Promise<FixGrain[]> {
+  return tx
+    .select({
+      scope: fixRequests.targetScope,
+      targetArrChildId: fixRequests.targetArrChildId,
+      seasonNumber: fixRequests.targetSeason,
+    })
+    .from(fixRequests)
+    .where(
+      and(
+        eq(fixRequests.mediaItemId, mediaItemId),
+        ne(fixRequests.targetScope, grain.scope as FixScope),
+        inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+        sameWork(undefined),
+      ),
+    );
+}
+
+function refuseOverlap(open: readonly FixGrain[], grain: FixGrain, seasons: EpisodeSeasons | undefined): void {
+  const other = open.find((o) => fixesOverlap(o, grain, seasons));
+  if (!other) return;
+  throw new FixAlreadyOpenError(
+    other.scope === 'episode'
+      ? 'A fix for part of this season is already open.'
+      : `A fix that covers this ${targetNoun(grain.scope as FixScope)} is already open.`,
+  );
+}
+
 /** What a refusal calls the target: an id or an "item" means nothing to the person reading it. */
 function targetNoun(scope: FixScope): string {
   return scope === 'item' ? 'movie' : scope;
@@ -176,6 +225,11 @@ export interface CreateFixRequestInput {
   targetArrChildId?: number | null;
   /** Sonarr season number — for the 'season' scope. */
   seasonNumber?: number | null;
+  /**
+   * Sonarr — the live episode list's seasons, so an episode and its season never have a file Fix open at once (OP1563).
+   * Without it such a Fix is refused while the other kind is open on the title.
+   */
+  episodeSeasons?: EpisodeSeasons;
   /** Display-durable label, e.g. 'S06E02 · Rich' / album title / 'Season 6'. */
   targetLabel?: string | null;
   reason: FixReason;
@@ -202,7 +256,8 @@ export interface CreateFixRequestResult {
  * Guards inside the same transaction, under a per-requester advisory lock so parallel
  * submissions can't slip past (R-47): hourly rate limit (admins bypass), one open fix
  * per (media_item_id, target_arr_child_id), kind-specific target validation (D-15),
- * and no fixes on tombstoned items (nothing to fix in the *arr).
+ * and no fixes on tombstoned items (nothing to fix in the *arr). A second lock, per title, covers two
+ * people at once. It is taken only here and always after the requester's, so no two calls can wait for each other.
  */
 export async function createFixRequest(
   input: CreateFixRequestInput,
@@ -212,6 +267,7 @@ export async function createFixRequest(
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtext('fix_requests'), hashtext(${input.requesterId ?? 'staff-tool'}))`,
     );
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fix_titles'), hashtext(${input.mediaItemId}))`);
 
     let requester: { id: string; email: string | null; displayName: string | null; roleId: string | null } | null = null;
     if (input.requesterId !== null) {
@@ -298,6 +354,10 @@ export async function createFixRequest(
     if (openRepair) {
       throw new FixAlreadyOpenError(`A repair for this ${targetNoun(scope)} is already open.`);
     }
+    if (input.reason !== 'missing_subtitles') {
+      const grain = { scope, targetArrChildId, seasonNumber };
+      refuseOverlap(await openFixesOfOtherGrain(tx, input.mediaItemId, grain), grain, input.episodeSeasons);
+    }
 
     const createdSnapshot: FixActionEntry = {
       step: 'created',
@@ -364,8 +424,11 @@ export async function assertFixAllowed(input: {
   seasonNumber: number | null;
   /** Absent: a file repair (a subtitle request is never planned). */
   reason?: FixReason;
+  /** Reads the live episode list, only when a Fix of another grain is open on the title (OP1563). Absent: not checked early. */
+  arr?: Pick<ArrClientBundle, 'read'>;
+  arrItemId?: number;
 }): Promise<void> {
-  return inTransaction(input.db, async (tx) => {
+  const others = await inTransaction(input.db, async (tx) => {
     if (input.requesterId !== null && !input.requesterIsAdmin) {
       const [requester] = await tx
         .select({ roleId: users.roleId })
@@ -402,7 +465,14 @@ export async function assertFixAllowed(input: {
     if (openRepair) {
       throw new FixAlreadyOpenError(`A repair for this ${targetNoun(input.scope)} is already open.`);
     }
+    return input.reason === 'missing_subtitles' ? [] : openFixesOfOtherGrain(tx, input.mediaItemId, input);
   });
+  const { arr, arrItemId } = input;
+  if (others.length === 0 || arr === undefined || arrItemId === undefined) return;
+  const episodes = await guardArrCall(`sonarr GET /episode?seriesId=${arrItemId}`, () =>
+    arr.read.sonarr.listEpisodes(arrItemId),
+  );
+  refuseOverlap(others, input, new Map(episodes.map((e) => [e.id, e.seasonNumber])));
 }
 
 /** The lifecycle steps recordFixAction may land (D-09; 'completed' is completeFixRequests'). */
@@ -769,9 +839,13 @@ export async function completeFixRequests(
         }
         if (matchedEventIds.length !== replacementIds.length) continue;
       }
+      // A season Fix's own work never includes an episode it left out, whose copy was already coming (OP1563).
+      const leftOut = leftOutEpisodeIds(fix.actionsTaken).map(String);
       const childMatch =
         fix.targetArrChildId === null
-          ? sql`true`
+          ? leftOut.length > 0
+            ? notInArray(sql`coalesce(${ledgerEvents.payload}->>'episodeId', '')`, leftOut)
+            : sql`true`
           : sql`(${ledgerEvents.payload}->>'episodeId' = ${String(fix.targetArrChildId)}
               OR ${ledgerEvents.payload}->>'albumId' = ${String(fix.targetArrChildId)})`;
       const [ordinaryEvent] = replacementIds ? [] : await tx

@@ -21,7 +21,7 @@ import type { ArrRelease } from '@hnet/arr';
 import { eq } from 'drizzle-orm';
 import { resolveDb } from './db-client';
 import { FixRefusedError, LedgerItemTombstonedError, NotFoundError } from './errors';
-import { assertFixAllowed } from './fix-requests';
+import { assertFixAllowed, type EpisodeSeasons } from './fix-requests';
 import { guardArrCall, listMediaChildren } from './media-children';
 import { resolveFixTarget } from './action-scope';
 import {
@@ -150,6 +150,8 @@ export interface LanguagePlanRead {
   release: ArrRelease | null;
   /** The release cache key the list lives under (forgotten after a grab). */
   listKey: string;
+  /** The episode's season, from Sonarr (empty for a movie). */
+  episodeSeasons: EpisodeSeasons;
 }
 
 export interface PlanLanguageInput extends PlanFixInput {
@@ -344,7 +346,8 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
       candidateKey,
     }),
   };
-  return { plan, release, listKey: releaseListKey(target) };
+  const episodeSeasons = new Map(target.kind === 'sonarr' ? [[target.episodeId, target.seasonNumber]] : []);
+  return { plan, release, listKey: releaseListKey(target), episodeSeasons };
 }
 
 /**
@@ -382,6 +385,8 @@ export async function previewRepairPlan(
     scope: resolved.scope,
     targetArrChildId: resolved.targetChildId,
     seasonNumber: resolved.seasonNumber,
+    arr: input.arr,
+    arrItemId: item.arrItemId,
   });
   return (await readLanguagePlan({ ...input, wantedLanguage: input.wantedLanguage! })).plan;
 }

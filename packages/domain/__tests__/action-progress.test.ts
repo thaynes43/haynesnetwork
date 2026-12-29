@@ -1034,6 +1034,8 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
   });
 
   it('season roll-up: per-child episode phases + least-advanced headline', async () => {
+    // Episodes other tests here left with an open Fix are in season 1 (an unknown season would refuse this one, OP1563).
+    const open = await t.db.select({ id: fixRequests.targetArrChildId }).from(fixRequests).where(eq(fixRequests.mediaItemId, sonarrItemId));
     const { fixRequestId } = await createFixRequest({
       db: t.db,
       requesterId: memberId,
@@ -1041,6 +1043,7 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
       mediaItemId: sonarrItemId,
       scope: 'season',
       seasonNumber: 5,
+      episodeSeasons: new Map(open.flatMap((f) => (f.id === null ? [] : [[f.id, 1] as const]))),
       targetLabel: 'Season 5',
       reason: 'wrong_version_quality',
     });
