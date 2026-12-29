@@ -36,6 +36,7 @@ import { llAcquiredFormats } from '../src/ll-release-record';
 import { liveLlFormatOwners } from '../src/ll-release';
 import { getBookRequestDetail } from '../src/book-requests';
 import { buildLazyLibrarianBundle } from '../src/lazylibrarian-clients';
+import { capturedWork, replayFetch } from '../../goodreads/__tests__/fixtures/google-books-replay';
 import { bootMigratedDb, createUser, type TestDb } from './helpers';
 
 let t: TestDb;
@@ -798,7 +799,13 @@ it('an omnibus ISBN falls through to a guarded English title lookup', async () =
       author: 'Brandon Sanderson',
       confirmComic: true,
     },
-    { title: 'Mistborn', author: 'Brandon Sanderson', language: 'en', confirmComic: true },
+    {
+      title: 'Mistborn',
+      author: 'Brandon Sanderson',
+      language: 'en',
+      confirmComic: true,
+      accept: expect.any(Function),
+    },
   ]);
   // The second format reuses the book the first one found: no third lookup, one queue each.
   expect(f.queue.mock.calls.map(([id, format]) => `${id} ${format}`).sort()).toEqual([
@@ -1769,6 +1776,165 @@ it('the shared English-edition pass verifies native editions for comics before s
   expect(report.switched).toBe(0);
   expect((await request()).llBookId).toBe('foreign');
   expect(paths.some((path) => path.includes('/volumes/english'))).toBe(true);
+});
+
+describe('OP1567: the English lookup walks real Google Books answers to the exact edition', () => {
+  const dune = capturedWork('Dune');
+  const duneBook: BookListCandidate = {
+    ...book,
+    title: dune.title,
+    authors: dune.authors,
+    edition: null,
+  };
+  const replayClient = (fetchImpl: typeof fetch) =>
+    new GoogleBooksClient({
+      baseUrl: 'http://fixture.invalid/books/v1',
+      apiKey: 'fixture',
+      retries: 0,
+      fetchImpl,
+    });
+
+  it('a Dune request resolves to "Dune", ranked after "Dune (Movie Tie-In)" in the same answer', async () => {
+    await addBookListItem({ db: t.db, userId, book: duneBook });
+    await requestListBook({ db: t.db, userId, workKey: book.workKey });
+    const f = fixture([llBook({ bookId: '74t50gEACAAJ', title: 'Dune', author: 'Frank Herbert' })]);
+    const { fetchImpl, calls } = replayFetch(dune);
+    await runListBookRequests({ db: t.db, ...f, gb: replayClient(fetchImpl), now });
+    const rows = await getListRequests({ db: t.db, userId });
+    expect(rows.map((r) => r.llBookId)).toEqual(['74t50gEACAAJ', '74t50gEACAAJ']);
+    expect(rows.every((r) => r.mintBackoffCount === 0)).toBe(true);
+    // The plain top hit is the tie-in (confirmed, refused), then one English search and one confirm; the second
+    // format reuses the book the first found.
+    expect(calls).toEqual([
+      'search intitle:Dune+inauthor:Frank Herbert',
+      'volume q_5WzQEACAAJ',
+      'search en intitle:Dune+inauthor:Frank Herbert',
+      'volume 74t50gEACAAJ',
+    ]);
+    expect(f.queue.mock.calls.map(([id, format]) => `${id} ${format}`).sort()).toEqual([
+      '74t50gEACAAJ audiobook',
+      '74t50gEACAAJ ebook',
+    ]);
+  });
+
+  it('the shared English-edition pass switches a list row on a foreign edition to "Dune"', async () => {
+    await addBookListItem({ db: t.db, userId, book: duneBook });
+    await requestListBook({ db: t.db, userId, workKey: book.workKey });
+    await t.db.transaction((tx) =>
+      updateBookRequests(
+        tx,
+        { writer: 'fixture', reason: 'll_reconciled' },
+        eq(bookRequests.listWorkKey, book.workKey),
+        { llBookId: 'foreign' },
+      ),
+    );
+    const { fetchImpl, calls } = replayFetch(dune);
+    const { runEnglishEditionPass } = await import('../src/english-edition');
+    const report = await runEnglishEditionPass({
+      db: t.db,
+      now,
+      snapshot: new Map([
+        ['foreign', llBook({ bookId: 'foreign', title: 'Dune', author: 'Frank Herbert', language: 'fr' })],
+      ]),
+      resolver: { gb: replayClient(fetchImpl), consumer: 'goodreads' },
+    });
+    // One lookup for the two formats of the one request: the identical list row reuses its answer.
+    expect(report).toMatchObject({ looked: 1, reused: 1, switched: 2, parked: 0 });
+    expect((await getListRequests({ db: t.db, userId })).map((r) => r.llBookId)).toEqual([
+      '74t50gEACAAJ',
+      '74t50gEACAAJ',
+    ]);
+    expect(calls).toEqual(['search en intitle:Dune+inauthor:Frank Herbert', 'volume 74t50gEACAAJ']);
+  });
+
+  it.each([
+    ['the tie-in, then "Shogun (Part 1)"', ['shogun-tie-in', 'shogun-part-1', 'shogun']],
+    ['"Shogun (Part 1)" as the top hit of the first lookup', ['shogun-part-1', 'shogun-tie-in', 'shogun']],
+  ])('a Shogun request resolves past %s to the whole book', async (_name, order) => {
+    // Constructed hits (the review's case); LazyLibrarian could hold either, so the wrong one would be queued at once.
+    const shogunHit = (id: string, title: string) => ({
+      id,
+      title,
+      authors: ['James Clavell'],
+      language: 'en',
+      categories: ['Fiction'],
+    });
+    const tieIn = shogunHit('shogun-tie-in', 'Shogun (Movie Tie-In)');
+    const partOne = shogunHit('shogun-part-1', 'Shogun (Part 1)');
+    const whole = shogunHit('shogun', 'Shogun');
+    const hits = order.map((id) => [tieIn, partOne, whole].find((h) => h.id === id)!);
+    await addBookListItem({
+      db: t.db,
+      userId,
+      book: { ...duneBook, title: 'Shogun', authors: ['James Clavell'] },
+    });
+    await requestListBook({ db: t.db, userId, workKey: book.workKey });
+    const f = fixture([
+      llBook({ bookId: 'shogun-part-1', title: 'Shogun (Part 1)', author: 'James Clavell' }),
+      llBook({ bookId: 'shogun', title: 'Shogun', author: 'James Clavell' }),
+    ]);
+    const { fetchImpl, calls } = replayFetch({
+      title: 'Shogun',
+      author: 'James Clavell',
+      authors: ['James Clavell'],
+      plain: hits,
+      english: hits,
+    });
+    await runListBookRequests({ db: t.db, ...f, gb: replayClient(fetchImpl), now });
+    const rows = await getListRequests({ db: t.db, userId });
+    expect(rows.map((r) => r.llBookId)).toEqual(['shogun', 'shogun']);
+    expect(calls).toEqual([
+      'search intitle:Shogun+inauthor:James Clavell',
+      `volume ${order[0]}`,
+      'search en intitle:Shogun+inauthor:James Clavell',
+      'volume shogun',
+    ]);
+    expect(f.queue.mock.calls.map(([id, format]) => `${id} ${format}`).sort()).toEqual([
+      'shogun audiobook',
+      'shogun ebook',
+    ]);
+  });
+
+  it('a Watchmen request stays refused when the only other hit after a comic edition is a sparse record', async () => {
+    // Constructed hits (the review's case): the comic edition is skipped by the list check, the sparse one is not.
+    const deluxe = {
+      id: 'watchmen-deluxe',
+      title: 'Watchmen (Deluxe Edition)',
+      authors: ['Alan Moore'],
+      language: 'en',
+      categories: ['Comics & Graphic Novels'],
+    };
+    const sparse = { id: 'watchmen-sparse', title: 'Watchmen', authors: ['Alan Moore'], language: 'en' };
+    await addBookListItem({
+      db: t.db,
+      userId,
+      book: { ...duneBook, title: 'Watchmen', authors: ['Alan Moore'] },
+    });
+    await requestListBook({ db: t.db, userId, workKey: book.workKey });
+    // LazyLibrarian could hold the sparse record, so taking it would queue it at once.
+    const f = fixture([llBook({ bookId: 'watchmen-sparse', title: 'Watchmen', author: 'Alan Moore' })]);
+    const { fetchImpl, calls } = replayFetch({
+      title: 'Watchmen',
+      author: 'Alan Moore',
+      authors: ['Alan Moore'],
+      plain: [deluxe, sparse],
+      english: [deluxe, sparse],
+    });
+    await runListBookRequests({ db: t.db, ...f, gb: replayClient(fetchImpl), now });
+    const rows = await getListRequests({ db: t.db, userId });
+    expect(rows.map((r) => [r.llBookId, r.mintBackoffCount])).toEqual([
+      [null, 1],
+      [null, 1],
+    ]);
+    expect(calls).toEqual([
+      'search intitle:Watchmen+inauthor:Alan Moore',
+      'volume watchmen-deluxe',
+      'search en intitle:Watchmen+inauthor:Alan Moore',
+      'volume watchmen-sparse',
+    ]);
+    expect(f.add).not.toHaveBeenCalled();
+    expect(f.queue).not.toHaveBeenCalled();
+  });
 });
 
 it('parked list rows cannot reach addBook', async () => {

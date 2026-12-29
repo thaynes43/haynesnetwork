@@ -1,0 +1,495 @@
+{
+  "source": "Google Books search answers for public titles, captured 2026-12-29 (OP1567): the title-and-author search, unrestricted (plain) and with langRestrict=en (english), five hits each, in the order Google Books ranked them. Trimmed to id, title, subtitle, authors, language and categories; no key, no URLs.",
+  "works": [
+    {
+      "title": "Dune",
+      "author": "Frank Herbert",
+      "authors": ["Frank Herbert"],
+      "plain": [
+        {
+          "id": "q_5WzQEACAAJ",
+          "title": "Dune (Movie Tie-In)",
+          "authors": ["Frank Herbert"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "74t50gEACAAJ",
+          "title": "Dune",
+          "authors": ["Frank Herbert"],
+          "language": "en"
+        },
+        {
+          "id": "T2qR0QEACAAJ",
+          "title": "Frank Herbert's Dune Saga 6-Book Boxed Set: Dune, Dune Messiah, Children of Dune, God Emperor of Dune, Heretics of Dune, AndChapterhouse: Dune",
+          "authors": ["Frank Herbert", "Herbert Frank"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "-eAMEAAAQBAJ",
+          "title": "Frank Herbert's Dune Saga Collection: Books 1-3",
+          "authors": ["Frank Herbert"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "vgrzAAAAMAAJ",
+          "title": "The Notebooks of Frank Herbert's Dune",
+          "authors": ["Frank Herbert"],
+          "language": "en",
+          "categories": ["Fiction"]
+        }
+      ],
+      "english": [
+        {
+          "id": "q_5WzQEACAAJ",
+          "title": "Dune (Movie Tie-In)",
+          "authors": ["Frank Herbert"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "74t50gEACAAJ",
+          "title": "Dune",
+          "authors": ["Frank Herbert"],
+          "language": "en"
+        },
+        {
+          "id": "T2qR0QEACAAJ",
+          "title": "Frank Herbert's Dune Saga 6-Book Boxed Set: Dune, Dune Messiah, Children of Dune, God Emperor of Dune, Heretics of Dune, AndChapterhouse: Dune",
+          "authors": ["Frank Herbert", "Herbert Frank"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "-eAMEAAAQBAJ",
+          "title": "Frank Herbert's Dune Saga Collection: Books 1-3",
+          "authors": ["Frank Herbert"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "5ihVAAAACAAJ",
+          "title": "Frank Herbert",
+          "subtitle": "His Magnificent Dune Books",
+          "authors": ["Frank Herbert", "Tim Oreilly"],
+          "language": "en"
+        }
+      ]
+    },
+    {
+      "title": "Where the Crawdads Sing",
+      "author": "Delia Owens",
+      "authors": ["Delia Owens"],
+      "plain": [
+        {
+          "id": "LGRlEAAAQBAJ",
+          "title": "Where the Crawdads Sing: Reese's Book Club",
+          "authors": ["Delia Owens"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "RLmxDwAAQBAJ",
+          "title": "Where the Crawdads Sing Deluxe Edition",
+          "authors": ["Delia Owens"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "IxWOEAAAQBAJ",
+          "title": "Where the Crawdads Sing",
+          "authors": ["Delia Owens"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "NgOJzwEACAAJ",
+          "title": "Where the Crawdads Sing: the Crawdads Sing",
+          "authors": ["Owens Delia Owens"],
+          "language": "en"
+        },
+        {
+          "id": "XGwZEAAAQBAJ",
+          "title": "La chica salvaje / Where the Crawdads Sing (Movie Tie-In Edition)",
+          "authors": ["Delia Owens"],
+          "language": "es",
+          "categories": ["Fiction"]
+        }
+      ],
+      "english": [
+        {
+          "id": "LGRlEAAAQBAJ",
+          "title": "Where the Crawdads Sing: Reese's Book Club",
+          "authors": ["Delia Owens"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "RLmxDwAAQBAJ",
+          "title": "Where the Crawdads Sing Deluxe Edition",
+          "authors": ["Delia Owens"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "IxWOEAAAQBAJ",
+          "title": "Where the Crawdads Sing",
+          "authors": ["Delia Owens"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "NgOJzwEACAAJ",
+          "title": "Where the Crawdads Sing: the Crawdads Sing",
+          "authors": ["Owens Delia Owens"],
+          "language": "en"
+        },
+        {
+          "id": "XGwZEAAAQBAJ",
+          "title": "La chica salvaje / Where the Crawdads Sing (Movie Tie-In Edition)",
+          "authors": ["Delia Owens"],
+          "language": "es",
+          "categories": ["Fiction"]
+        }
+      ]
+    },
+    {
+      "title": "Sapiens",
+      "author": "Yuval Noah Harari",
+      "authors": ["Yuval Noah Harari"],
+      "plain": [
+        {
+          "id": "MosvEQAAQBAJ",
+          "title": "Sapiens [Tenth Anniversary Edition]",
+          "subtitle": "A Brief History of Humankind",
+          "authors": ["Yuval Noah Harari"],
+          "language": "en",
+          "categories": ["History"]
+        },
+        {
+          "id": "zfuOEAAAQBAJ",
+          "title": "Sapiens",
+          "subtitle": "A Brief History of Humankind",
+          "authors": ["Yuval Noah Harari"],
+          "language": "en",
+          "categories": ["History"]
+        },
+        {
+          "id": "XUvptAEACAAJ",
+          "title": "Sapiens",
+          "subtitle": "A Brief History of Humankind",
+          "authors": ["Yuval Noah Harari"],
+          "language": "en"
+        },
+        {
+          "id": "c9Sp0AEACAAJ",
+          "title": "Sapiens a Graphic History, Volume 1",
+          "subtitle": "The Birth of Humankind",
+          "authors": ["Yuval Noah Harari", "David Vandermeulen"],
+          "language": "en",
+          "categories": ["Comics & Graphic Novels"]
+        },
+        {
+          "id": "8E9B0QEACAAJ",
+          "title": "Yuval Noah Harari a Brief History of Humankind Sapiens & Homo Deus Books Set",
+          "authors": ["Yuval Noah Harari"],
+          "language": "en",
+          "categories": ["Literary Collections"]
+        }
+      ],
+      "english": [
+        {
+          "id": "MosvEQAAQBAJ",
+          "title": "Sapiens [Tenth Anniversary Edition]",
+          "subtitle": "A Brief History of Humankind",
+          "authors": ["Yuval Noah Harari"],
+          "language": "en",
+          "categories": ["History"]
+        },
+        {
+          "id": "zfuOEAAAQBAJ",
+          "title": "Sapiens",
+          "subtitle": "A Brief History of Humankind",
+          "authors": ["Yuval Noah Harari"],
+          "language": "en",
+          "categories": ["History"]
+        },
+        {
+          "id": "XUvptAEACAAJ",
+          "title": "Sapiens",
+          "subtitle": "A Brief History of Humankind",
+          "authors": ["Yuval Noah Harari"],
+          "language": "en"
+        },
+        {
+          "id": "c9Sp0AEACAAJ",
+          "title": "Sapiens a Graphic History, Volume 1",
+          "subtitle": "The Birth of Humankind",
+          "authors": ["Yuval Noah Harari", "David Vandermeulen"],
+          "language": "en",
+          "categories": ["Comics & Graphic Novels"]
+        },
+        {
+          "id": "8E9B0QEACAAJ",
+          "title": "Yuval Noah Harari a Brief History of Humankind Sapiens & Homo Deus Books Set",
+          "authors": ["Yuval Noah Harari"],
+          "language": "en",
+          "categories": ["Literary Collections"]
+        }
+      ]
+    },
+    {
+      "title": "Mistborn",
+      "author": "Brandon Sanderson",
+      "authors": ["Brandon Sanderson"],
+      "plain": [
+        {
+          "id": "t_ZYYXZq4RgC",
+          "title": "Mistborn",
+          "subtitle": "The Final Empire",
+          "authors": ["Brandon Sanderson"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "Y-41Q9zk32kC",
+          "title": "The Well of Ascension",
+          "subtitle": "Book Two of Mistborn",
+          "authors": ["Brandon Sanderson"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "Df6WDgAAQBAJ",
+          "title": "Brandon Sanderson's Fantasy Firsts",
+          "subtitle": "(The Way of Kings, Mistborn: The Final Empire, Rithmatist, Alcatraz vs. The Evil Librarians)",
+          "authors": ["Brandon Sanderson"],
+          "language": "en",
+          "categories": ["Young Adult Fiction"]
+        },
+        {
+          "id": "bq7OnQEACAAJ",
+          "title": "The Bands of Mourning",
+          "authors": ["Brandon Sanderson"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "zJNJNs1aggkC",
+          "title": "The Alloy of Law",
+          "subtitle": "A Mistborn Novel",
+          "authors": ["Brandon Sanderson"],
+          "language": "en",
+          "categories": ["Fiction"]
+        }
+      ],
+      "english": [
+        {
+          "id": "t_ZYYXZq4RgC",
+          "title": "Mistborn",
+          "subtitle": "The Final Empire",
+          "authors": ["Brandon Sanderson"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "Y-41Q9zk32kC",
+          "title": "The Well of Ascension",
+          "subtitle": "Book Two of Mistborn",
+          "authors": ["Brandon Sanderson"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "Df6WDgAAQBAJ",
+          "title": "Brandon Sanderson's Fantasy Firsts",
+          "subtitle": "(The Way of Kings, Mistborn: The Final Empire, Rithmatist, Alcatraz vs. The Evil Librarians)",
+          "authors": ["Brandon Sanderson"],
+          "language": "en",
+          "categories": ["Young Adult Fiction"]
+        },
+        {
+          "id": "bq7OnQEACAAJ",
+          "title": "The Bands of Mourning",
+          "authors": ["Brandon Sanderson"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "zJNJNs1aggkC",
+          "title": "The Alloy of Law",
+          "subtitle": "A Mistborn Novel",
+          "authors": ["Brandon Sanderson"],
+          "language": "en",
+          "categories": ["Fiction"]
+        }
+      ]
+    },
+    {
+      "title": "Becoming",
+      "author": "Michelle Obama",
+      "authors": ["Michelle Obama"],
+      "plain": [
+        {
+          "id": "rMGoDwAAQBAJ",
+          "title": "Becoming",
+          "authors": ["Michelle Obama"],
+          "language": "id",
+          "categories": ["Biography & Autobiography"]
+        },
+        {
+          "id": "ki1R0AEACAAJ",
+          "title": "Becoming Michelle Obama",
+          "subtitle": "",
+          "authors": ["Michelle Obama"],
+          "language": "si",
+          "categories": ["African American women lawyers"]
+        },
+        {
+          "id": "WahkEQAAQBAJ",
+          "title": "Becoming: Adapted for Young Readers",
+          "authors": ["Michelle Obama"],
+          "language": "en",
+          "categories": ["Juvenile Nonfiction"]
+        },
+        {
+          "id": "8qeQEAAAQBAJ",
+          "title": "Becoming. Un diario guiado / Becoming: A Guided Journal for Discovering Your Voice",
+          "authors": ["Michelle Obama"],
+          "language": "es",
+          "categories": ["Self-Help"]
+        },
+        {
+          "id": "GKmQEAAAQBAJ",
+          "title": "Becoming. Mi historia adaptada para jóvenes / Becoming: Adapted for Young Reader s",
+          "authors": ["Michelle Obama"],
+          "language": "es",
+          "categories": ["Juvenile Nonfiction"]
+        }
+      ],
+      "english": [
+        {
+          "id": "rMGoDwAAQBAJ",
+          "title": "Becoming",
+          "authors": ["Michelle Obama"],
+          "language": "id",
+          "categories": ["Biography & Autobiography"]
+        },
+        {
+          "id": "ki1R0AEACAAJ",
+          "title": "Becoming Michelle Obama",
+          "subtitle": "",
+          "authors": ["Michelle Obama"],
+          "language": "si",
+          "categories": ["African American women lawyers"]
+        },
+        {
+          "id": "WahkEQAAQBAJ",
+          "title": "Becoming: Adapted for Young Readers",
+          "authors": ["Michelle Obama"],
+          "language": "en",
+          "categories": ["Juvenile Nonfiction"]
+        },
+        {
+          "id": "8qeQEAAAQBAJ",
+          "title": "Becoming. Un diario guiado / Becoming: A Guided Journal for Discovering Your Voice",
+          "authors": ["Michelle Obama"],
+          "language": "es",
+          "categories": ["Self-Help"]
+        },
+        {
+          "id": "GKmQEAAAQBAJ",
+          "title": "Becoming. Mi historia adaptada para jóvenes / Becoming: Adapted for Young Reader s",
+          "authors": ["Michelle Obama"],
+          "language": "es",
+          "categories": ["Juvenile Nonfiction"]
+        }
+      ]
+    },
+    {
+      "title": "The talisman",
+      "author": "Stephen King, Peter Straub",
+      "authors": ["Stephen King", "Peter Straub"],
+      "plain": [
+        {
+          "id": "IWaArgEACAAJ",
+          "title": "The Talisman. Stephen King, Peter Straub. (1. Publ.)",
+          "authors": ["Stephen King", "Peter Straub"],
+          "language": "en"
+        },
+        {
+          "id": "R0PrEAAAQBAJ",
+          "title": "The Talisman",
+          "subtitle": "A Novel",
+          "authors": ["Stephen King", "Peter Straub"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "-x2p0gEACAAJ",
+          "title": "The Talisman",
+          "subtitle": "A Novel",
+          "authors": ["Stephen King", "Peter Straub"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "wC9_D-a441MC",
+          "title": "The Talisman 1",
+          "subtitle": "The Road of Trials",
+          "authors": ["Peter Straub", "Stephen King"],
+          "language": "en",
+          "categories": ["Comics & Graphic Novels"]
+        },
+        {
+          "id": "JyzOAQAACAAJ",
+          "title": "The Talisman: The road of trials",
+          "authors": ["Stephen King", "Peter Straub"],
+          "language": "en",
+          "categories": ["Comics & Graphic Novels"]
+        }
+      ],
+      "english": [
+        {
+          "id": "IWaArgEACAAJ",
+          "title": "The Talisman. Stephen King, Peter Straub. (1. Publ.)",
+          "authors": ["Stephen King", "Peter Straub"],
+          "language": "en"
+        },
+        {
+          "id": "R0PrEAAAQBAJ",
+          "title": "The Talisman",
+          "subtitle": "A Novel",
+          "authors": ["Stephen King", "Peter Straub"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "-x2p0gEACAAJ",
+          "title": "The Talisman",
+          "subtitle": "A Novel",
+          "authors": ["Stephen King", "Peter Straub"],
+          "language": "en",
+          "categories": ["Fiction"]
+        },
+        {
+          "id": "wC9_D-a441MC",
+          "title": "The Talisman 1",
+          "subtitle": "The Road of Trials",
+          "authors": ["Peter Straub", "Stephen King"],
+          "language": "en",
+          "categories": ["Comics & Graphic Novels"]
+        },
+        {
+          "id": "JyzOAQAACAAJ",
+          "title": "The Talisman: The road of trials",
+          "authors": ["Stephen King", "Peter Straub"],
+          "language": "en",
+          "categories": ["Comics & Graphic Novels"]
+        }
+      ]
+    }
+  ]
+}
