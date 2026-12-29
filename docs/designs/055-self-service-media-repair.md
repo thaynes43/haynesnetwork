@@ -1595,7 +1595,7 @@ Shipped as DESIGN-046 D-26 (2026-10-12): the message classifies `unknown` with t
 
 ### D-15 Replacing a file on one episode (OpenProject #993)
 
-> **Proposed replacement: D-16.** D-15 is the behavior until ADR-129 is Accepted, Q-13 is ruled and D-16's switch is on.
+> **Proposed replacement: D-16.** D-15 is the behavior until ADR-129 is Accepted and D-16's switch is on.
 
 The target is the episode the viewer meant to watch. A Title Check flag can show a different episode that the
 file's name points to. That episode supplies evidence and stays outside the replacement scope. The existing
@@ -1653,8 +1653,8 @@ unchanged. Nothing new is searched, downloaded or deleted, and Q-13 stays open.
 
 ### D-16 One-press Fix for one episode: the Checked Swap (OpenProject #1562, Proposed)
 
-**Status: Proposed, design only.** Nothing here is authorized to run until ADR-129 is Accepted and Q-13 is ruled. Until
-then D-15 is the behavior.
+**Status: Proposed.** Step 1 of the split (read-only) is built. No write described here may run for a viewer until ADR-129
+is Accepted, which waits for the engine to be proven. Until then D-15 is the behavior.
 
 Owner ruling, direct to the coordinator, 2026-12-28 ET: "Users don't need choices they say fix and we need to figure it
 out on the backed and fix the damn episode. If they want choices they can be things other than 'Fix'". This section
@@ -1666,7 +1666,8 @@ covers one Sonarr episode, on disk or missing. Movies, seasons, music and books 
 2. The server reads the evidence and names what is wrong (the diagnosis).
 3. If another remedy fits better than a new file, it applies that. Otherwise it picks a release.
 4. It downloads the release while the current file stays where it is. Sonarr is prevented from importing it.
-5. It imports the download onto a spare episode with no file, and checks the file there.
+5. It imports the download onto a spare episode with no file, and checks the file there. A show with no spare episode
+   borrows one from another show (the guest path).
 6. It exchanges the two files in Sonarr's records, checks that the new one is in place, and only then deletes the old one.
 7. If a check fails it deletes that copy, blocks it, and tries the next release, within the bound.
 8. If nothing works, the current file is still there. The viewer is told, and staff get a ticket with the evidence.
@@ -1695,10 +1696,10 @@ old file first.
 
 **4. The Staging Episode.** P is an episode of the same series with no file. The choice follows the Season Re-map's
 parking order (P4 decision 20): unmonitored first, then this season, specials, other seasons. P is skipped when it is in
-the queue, has an open request, is used by another run, airs within 7 days, or is the episode the release or the file is
-named after. If Sonarr's "unmonitor deleted episodes" setting is on, only an unmonitored P is used. P is read again just
-before staging. One run per series is active at a time; others wait. **A series with no free episode cannot use this
-path** and ends with staff. Step 1 measures how often that happens.
+the queue, has an open request, is used by another run, aired in the last day, airs within 7 days, or is the episode the
+release or the file is named after. Within each group an aired episode comes before one with no date or a later date. An
+episode that would complete its season is skipped (see Notifications). If Sonarr's "unmonitor deleted episodes" setting is on, only an unmonitored P is used. P is read again just
+before staging. One run per series is active at a time; others wait. A series with no free episode uses the guest path below.
 
 **5. Staging.** One `ManualImport` with the download's id puts the file on P. Because P is empty, nothing is replaced.
 The slow part, a copy that may cross file servers, happens here while E is untouched. Sonarr then reports the file's
@@ -1738,8 +1739,91 @@ same episodes, with a P for the whole set. Otherwise the run ends with staff. Se
 one-press Fix.
 
 **10. A missing episode** uses the same path: stage on P, check, link to E, rename. There is no old file to exchange or
-delete. When the series has no free P, the release is grabbed for E itself and checked after Sonarr's import; a failed
-copy is deleted, which returns E to missing. That is safe only because E had nothing.
+delete. When the series has no other free episode, it uses the guest path, with nothing to back up.
+
+#### Measured live, 2026-12-29
+
+Read-only, by the coordinator.
+
+| Fact | Value |
+|---|---|
+| Series with files | 1,012 |
+| With a spare episode (no file, did not air in the last day, does not air in the next 7) | 621, of which 546 have an unmonitored one |
+| With none | 391 (103 of them continuing), holding 7,674 of 69,357 episode files (11%). Largest: Criminal Minds, 364 files |
+| Ghosts (US) | 4 spare episodes, all monitored |
+| Sonarr settings | Media info on. Recycle bin not set. Unmonitor deleted episodes off. Redownload Failed off |
+
+#### The guest path: a show with no spare episode
+
+For that 11%, the run borrows spare episodes from **another show in the same root folder**, the **Guest Episodes**. G1
+holds the download and is where it is checked. G2 holds a safety copy of the current file.
+
+1. **Hold.** Grab for G1. The download still names E, so Sonarr rejects it for the same reason as in decision 3.
+2. **Stage and check.** Import the download onto G1. It is now in the library with its real runtime, audio and size, so
+   the whole Copy Check runs before E is touched.
+3. **Safety copy.** Import the current file onto G2 with `importMode: copy`. The current file stays on E. With Sonarr's
+   hard links on, this takes no space and no time. With them off, or refused by the file server, it is a full copy.
+   Read back: G2 has a file of exactly the same size.
+4. **Swap.** Import G1's file onto E, again as a copy. Sonarr deletes the current file first, then links the new one in.
+   G1 and G2 still hold both files while it does.
+5. **Read back.** E holds the new file, with the right size. If E is empty, try step 4 once more. If that fails, import
+   G2's file onto E, which puts the old file back.
+6. **Clean up.** Delete the files on G1 and G2, by the ids read in that step. Then decision 7's last parts.
+
+**Its extra risk, plainly.** Sonarr removes the current file from the episode before the new one is there. For that
+moment (an instant with hard links, minutes with a full copy) the episode has no file, and anyone playing it is cut off.
+Both files still exist, on G1 and G2, so nothing is lost unless Sonarr or the file server fails twice and staff do not act.
+In the normal path the episode is never empty, so the guest path is used only when there is no spare episode in the show.
+
+Other costs. Another show briefly has two strange episodes in Plex. A failed copy is blocked against the guest show, not
+this one, because Sonarr blocks by the show the grab was recorded on; our own run rows keep it from being chosen again,
+but Sonarr's own search could still take it. If a root folder has only one guest episode, the run stops before step 3 and
+goes to staff. It does not go on without the safety copy.
+
+A Guest Episode is chosen by decision 4's rules, plus: the same root folder; an ended show before a continuing one; a
+special before any other; never a monitored episode; and no run in the guest show.
+
+**Options checked and dropped:**
+
+| Option | Why not |
+|---|---|
+| Grab for an episode of the same show that already has a file | Not safe. If the file inside the download names that episode, or its name cannot be read and Sonarr falls back to the grab, Sonarr imports it there by itself and may replace a good file nobody complained about |
+| Check in the download folder, then import straight onto E | The manual-import view gives name, size, quality and languages. It has no runtime, so a copy of the same content under another size passes. Sonarr then deletes the current file, and there is no copy of it. A failed move does leave the download in its folder: Sonarr removes the partial target only when the source still exists |
+| Free a spare episode by re-linking another episode's file | It works on paper, but a good episode loses its record, its side subtitles and its history for a repair of a different one |
+
+#### Notifications
+
+What one run makes Sonarr send, read from `Notifications/NotificationService.cs`:
+
+| Step | Event | About |
+|---|---|---|
+| Grab | On Grab | P (or G1) |
+| Download finished and held | Manual Interaction Required, if on | E |
+| Staging | On Import, and On Import Complete | On Import names P. On Import Complete names E, because Sonarr names it by the download's title |
+| Exchange | On Episode File Delete, twice, with reason "manual override". No import event, because nothing is a new download | P and E |
+| Delete the old file, rename the new one | On Episode File Delete, On Rename | P, then E |
+| Guest path only: safety copy, then swap | On Import; then On Import as an upgrade, and On Episode File Delete For Upgrade | G2; then E |
+
+Sonarr's Plex connection turns these into a scan of the show's folder. So Plex can list P for as long as a file named for
+P exists, Tautulli can post it as recently added, and the app's Feed can repeat that. Seerr tells a requester
+"now available" only when every episode of every season they asked for is there, so one extra file matters to it only when
+it completes a season.
+
+What the run does about it:
+
+1. **P is never an episode that would complete its season.** Specials do not count toward that in Seerr unless its
+   special-episodes setting is on; the same rule is applied to them anyway.
+2. **Specials, unmonitored and already aired episodes first.** An episode that has not aired is the last choice.
+3. **No waiting while P is filled.** Staging, check, exchange, delete and rename run in one pass of the worker. The time P
+   is filled is then the copy itself plus seconds, not several worker intervals.
+4. **The app's Feed drops** a Tautulli "recently added" event for an episode that is, or in the last hour was, a run's P,
+   G1 or G2.
+5. Any other Sonarr connection that messages people directly cannot be filtered per episode from here. `fix-census` lists
+   the connections and which events each one takes, without their settings. If one of them messages people, the
+   coordinator decides before step 3 of the split.
+
+What remains: for a minute or so Plex can show P as a new episode, and a Plex client may keep it in Recently Added until
+the next scan.
 
 #### Diagnosis
 
@@ -1805,7 +1889,7 @@ Row "On disk" is about the episode being fixed. Copy is the exact viewer text.
 | `staging` | Current file. The new file is being copied to P | "Checking the new copy" | Finds the command by id, then reads P. A file there: continue. None and no command: runs it again |
 | `checking` | Current file. New file on P | "Checking the new copy" | Reads P and checks again |
 | `rejecting` | Current file | "That copy wasn't right. Trying another" | Deletes only our own file, by id, path and size, and only while it is on P and not on E |
-| `exchanging` | Current file, then the new file. Never empty | "Swapping it in" | Reads E and P. Both old: run it again. Both new: continue. Mixed: see the failure table |
+| `exchanging` | Current file, then the new file. Never empty, except for a moment on the guest path, when both files are on the Guest Episodes | "Swapping it in" | Reads E and P. Both old: run it again. Both new: continue. Mixed: see the failure table |
 | `cleaning` | New file. The old file is on P, then deleted | "Swapping it in" | Decision 2's read, then delete, then rename |
 | `completed` | New file | "Replaced. Play it to make sure. If it still isn't right, press Fix again and we'll try a different copy." | Final |
 | `completed` (audio or subtitles) | Current file | "We changed the sound for this show. Play it to make sure." or "We added subtitles. Play it to make sure." | Final |
@@ -1831,6 +1915,8 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | The same, during the exchange | The newer file loses its record but not its bytes. The read-back sees a third file in the folder and ends `needs_staff` |
 | The first entry of the exchange works and the second does not | E holds the new file. The old file is on disk without a record. The run links it to P again and continues. If a scan put it back on E, the exchange runs once more. If neither works: `needs_staff`, nothing deleted |
 | The first entry fails | Not an exchange. The old file may be on P or E. The run links the old file back to E, reads it back, then deletes the new one. If it cannot read that back: `needs_staff` |
+| Guest path: the swap leaves E empty | One more try from G1, then the old file is put back from G2. If neither can be read back: `needs_staff`, with both files kept |
+| Guest path: the safety copy fails or its size differs | The run stops before the swap. The current file is untouched. Our files are removed. `not_fixed` |
 | The old file's delete fails | The new file is in place. The delete is retried after a fresh read. After 24 hours, a ticket |
 | The rename fails | The episode plays under a temporary name. Retried hourly; after 24 hours, a ticket |
 | The copy passes and is still wrong | The viewer presses Fix again. The first replacement is excluded, and the runtime check now applies |
@@ -1846,6 +1932,7 @@ the old one. Q-15 covers that.
 | Option | Protects | Does not protect | Needs |
 |---|---|---|---|
 | **Old file kept on P until the new one is in place (chosen)** | Every failure before the final delete | A wrong copy that passes the checks | A free episode. No setting change |
+| **Old file copied to another show's spare episode (chosen for the 11%)** | The same, with a moment when the episode is empty | The same | Two spare episodes in the same root folder. No setting change |
 | Sonarr's recycle bin | The old file after deletion, for a set number of days, for every delete Sonarr makes | Nothing brings it back by itself; staff must. It does not stop an unchecked import | An owner setting change and storage. The library is on two file servers, so one bin folder means a slow copy for one of them (Q-15) |
 | Download the old release again | A convenience | It may no longer be posted, or may differ | Nothing. Not relied on |
 | Keep the old file on a second free episode for some days | A wrong copy that passes | Series with fewer than two free episodes. The old copy shows in Plex under the wrong name for days | More states. Not in the first version |
@@ -1875,7 +1962,8 @@ table covers it.
 #### Where the old choices go
 
 Every choice stays, under its own name, in the row's "More" menu and the title page's. Each is a `MEDIA_ACTIONS` row
-(ADR-071). None starts from Fix.
+(ADR-071), and that registry is the only place its label is written; pages, tests' helpers and help text read it from
+there, so the names can change later in one place. None starts from Fix.
 
 | In the guide today | New home | Change |
 |---|---|---|
@@ -1944,10 +2032,27 @@ Sonarr `v4.0.20.3012`, under `src/NzbDrone.Core/` unless noted. Read, not run.
 | The queue maps a download by its name and refuses equal or lower | `Download/TrackedDownloads/TrackedDownloadService.cs` 118-157; `DecisionEngine/Specifications/QueueSpecification.cs` 39-111 |
 | A search by episode refuses a season pack; one search per id | `DecisionEngine/Specifications/Search/SingleEpisodeSearchMatchSpecification.cs`; `IndexerSearch/EpisodeSearchService.cs` 110-119 |
 
-**Assumed until step 2 proves it live:** the hold on this instance with a real download; the two-entry command's timing
-and read-back; Sonarr's media-info setting is on; Redownload Failed is off; the recycle bin is still unset; Bazarr's
-files are tracked by Sonarr. Why Ghosts' search took none of 99 releases is not proven either. The likely reason is that
-none counted as an upgrade.
+| Connect events and what they name | `Notifications/NotificationService.cs` 138-254, 392-426; the Plex scan `Notifications/Plex/Server/PlexServerService.cs` 98-149 |
+| The guest path: a file outside the target show's folder is a new download, and copy mode keeps the source | `ManualImportService.cs` 495, 548; `ImportApprovedEpisodes.cs` 139-159; `MediaFiles/EpisodeFileMovingService.cs` 94-108 |
+| A failed copy or move leaves the source | `src/NzbDrone.Common/Disk/DiskTransferService.cs` 409-503 |
+| An unreadable name falls back to the episode the grab named | `Download/TrackedDownloads/TrackedDownloadService.cs` 141-156; `MediaFiles/EpisodeImport/Aggregation/Aggregators/AggregateEpisodes.cs` 29-57 |
+| Blocking is recorded on the grab's show | `Blocklisting/BlocklistService.cs` 37 |
+| Seerr 3.5.0: "available" needs every episode of every requested season | `server/lib/scanners/baseScanner.ts` 357, `server/subscriber/MediaRequestSubscriber.ts` 105-150 |
+
+**Assumptions.** Each is read from source or not checked at all. A disposable Sonarr 4.0.20.3012 is testing A1 to A4;
+the rest need step 2's live run.
+
+| # | Assumption | If it is wrong |
+|---|---|---|
+| A1 | The hold: a finished download grabbed for P stays blocked | No hold. The design falls |
+| A2 | The two-entry command links both files, in order, and E is never empty | Two commands with a read-back between, or the guest path for every show |
+| A3 | A re-linked or staged file reports its runtime at once | Wait for it, up to a limit |
+| A4 | Rename works right after the delete, and a delete with no recycle bin frees the name at once | Retry the rename |
+| A5 | The hold also works when the grab names an episode of another show | No guest path |
+| A6 | `importMode: copy` onto a Guest Episode leaves E's file and record alone, as a hard link on both file servers | Full copies, or no guest path on that server |
+| A7 | Bazarr's subtitle files are tracked by Sonarr, so a re-link deletes them | Fewer lost subtitles |
+| A8 | Ghosts' search took none of 99 releases because none counted as an upgrade | Another cause to find. The Checked Swap does not depend on it |
+| A9 | Which Sonarr connections are on, and which of them message people | Notifications, point 5 |
 
 #### What this overrides
 
@@ -1959,18 +2064,16 @@ R-274. With the switch off, all of them apply as written.
 
 #### Q-13: what the ruling covers
 
-Q-13 stays open here; the ruling on it is the coordinator's to obtain or record. The 2026-12-28 ruling covers the outcome
-(the server finds the problem and fixes the episode, and Fix offers no choices). It does not say anything about these:
-
-- using another episode of the show as a temporary place for a file from a viewer's press (only staff do that today);
-- deleting the old file at the end without the person having seen a "gone afterwards" line;
-- any change to a Sonarr or storage setting.
+The coordinator's reading of the owner's words is recorded in Q-13, so the owner can correct it. It covers a temporary
+place on a spare episode, and removing the old file at the end without a separate confirmation. It does not cover any
+Sonarr or storage setting. It was given before the guest path existed, and does not name a spare episode of **another**
+show; that is noted there for the coordinator.
 
 #### Smallest sensible split
 
 | Step | Ships | Proof before the next |
 |---|---|---|
-| 1. Read-only | `fix-plan` in the in-cluster tool: diagnosis, chosen release and P for one episode, plus a library census of free episodes, equal runtimes and size twins. New fields on the file and config readers | The recorded facts of Ghosts S06E01 and S06E03 (repaired since) give the right plan as a fixture, and the plans for five live episodes read right. The bounds and the 64 KiB limit are set from the census |
+| 1. Read-only | `fix-plan` in the in-cluster tool: diagnosis, chosen release and P for one episode, plus `fix-census`: spare episodes, equal runtimes, size twins and Sonarr's connections. New fields on the file and config readers | The recorded facts of Ghosts S06E01 and S06E03 (repaired since) give the right plan as a fixture, and the plans for five live episodes read right. The bounds and the 64 KiB limit are set from the census |
 | 2. The engine, staff only | Tables, writer, worker, CronJob, the exclusions for janitor, Activity and ledger. Started from the tool only | One owner-approved live episode, with a planned stop after each state |
 | 3. One-press Fix, on disk | The press, progress, ticket, named actions and the Force Search rule, in one release behind the `one_press_fix` switch. Replacement only | A viewer account repairs one real episode |
 | 4. Missing episodes, audio and subtitles | Diagnosis rows 4, 7 and 8 | One live case of each |
@@ -2017,7 +2120,7 @@ suite on each PR.
 | D-10 | `seerr-issues-sync.test.ts`: mirror upsert, mapping, webhook triggers a read only; `seerr-issue-writes.test.ts`: one comment per issue across a crash, `X-API-User` on every call, resolve only after completion. The browser fixture waits for each earlier open Fix to close before advancing the Seerr scenario. |
 | D-12 | `seerr-issues-admin.test.ts`: the staff note and fixed-by-hand mark persist and the linked repairs come from the app's own records |
 | D-15 | `fix.test.ts` verifies repeated wrong-file requests and the flagged Other preview refuse before an *arr write, with separate adjacent files. It also covers a missing or unknown episode and failed file verification. `remap-episodes.spec.ts` selects the wrong-episode and Something else reasons from the reported row and checks both files and the absence of writes, then verifies the separate season shift. Each staged re-map fixture gets fresh file identities, so the Title Check can distinguish a new scenario from an old flag that was cleared by a successful move. `library.spec.ts` checks that the classic textarea retains focus across keystrokes after a viewer chooses to describe a different issue. |
-| D-16 (planned) | `episode-fix-plan.test.ts` (pure): each diagnosis row and their order, the Ghosts pair as a fixture, release drops and order, the Staging Episode's exclusions, no free episode. `copy-check.test.ts` (pure): each failing check, the 3-file runtime exception, a copy that passes but cannot be told apart. `episode-fix-run.test.ts`: a stub Sonarr that keeps file ids, paths and history, with the worker killed before and after every write in every state; the invariant after each one is that the episode's original bytes exist until the new file is read back on it, and no delete names a file the run did not record. Also: grab recorded on the wrong episode, a Sonarr that imports by itself, each half of the exchange failing, a scan between read-backs, a changed file on E, a delete and a rename that fail, bounds, two presses, two workers, a two-episode file, a pack. `queue-cleanup`, Activity and ledger tests: a held download is skipped. `search-flow.test.ts`: the Force Search table. `episode-fix.spec.ts` (e2e, phone and desktop): one tap to "Replaced", failure text with the ticket, Stop, every moved action reachable, no layout shift. No test proves real Sonarr behavior; step 2's live run does |
+| D-16 (planned) | `episode-fix-plan.test.ts` (pure): each diagnosis row and their order, the Ghosts pair as a fixture, release drops and order, the Staging Episode's exclusions, no free episode. `copy-check.test.ts` (pure): each failing check, the 3-file runtime exception, a copy that passes but cannot be told apart. `episode-fix-run.test.ts`: a stub Sonarr that keeps file ids, paths and history, with the worker killed before and after every write in every state; the invariant after each one, on the normal and the guest path, is that the episode's original bytes exist until the new file is read back on it, and no delete names a file the run did not record. Also: grab recorded on the wrong episode, a Sonarr that imports by itself, each half of the exchange failing, a scan between read-backs, a changed file on E, a delete and a rename that fail, bounds, two presses, two workers, a two-episode file, a pack. `queue-cleanup`, Activity and ledger tests: a held download is skipped. `search-flow.test.ts`: the Force Search table. `episode-fix.spec.ts` (e2e, phone and desktop): one tap to "Replaced", failure text with the ticket, Stop, every moved action reachable, no layout shift. No test proves real Sonarr behavior; step 2's live run does |
 | e2e | `apps/web/e2e/support/stub-arr.ts` gains manual import (GET and command), release list and grab (with override), `RenameFiles`, staged queue states with status messages, file `mediaInfo`, Seerr issues with `X-API-User`, and Plex preferences. Journeys replay Cases A, B and C (AC-40..AC-42), the Seerr link and sign-in (AC-43), and the admin Seerr issues view (AC-44), at phone and desktop widths |
 
 ## Open questions
@@ -2037,7 +2140,7 @@ before the next. Q-09 came up in review afterwards; the owner's clarification of
 | Q-10 | Case A's hand profile holds five blocks that are not a series and a release group (P4 decision 14). Options: **A** a new ADR adds a second Mislabel term kind, a series-anchored mislabelled name (a number with another episode's title, an alternate title, a double-episode token), written from a confirmed re-map's own file names and by the adoption, then the hand profile is deleted; **B** keep the hand profile as a hand-kept exception beside the Mislabel Block; **C** drop the five blocks (the season is complete) and delete the hand profile. Recommendation: **A**. | **Ruling (owner, 2026-10-13): A.** [ADR-113](../adrs/113-mislabelled-name-terms-in-the-mislabel-block.md): three name kinds (`pair`, `double`, `alias`) in the same profile, under the same lifetime, cap and read-back. As built, staff (the in-cluster tool) and the adoption write them; no re-map offers one, so the offer stays the group's alone. The hand profile and its tag are removed by hand once the five are adopted (PLAN-077 P4). Folded into D-05 ("Mislabelled names", "Q-10 ruling decisions") and P4 decision 14. |
 | Q-11 | The library-wide Title Check (P4, issue #916) leaves 622 open flags after staff fixed the five seasons a single claim could fix. Nearly all are whole-season reorderings (a streaming service's order against TVDB's), where the episode a file names keeps its own file, or the moves form a rotation. The re-map refuses both by design: it displaces nothing, and Sonarr's rename cannot pass two files through each other's names. Options: **A** a staff season re-map that follows the names. It parks one file on a free episode to break a rotation and renames as it goes; staff place the files whose names are silent; seasons are worked one at a time after an evidence and watch-state check. **B** staff fix the seasons by hand as they are reported. **C** leave them; fix only what people report. Recommendation: **A** (548 of the 692 showed viewers one title and played another; the Plex watch marks on those seasons stay with the episode numbers). | **Resolved (owner ruling, 2026-10-13): A.** P4 decisions 18 to 24 (the Season Re-map); the run and its leftovers are recorded in PLAN-077 and issue #916. |
 | Q-12 | Seerr delivers a comment to its reporter only through its notification agents, and only the webhook to this app is on (email and web push are off, read 2026-10-13), so a reporter sees the bridge's comment only by opening the issue in Seerr (P7 decision 10). Options: **A** leave it: the reporter checks the issue, as with the hand replies so far; **B** turn on Seerr's web push (each person allows it once in their browser; no new service); **C** turn on Seerr's email (needs a mail relay and sender address for Seerr); **D** the app tells the reporter itself (a Pushover or email channel it does not have for members today). Recommendation: **B**. | Open; asked through the owner's question tool on 2026-10-13 after P7's live check. Recommendation B; answer pending. Comment and resolve are live either way. |
-| Q-13 | May an app-owned staging or reversible preservation mechanism keep the current episode's bytes through verified same-slot import? Existing Sonarr upgrade and ManualImport can remove the old file before the new one lands (D-15). Scope any permitted path to one proven release and one episode, with verified failure recovery and existing download policy. | Pending owner ruling. The guide safely refuses this replacement until a permitted mechanism is verified. |
+| Q-13 | May an app-owned staging or reversible preservation mechanism keep the current episode's bytes through verified same-slot import? Existing Sonarr upgrade and ManualImport can remove the old file before the new one lands (D-15). Scope any permitted path to one proven release and one episode, with verified failure recovery and existing download policy. | **Coordinator's reading of the owner's ruling, 2026-12-29** (not a new ruling; the owner may correct it). The owner's words of 2026-12-28, "Don't wait to fix the site ..." and "we need to figure it out on the backed and fix the damn episode", are read as covering a temporary place for the file on a spare episode, and removing the old file at the end without a separate confirmation, because replacing the file is what Fix means. They do not cover any Sonarr or storage setting (Q-15). The reading was made before D-16's guest path and does not name a spare episode of another show. D-15's refusal stays in force until D-16's switch is on. |
 | Q-15 | Should Sonarr's recycle bin be turned on? Today a deleted or replaced file is gone. D-16 does not need the bin; it keeps the old file until the new one is in place and checked. The bin covers what is left: a copy that passes the checks and is still wrong, and every other delete Sonarr makes. Options: **A** on, kept 7 days, in a folder on the larger file server (deletes from the other server become slow copies, and disk use grows by a week of replaced files); **B** leave it off. Recommendation: **A**, after the size of a week's deletions is measured. | Open. Not asked yet. (Q-14 is used by an open PR.) |
 
 Driver items, resolved inside PLAN-077 (not owner questions):

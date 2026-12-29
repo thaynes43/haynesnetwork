@@ -59,14 +59,14 @@ Staging Episode.
 | C-01 | **One press.** Fix on one Sonarr episode, on disk or missing, starts at once. No question, list, tick or confirm. The press deletes nothing. Until the exchange starts the viewer can stop it. This replaces the Modal for this one action (hard rule 8 clause below). |
 | C-02 | **The server diagnoses** from evidence it can already read, in a fixed order, and picks the remedy (DESIGN-055 D-16). When it finds nothing wrong it replaces the file with a different release, never the same one again. |
 | C-03 | **The server chooses the release** by one published rule. The download policy is unchanged: on an occupied episode only releases Sonarr would take if the episode were empty; the override of ADR-109 C-06 stays for missing episodes only, now picked by the server. Attempts are bounded. |
-| C-04 | **The current file is kept until the new one is in the library, linked and checked.** No viewer Fix deletes a file first. A failure at any earlier step leaves or restores the current file. |
+| C-04 | **The current file's bytes are kept until the new one is in the library, linked and checked.** A failure at any earlier step leaves or restores the current file. |
 | C-05 | **An honest end.** "Replaced" never claims the picture is right, because no check here can see it. "Not fixed" says the current file is still there and that staff have been told. A failed run opens one staff ticket with its evidence. |
 | C-06 | **Choices leave Fix** and become separately named actions beside it (D-16's table). None is dropped. |
 | C-07 | **Force Search leaves out an episode that is being fixed.** On a season or show it searches the other episodes and says which one it left out. On that one episode it shows the Fix's progress instead. This narrows ADR-028's lock-free rule and nothing else in ADR-028. |
 | C-08 | **The household audio default (ADR-115) may run from a Fix.** When the diagnosis finds that a file starts in neither English nor the original language and carries one of them, Fix applies the household rule. A person's own "Audio language" action keeps ADR-109 C-07. |
 | C-09 | Bad: the repaired file is re-linked, so Sonarr forgets its scene name and import record, as after any re-map. The Fix keeps them. Sonarr-tracked side-car subtitles of both files are deleted by the re-link; subtitles inside the video are not touched, and the app asks for new ones. |
-| C-10 | Bad: a series with no free episode cannot use this path. It ends with staff. |
-| C-11 | Bad: for some minutes the new copy is visible in Plex under the Staging Episode. |
+| C-10 | Bad: 391 of 1,012 series (11% of episode files, measured 2026-12-29) have no free episode. They use two free episodes of another show in the same root folder: one to check the new file, one for a copy of the current file. There Sonarr removes the current file from the episode before it links the new one, so the episode is empty for that moment while both files exist elsewhere. With no such pair of episodes, the run ends with staff. |
+| C-11 | Bad: for a minute or so the new copy is visible in Plex under the Staging Episode, and a notification can name it. An episode that would complete its season is never used, and the app's Feed drops the event. |
 | C-12 | Neutral: movies, seasons, music and books keep today's Fix. Sonarr's own upgrades, and work done in Sonarr by hand, are not protected by this ADR. |
 
 ### Rule text for the implementing PR
@@ -75,7 +75,9 @@ Not in force until the first writer lands. For hard rule 4:
 
 > **ADR-129 adds the Checked Swap** (DESIGN-055 D-16): one press of Fix on one Sonarr episode may grab one release at a
 > time for a Staging Episode (an episode of the same series with no file), import it there, and exchange it with the
-> current file through one `ManualImport` command that re-links both. The current file is deleted (`DELETE /episodefile`)
+> current file through one `ManualImport` command that re-links both. A series with no such episode uses two free episodes
+> of another series in the same root folder: the new file is checked on one, the current file is copied to the other and
+> read back, and only then does one `ManualImport` put the new file on the episode. The current file is deleted (`DELETE /episodefile`)
 > only after the new file is read back on the episode and has passed the Copy Check; a copy that fails is deleted from the
 > Staging Episode or removed from the queue. Every call has a durable intent first; a call with an unknown result is read
 > back, never repeated blind. Only writer: `episode-fix-run.ts`, through `@hnet/arr/write` (and `@hnet/plex/write` for the
@@ -89,6 +91,7 @@ For hard rule 8, after its last sentence:
 ## More information
 
 - Sonarr 4.0.20.3012 source evidence and line references: DESIGN-055 D-16.
-- Q-13 (may an app-owned mechanism preserve the current file through import) stays the owner's. D-16 says what the ruling
-  above covers and what it does not. This ADR cannot be Accepted while Q-13 is open.
+- Q-13 (may an app-owned mechanism preserve the current file through import) holds the coordinator's reading of the owner's
+  ruling, 2026-12-29, for the owner to correct.
+- This ADR stays Proposed until the engine is proven. The coordinator moves it.
 - Q-15 (a Sonarr recycle bin) is a separate second layer. This ADR does not depend on it.
