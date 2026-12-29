@@ -1680,7 +1680,8 @@ mistake loses nothing.
 
 **2. The current file is the last thing touched.** A run deletes the current file only when all of these were read in
 the same step, straight from Sonarr: the episode holds the new file, the Staging Episode holds the old file, and the old
-file's id, path and size equal what the run recorded at the start. Any difference stops the run without a delete.
+file's path and size equal what the run recorded at the start. Re-linking gives a file a new id, so the id to delete is
+the one the Staging Episode holds in that read. Any difference stops the run without a delete.
 
 **3. The hold.** The release is grabbed with the same override body D-06 uses, but for the **Staging Episode** (P), not
 for the episode being fixed (E). Sonarr records the grab against P. When the download finishes, its name still says E,
@@ -1705,9 +1706,11 @@ real runtime, audio, subtitles and size.
 
 **6. The exchange.** One `ManualImport` command with two entries, in this order: the new file onto E, then the old file
 onto P. Both files are already in the series folder, so Sonarr only rewrites its records. No bytes move, and E is never
-without a file. The order matters. It is one command so that no library scan can run between two commands.
+without a file. The order matters. Between the two entries the old file has no record for a moment, and a library scan in
+that moment could drop or re-link it (records only). One command keeps that moment as short as Sonarr allows; the
+read-back catches the rest.
 
-**7. After the exchange,** in order: read back; delete the old file by id (decision 2); rename the new file to E's name,
+**7. After the exchange,** in order: read back; delete the old file (decision 2); rename the new file to E's name,
 which is free only now; ask Bazarr for subtitles once; carry the release name into the Title Check and the run's record.
 A failed rename loses nothing and is retried. The old release is then blocked, only when it was a single-episode grab
 and only while Sonarr's own Redownload Failed is off (ADR-098). A pack is never blocked from here (D-09).
@@ -1861,7 +1864,7 @@ episode, unchecked, deleting the current one. The rule, applied in the domain wr
 | Anything | None | As today |
 | Staff's in-cluster tools | The run's episode or P | Refused until the run ends or staff stop it |
 
-Force Search is still never refused. Two costs are accepted. A search by episode cannot take a season pack. It also makes
+A season or show search is never refused. Two costs are accepted. A search by episode cannot take a season pack. It also makes
 one indexer search per episode instead of one per season. In the other direction, a Fix pressed during a running search
 waits for it (diagnosis row 2).
 

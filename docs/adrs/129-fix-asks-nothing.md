@@ -49,7 +49,8 @@ download both remove the old file before the new one is in place, and no recycle
 Chosen option: **4**. The download is grabbed for a spare episode of the same series that has no file, the **Staging
 Episode**. Sonarr then refuses to import it onto the real episode by itself. The app imports it onto the Staging Episode,
 reads the file's own facts there, and only then exchanges the two files by re-linking them. Re-linking changes Sonarr's
-records and moves no bytes. The old file is deleted last, by its own id, once the new one is read back in place.
+records and moves no bytes. The old file is deleted last, once Sonarr shows the new one in place and the old one on the
+Staging Episode.
 
 ### Consequences
 
@@ -61,7 +62,7 @@ records and moves no bytes. The old file is deleted last, by its own id, once th
 | C-04 | **The current file is kept until the new one is in the library, linked and checked.** No viewer Fix deletes a file first. A failure at any earlier step leaves or restores the current file. |
 | C-05 | **An honest end.** "Replaced" never claims the picture is right, because no check here can see it. "Not fixed" says the current file is still there and that staff have been told. A failed run opens one staff ticket with its evidence. |
 | C-06 | **Choices leave Fix** and become separately named actions beside it (D-16's table). None is dropped. |
-| C-07 | **Force Search leaves out an episode that is being fixed.** It is never refused: it searches the other episodes and says which one it left out. This narrows ADR-028's lock-free rule and nothing else in ADR-028. |
+| C-07 | **Force Search leaves out an episode that is being fixed.** On a season or show it searches the other episodes and says which one it left out. On that one episode it shows the Fix's progress instead. This narrows ADR-028's lock-free rule and nothing else in ADR-028. |
 | C-08 | **The household audio default (ADR-115) may run from a Fix.** When the diagnosis finds that a file starts in neither English nor the original language and carries one of them, Fix applies the household rule. A person's own "Audio language" action keeps ADR-109 C-07. |
 | C-09 | Bad: the repaired file is re-linked, so Sonarr forgets its scene name and import record, as after any re-map. The Fix keeps them. Sonarr-tracked side-car subtitles of both files are deleted by the re-link; subtitles inside the video are not touched, and the app asks for new ones. |
 | C-10 | Bad: a series with no free episode cannot use this path. It ends with staff. |
