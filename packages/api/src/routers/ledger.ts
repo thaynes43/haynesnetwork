@@ -599,7 +599,7 @@ export const ledgerRouter = router({
         // fix.progress is own-or-admin; watchable ⇒ this caller may poll it live.
         watchable: f.requesterId === ctx.user.id || ctx.user.role.isAdmin,
         pathTaken: f.pathTaken,
-        searchOutcome: savedEpisodeFixSearchEnd(f.actionsTaken),
+        searchOutcome: savedEpisodeFixSearchEnd(f.actionsTaken, f.status),
         createdAt: iso(f.createdAt),
         requesterDisplayName: f.requesterDisplayName,
       })),

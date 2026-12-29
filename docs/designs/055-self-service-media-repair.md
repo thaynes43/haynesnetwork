@@ -1629,15 +1629,39 @@ wrong language and something else.
 
 | How the search ended | What the viewer reads | Search again | The episode |
 |---|---|---|---|
-| Sonarr reported 0 downloads, or the search failed | The episode was not fixed, and what happened to the current file | Offered | Free to report again at once |
-| Sonarr did not confirm an outcome (no count and no grab found, no answer for 15 minutes, or a search left to Redownload Failed) | It is not confirmed; a new copy may still arrive, check back later | Not offered | Held until the 48-hour sweep; staff or the requester can close it (`fix.close`) |
+| Sonarr reported 0 downloads, or the search failed | The episode was not fixed, and what happened to the current file (nothing about a file when the episode had none) | Offered once the server has saved the end, because the Fix holds the episode until then | Free to report again at once |
+| Sonarr did not confirm an outcome (no count and no grab found, no answer for 15 minutes, or a search left to Redownload Failed) | It is not confirmed; a new copy may still arrive, check back later | Not offered | Held until its replacement arrives (below) or the 48-hour sweep. Staff can close it on `/admin/fixes`; the server also takes `fix.close` from the requester, but no page offers it to them |
+| The row above, once the Fix is closed | After the sweep: nothing was confirmed in 48 hours. After a close by hand: it was closed before a new copy was confirmed. Both say to search or report again if the episode is still wrong | Offered | Free to report again |
 | The search's own download failed | The replacement download failed | Not offered | Free to report again; the janitor may retry it once (DESIGN-046 D-24) |
 | A download started, and no verified import in 48 hours | The new file could not be confirmed; check the episode first | Not offered | Free to report again (the sweep closed the Fix) |
 
+**A held Fix still completes.** Sonarr's grab count can be lost (a web pod restart, a slow search, a stored command with
+no message), so an unproved end says nothing about the download itself. On every sync a held Fix completes when all of
+this is true: the episode's newest tracked download-folder import (a download client, file id and size on record) came
+from a download that Sonarr's own grab history puts on this episode since the Fix was opened; a search made that grab
+(`UserInvokedSearch`, or `Search` for the one Redownload Failed runs), not a person's interactive pick or the RSS feed;
+and the imported file is the episode's current file, with the same size, added after the grab. Another search for the
+same episode counts too, because its copy also replaced the reported file. Anything else leaves the Fix held, a file
+already in the library included. The grab is not bound to the Fix when the count is missing: binding needs the check
+that no other search ran in the same window, and Sonarr's live command list no longer shows that by then.
+
+**A Language Replace whose grab got no clear answer** (a timeout, a dropped connection or a 5xx, as in P5) still sends
+its fallback search, but "0 downloads" or a failed search then proves nothing: Sonarr may already hold the release. That
+end is recorded as unproved, and the release the Fix tried to grab, matched by its name, may complete it.
+
+**On the title page** a held episode shows the sentence as text under its row, not only in the chip's tooltip. The line
+comes with the page's load and keeps its space if the hold ends during the visit (hard rule 9).
+
+The hold covers a second Fix. Force Search has no lock of its own (ADR-028: "Force Search stays lock-free"). With the
+`import_check` remedy on, a Force Search on the held episode starts no second search: D-07 finds the open Fix and
+answers "on its way" or sends the person to staff (P4 decision 38, `activeRequest`). With that remedy off, and for a
+season or whole-show Force Search at any time, the search runs even though an episode in it is held.
+
 Two paths keep their own completion rules, because they do not end in the Fix's own search: a
 Language Replace whose grab Sonarr accepted (D-08), and a wrong-content Fix (staff's Second-Copy Fix and Wrong-Content
-Replace). A Fix is observed only when it recorded its search. As with "Something else", it completes only on its own
-search's verified import; a copy a person grabs by hand does not complete it. Season, movie and music Fixes are
+Replace). A Fix is observed only when it recorded its search. As with "Something else", it completes only on a verified
+import: its own search's download when that was recorded, otherwise the rule for a held Fix above. A copy a person grabs
+by hand does not complete it. Season, movie and music Fixes are
 unchanged. Nothing new is searched, downloaded or deleted, and Q-13 stays open.
 
 ## Alternatives considered

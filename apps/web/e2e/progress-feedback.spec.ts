@@ -232,7 +232,7 @@ test.describe('live *arr action feedback (ADR-028 / PLAN-015)', () => {
     test(`a viewer's episode fix whose search ${search.proved ? 'brought nothing says it was not fixed and can be retried' : 'result is unknown says to check back and starts nothing twice'}`, async ({
       page,
     }) => {
-      test.setTimeout(120_000);
+      test.setTimeout(180_000);
       await resetStubArr();
       await stageEpisodeSearch({});
       await signIn(page, 'member');
@@ -254,7 +254,14 @@ test.describe('live *arr action feedback (ADR-028 / PLAN-015)', () => {
       if (search.proved) {
         await expect(live).toContainText('This episode was not fixed.');
         await expect(live).toContainText('Your current file was not changed.');
-        await expect(live.getByRole('button', { name: 'Search again' })).toBeVisible();
+        // The retry waits until the server has saved the end (its checks run at 1, 8, 30 and 75 seconds).
+        const searchAgain = live.getByRole('button', { name: 'Search again' });
+        await expect(searchAgain).toBeVisible({ timeout: 90_000 });
+        await stageEpisodeSearch({});
+        const retried = page.waitForResponse((res) => res.url().includes('/fix.forceSearch'));
+        await searchAgain.click();
+        expect((await retried).ok()).toBe(true);
+        await expect(live).toContainText('Searching for a release…');
       } else {
         await expect(live).toContainText('A new copy may still arrive, so check back later.');
         await expect(live).not.toContainText('not fixed');
@@ -271,6 +278,8 @@ test.describe('live *arr action feedback (ADR-028 / PLAN-015)', () => {
         await expect(row.getByRole('button', { name: 'Fix' })).toBeVisible({ timeout: 20_000 });
       } else {
         await expect(row.locator('.phase-chip')).toHaveText(search.chip, { timeout: 20_000 });
+        await expect(row.getByTestId('held-fix-note')).toBeVisible();
+        await expect(row.getByTestId('held-fix-note')).toContainText('A new copy may still arrive, so check back later.');
         await expect(row.getByRole('button')).toHaveCount(0);
         const second = await page.request.post('/api/trpc/fix.create', {
           data: { mediaItemId, targetChildId: search.episodeId, reason: 'wont_play_corrupt' },
@@ -281,12 +290,16 @@ test.describe('live *arr action feedback (ADR-028 / PLAN-015)', () => {
         expect((await page.request.post('/api/trpc/fix.close', { data: { fixRequestId } })).ok()).toBe(true);
       }
 
-      // One search, and the file on disk was never touched.
+      // One search, plus the one the viewer asked for, and the file on disk was never touched.
       const calls = await stubArrCalls();
       expect(calls.map((c) => `${c.method} ${c.path.replace(/\d+$/, 'N')}`)).toEqual([
         'POST /history/failed/N',
         'POST /command',
+        ...(search.proved ? ['POST /command'] : []),
       ]);
+      expect(calls.filter((c) => c.path === '/command').map((c) => c.body)).toEqual(
+        Array(search.proved ? 2 : 1).fill({ name: 'EpisodeSearch', episodeIds: [search.episodeId] }),
+      );
     });
   }
 

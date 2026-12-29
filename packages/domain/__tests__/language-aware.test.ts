@@ -223,6 +223,7 @@ function stubArr(
     e05Audio?: string;
     releases?: Array<Record<string, unknown>>;
     grabStatus?: number;
+    grabDropped?: boolean;
     redownloadFailed?: boolean;
     deleteStatus?: number;
     episodes?: typeof EPISODES;
@@ -284,6 +285,7 @@ function stubArr(
       return over.deleteStatus ? json({ message: 'disk error' }, over.deleteStatus) : json({});
     }
     if (method === 'POST' && p === '/api/v3/release') {
+      if (over.grabDropped) throw new TypeError('fetch failed');
       if ((over.grabStatus ?? 200) !== 200) return json({ message: "Couldn't find requested release in cache, try searching again" }, over.grabStatus);
       return json(body);
     }
@@ -961,6 +963,27 @@ describe('the language-aware Wrong language over embedded Postgres (DESIGN-055 D
       expect(fix!.actionsTaken.slice(-2).map((a) => [a.step, a.ok])).toEqual([
         ['language_grab', false],
         ['trigger_search', true],
+      ]);
+      expect(fix!.actionsTaken.at(-2)).not.toHaveProperty('uncertain');
+    });
+
+    it('records a grab that got no clear answer as uncertain, with its release, before the fallback search', async () => {
+      const arr = stubArr({ grabStatus: 502 });
+      const result = await runFixRequest({ db: t.db, arr: arr.bundle, requesterId: memberId, ...e05(), reason: 'wrong_language', wantedLanguage: 'eng' });
+      expect(arr.writes().at(-1)).toBe('POST /api/v3/command');
+      const [fix] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, result.id));
+      expect(fix!.actionsTaken.at(-2)).toMatchObject({ step: 'language_grab', ok: false, uncertain: true, title: expect.any(String) });
+    });
+
+    it('still searches when the connection drops during the grab, after the file is gone', async () => {
+      const arr = stubArr({ grabDropped: true });
+      const result = await runFixRequest({ db: t.db, arr: arr.bundle, requesterId: memberId, ...e05(), reason: 'wrong_language', wantedLanguage: 'eng' });
+      expect(result).toMatchObject({ status: 'search_triggered', grabbedRelease: null });
+      expect(arr.writes().at(-1)).toBe('POST /api/v3/command');
+      const [fix] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, result.id));
+      expect(fix!.actionsTaken.slice(-2)).toMatchObject([
+        { step: 'language_grab', ok: false, uncertain: true, title: expect.any(String) },
+        { step: 'trigger_search', ok: true },
       ]);
     });
 

@@ -77,6 +77,8 @@ export interface BlocklistPlan {
   scope: 'item' | 'episode';
   targetLabel: string | null;
   grab: PlanGrab;
+  /** The episode has a file, which this plan leaves in place (episode scope only). */
+  hadFile?: boolean;
   /** Season guard: the other on-disk episodes this download also backs; blocking it costs them too. */
   packCost: PlanEpisode[];
   digest: string;
@@ -454,6 +456,7 @@ async function planEpisode(
       scope: 'episode',
       targetLabel: target.label,
       grab: planGrab,
+      hadFile: target.hasFile,
       packCost: cost.map((id) => episodeRef(children, id)),
       digest: planDigest({ kind: 'blocklist', grabId: grab.grabId, packCost: cost }),
     };
