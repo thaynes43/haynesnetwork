@@ -158,7 +158,7 @@ export interface OwuiChatMessages {
   messages: RawOwuiMessage[];
 }
 
-/** Look a message id up in the history map; tolerates an id stored with the `<chatId>-` row prefix. */
+/** Look a message id up in the history map; tolerates the `<chatId>-` row prefix on either side. */
 function historyKey(
   map: Record<string, RawOwuiMessage | null>,
   id: unknown,
@@ -169,6 +169,7 @@ function historyKey(
   const prefix = `${chatId}-`;
   if (id.startsWith(prefix) && Object.hasOwn(map, id.slice(prefix.length)))
     return id.slice(prefix.length);
+  if (Object.hasOwn(map, `${prefix}${id}`)) return `${prefix}${id}`;
   return null;
 }
 
@@ -217,7 +218,8 @@ function newestLeaf(map: Record<string, RawOwuiMessage | null>, chatId: string):
  * each `parentId`. When `currentId` does not name a message, the legacy `messages` list is used if the chat
  * has one (0.7.2), else Open WebUI's own fallback, the newest leaf. An empty `history.messages` is a chat
  * with no messages yet, unless a legacy list holds some. Returns null when the chat has neither field
- * (a shape this client does not know): the caller must keep what it stored, never count zero.
+ * (a shape this client does not know), or an empty `history.messages` whose `currentId` still names a
+ * message (its message rows are missing): the caller must keep what it stored, never count zero.
  */
 export function owuiChatMessages(raw: RawOwuiChat): OwuiChatMessages | null {
   const chat = isRecord(raw.chat) ? raw.chat : null;
@@ -238,7 +240,13 @@ export function owuiChatMessages(raw: RawOwuiChat): OwuiChatMessages | null {
     return { source: 'history', messages: leaf === null ? [] : branchTo(map, leaf, chatId) };
   }
   if (list !== null) return { source: 'messages', messages: list };
-  if (map !== null) return { source: 'history', messages: [] };
+  if (map !== null) {
+    // 0.14.3 sets currentId from the chat row and messages from its chat_message rows: a named current
+    // message with no messages at all means the rows are missing, not that the chat is empty.
+    const currentId = history!.currentId;
+    if (typeof currentId === 'string' && currentId.length > 0) return null;
+    return { source: 'history', messages: [] };
+  }
   return null;
 }
 

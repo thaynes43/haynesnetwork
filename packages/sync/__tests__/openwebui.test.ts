@@ -260,6 +260,19 @@ describe('normalizeOwuiChat across Open WebUI 0.7.2 and 0.14.3 (D-06)', () => {
     }
   });
 
+  it('yields no row for an empty history whose currentId still names a message (rows missing)', () => {
+    const raw = {
+      ...chatBase,
+      chat: { models: ['m1'], history: { messages: {}, currentId: 'a3' } },
+    };
+    expect(normalizeOwuiChat(raw)).toBeNull();
+    expect(parseOwuiChat(raw)).toEqual({
+      ok: false,
+      owuiChatId: 'cb',
+      problem: 'no-messages-field',
+    });
+  });
+
   it('yields no row for a chat with neither history.messages nor messages', () => {
     for (const chat of [
       { models: ['m1'] },
@@ -308,6 +321,15 @@ describe('normalizeOwuiChat across Open WebUI 0.7.2 and 0.14.3 (D-06)', () => {
       chat: { history: { currentId: 'cb-a3', messages: historyMap(BRANCHED) } },
     })!;
     expect(prefixed.messages.map((m) => m.id)).toEqual(['u1', 'a2', 'u2', 'a3']);
+    // The other way round: map keys with the row prefix, ids without it.
+    const prefixedKeys = Object.fromEntries(
+      Object.entries(historyMap(BRANCHED)).map(([k, m]) => [`cb-${k}`, m]),
+    );
+    const read = owuiChatMessages({
+      id: 'cb',
+      chat: { history: { currentId: 'a3', messages: prefixedKeys } },
+    })!;
+    expect(read.messages.map((m) => m.id)).toEqual(['u1', 'a2', 'u2', 'a3']);
     const loop = owuiChatMessages({
       id: 'cl',
       chat: {

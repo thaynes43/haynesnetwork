@@ -91,14 +91,18 @@ and keeps `currentId`).
   change when the field disappears.
 - **Order of sources.** `history.messages` when it holds messages. If its `currentId` names no message, the
   `messages` list when the chat has one (0.7.2), else Open WebUI's own fallback, the newest leaf (its
-  migration `9a1b2c3d4e5f`). An id stored with the `<chatId>-` row prefix is accepted. A parent loop ends
-  the walk. An empty `history.messages` is a chat with no messages, counted as zero, unless a `messages`
-  list holds some.
-- **Neither field present** (a shape this sync does not know): the chat is left out of the upsert, so its
-  stored row, counts included, stays as it was. It is an error for that chat: logged with its id and
-  returned as `aiUsageChatErrors` in the run's report. A missing field is never written as zero. If chats
-  came back and none had a field, the run fails (`aiUsageError`, nonzero exit), so a further format change
-  shows in the CronJob history.
+  migration `9a1b2c3d4e5f`). The `<chatId>-` row prefix is accepted on either side of a lookup. A parent
+  loop ends the walk; so does a parent missing from the map, where Open WebUI's own `createMessagesList`
+  stops too, so 0.7.2's list holds the same partial branch. An empty `history.messages` is a chat with no
+  messages, counted as zero, unless a `messages` list holds some.
+- **Neither field present** (a shape this sync does not know), or an empty `history.messages` whose
+  `currentId` still names a message (0.14.3 takes `currentId` from the chat row and the messages from its
+  `chat_message` rows, so the rows are missing): the chat is left out of the upsert, so its stored row,
+  counts included, stays as it was. It is an error for that chat: logged with its id and returned as
+  `aiUsageChatErrors` in the run's report. A missing field is never written as zero. The whole row is
+  kept, so its title, archived flag and attribution also wait for a readable poll, and a new chat in that
+  state gets no row until then. If chats came back and none could be read, the run fails (`aiUsageError`,
+  nonzero exit), so a further format change shows in the CronJob history.
 - **A parity check on live 0.7.2 data.** While both fields are present, the sync also totals the `messages`
   list. A chat whose totals differ from its history branch is counted from history and reported:
   `aiUsageBranchMismatches` in the report, a warning with up to 20 chat ids in the log. Zero on the live
