@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.132.2](https://github.com/thaynes43/haynesnetwork/compare/v0.132.1...v0.132.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* a repair of one episode never throws away a download another one needs ([#1126](https://github.com/thaynes43/haynesnetwork/issues/1126)) ([0bd0e12](https://github.com/thaynes43/haynesnetwork/commit/0bd0e12fdde106450f00c9169955cdce32ef2ef1))
+
 ## [0.132.1](https://github.com/thaynes43/haynesnetwork/compare/v0.132.0...v0.132.1) (2026-12-29)
 
 
