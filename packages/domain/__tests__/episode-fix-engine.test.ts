@@ -1,6 +1,7 @@
 // DESIGN-055 D-16 (OpenProject #1562) — the Checked Swap against a stand-in Sonarr that behaves as the disposable one did
 // (stub-sonarr.ts). The tests named in D-16's failure table are here under those names. Two promises are checked in
 // every test: the old file's bytes exist until the new file is in place, and nothing is deleted that the run did not record.
+import { SabnzbdWriteClient } from '@hnet/downloads/write';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { appSettings, episodeFixAttempts, episodeFixRuns, fixRequests, ledgerEvents, notificationOutbox, repairRequests, ticketReplies, tickets, watchCarries } from '@hnet/db';
@@ -1055,13 +1056,13 @@ describe('endings (review of #1562)', () => {
       if (init.method === 'POST' && String(input).endsWith('/release')) throw new TypeError('fetch failed'); // It never arrived.
       return real(input as never, init);
     }) as typeof fetch;
+    const from = clock;
     await pass({ maxSteps: 1 });
     s.fetch = real;
     await stop(runId);
-    for (let i = 0; i < 4; i += 1) await pass();
-    expect((await read(runId)).run.finishedAt).toBeNull();
-    for (let i = 0; i < 3; i += 1) await pass();
-    expect((await read(runId)).run.state).toBe('stopped');
+    const { run } = await follow(runId, 7);
+    expect(run.state).toBe('stopped');
+    expect(run.finishedAt!.getTime() - from).toBeGreaterThanOrEqual(10 * MIN);
   });
 
   it('removes a download at once that Sonarr took but never wrote down, and takes the next release', async () => {
@@ -2260,9 +2261,9 @@ describe('a download that nothing holds (N3)', () => {
    * `fetched` and unpacks it until `ready`, all in seconds after the grab. Sonarr has a round the moment it is back. From
    * `hangs` on it does not refuse a request but leaves it open until the asker gives up, by the client's real limits.
    * `whole`: how long the job would take with its repair blocks, which are counted as left and not fetched. With `queueOnly`
-   * Sonarr is up again at `hangs`, and until `back` only its queue hangs.
+   * Sonarr is up again at `hangs`, and until `back` only its queue hangs. `openGrab`: the grab itself gets no answer before Sonarr is back.
    */
-  async function moment(mb: number, fetched: number, ready: number, back: number, hangs = Infinity, whole = fetched, queueOnly = false) {
+  async function moment(mb: number, fetched: number, ready: number, back: number, hangs = Infinity, whole = fetched, queueOnly = false, openGrab = false) {
     for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets]) await t.db.delete(table);
     fresh();
     const runId = await press();
@@ -2283,15 +2284,22 @@ describe('a download that nothing holds (N3)', () => {
     };
     const real = s.fetch;
     const hanging = (async (input: unknown, init: RequestInit = {}) => {
+      const open = openGrab && init.method === 'POST' && String(input).endsWith('/release');
+      if (open) {
+        await real(input as never, init);
+        for (; s.down && !init.signal!.aborted; vi.advanceTimersByTime(1000)) work(1000);
+        throw init.signal!.reason ?? new TypeError('fetch failed');
+      }
       if (queueOnly ? !(at() >= hangs && at() < back && new URL(String(input)).pathname.endsWith('/queue')) : !s.down || at() < hangs) return real(input as never, init);
       for (; !init.signal!.aborted; vi.advanceTimersByTime(1000)) work(1000);
       throw init.signal!.reason;
     }) as typeof fetch;
     const opts = { apiKey: 'test', retryDelayMs: 0, fetchImpl: hanging } as const;
     const arr = buildArrClientBundle({ sonarr: { ...opts, baseUrl: 'http://sonarr' }, radarr: { ...opts, baseUrl: 'http://radarr' }, lidarr: { ...opts, baseUrl: 'http://lidarr' }, bazarr: { ...opts, baseUrl: 'http://bazarr' } });
-    if (hangs < Infinity) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const slow = openGrab || hangs < Infinity;
+    if (slow) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      await advanceEpisodeFixRuns(deps({ maxSteps: 2, sleep: async (ms) => work(ms), ...(hangs < Infinity ? { arr } : {}) }));
+      await advanceEpisodeFixRuns(deps({ maxSteps: 2, sleep: async (ms) => work(ms), ...(slow ? { arr } : {}) }));
     } finally {
       vi.useRealTimers();
     }
@@ -2322,6 +2330,13 @@ describe('a download that nothing holds (N3)', () => {
     for (const from of hangs) for (const back of backs) if ((await moment(mb, fetched, ready, back, from, whole, queueOnly)) !== 'OLD') lost.push(`${from}/${back}`);
     expect(lost).toEqual([]);
   }, 140_000);
+
+  it.each([['700 MB', 700, 28, 40], ['2 GB', 2_000, 80, 92]])('nor when Sonarr never answers the grab itself: %s', async (_, mb, fetched, ready) => {
+    promise = false;
+    const lost: number[] = [];
+    for (let i = 0; i < 11; i += 1) if ((await moment(mb, fetched, ready, 20 + i * 15, Infinity, fetched, false, true)) !== 'OLD') lost.push(20 + i * 15);
+    expect(lost).toEqual([]);
+  }, 60_000);
 
   it.each([3, 5])('keeps a good grab of a small release when every read of Sonarr takes %i seconds', async (seconds) => {
     s.fetching = () => ({ mb: 700, left: 600, speed: 25 });
@@ -2528,6 +2543,166 @@ describe('a download that nothing holds (N3)', () => {
   });
 });
 
+describe('requests that take their time around a grab', () => {
+  /** The request takes so long, with the limits of the one who asks running. */
+  const takes = (seconds: number, signal?: AbortSignal | null) => {
+    for (let i = 0; i < seconds; i += 1) {
+      signal?.throwIfAborted();
+      clock += 1000;
+      vi.advanceTimersByTime(1000);
+    }
+    signal?.throwIfAborted();
+  };
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+  afterEach(() => void vi.useRealTimers());
+  /** Every request to Sonarr goes through `how` first, which can take its time or answer itself. */
+  const via = (how: (path: string, init: RequestInit, pass: () => Promise<Response>) => Promise<Response>) => {
+    const real = s.fetch;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => how(new URL(String(input)).pathname.replace('/api/v3', ''), init, () => real(input as never, init))) as typeof fetch;
+    return () => void (s.fetch = real);
+  };
+  /** Passes until the run has ended, for 40 hours at most. */
+  const within40Hours = async (runId: string) => {
+    const from = clock;
+    while (clock - from < 40 * 60 * MIN) {
+      await pass();
+      const rec = await read(runId);
+      if (rec.run.finishedAt) return rec.run.state;
+    }
+    return 'still open';
+  };
+
+  it.each<[string, () => void]>([
+    ['it took the grab', () => (s.fetching = () => ({ mb: 700, left: 600, speed: 1 }))],
+    ['it refused the grab', () => void s.refuse.add('grab')],
+    ['the grab never reached it', () => void via((path, init, go) => (path === '/release' && init.method === 'POST' ? Promise.reject(new TypeError('fetch failed')) : go()))],
+  ])('a Sonarr that needs 9 seconds for every read does not keep a run open: %s', async (_, how) => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    how();
+    via((_path, init, go) => {
+      if ((init.method ?? 'GET') === 'GET') takes(9, init.signal);
+      return go();
+    });
+    expect(await within40Hours(runId)).toBe('not_fixed');
+    expect(s.jobs).toEqual([]);
+    untouched();
+  });
+
+  it('finds, holds and uses a grab that Sonarr passes on only after 45 seconds, and never sends it twice', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    const from = clock;
+    let late: (() => Promise<Response>) | null = null;
+    const passOn = async () => {
+      if (late && clock - from >= 45_000) await late();
+      if (clock - from >= 45_000) late = null;
+    };
+    via(async (path, init, go) => {
+      if (path !== '/release' || init.method !== 'POST') return go();
+      late = go;
+      for (;;) {
+        takes(1, init.signal);
+        await passOn();
+      }
+    });
+    await pass({ maxSteps: 1, sleep: async (ms) => {
+      clock += ms;
+      await passOn();
+    } });
+    expect((await read(runId)).run.state).toBe('downloading');
+    // Two of these minutes are the pause after every pass.
+    expect(clock - from).toBeLessThan(4 * MIN);
+    expect([s.asked, sent('POST /release').length, s.jobs.length]).toEqual([[], 1, 1]);
+    const { run, attempts } = await toEnd(runId);
+    expect([run.state, attempts.map((a) => a.outcome), sent('POST /release').length]).toEqual(['completed', ['used'], 1]);
+  });
+
+  it('goes on with a stop after such a grab instead of looking for two minutes', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    via((path, init, go) => (path === '/release' && init.method === 'POST' ? Promise.reject(new TypeError('fetch failed')) : go()));
+    const from = clock;
+    await pass({ maxSteps: 1, sleep: async (ms) => {
+      clock += ms;
+      if (clock - from === 12_000) await stopNow(runId);
+    } });
+    expect(clock - from - 2 * MIN).toBeLessThan(20_000);
+  });
+
+  /** A grab that Sonarr wrote down on the wrong episode, with its queue not answering from the moment `when` says so. */
+  const queueHangs = async (when: (path: string, init: RequestInit) => boolean, busyFor = 0) => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.recordGrabOn = [E];
+    let since: number | null = null;
+    const from = clock;
+    const arr = { apiKey: 'test', retryDelayMs: 0, fetchImpl: ((...a: Parameters<typeof fetch>) => s.fetch(...a)) as typeof fetch } as const;
+    via(async (path, init, go) => {
+      if (since !== null && path === '/queue') for (;;) takes(1, init.signal);
+      const answer = await go();
+      if (since === null && when(path, init)) since = clock;
+      return answer;
+    });
+    await pass({ maxSteps: 1, arr: buildArrClientBundle({ sonarr: { ...arr, baseUrl: 'http://sonarr' }, radarr: { ...arr, baseUrl: 'http://radarr' }, lidarr: { ...arr, baseUrl: 'http://lidarr' }, bazarr: { ...arr, baseUrl: 'http://bazarr' } }), sleep: async (ms) => {
+      clock += ms;
+      for (const j of s.jobs) Object.assign(j, { unlisted: false }, busyFor ? { busyUntil: new Date(from + busyFor * 1000) } : {});
+    } });
+    expect(s.jobs).toEqual([]);
+    return (clock - 2 * MIN - (since ?? NaN)) / 1000;
+  };
+  it('takes a download that nothing holds out of the client when the queue of Sonarr does not answer, without its three tries of 30 seconds', async () => {
+    expect(await queueHangs((path, init) => path === '/release' && init.method === 'POST')).toBeLessThan(40);
+  });
+  it('and asks for it again as soon when that starts right after the first delete, which the client ignored', async () => {
+    expect(await queueHangs((path, init) => path.startsWith('/queue/') && init.method === 'DELETE', 30)).toBeLessThan(60);
+  });
+
+  it.each([1, 2, 3])('lets go of request %i of the three that list the jobs of SABnzbd when the asker gives up', async (n) => {
+    let asked = 0;
+    const answers = (async (input: unknown, init: RequestInit = {}) => {
+      asked += 1;
+      if (asked === n) return new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason as Error)));
+      return new Response(JSON.stringify(String(input).includes('mode=queue') ? { queue: { slots: [] } } : { history: { slots: [] } }), { status: 200 });
+    }) as typeof fetch;
+    const client = sabnzbdFixClient(new SabnzbdWriteClient({ baseUrl: 'http://sab', apiKey: 'test', fetchImpl: answers }), 'http://sab');
+    const limit = new AbortController();
+    const jobs = client.jobs(limit.signal).then(() => 'listed', () => 'given up');
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(asked).toBe(n));
+    limit.abort(new Error('late'));
+    expect(await Promise.race([jobs, new Promise((r) => setTimeout(r, 500, 'still waiting'))])).toBe('given up');
+  });
+
+  it('does not let one look for the grab take longer than 20 seconds', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    const cut: number[] = [];
+    let first: number | null = null;
+    via(async (path, init, go) => {
+      if (path === '/release') {
+        const answer = await go();
+        s.restart();
+        first = clock;
+        return answer;
+      }
+      if (first === null) return go();
+      try {
+        takes(7, init.signal);
+      } catch (err) {
+        cut.push((clock - first) / 1000);
+        throw err;
+      }
+      return go();
+    });
+    s.fetching = () => ({ mb: 700, left: 600, speed: 1 });
+    await pass({ maxSteps: 1 });
+    expect(cut[0]).toBe(20);
+    expect(s.jobs).toEqual([]);
+  });
+});
+
 describe('a delete that the download client ignores while it unpacks (M4)', () => {
   /** The job is unpacked for some minutes from now and then finished. Sonarr has its round every minute. */
   const unpack = (minutes: number, o: { away?: boolean } = {}) => {
@@ -2578,6 +2753,49 @@ describe('a delete that the download client ignores while it unpacks (M4)', () =
     s.restart();
     s.round();
     untouched();
+  });
+
+  it('and when Sonarr goes away right after the first delete', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.recordGrabOn = [E];
+    const { sleep } = unpack(1.5, { away: true });
+    const real = s.fetch;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const answer = await real(input as never, init);
+      if (init.method === 'DELETE') s.down = true;
+      return answer;
+    }) as typeof fetch;
+    const from = clock;
+    await pass({ maxSteps: 1, sleep: async (ms) => {
+      s.jobs.forEach((j) => (j.unlisted = false));
+      await sleep!(ms);
+    } });
+    expect(sent('DELETE /queue')).toHaveLength(1);
+    expect(s.jobs).toEqual([]);
+    // The same removal went on: it is one entry, and the client was asked again within seconds of its being ready.
+    expect((await read(runId)).attempts[0]!.calls.filter((c) => c.kind.startsWith('remove_')).length).toBeLessThan(3);
+    expect(clock - from - 2 * MIN).toBeLessThan(2 * MIN);
+    s.restart();
+    s.round();
+    untouched();
+  });
+
+  it('removes one that nothing holds before it waits for an import that is still running', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    s.fetching = () => ({ mb: 700, left: 600, speed: 1 });
+    const dead = s.kill('POST /release', true);
+    void advanceEpisodeFixRuns(deps({ owner: 'dead' })).catch(() => {});
+    await dead;
+    await lapse();
+    s.restart();
+    await stopNow(runId);
+    s.commands.push({ id: 900, name: 'ManualImport', status: 'started', body: { files: [] } } as never);
+    await pass();
+    expect((await read(runId)).run.finishedAt).toBeNull();
+    expect(s.jobs).toEqual([]);
   });
 
   it('and when the run was stopped in the meantime, with Sonarr still away', async () => {
@@ -2792,6 +3010,18 @@ describe('a held download that is gone from Sonarr and the client when the run h
     expect(await ended(runId, (sec) => sec === 45 && (s.jobs = jobs))).toBeNull();
     expect((await read(runId)).attempts[0]!.missingSince).toBeNull();
     expect(s.jobs).toHaveLength(1);
+  });
+
+  it('waits a full minute again after the client listed it for a moment', async () => {
+    const runId = await held();
+    const jobs = s.jobs.map((j) => ({ ...j, agedOut: true }));
+    s.jobs = [];
+    await stopNow(runId);
+    expect(await ended(runId, (sec) => sec === 45 && (s.jobs = jobs))).toBeNull();
+    s.jobs = [];
+    const after = await ended(runId);
+    expect(after).toBeGreaterThanOrEqual(60);
+    expect(after).toBeLessThan(75);
   });
 
   it('keeps to the 10 minutes when Sonarr never recorded the grab', async () => {

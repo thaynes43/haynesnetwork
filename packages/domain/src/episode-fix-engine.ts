@@ -73,6 +73,11 @@ export const FIX_NO_PROGRESS_MS = 6 * HOUR;
 /** A finished download is held at most this long before it is staged. */
 export const FIX_HOLD_MS = 30 * MINUTE;
 export const FIX_GRAB_LOOKUP_MS = 10 * MINUTE;
+/**
+ * So long the grab itself may take before this app looks for the download on its own. Sonarr goes on with it. A small release
+ * is fetched in half a minute, and one that Sonarr did not write down has to be found before that.
+ */
+export const FIX_GRAB_SEND_MS = 30_000;
 /** After a grab, how long to ask a Sonarr that is away while the client does not list the download either. */
 export const FIX_GRAB_ANSWER_MS = 2 * MINUTE;
 /** And how long while the client is certainly still fetching it. Then it is taken out of the client without asking Sonarr. */
@@ -85,6 +90,8 @@ export const FIX_GRAB_BLIP_MS = 10_000;
  * one slow answer is no reason yet.
  */
 export const FIX_GRAB_READ_MS = 8_000;
+/** And so long while the client lists no one job that could be the grab's: for a Sonarr that is slow all the time. */
+export const FIX_GRAB_SLOW_READ_MS = 30_000;
 /** And so long all the reads of one look for the grab together. A healthy Sonarr that takes 5 seconds for each stays under it. */
 export const FIX_GRAB_LOOK_MS = 20_000;
 /**
@@ -394,11 +401,10 @@ async function advanceSteps(deps: EpisodeFixEngineDeps, runId: string, pass: Pas
   }
 }
 
-/** Sonarr, the download client or Bazarr did not answer, or answered with an error. */
-/** One read of Sonarr or the client that is given up after `ms`, the client's own second tries and the body included. */
-async function within<T>(ms: number, path: string, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+/** One request to Sonarr or the client that is given up after `ms`, the client's own second tries and the body included. */
+async function within<T>(ms: number, path: string, read: (signal: AbortSignal) => Promise<T>, method = 'GET'): Promise<T> {
   const limit = new AbortController();
-  const late = new ArrTimeoutError('GET', path, Math.max(0, ms));
+  const late = new ArrTimeoutError(method, path, Math.max(0, ms));
   if (ms <= 0) throw late;
   const timer = setTimeout(() => limit.abort(late), ms);
   try {
@@ -407,6 +413,7 @@ async function within<T>(ms: number, path: string, read: (signal: AbortSignal) =
     clearTimeout(timer);
   }
 }
+/** Sonarr, the download client or Bazarr did not answer, or answered with an error. */
 function isUpstream(err: unknown): boolean {
   // fetch reports a refused or dropped connection as a TypeError, which the *arr client passes on as it is.
   if (err instanceof TypeError && err.message === 'fetch failed') return true;
@@ -917,7 +924,7 @@ class Pass {
     }, true);
     const body = a.release as { quality?: Record<string, unknown>; languages?: Array<Record<string, unknown>> };
     try {
-      await this.write.grabRelease({
+      const order = {
         guid: a.guid,
         indexerId: a.indexerId,
         seriesId: run.seriesId,
@@ -925,8 +932,9 @@ class Pass {
         quality: body.quality ?? {},
         languages: body.languages ?? [],
         downloadClientId: client.id,
-        shouldOverride: true,
-      });
+        shouldOverride: true as const,
+      };
+      await within(FIX_GRAB_SEND_MS, 'release', (signal) => this.write.grabRelease(order, signal), 'POST');
     } catch (err) {
       if (!isUpstream(err)) throw err;
       // Refused: nothing should have been sent to the downloader. After any other error something may have been.
@@ -943,7 +951,13 @@ class Pass {
    */
   private async findGrab(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, grab: EpisodeFixCall): Promise<Step> {
     if (!a.downloadId || grab.result === undefined) {
-      const found = await this.lookForGrab(run, grab, true);
+      let found = await this.lookForGrab(run, grab, true);
+      // The answer was not waited for to the end, so Sonarr may still be about to pass the grab on.
+      const sent = new Date(grab.at).getTime();
+      while (found?.at === 'looking' && this.now().getTime() - sent < FIX_GRAB_ANSWER_MS && !(await this.stopAsked())) {
+        await this.nap();
+        found = await this.lookForGrab(run, grab, true);
+      }
       if (found === null) return this.takeBackUnseen(a, grab);
       switch (found.at) {
         case 'looking':
@@ -1005,13 +1019,23 @@ class Pass {
       const asked = this.now().getTime();
       const a = await this.attempt();
       try {
-        return await this.locate(run, a, grab, asked + FIX_GRAB_LOOK_MS, inSonarr);
+        return await this.locate(run, a, grab, { each: FIX_GRAB_READ_MS, until: asked + FIX_GRAB_LOOK_MS }, inSonarr);
       } catch (err) {
-        if (!isUpstream(err) || (err instanceof ArrHttpError && err.status === 404)) throw err;
-        // Nobody knows whether one of them showed it in the meantime.
-        await this.startAbsenceAgain();
+        const away = (e: unknown) => isUpstream(e) && !(e instanceof ArrHttpError && e.status === 404);
+        if (!away(err)) throw err;
         const jobs = await this.clientJobs(patience).catch(() => null);
         const now = this.now().getTime();
+        // No one job that could be imported in the meantime: a Sonarr that is only slow gets more time.
+        if (jobs !== null && this.jobsOf(a, grab, jobs).length !== 1 && now - from >= FIX_GRAB_ANSWER_MS) {
+          const found = await this.locate(run, a, grab, { each: FIX_GRAB_SLOW_READ_MS, until: Infinity }, inSonarr).catch((e: unknown) => {
+            if (!away(e)) throw e;
+            return null;
+          });
+          if (found === null) await this.startAbsenceAgain();
+          return found;
+        }
+        // Nobody knows whether one of them showed it in the meantime.
+        await this.startAbsenceAgain();
         // While the client does not answer either, nobody can take the job out: go on asking both. A slow one gets more time.
         if (jobs === null) patience *= 2;
         else {
@@ -1020,7 +1044,7 @@ class Pass {
           const job = ours.length === 1 ? ours[0]! : null;
           // Reading may take as long again the next time.
           const mayWait = wanted && job !== null && now < this.until && now - from < FIX_GRAB_WAIT_MS && fetchesFor(job, FIX_GRAB_LEFT_MS + now - asked) && !(await this.stopAsked());
-          if (!mayWait && now - from >= (job ? FIX_GRAB_BLIP_MS : FIX_GRAB_ANSWER_MS)) return null;
+          if (job !== null && !mayWait && now - from >= FIX_GRAB_BLIP_MS) return null;
         }
         if (now >= this.until) throw err;
       }
@@ -1048,10 +1072,10 @@ class Pass {
    * Where did our grab go? Sonarr's history says it, on whatever episode it was recorded. When Sonarr stopped before it wrote
    * the grab down, only the download client and the queue have it, under the release's name. Such a download is held by
    * nothing. An unknown grab counts as never taken only after FIX_GRAB_LOOKUP_MS in which none of the three showed it. All
-   * reads have to be done by `until`. Not `inSonarr`: the show is gone, and its history with it.
+   * reads have to be done by `until`, and `each` in so many milliseconds. Not `inSonarr`: the show is gone, and its history with it.
    */
-  private async locate(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, grab: EpisodeFixCall, until: number, inSonarr: boolean): Promise<Located> {
-    const limit = () => Math.min(FIX_GRAB_READ_MS, until - this.now().getTime());
+  private async locate(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, grab: EpisodeFixCall, may: { each: number; until: number }, inSonarr: boolean): Promise<Located> {
+    const limit = () => Math.min(may.each, may.until - this.now().getTime());
     const read = async () => (inSonarr ? within(limit(), 'history/series', (signal) => this.sonarr.getSeriesReleaseHistory(run.seriesId, signal)) : []);
     const history = await read();
     const after = Number(grab.intent.historyAfter ?? 0);
@@ -1198,7 +1222,8 @@ class Pass {
     const proof = ((grab?.result?.recordedOn as unknown[] | undefined) ?? []).length > 0 ? 'grab' : 'name';
     const from = this.now().getTime();
     let listed = from;
-    // Not `missingSince`: that can be from a pass before the run had to end.
+    const removed = (a: EpisodeFixAttemptRow) => ['remove_download', 'remove_job'].some((k) => lastCall(a, k)?.result?.gone === true);
+    // Not `missingSince`: that can be from a pass before the run had to end. A list that shows it again ends this pass.
     let unseen: number | null = null;
     for (;;) {
       const a = await this.attempt();
@@ -1206,6 +1231,8 @@ class Pass {
         // Sonarr is away or takes too long, and would import what nothing holds as soon as it is back.
         const job = loose && isUpstream(err) ? (await this.clientJobs()).find((j) => j.id === downloadId) : undefined;
         if (job) await this.removeJob(job, proof, { loose, sonarrAway: true });
+        // Our removal was read back, so there is no hurry: a Sonarr that is only slow gets all the time that its client gives it.
+        else if (loose && isUpstream(err) && removed(a)) return this.whereIs(downloadId);
         throw err;
       });
       const looked = this.now().getTime();
@@ -1213,7 +1240,6 @@ class Pass {
       let looking = loose;
       if (job) listed = looked;
       if (record || job) {
-        unseen = null;
         if (a.missingSince !== null || (record && a.unlistedSince !== null)) await this.patch({ missingSince: null, ...(record ? { unlistedSince: null } : {}) });
       }
       if (record) {
@@ -1222,7 +1248,7 @@ class Pass {
         if (loose ? waited >= FIX_LOOSE_LOOK_MS : await this.unlisted(a)) {
           if (await this.removeJob(job, proof, { loose })) return true;
         }
-      } else if (grab?.result?.imported === true || ['remove_download', 'remove_job'].some((k) => lastCall(a, k)?.result?.gone === true)) {
+      } else if (grab?.result?.imported === true || removed(a)) {
         return true;
       } else if (!loose && !elsewhere && proof === 'grab') {
         // The client that has to have it was read, and so was Sonarr. Seen by neither for a minute of such looks: it is gone.
