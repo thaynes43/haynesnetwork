@@ -1,5 +1,15 @@
 # HANDOFF — cold-start resume point
 
+## 2026-12-29: OP1559 Ghosts (US) S06E03 replaced; every episode Fix reports how its search ended
+
+- S06E03's file held S06E01 (the full video stream was MD5-identical). Owner ruling 2026-12-29 (phone question): delete that
+  one file and download one replacement. Done with `repair-guide.ts replace-run` (staff Fix 9825145e, Watch Carry 16b4092c
+  verified). The new file is the Christmas story that S06E04 continues. The ruling covers this file only.
+- Self-service: an episode Fix whose search downloaded nothing kept saying "Searching" and held the episode for 48 hours,
+  for every reason except "Something else". DESIGN-055 D-15 has the amendment. Check OP1559 for its release state.
+- Open: "It's a different episode of this show" still ends in "Couldn't fix this episode" for a file on disk. That needs
+  the protected replacement in DESIGN-055 Q-13 (OP993), which the owner has not ruled on.
+
 ## 2026-12-29: OP1504 a book list request looks for both formats (v0.130.0, live)
 
 - Owner ruling: "We should always look for both regardless of what is requested that's how we built haynetwork already".

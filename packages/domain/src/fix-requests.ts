@@ -27,10 +27,15 @@ import { seerrIssueLinkFor } from './seerr-issue-link';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
 import { resolveFixTarget, type FixScope, type SearchScope } from './action-scope';
 import {
+  endLeavesFixOpen,
+  findHeldFixGrab,
   episodeFixSearchEnd,
   episodeSearchObservationAction,
   isObservedEpisodeFix,
+  OBSERVED_EPISODE_FIX_REASONS,
   observeEpisodeFixSearch,
+  savedEpisodeFixSearchEnd,
+  savedEpisodeFixSearchOutcome,
   savedEpisodeSearchGrab,
   type EpisodeFixSearchReader,
 } from './episode-fix-search';
@@ -527,7 +532,7 @@ function episodeFixTargets(db: DbClient, arrInstanceId?: string, fixRequestId?: 
     arrInstanceId: mediaItems.arrInstanceId,
   }).from(fixRequests).innerJoin(mediaItems, eq(mediaItems.id, fixRequests.mediaItemId)).where(and(
     eq(fixRequests.status, 'search_triggered'),
-    eq(fixRequests.reason, 'other'),
+    inArray(fixRequests.reason, [...OBSERVED_EPISODE_FIX_REASONS]),
     eq(fixRequests.targetScope, 'episode'),
     eq(mediaItems.arrKind, 'sonarr'),
     arrInstanceId === undefined ? undefined : eq(mediaItems.arrInstanceId, arrInstanceId),
@@ -536,7 +541,7 @@ function episodeFixTargets(db: DbClient, arrInstanceId?: string, fixRequestId?: 
 }
 
 async function saveEpisodeSearchObservation(db: DbClient, fix: { id: string; mediaItemId: string }, action: FixActionEntry, now: Date) {
-  const failed = action.ok === false;
+  const failed = action.ok === false && !endLeavesFixOpen(action.outcome);
   return inTransaction(db, async (tx) => {
     const [written] = await tx.update(fixRequests).set({
       ...(failed ? { status: 'failed' } : {}),
@@ -586,7 +591,7 @@ export async function captureEpisodeFixSearch(input: {
     if (observation.outcome === 'delegated') return;
     if (observation.outcome === 'checking' || observation.outcome === 'searching') continue;
     const now = new Date(clock.now());
-    await saveEpisodeSearchObservation(db, fix, episodeSearchObservationAction(observation, now), now);
+    await saveEpisodeSearchObservation(db, fix, episodeSearchObservationAction(observation, now, fix.actionsTaken), now);
     return;
   }
 }
@@ -599,22 +604,26 @@ async function reconcileEpisodeFixSearches(input: CompleteFixRequestsInput, sona
   for (const fix of targets) {
     if (!isObservedEpisodeFix(fix)) continue;
     const now = input.asOf ?? new Date();
+    // An end that proved nothing stays as recorded: Sonarr's evidence for a finished search only fades. The Fix is then
+    // held, and only the import of its replacement can still complete it (findHeldFixGrab).
+    const held = endLeavesFixOpen(savedEpisodeFixSearchOutcome(fix.actionsTaken));
     let grab = savedEpisodeSearchGrab(fix.actionsTaken);
-    if (!grab) {
+    if (!grab && !held) {
       const observation = await observeEpisodeFixSearch(fix, sonarr, now);
       if (observation.outcome === 'checking' || observation.outcome === 'searching' || observation.outcome === 'delegated') continue;
-      const written = await saveEpisodeSearchObservation(db, fix, episodeSearchObservationAction(observation, now), now);
-      if (!written || observation.outcome !== 'grabbed') continue;
-      grab = observation;
+      const written = await saveEpisodeSearchObservation(db, fix, episodeSearchObservationAction(observation, now, fix.actionsTaken), now);
+      if (!written) continue;
+      if (observation.outcome === 'grabbed') grab = observation;
+      else if (!endLeavesFixOpen(observation.outcome)) continue;
     }
-    const [event] = await db.select({ id: ledgerEvents.id, eventType: ledgerEvents.eventType, payload: ledgerEvents.payload })
+    const [event] = await db.select({ id: ledgerEvents.id, eventType: ledgerEvents.eventType, occurredAt: ledgerEvents.occurredAt, payload: ledgerEvents.payload })
       .from(ledgerEvents).where(and(
         eq(ledgerEvents.mediaItemId, fix.mediaItemId), eq(ledgerEvents.source, 'sonarr'),
-        gt(ledgerEvents.occurredAt, grab.grabbedAt),
+        gt(ledgerEvents.occurredAt, grab?.grabbedAt ?? fix.createdAt),
         sql`${ledgerEvents.payload}->>'arrInstanceId' = ${fix.arrInstanceId}`,
         sql`${ledgerEvents.payload}->>'episodeId' = ${String(fix.targetArrChildId)}`,
         sql`${ledgerEvents.payload}->>'seriesId' = ${String(fix.arrItemId)}`,
-        sql`${ledgerEvents.payload}->>'downloadId' = ${grab.downloadId}`,
+        grab ? sql`${ledgerEvents.payload}->>'downloadId' = ${grab.downloadId}` : eq(ledgerEvents.eventType, 'imported'),
         sql`((${ledgerEvents.eventType} = 'imported'
           AND ${ledgerEvents.payload}->>'rawEventType' = 'downloadFolderImported'
           AND nullif(btrim(${ledgerEvents.payload}->>'downloadClient'), '') IS NOT NULL
@@ -627,6 +636,12 @@ async function reconcileEpisodeFixSearches(input: CompleteFixRequestsInput, sona
         ledgerEvents.id,
       ).limit(1);
     if (!event) continue;
+    if (!grab) {
+      const { downloadId } = event.payload;
+      if (typeof downloadId === 'string' && downloadId) grab = await findHeldFixGrab(fix, downloadId, sonarr);
+      if (!grab || event.occurredAt <= grab.grabbedAt) continue;
+    }
+    const grabbedAt = grab.grabbedAt.getTime();
     const failed = event.eventType === 'download_failed';
     const fileId = event.payload.episodeFileId;
     if (!failed) {
@@ -638,7 +653,7 @@ async function reconcileEpisodeFixSearches(input: CompleteFixRequestsInput, sona
         episode.hasFile && episode.episodeFileId === fileId)) continue;
       const files = await sonarr.listEpisodeFileReleases(fix.arrItemId).catch(() => []);
       if (!files.some((file) => file.id === fileId && file.seriesId === fix.arrItemId && file.size === size &&
-        Date.parse(file.dateAdded ?? '') > grab.grabbedAt.getTime())) continue;
+        Date.parse(file.dateAdded ?? '') > grabbedAt)) continue;
     }
     const download = grab;
     const settled = await inTransaction(db, async (tx) => {
@@ -660,7 +675,7 @@ async function reconcileEpisodeFixSearches(input: CompleteFixRequestsInput, sona
         source: 'app',
         occurredAt: now,
         payload: { fixRequestId: fix.id, grabHistoryId: download.grabHistoryId,
-          ...(failed ? { reason: 'download_failed', downloadFailedEventId: event.id, message: episodeFixSearchEnd('download_failed').message }
+          ...(failed ? { reason: 'download_failed', downloadFailedEventId: event.id, message: episodeFixSearchEnd('download_failed', []).message }
             : { completedEventId: event.id, episodeFileId: fileId }) },
       });
       return true;
@@ -827,11 +842,12 @@ export async function expireStaleFixRequests(
     const timedOut: TimedOutFix[] = [];
     for (const fix of stale) {
       const grab = savedEpisodeSearchGrab(fix.actionsTaken);
+      const unproved = savedEpisodeFixSearchEnd(fix.actionsTaken, 'timed_out');
       const note: FixActionEntry = {
         step: 'timed_out',
         at: new Date().toISOString(),
         note: `auto-closed after ${horizonHours}h with no confirmed import`,
-        ...(grab ? { ok: false, outcome: 'import_unconfirmed', note: episodeFixSearchEnd('import_unconfirmed').message } : {}),
+        ...(grab ? { ok: false, outcome: 'import_unconfirmed', note: episodeFixSearchEnd('import_unconfirmed', []).message } : {}),
       };
       await tx
         .update(fixRequests)
@@ -848,6 +864,14 @@ export async function expireStaleFixRequests(
           source: 'app',
           occurredAt: new Date(note.at),
           payload: { fixRequestId: fix.id, reason: note.outcome, message: note.note, grabHistoryId: grab.grabHistoryId },
+        });
+      } else if (unproved) {
+        await tx.insert(ledgerEvents).values({
+          mediaItemId: fix.mediaItemId,
+          eventType: 'fix_failed',
+          source: 'app',
+          occurredAt: new Date(note.at),
+          payload: { fixRequestId: fix.id, reason: savedEpisodeFixSearchOutcome(fix.actionsTaken), message: unproved.message },
         });
       }
       timedOut.push({ fixRequestId: fix.id });

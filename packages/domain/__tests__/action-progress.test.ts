@@ -7,13 +7,16 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { fixRequests, ledgerEvents, mediaItems } from '@hnet/db/schema';
+import type { FixActionEntry, FixReason } from '@hnet/db';
 import {
   ArrUpstreamError,
+  FixAlreadyOpenError,
   FOUND_NOTHING_WINDOW_MS,
   NotFoundError,
   STALLED_THRESHOLD_MS,
   buildArrClientBundle,
   captureEpisodeFixSearch,
+  closeFixManually,
   completeFixRequests,
   computeFixProgress,
   computeSearchProgress,
@@ -25,6 +28,7 @@ import {
   recordFixAction,
   recordSearchRequest,
   rollupHeadlinePhase,
+  savedEpisodeFixSearchEnd,
   upsertMediaItemsBatch,
   type ActionPhase,
   type ArrClientBundle,
@@ -298,15 +302,22 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     return fixRequestId;
   }
 
-  async function openOtherFix(episodeId: number, commandId: number, delegated = false) {
+  async function openOtherFix(
+    episodeId: number,
+    commandId: number,
+    delegated = false,
+    reason: FixReason = 'other',
+    receipt: FixActionEntry | null = null,
+    resolved: Partial<FixActionEntry> = { hadFile: true },
+  ) {
     const { fixRequestId } = await createFixRequest({
       db: t.db,
       requesterId: memberId,
       requesterIsAdmin: true,
       mediaItemId: sonarrItemId,
       targetArrChildId: episodeId,
-      reason: 'other',
-      reasonText: 'The copy is wrong',
+      reason,
+      ...(reason === 'other' ? { reasonText: 'The copy is wrong' } : {}),
     });
     const queuedAt = Math.floor(Date.now() / 1000) * 1000;
     const requestedAt = new Date(queuedAt + 815).toISOString();
@@ -323,12 +334,13 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
       result: 'unknown',
       message: null,
     };
-    await recordFixAction({ db: t.db, fixRequestId, transition: 'actioned', pathTaken: 'blocklist_search' });
+    await recordFixAction({ db: t.db, fixRequestId, transition: 'actioned', pathTaken: 'blocklist_search',
+      actions: [{ step: 'resolve_grab', ok: true, at: requestedAt, ...resolved }] });
     await recordFixAction({
       db: t.db,
       fixRequestId,
       transition: 'search_triggered',
-      actions: [{ step: 'trigger_search', ok: true, at: requestedAt,
+      actions: [receipt ?? { step: 'trigger_search', ok: true, at: requestedAt,
         ...(delegated ? { skipped: true, searchedBy: 'sonarr' } : { commandName: 'EpisodeSearch', commandId, requestedAt }),
       }],
     });
@@ -353,7 +365,7 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     return { fixRequestId, command, commandPath: `/api/v3/command/${commandId}`, history, importEvent, endedAt };
   }
 
-  it('closes a finished Other search with an empty stored message and ignores a concurrent interactive grab', async () => {
+  it('keeps a finished Other search with an empty stored message open and ignores a concurrent interactive grab', async () => {
     const fix = await openOtherFix(91101, 579794);
     const arr = stubBundle([
       { path: fix.commandPath, body: fix.command },
@@ -366,9 +378,10 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     const progress = (asOf: Date) => computeFixProgress({ db: t.db, arr, fixRequestId: fix.fixRequestId, requesterId: memberId, asOf });
     const settledAt = new Date(fix.endedAt + 12_000);
     const outcome = {
-      phase: 'nothing_found',
-      label: 'No download confirmed',
-      message: 'Sonarr finished searching. No replacement download was confirmed.',
+      phase: 'stalled',
+      label: 'Not confirmed',
+      message:
+        'Sonarr finished searching, but did not confirm whether a download started. A new copy may still arrive, so check back later.',
       retryAllowed: false,
     };
     expect(await progress(new Date(fix.endedAt + 1000))).toEqual({ phase: 'checking' });
@@ -382,11 +395,240 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     expect((await complete()).completed).toEqual([]);
     expect((await complete()).completed).toEqual([]);
     const [row] = await rows();
-    expect(row).toMatchObject({ status: 'failed', completedEventId: null });
+    expect(row).toMatchObject({ status: 'search_triggered', completedEventId: null });
     expect(row!.actionsTaken.filter((entry) => entry.step === 'observe_episode_search')).toMatchObject([
       { outcome: 'no_confirmed_download', commandId: 579794, note: outcome.message },
     ]);
     expect(await progress(settledAt)).toEqual(outcome);
+  });
+
+  // OP1559 (Ghosts S06E03): the same search under any search-based reason settles the same way, and lets go of the target.
+  it.each([
+    ['wont_play_corrupt', 91111, 688074],
+    ['wrong_version_quality', 91112, 635230],
+    ['wrong_language', 91113, 635231],
+  ] as const)('settles a %s search that downloaded nothing and releases the open Fix', async (reason, episodeId, commandId) => {
+    const fix = await openOtherFix(episodeId, commandId, false, reason);
+    const arr = stubBundle([
+      { path: fix.commandPath, body: { ...fix.command, message: 'Episode search completed. 0 reports downloaded.' } },
+      { path: '/api/v3/queue', body: queuePage([]) },
+      { path: '/api/v3/history', body: queuePage([]) },
+    ]);
+    const asOf = new Date(fix.endedAt + 1000);
+    const progress = () => computeFixProgress({ db: t.db, arr, fixRequestId: fix.fixRequestId, requesterId: memberId, asOf });
+    const outcome = {
+      phase: 'nothing_found',
+      label: 'No download',
+      message: 'This episode was not fixed. Sonarr searched and did not start a download. Your current file was not changed.',
+      retryAllowed: true,
+    };
+    expect(await progress()).toEqual({ ...outcome, awaitingSync: true, retryAllowed: false });
+    expect((await completeFixRequests({ db: t.db, sonarr: arr.read.sonarr, asOf })).completed).toEqual([]);
+    const [row] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, fix.fixRequestId));
+    expect(row).toMatchObject({ status: 'failed', completedEventId: null });
+    expect(row!.actionsTaken.at(-1)).toMatchObject({ step: 'observe_episode_search', outcome: 'no_download', commandId });
+    expect(await progress()).toEqual(outcome);
+    // The lock is free: the same person can report the same episode again at once.
+    await expect(openFix(memberId, episodeId)).resolves.toEqual(expect.any(String));
+  });
+
+  // OP1559 — a proved end releases the episode and offers a retry; an unproved one does neither until the 48-hour sweep.
+  const NOT_FIXED = 'This episode was not fixed. ';
+  const RETRY = 'If the episode is still wrong, search again or report it again.';
+  const SWEPT = `Nothing was confirmed in 48 hours, so this fix was closed. ${RETRY}`;
+  const CLOSED = `This fix was closed before a new copy was confirmed. ${RETRY}`;
+  it.each([
+    { outcome: 'no_download', phase: 'nothing_found', proved: true, text: `${NOT_FIXED}Sonarr searched and did not start a download. Your current file was not changed.` },
+    { outcome: 'search_failed', phase: 'failed', proved: true, text: `${NOT_FIXED}Sonarr could not finish the search. Your current file was not changed.` },
+    { outcome: 'no_confirmed_download', phase: 'stalled', proved: false, text: 'Sonarr finished searching, but did not confirm whether a download started. A new copy may still arrive, so check back later.' },
+    { outcome: 'unconfirmed', phase: 'stalled', proved: false, text: 'Sonarr did not confirm how this search ended. A new copy may still arrive, so check back later.' },
+    { outcome: 'delegated_unconfirmed', phase: 'stalled', proved: false, text: 'Sonarr runs this search itself and has not confirmed a new copy. One may still arrive, so check back later.' },
+  ] as const)('$outcome: text, retry and whether the episode can be reported again', async ({ outcome, phase, proved, text }) => {
+    const episodeId = 91121 + ['no_download', 'search_failed', 'no_confirmed_download', 'unconfirmed', 'delegated_unconfirmed'].indexOf(outcome);
+    const fix = await openOtherFix(episodeId, 700_000 + episodeId, outcome === 'delegated_unconfirmed', 'wont_play_corrupt');
+    const command = {
+      no_download: { ...fix.command, message: 'Episode search completed. 0 reports downloaded.' },
+      search_failed: { ...fix.command, status: 'failed' },
+      no_confirmed_download: fix.command,
+    }[outcome as string];
+    const arr = stubBundle([
+      ...(command ? [{ path: fix.commandPath, body: command }] : []),
+      { path: '/api/v3/history', body: queuePage([]) },
+    ]);
+    const late = outcome === 'unconfirmed' || outcome === 'delegated_unconfirmed';
+    const asOf = new Date(fix.endedAt + (late ? 16 * 60_000 : 12_000));
+    const progress = () => computeFixProgress({ db: t.db, arr, fixRequestId: fix.fixRequestId, requesterId: memberId, asOf });
+    const again = () => openFix(otherId, episodeId);
+
+    // While the search is still open, nobody can start a second one.
+    await expect(again()).rejects.toBeInstanceOf(FixAlreadyOpenError);
+    await completeFixRequests({ db: t.db, sonarr: arr.read.sonarr, asOf });
+    await completeFixRequests({ db: t.db, sonarr: arr.read.sonarr, asOf });
+    expect(await progress()).toMatchObject({ phase, message: text, retryAllowed: proved });
+    expect(await progress()).not.toHaveProperty('awaitingSync');
+    const [row] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, fix.fixRequestId));
+    expect(row!.status).toBe(proved ? 'failed' : 'search_triggered');
+    expect(row!.actionsTaken.filter((a) => a.step === 'observe_episode_search')).toMatchObject([{ outcome, note: text }]);
+    if (!proved) {
+      await expect(again()).rejects.toBeInstanceOf(FixAlreadyOpenError);
+      await expireStaleFixRequests({ db: t.db, asOf: new Date(Date.now() + 49 * 60 * 60_000) });
+      // The sweep let go of the episode, so the page stops asking the viewer to wait.
+      expect(await progress()).toEqual({ phase: 'stalled', label: 'Not confirmed', message: SWEPT, retryAllowed: true });
+    }
+    await expect(again()).resolves.toEqual(expect.any(String));
+    const failures = (await t.db.select().from(ledgerEvents).where(eq(ledgerEvents.eventType, 'fix_failed')))
+      .filter((event) => event.payload.fixRequestId === fix.fixRequestId);
+    expect(failures).toMatchObject([{ payload: { reason: outcome, message: proved ? text : SWEPT } }]);
+  });
+
+  it('drops the wait-for-it text once a Fix with an unproved end is closed by hand, was closed by an older version, or completed', async () => {
+    const fix = await openOtherFix(91132, 791132, true, 'wont_play_corrupt');
+    const arr = stubBundle([]);
+    const progress = () => computeFixProgress({ db: t.db, arr, fixRequestId: fix.fixRequestId, requesterId: memberId });
+    await completeFixRequests({ db: t.db, sonarr: arr.read.sonarr, asOf: new Date(Date.now() + 16 * 60_000) });
+    expect(await progress()).toMatchObject({ retryAllowed: false });
+    await closeFixManually({ db: t.db, fixRequestId: fix.fixRequestId, actorId: memberId });
+    const closed = { phase: 'stalled', label: 'Not confirmed', message: CLOSED, retryAllowed: true };
+    expect(await progress()).toEqual(closed);
+    await expect(openFix(otherId, 91132)).resolves.toEqual(expect.any(String));
+
+    // Before OP1559 the same end settled "Something else" to failed.
+    const [row] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, fix.fixRequestId));
+    expect(savedEpisodeFixSearchEnd(row!.actionsTaken, 'failed')).toEqual(closed);
+    expect(savedEpisodeFixSearchEnd(row!.actionsTaken, 'completed')).toBeNull();
+  });
+
+  it.each([
+    { case: 'its own search, whose count was lost', delegated: false, source: 'UserInvokedSearch' },
+    { case: 'the search Redownload Failed ran', delegated: true, source: 'Search' },
+  ])('completes a held Fix when $case brings a new current file, and on nothing else', async ({ delegated, source }) => {
+    const episodeId = delegated ? 91134 : 91133;
+    const fix = await openOtherFix(episodeId, 700_000 + episodeId, delegated, 'wont_play_corrupt');
+    let episodeFileId = 76;
+    let addedAt = '2024-01-01T00:00:00Z';
+    const arr = stubBundle([
+      { path: fix.commandPath, body: fix.command },
+      { path: '/api/v3/history', body: queuePage([
+        fix.history(1, source, 'replacement'),
+        fix.history(2, 'InteractiveSearch', 'by-hand'),
+        fix.history(3, 'Rss', 'feed'),
+        fix.history(4, source, 'before-the-fix', { date: '2024-01-01T00:00:00Z' }),
+      ]) },
+      { path: '/api/v3/episode', body: () => [{ ...episodeJson(episodeId, 1, 7), episodeFileId }] },
+      { path: '/api/v3/episodefile', body: () => [{ id: 77, seriesId: 900, size: 1024, dateAdded: addedAt }] },
+    ]);
+    const asOf = new Date(fix.endedAt + 16 * 60_000);
+    const complete = async () => (await completeFixRequests({ db: t.db, sonarr: arr.read.sonarr, asOf })).completed;
+    const progress = () => computeFixProgress({ db: t.db, arr, fixRequestId: fix.fixRequestId, requesterId: memberId, asOf });
+    expect(await complete()).toEqual([]);
+    expect(await progress()).toMatchObject({ phase: 'stalled', label: 'Not confirmed', retryAllowed: false });
+
+    // Each of these is the newest import when it is checked, and the episode's current file is a new one.
+    episodeFileId = 77;
+    addedAt = new Date(fix.endedAt + 500).toISOString();
+    let at = fix.endedAt + 1000;
+    const imported = (id: string, overrides: Record<string, unknown>) =>
+      ingestLedgerEvents({ db: t.db, source: 'sonarr', events: [fix.importEvent(`${episodeId}-${id}`, overrides, new Date((at += 1000)))] });
+    for (const [id, overrides] of [
+      ['untracked', { downloadClient: null }],
+      ['adjacent', { episodeId: 91101 }],
+      ['by-hand', { downloadId: 'by-hand' }],
+      ['feed', { downloadId: 'feed' }],
+      ['before', { downloadId: 'before-the-fix' }],
+      ['unknown', { downloadId: 'no-grab-on-record' }],
+    ] as const) {
+      await imported(id, overrides);
+      expect(await complete(), id).toEqual([]);
+    }
+
+    await imported('replacement', {});
+    episodeFileId = 78; // Another file took the slot.
+    expect(await complete()).toEqual([]);
+    episodeFileId = 77;
+    addedAt = '2024-01-01T00:00:00Z'; // The file was already in the library.
+    expect(await complete()).toEqual([]);
+    addedAt = new Date(fix.endedAt + 500).toISOString();
+    expect(await complete()).toMatchObject([{ fixRequestId: fix.fixRequestId }]);
+    expect(await progress()).toEqual({ phase: 'completed', progressPct: 100 });
+  });
+
+  it('completes in the run that records the unproved end when the replacement is already in', async () => {
+    const fix = await openOtherFix(91135, 791135, false, 'wrong_version_quality');
+    const { sonarr } = stubBundle([
+      { path: '/api/v3/history', body: queuePage([fix.history(1, 'UserInvokedSearch', 'replacement')]) },
+      { path: '/api/v3/episode', body: [{ ...episodeJson(91135, 1, 7), episodeFileId: 77 }] },
+      { path: '/api/v3/episodefile', body: [{ id: 77, seriesId: 900, size: 1024, dateAdded: new Date(fix.endedAt + 500).toISOString() }] },
+    ]).read;
+    await ingestLedgerEvents({ db: t.db, source: 'sonarr', events: [fix.importEvent('91135-replacement')] });
+    const { completed } = await completeFixRequests({ db: t.db, sonarr, asOf: new Date(fix.endedAt + 16 * 60_000) });
+    expect(completed).toMatchObject([{ fixRequestId: fix.fixRequestId }]);
+  });
+
+  it('holds a Language Replace whose grab got no clear answer, even when its fallback search found nothing', async () => {
+    const title = 'Show.S01E07.ENGLISH.1080p-GRP';
+    const fix = await openOtherFix(91136, 791136, false, 'wrong_language', null, { step: 'language_grab', ok: false, uncertain: true, title });
+    const arr = stubBundle([
+      { path: fix.commandPath, body: { ...fix.command, message: 'Episode search completed. 0 reports downloaded.' } },
+      { path: '/api/v3/history', body: queuePage([
+        fix.history(1, 'InteractiveSearch', 'by-hand', { sourceTitle: 'Another.Release-GRP' }),
+        fix.history(2, 'InteractiveSearch', 'replacement', { sourceTitle: title }),
+      ]) },
+      { path: '/api/v3/episode', body: [{ ...episodeJson(91136, 1, 7), episodeFileId: 77 }] },
+      { path: '/api/v3/episodefile', body: [{ id: 77, seriesId: 900, size: 1024, dateAdded: new Date(fix.endedAt + 500).toISOString() }] },
+    ]);
+    const asOf = new Date(fix.endedAt + 12_000);
+    const complete = async () => (await completeFixRequests({ db: t.db, sonarr: arr.read.sonarr, asOf })).completed;
+    await complete();
+    expect(await computeFixProgress({ db: t.db, arr, fixRequestId: fix.fixRequestId, requesterId: memberId, asOf })).toMatchObject({
+      phase: 'stalled', label: 'Not confirmed', message: expect.stringContaining('check back later'), retryAllowed: false,
+    });
+    await ingestLedgerEvents({ db: t.db, source: 'sonarr', events: [fix.importEvent('91136-by-hand', { downloadId: 'by-hand' })] });
+    expect(await complete()).toEqual([]);
+    await ingestLedgerEvents({ db: t.db, source: 'sonarr', events: [fix.importEvent('91136-replacement', {}, new Date(fix.endedAt + 2000))] });
+    expect(await complete()).toMatchObject([{ fixRequestId: fix.fixRequestId }]);
+  });
+
+  it('offers the retry only once the end is saved, and says nothing about a file the episode did not have', async () => {
+    const fix = await openOtherFix(91137, 791137, false, 'wont_play_corrupt', null, { hadFile: false });
+    const arr = stubBundle([
+      { path: fix.commandPath, body: { ...fix.command, message: 'Episode search completed. 0 reports downloaded.' } },
+    ]);
+    const progress = () => computeFixProgress({ db: t.db, arr, fixRequestId: fix.fixRequestId, requesterId: memberId });
+    const message = 'This episode was not fixed. Sonarr searched and did not start a download.';
+    expect(await progress()).toMatchObject({ phase: 'nothing_found', message, awaitingSync: true, retryAllowed: false });
+    await completeFixRequests({ db: t.db, sonarr: arr.read.sonarr });
+    expect(await progress()).toMatchObject({ phase: 'nothing_found', message, retryAllowed: true });
+  });
+
+  it('says what happened to the file when the Fix removed it', async () => {
+    const fix = await openOtherFix(91131, 791131, false, 'wont_play_corrupt');
+    const [row] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, fix.fixRequestId));
+    const at = new Date().toISOString();
+    const end = (removal: Partial<FixActionEntry>) =>
+      savedEpisodeFixSearchEnd([
+        ...row!.actionsTaken,
+        { step: 'delete_file', ok: true, at, ...removal },
+        { step: 'observe_episode_search', ok: false, at, outcome: 'no_download' },
+      ], 'failed')!.message;
+    expect(end({})).toMatch(/did not start a download\. The old file was removed, so the episode is missing for now\.$/);
+    expect(end({ skipped: true })).toMatch(/did not start a download\.$/);
+    await expireStaleFixRequests({ db: t.db, asOf: new Date(Date.now() + 49 * 60 * 60_000) });
+  });
+
+  it('leaves a Language Replace grab and a wrong-content Fix on their own lifecycles', async () => {
+    const language = await openOtherFix(91114, 579811, false, 'wrong_language', { step: 'language_grab', ok: true, at: new Date().toISOString(), title: 'A release' });
+    const content = await openOtherFix(91115, 579812, false, 'wrong_content');
+    const sonarr = stubBundle([
+      { path: content.commandPath, body: { ...content.command, message: 'Episode search completed. 0 reports downloaded.' } },
+    ]).read.sonarr;
+    await completeFixRequests({ db: t.db, sonarr, asOf: new Date(Date.now() + 16 * 60_000) });
+    for (const { fixRequestId } of [language, content]) {
+      const [row] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, fixRequestId));
+      expect(row!.status).toBe('search_triggered');
+    }
+    await ingestLedgerEvents({ db: t.db, source: 'sonarr', events: [language.importEvent('language-import', { downloadId: 'any' })] });
+    expect((await completeFixRequests({ db: t.db, sonarr })).completed).toMatchObject([{ fixRequestId: language.fixRequestId }]);
+    await expireStaleFixRequests({ db: t.db, asOf: new Date(Date.now() + 49 * 60 * 60_000) });
   });
 
   it('tracks only the command-window download and completes only its tracked native import on the exact episode', async () => {
@@ -457,7 +699,7 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     ];
     expect(await progress(ambiguous)).toEqual({ phase: 'checking' });
     await completeFixRequests({ db: t.db, sonarr: stubBundle(ambiguous).read.sonarr, asOf: new Date(Date.now() + 16 * 60_000) });
-    expect(await progress([])).toMatchObject({ phase: 'failed', label: 'Unconfirmed', retryAllowed: false });
+    expect(await progress([])).toMatchObject({ phase: 'stalled', label: 'Not confirmed', retryAllowed: false });
   });
 
   it('keeps a Redownload Failed search delegated and closes without guessing a replacement', async () => {
@@ -466,7 +708,7 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     const progress = () => computeFixProgress({ db: t.db, arr, fixRequestId: fix.fixRequestId, requesterId: memberId });
     expect(await progress()).toMatchObject({ phase: 'checking', label: 'Search left to Sonarr' });
     await completeFixRequests({ db: t.db, sonarr: arr.read.sonarr, asOf: new Date(Date.now() + 16 * 60_000) });
-    expect(await progress()).toMatchObject({ phase: 'failed', message: 'The Fix left the search to Sonarr’s Redownload Failed setting. No replacement was confirmed.', retryAllowed: false });
+    expect(await progress()).toMatchObject({ phase: 'stalled', message: 'Sonarr runs this search itself and has not confirmed a new copy. One may still arrive, so check back later.', retryAllowed: false });
   });
 
   it('captures a slow successful search before Sonarr discards the explicit grab count', async () => {
@@ -550,9 +792,9 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     await expireStaleFixRequests({ db: t.db, asOf: new Date(beganAt + 49 * 60 * 60_000) });
   }, 10_000);
 
-  it.each([['replacement', 'Download failed'], ['unrelated', 'Import unconfirmed']])(
+  it.each([['replacement', 'failed', 'Download failed'], ['unrelated', 'stalled', 'Import unconfirmed']])(
     'settles a bound download using its own failure or the verified-import deadline (%s)',
-    async (downloadId, label) => {
+    async (downloadId, phase, label) => {
       const episodeId = downloadId === 'replacement' ? 91105 : 91106;
       const fix = await openOtherFix(episodeId, 579800);
       const command = { ...fix.command, message: 'Episode search completed. 1 reports downloaded.' };
@@ -572,7 +814,9 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
         });
       }
       const progress = await computeFixProgress({ db: t.db, arr, fixRequestId: fix.fixRequestId, requesterId: memberId });
-      expect(progress).toMatchObject({ phase: 'failed', label });
+      expect(progress).toMatchObject({ phase, label, retryAllowed: false });
+      // Both released the episode: the download failed, or the 48-hour sweep closed the Fix.
+      await expect(openFix(memberId, episodeId)).resolves.toEqual(expect.any(String));
     },
   );
 
