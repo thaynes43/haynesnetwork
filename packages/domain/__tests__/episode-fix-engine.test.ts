@@ -304,10 +304,20 @@ describe('found on the disposable Sonarr', () => {
 
   it('sees that second copy in the download client before Sonarr lists it', async () => {
     const runId = await held();
-    const jobs: FixDownloadClient = { ...s.client, jobs: async () => [...(await s.client.jobs()), { id: 'nzo-retry', name: s.releases[0]!.title, finishedAt: null }] };
+    const jobs: FixDownloadClient = { ...s.client, jobs: async () => [...(await s.client.jobs()), { id: 'nzo-retry', name: s.releases[0]!.title }] };
     await pass({ downloadClient: jobs });
     expect((await read(runId)).run).toMatchObject({ state: 'not_fixed' });
     untouched();
+  });
+
+  it('goes on when a job of that name was in the download client before the grab', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    oldJob();
+    const rec = await toEnd(runId);
+    expect(rec.run.state).toBe('completed');
+    expect(rec.attempts).toHaveLength(1);
+    expect(s.jobs.map((j) => j.downloadId)).toEqual(['nzo-old']);
   });
 
   it('ends without touching E when anything is grabbed for E while a download is held', async () => {
@@ -1638,6 +1648,8 @@ describe('the switch', () => {
 // The second review of #1562 (c8395854). The names in brackets are the reviewer's.
 // ---------------------------------------------------------------------------------------------------------------------
 
+/** An older job of the first release, which Sonarr no longer lists. */
+const oldJob = (id = 'nzo-old') => void s.jobs.push({ queueId: 7, downloadId: id, title: s.releases[0]!.title, file: { path: `/dl/${id}/x.mkv`, content: content('OLDER', 5, '1:00') }, sizeLeft: 0, state: 'done', agedOut: true });
 /** Every pass until the run ends, or `max` of them. Downloads stay as they are. */
 async function follow(runId: string, max = 40, o: Partial<EpisodeFixEngineDeps> = {}) {
   let passes = 0;
@@ -1879,7 +1891,7 @@ describe('a download that nothing holds (N3)', () => {
     s.crash = 'unwritten';
     await pass({ maxSteps: 1, ...waiting((sec) => sec === 30 && s.restart()) });
     expect(s.jobs).toEqual([]);
-    expect((await read(runId)).attempts[0]!.calls.at(-1)).toMatchObject({ kind: 'remove_job', intent: { proof: 'name_and_time' }, result: { gone: true } });
+    expect((await read(runId)).attempts[0]!.calls.at(-1)).toMatchObject({ kind: 'remove_job', intent: { proof: 'name' }, result: { gone: true } });
     s.finish();
     s.round();
     untouched();
@@ -1899,40 +1911,38 @@ describe('a download that nothing holds (N3)', () => {
   });
 
   it.each([
-    ['in the same second', 0],
-    ['by a clock that is 40 seconds behind', 40_000],
-  ])('takes a download back that is finished %s as the grab, because the client counts whole seconds', async (_, behind) => {
+    ['while Sonarr stays away', false, false],
+    ['when Sonarr is back at once', true, false],
+    ['also when Sonarr lists the old one again', true, true],
+  ])('takes back only the job that was not there before the grab, %s (L4)', async (_, back, listed) => {
     const runId = await press();
     await before(runId, 'grabbing');
-    clock += 394 - (clock % 1000);
+    oldJob();
     s.crash = 'unwritten';
-    s.clientBehindMs = behind;
-    await pass({ sleep: async (ms) => {
-      s.finish();
-      clock += ms;
-    } });
-    expect(s.removed).toEqual(['nzo-g1']);
-    s.restart();
+    await pass({ maxSteps: 1, ...waiting((sec) => {
+      if (back && sec === 3) s.restart();
+      // Its page of 60 has moved, so it shows the old job again.
+      if (listed && sec === 3) s.jobs.forEach((j) => Object.assign(j, { agedOut: false, unlisted: false, state: 'downloading' }));
+      if (listed && sec === 3) s.round();
+    }) });
+    expect(s.jobs.map((j) => j.downloadId)).toEqual(['nzo-old']);
+    if (!back) s.restart();
     s.round();
     untouched();
   });
 
-  it.each([
-    ['was added an hour later', () => void (s.jobs[0]!.addedAt = new Date(clock + 60 * MIN))],
-    ['was there an hour before', () => void (s.jobs[0]!.addedAt = new Date(clock - 60 * MIN))],
-  ])('leaves a job alone that has the name of the release and %s', async (_, change) => {
-    const runId = await press();
+  it('leaves every job of that name alone when there are two new ones, and tells staff (L1)', async () => {
+    const runId = await press({ requesterId: viewer });
     await before(runId, 'grabbing');
-    await unheard(async () => {
-      s.crash = 'unwritten';
-      await pass({ maxSteps: 1, ...waiting(() => {
-        if (s.jobs[0]) change();
-      }) });
-    });
+    s.crash = 'unwritten';
+    await pass({ ...waiting((sec) => sec === 3 && oldJob('nzo-second')) });
+    expect((await read(runId)).run.finishedAt).toBeNull();
     s.restart();
-    for (let i = 0; i < 8; i += 1) await pass({ maxSteps: 1 });
-    expect(s.removed).toEqual([]);
-    expect(s.jobs.filter((j) => j.downloadId === 'nzo-g1')).toHaveLength(1);
+    const { run } = await follow(runId);
+    expect(run).toMatchObject({ state: 'not_fixed', ticketId: expect.any(String) as string });
+    expect(run.outcomeReason).toContain('nzo-second');
+    expect(s.asked).toEqual([]);
+    expect(s.jobs.map((j) => j.downloadId).sort()).toEqual(['nzo-g1', 'nzo-second']);
   });
 
   it('reads the grab again when the worker stopped between its two notes about it', async () => {
@@ -1970,6 +1980,164 @@ describe('a download that nothing holds (N3)', () => {
     expect(run).toMatchObject({ state: 'superseded', ticketId: expect.any(String) as string });
     expect(run.outcomeReason).toContain('Sonarr put the download on the episode by itself');
     expect(run.report).not.toContain('never took');
+  });
+});
+
+describe('a delete that the download client ignores while it unpacks (M4)', () => {
+  /** The job is unpacked for some minutes from now and then finished. Sonarr has its round every minute. */
+  const unpack = (minutes: number, o: { away?: boolean } = {}) => {
+    const until = clock + minutes * MIN;
+    for (const j of s.jobs) j.busyUntil = new Date(until);
+    return waiting((sec) => {
+      for (const j of s.jobs) j.busyUntil ??= new Date(until);
+      if (clock >= until) s.finish();
+      if (sec % 60 === 0 && !o.away) s.round();
+    });
+  };
+
+  it('goes on asking, within the pass, until a download that nothing holds is gone', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.recordGrabOn = [E];
+    await pass({ maxSteps: 1, ...unpack(9.5) });
+    expect(s.jobs).toEqual([]);
+    untouched();
+    const removals = (await read(runId)).attempts[0]!.calls.filter((c) => c.kind === 'remove_download' || c.kind === 'remove_job');
+    expect(removals.at(-1)!.result).toMatchObject({ gone: true });
+    expect(removals.length).toBeLessThan(5);
+  });
+
+  it('waits for the round of Sonarr that drops the job, however long the unpacking took', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.recordGrabOn = [E];
+    const until = clock + 9.2 * MIN;
+    await pass({ maxSteps: 1, ...waiting((sec) => {
+      for (const j of s.jobs) j.busyUntil ??= new Date(until);
+      if (sec % 60 === 0) s.round();
+    }) });
+    expect(s.jobs).toEqual([]);
+    expect((await read(runId)).attempts[0]!.calls.at(-1)).toMatchObject({ kind: 'remove_job', result: { gone: true } });
+    expect((await read(runId)).run.state).toBe('choosing');
+  });
+
+  it('and also when Sonarr is away all the time', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    const each = unpack(40, { away: true });
+    await pass(each);
+    expect(s.jobs).toHaveLength(1);
+    await pass(each);
+    expect(s.jobs).toEqual([]);
+    s.restart();
+    s.round();
+    untouched();
+  });
+
+  it('and when the run was stopped in the meantime, with Sonarr still away', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    const each = unpack(40, { away: true });
+    await pass(each);
+    await stopNow(runId);
+    await pass(each);
+    expect(s.jobs).toEqual([]);
+    s.restart();
+    expect((await follow(runId)).run.state).toBe('stopped');
+    untouched();
+  });
+
+  it('goes on asking for a held one too, and the run ends in the same pass', async () => {
+    const runId = await held();
+    Object.assign(s.jobs[0]!, { state: 'downloading', sizeLeft: 5 });
+    await stopNow(runId);
+    await pass(unpack(7.5));
+    expect(s.jobs).toEqual([]);
+    expect((await read(runId)).run.state).toBe('stopped');
+    untouched();
+  });
+
+  it('gives up at the end of the pass, and asks for a held one again 10 minutes later', async () => {
+    const runId = await held();
+    await stopNow(runId);
+    s.jobs[0]!.busyUntil = new Date(clock + 24 * 60 * MIN);
+    await pass(waiting((sec) => sec % 60 === 0 && s.round()));
+    const n = sent('DELETE /queue').length;
+    expect(n).toBeGreaterThan(20);
+    await pass();
+    expect(sent('DELETE /queue')).toHaveLength(n);
+    s.jobs[0]!.busyUntil = undefined;
+    clock += 10 * MIN;
+    await pass();
+    expect((await read(runId)).run.state).toBe('stopped');
+  });
+
+  it("says that it was the Fix's own download when Sonarr imported it after all", async () => {
+    const runId = await press({ requesterId: viewer });
+    await before(runId, 'grabbing');
+    promise = false;
+    s.recordGrabOn = [E];
+    s.refuse.add('remove').add('job');
+    await pass();
+    s.finish();
+    s.round();
+    expect(s.holds(E)).toBe('NEW1');
+    const { run } = await follow(runId);
+    expect(run).toMatchObject({ state: 'superseded', ticketId: expect.any(String) as string });
+    for (const text of [run.outcomeReason, run.report]) {
+      expect(text).toContain("this Fix's own download (nzo-g1)");
+      expect(text).not.toContain('another way');
+    }
+  });
+
+  it('says so too when a person had stopped the run', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    promise = false;
+    s.recordGrabOn = [E];
+    s.refuse.add('remove').add('job');
+    await pass();
+    s.finish();
+    s.round();
+    await stopNow(runId);
+    const { run } = await follow(runId);
+    expect(run.state).toBe('superseded');
+    expect(run.outcomeReason).toContain("this Fix's own download (nzo-g1)");
+  });
+});
+
+describe('the folder of a finished job that was removed in the client itself (L5)', () => {
+  it('is named in the report', async () => {
+    const runId = await held({ requesterId: viewer });
+    s.jobs[0]!.agedOut = true;
+    // A second copy of the release: the run ends for staff.
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: 'nzo-retry', state: 'downloading', sizeLeft: 9, agedOut: false });
+    const { run } = await follow(runId, 10);
+    expect(s.removed).toEqual(['nzo-g1']);
+    expect(run.report).toContain('/dl/nzo-g1');
+    expect(run.report).not.toContain('/dl/nzo-retry');
+  });
+
+  it('is named also when the job finished while it was being removed', async () => {
+    const runId = await held({ requesterId: viewer });
+    Object.assign(s.jobs[0]!, { state: 'downloading', sizeLeft: 5, agedOut: true, busyUntil: new Date(clock + 20 * MIN) });
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: 'nzo-retry', agedOut: false, busyUntil: undefined });
+    await follow(runId, 10, waiting(() => clock >= s.jobs[0]!.busyUntil!.getTime() && s.jobs[0]!.downloadId === 'nzo-g1' && s.finish(s.jobs[0]!.title)));
+    const { run } = await read(runId);
+    expect(s.removed).toEqual(['nzo-g1']);
+    expect(run.report).toContain('/dl/nzo-g1');
+  });
+
+  it('is not when the job had not finished', async () => {
+    const runId = await press({ requesterId: viewer });
+    await until(runId, 'downloading');
+    s.jobs[0]!.agedOut = true;
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: 'nzo-retry', agedOut: false });
+    const { run } = await follow(runId, 10);
+    expect(s.removed).toEqual(['nzo-g1']);
+    expect(run.report).not.toContain('/dl/');
   });
 });
 
@@ -2046,6 +2214,28 @@ describe('a run past its end (N4)', () => {
     expect(run).toMatchObject({ state: 'cleaning', finishedAt: null });
     expect(run.report).toContain(OLD_PATH);
     expect(s.onDisk('OLD')).toHaveLength(1);
+  });
+
+  it('tells staff, once, of a run whose passes break off on an error of our own (M3)', async () => {
+    const runId = await held({ requesterId: viewer });
+    const broken = { ...s.client, jobs: async () => Promise.reject(new RangeError('a bug')) };
+    const real = s.fetch;
+    s.fetch = (async () => {
+      throw new RangeError('a bug');
+    }) as typeof fetch;
+    const failed = async () => (await advanceEpisodeFixRuns(deps({ downloadClient: broken }))).failed;
+    expect(await failed()).toEqual([{ runId, error: 'a bug' }]);
+    expect(await t.db.select().from(tickets)).toEqual([]);
+    clock += 26 * 60 * MIN;
+    expect(await failed()).toEqual([{ runId, error: 'a bug' }]);
+    expect(await failed()).toHaveLength(1);
+    expect(await t.db.select().from(tickets)).toHaveLength(1);
+    expect(await t.db.select().from(ticketReplies)).toEqual([]);
+    const { run } = await read(runId);
+    expect(run.finishedAt).toBeNull();
+    expect(run.report).toContain('a bug');
+    s.fetch = real;
+    expect((await follow(runId, 20)).run.state).toBe('not_fixed');
   });
 
   it('keeps the word for staff on the run when staff started it, without a ticket', async () => {
@@ -2235,21 +2425,22 @@ it('stores no address of our own services in an error', () => {
   expect(episodeFixErrorText(new Error('connect ECONNREFUSED 10.43.1.7:8989'))).toBe('connect ECONNREFUSED (address)');
 });
 
-it('reads both lists of the download client, and counts a finished job with no time as new', async () => {
-  const at = new Date('2026-12-29T00:00:00Z');
-  const slot = { status: 'Completed', category: 'tv', storage: null, failMessage: null };
-  const added = new Date('2026-12-28T00:00:00Z');
+it('reads both lists of the download client, and the folder of a completed job only', async () => {
+  const slot = { category: 'tv', failMessage: null, completedAt: null };
   const removed: string[] = [];
   const client = sabnzbdFixClient({
     removeJob: async (id) => void removed.push(id),
-    getQueue: async () => [{ nzoId: 'a', name: 'A', percentage: 5, status: 'Downloading', category: 'tv', addedAt: added }],
-    listHistory: async () => [{ nzoId: 'b', name: 'B', completedAt: at, ...slot }, { nzoId: 'c', name: 'C', completedAt: null, ...slot }],
+    getQueue: async () => [{ nzoId: 'a', name: 'A', percentage: 5, status: 'Downloading', category: 'tv' }],
+    listHistory: async () => [
+      { nzoId: 'b', name: 'B', status: 'Completed', storage: '/dl/B', ...slot },
+      { nzoId: 'c', name: 'C', status: 'Extracting', storage: '/dl/C', ...slot },
+      { nzoId: 'd', name: 'D', status: 'Completed', storage: null, ...slot },
+    ],
   }, 'http://sab.downloads:8080/sab');
   const jobs = await client.jobs();
   await client.remove('a');
   expect({ address: client.address, removed }).toEqual({ address: { host: 'sab.downloads', port: 8080 }, removed: ['a'] });
-  expect(jobs.slice(0, 2)).toEqual([{ id: 'a', name: 'A', finishedAt: null, addedAt: added }, { id: 'b', name: 'B', finishedAt: at }]);
-  expect(jobs[2]!.finishedAt!.getTime()).toBeGreaterThan(at.getTime());
+  expect(jobs).toEqual([{ id: 'a', name: 'A' }, { id: 'b', name: 'B', folder: '/dl/B' }, { id: 'c', name: 'C' }, { id: 'd', name: 'D' }]);
 });
 
 it('goes on with the next show when one run breaks off on an error of our own, and takes it up again later', async () => {

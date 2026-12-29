@@ -172,8 +172,9 @@ export class SabnzbdWriteClient extends SabnzbdReadClient {
   /**
    * Remove one job, running or finished, with its files: the two calls Sonarr itself makes (`mode=queue` and `mode=history`,
    * `name=delete&del_files=1`). Both are sent, because the job may finish in between; the one that does not know the id does
-   * nothing. SABnzbd 5.1.3 deletes the files of a running or failed job, never the folder of a completed one. The answers
-   * prove nothing, so the caller reads the lists again. Its one caller, episode-fix-engine.ts, sends only an id proved to be
+   * nothing. SABnzbd deletes the files of a running or failed job, never the folder of a completed one, and it ignores the
+   * delete of a job it is verifying, repairing or unpacking. It answers all of these with success, so the caller reads the
+   * lists again and repeats the request. Its one caller, episode-fix-engine.ts, sends only an id proved to be
    * the download of its own grab.
    */
   async removeJob(nzoId: string): Promise<void> {

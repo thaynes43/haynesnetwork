@@ -61,9 +61,8 @@ interface Job {
   agedOut?: boolean;
   /** The client it is in; none: the first. */
   client?: number;
-  /** When it was added; none: the client does not say. */
-  addedAt?: Date;
-  doneAt?: Date;
+  /** The client verifies, repairs or unpacks it until then: a delete is answered with success and does nothing. */
+  busyUntil?: Date;
 }
 interface Command {
   id: number;
@@ -142,8 +141,10 @@ export class StubSonarr {
   ignoresClient = false;
   /** The show's folder is not there: a share that is not mounted. */
   folderGone = false;
-  /** Jobs this app removed in its client by itself. */
+  /** Jobs this app removed in its client by itself, and every request it sent for that. */
   removed: string[] = [];
+  asked: string[] = [];
+  private stale: Job[] = [];
   now: () => Date = () => new Date();
   private ids = 1000;
   private killAt: { match: (method: string, path: string, body: Record<string, unknown>) => boolean; after: boolean; hit: () => void } | null = null;
@@ -183,13 +184,11 @@ export class StubSonarr {
     return [...this.disk].filter(([, c]) => c.what === what && (c.partOf ?? c.size) === c.size).map(([p]) => p);
   }
   finish(title?: string): void {
-    for (const j of this.jobs) if (!title || j.title === title) Object.assign(j, { state: 'done', sizeLeft: 0, doneAt: j.doneAt ?? this.clientTime() });
+    for (const j of this.jobs) if (!title || j.title === title) Object.assign(j, { state: 'done', sizeLeft: 0 });
   }
-  /** The client's clock, in the whole seconds it reports. */
-  clientBehindMs = 0;
-  private clientTime = () => new Date(Math.floor((this.now().getTime() - this.clientBehindMs) / 1000) * 1000);
+  private busy = (j: Job) => j.busyUntil !== undefined && this.now() < j.busyUntil;
   grab(title: string, content: Content, episodeIds: number[], downloadId: string, inner?: string, client = 1): void {
-    this.jobs.push({ queueId: this.ids++, downloadId, title, file: { path: `/dl/${downloadId}/${inner ?? title}.mkv`, content }, sizeLeft: content.size, state: 'downloading', client, addedAt: this.clientTime() });
+    this.jobs.push({ queueId: this.ids++, downloadId, title, file: { path: `/dl/${downloadId}/${inner ?? title}.mkv`, content }, sizeLeft: content.size, state: 'downloading', client });
     for (const id of episodeIds) this.event('grabbed', title, downloadId, id, { downloadClient: 'SABnzbd', downloadClientName: this.clientOf(client).name });
   }
   private clientOf(id = 1) {
@@ -201,10 +200,14 @@ export class StubSonarr {
   /** What the download client itself lists. Sonarr's queue is a view of it that can be late. */
   client = {
     address: { host: 'sab.downloads.svc.cluster.local', port: 8080 },
-    jobs: async () => this.jobs.filter((j) => (j.client ?? 1) === 1).map((j) => ({ id: j.downloadId, name: j.title, finishedAt: j.state === 'done' ? (j.doneAt ?? this.clientTime()) : null, ...(j.addedAt ? { addedAt: j.addedAt } : {}) })),
+    jobs: async () => this.jobs.filter((j) => (j.client ?? 1) === 1).map((j) => ({ id: j.downloadId, name: j.title, ...(j.state === 'done' ? { folder: `/dl/${j.downloadId}` } : {}) })),
     remove: async (id: string) => {
       if (this.refuse.has('job')) return; // It answers the same for a job it keeps.
+      this.asked.push(id);
+      if (this.jobs.some((j) => j.downloadId === id && this.busy(j))) return;
       this.removed.push(id);
+      // Sonarr knows nothing of it, and shows the job until its next round (rig run 021).
+      this.stale.push(...this.jobs.filter((j) => j.downloadId === id && this.lists(j)));
       this.jobs = this.jobs.filter((j) => j.downloadId !== id || (j.client ?? 1) !== 1);
     },
   };
@@ -224,6 +227,7 @@ export class StubSonarr {
   /** One round of Sonarr's monitor (every minute): import what is finished, unless its grab names another episode. */
   round(): void {
     this.forgets = false;
+    this.stale = [];
     for (const j of this.jobs) j.unlisted = false;
     for (const j of [...this.jobs]) {
       if (j.state !== 'done' || !this.lists(j)) continue;
@@ -420,7 +424,7 @@ export class StubSonarr {
       if (path.startsWith('/indexer/')) return json({ id: Number(path.slice(9)), name: 'Indexer', downloadClientId: this.indexerClient, fields: [{ name: 'apiKey', value: 'a secret' }] });
       if (path === '/health') return json(this.avoidsAClient ? [{ source: 'DownloadClientStatusCheck', type: 'warning', message: 'Download clients unavailable due to failures: SABnzbd' }] : []);
       if (path === '/config/downloadclient') return json({ autoRedownloadFailed: this.redownloadFailed });
-      if (path === '/queue') return page(this.jobs.filter((j) => this.lists(j)).flatMap((j) => this.queueRecords(j)).filter((r) => !q.get('seriesIds') || r.seriesId === Number(q.get('seriesIds'))));
+      if (path === '/queue') return page([...this.jobs, ...this.stale].filter((j) => this.lists(j)).flatMap((j) => this.queueRecords(j)).filter((r) => !q.get('seriesIds') || r.seriesId === Number(q.get('seriesIds'))));
       if (path === '/release') return json(this.releases.map((r) => this.release(r)));
       if (path === '/rename') {
         return json(this.records.filter((r) => r.seasonNumber === Number(q.get('seasonNumber')) && this.proper(r) !== r.path).map((r) => ({ seriesId: 77, seasonNumber: r.seasonNumber, episodeNumbers: [], episodeFileId: r.id, existingPath: r.path, newPath: this.proper(r) })));
@@ -479,7 +483,9 @@ export class StubSonarr {
     if (method === 'DELETE' && path.startsWith('/queue/')) {
       const j = this.jobs.find((x) => x.queueId === Number(path.split('/')[2]) && this.lists(x));
       if (!j) return json({}, 404);
-      if (!this.refuse.has('remove')) this.jobs = this.jobs.filter((x) => x !== j);
+      // Sonarr passes the delete on, believes the answer, and drops its own record until its next round.
+      if (this.busy(j)) j.unlisted = true;
+      else if (!this.refuse.has('remove')) this.jobs = this.jobs.filter((x) => x !== j);
       if (q.get('blocklist') === 'true') this.blocked.push(j.title);
       return json({});
     }

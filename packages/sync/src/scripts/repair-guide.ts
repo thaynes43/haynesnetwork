@@ -166,6 +166,7 @@ import {
   type EpisodeFixRunRecord,
   episodeFixEngineOn,
   episodeFixNextStep,
+  leftFolders,
   fixClientAddressFromEnv,
   episodeFixWaitsForSwitch,
   listPausedEpisodeFixRuns,
@@ -1045,6 +1046,8 @@ export function formatFixRun({ run, attempts, fix, current }: EpisodeFixRunRecor
       lines.push(`   ${c.at}  ${c.kind}: ${!r ? 'sent, no answer yet' : r.ok === false ? 'did not work' : 'done'}`);
     }
   }
+  const left = leftFolders(attempts);
+  if (left.length > 0 && !run.report?.includes(left[0]!)) lines.push('', ...left);
   if (run.report) lines.push('', 'Report', run.report);
   return lines.join('\n');
 }

@@ -22,9 +22,9 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
       const running = await sab.getQueue();
       const finished = await sab.listHistory({ archive: false });
       return [
-        ...running.map((j) => ({ id: j.nzoId, name: j.name, finishedAt: null, ...(j.addedAt ? { addedAt: j.addedAt } : {}) })),
-        // A finished job with no time counts as finished just now: too careful is better than missed.
-        ...finished.map((j) => ({ id: j.nzoId, name: j.name, finishedAt: j.completedAt ?? new Date(), ...(j.addedAt ? { addedAt: j.addedAt } : {}) })),
+        ...running.map((j) => ({ id: j.nzoId, name: j.name })),
+        // The history also lists what is still verified, repaired or unpacked. Only a completed job keeps a folder.
+        ...finished.map((j) => ({ id: j.nzoId, name: j.name, ...(j.status === 'Completed' && j.storage ? { folder: j.storage } : {}) })),
       ];
     },
   };

@@ -30,6 +30,7 @@ import type { FixDiagnosis } from './episode-fix-plan';
 import {
   beginEpisodeFixCall,
   EpisodeFixHeldBackError,
+  EpisodeFixLeaseLostError,
   claimEpisodeFixRun,
   closeEpisodeFixAttempt,
   finishEpisodeFixRun,
@@ -77,11 +78,11 @@ export const FIX_GRAB_ANSWER_MS = 2 * MINUTE;
 export const FIX_QUEUE_GONE_MS = 10 * MINUTE;
 /** A download that nothing holds: how long to look for it in Sonarr's queue before the client is asked to remove it. */
 export const FIX_LOOSE_LOOK_MS = 20_000;
-/** And how long one pass tries to remove it, every 15 seconds. */
+/** And how long one pass looks for it when neither list shows it. While the client lists it, the pass goes on to its limit. */
 export const FIX_LOOSE_PASS_MS = 2 * MINUTE;
-const LOOSE_RETRY_POLLS = 5;
-/** A client adds the job of a grab within this long of it. Sonarr gives up on a slow client after 100 seconds. */
-const FIX_GRAB_ADDED_MS = 10 * MINUTE;
+/** Between two requests of one removal: 15 seconds, and 6 when nothing holds it, because Sonarr imports a finished one within a minute. */
+const REMOVAL_RETRY_POLLS = 5;
+const LOOSE_RETRY_POLLS = 2;
 /** A run that is past its end and still open for this long is named to staff, once. */
 export const FIX_OVERDUE_TELL_MS = HOUR;
 /** The result of a scan that showed the spare episode empty counts for the import that follows it this soon. */
@@ -103,10 +104,8 @@ const STEPS_PER_PASS = 80;
 export interface FixJob {
   id: string;
   name: string;
-  /** Null while it runs. */
-  finishedAt: Date | null;
-  /** When it was added. Absent when the client does not say. */
-  addedAt?: Date;
+  /** Where a completed job put its files. Removing the job in the client leaves this folder on the disk. */
+  folder?: string;
 }
 /** The one download client whose own list this app reads (decision 11). Sonarr may have others, which it cannot look into. */
 export interface FixDownloadClient {
@@ -306,7 +305,14 @@ export function episodeFixNextStep({ run, current: a }: Pick<EpisodeFixRunRecord
 /** Advance one run this worker owns. Throws only when the lease is lost or the database fails. */
 export async function advanceEpisodeFixRun(deps: EpisodeFixEngineDeps, runId: string): Promise<EpisodeFixPassResult> {
   const pass = new Pass(deps, runId);
-  const result = await advanceSteps(deps, runId, pass);
+  let result: EpisodeFixPassResult;
+  try {
+    result = await advanceSteps(deps, runId, pass);
+  } catch (err) {
+    // Nobody reads a run that breaks off on every pass, so staff hear of it like of any other that does not end.
+    if (!(err instanceof EpisodeFixLeaseLostError)) await pass.tellWhenOverdue(`a person: each pass breaks off on an error of this app (${episodeFixErrorText(err)})`).catch(() => false);
+    throw err;
+  }
   return !result.ended && (await pass.tellWhenOverdue(result.waiting)) ? { ...result, overdue: true } : result;
 }
 
@@ -443,6 +449,7 @@ class Pass {
           ...(current ? [`Release: ${current.releaseTitle}`] : []),
           ...(current?.downloadId ? [`Its download: ${current.downloadId} in ${client?.name ?? 'the download client'}. Activity and the clean-up leave it alone for as long as the run is open.`] : []),
           ...(current?.stagedPath ? [`Its copy was put at: ${current.stagedPath} (${current.stagedSize} bytes)`] : []),
+          ...leftFolders(rec.attempts),
           ...(current && calls(current, 'exchange').length > 0 ? ['The two files were exchanged, so the old file may be on the spare episode now.'] : []),
           '',
           `Run ${run.id}`,
@@ -782,7 +789,7 @@ class Pass {
           return this.decide('not_fixed', found.why);
         case 'imported':
           await this.imported(grab, found.id);
-          return this.decide('superseded', 'Sonarr put the download on the episode by itself before it could be taken back. The old file is gone from the episode, and nobody has checked the new one.');
+          return this.decide('superseded', ownImport(found.id));
         case 'here':
           await this.taken(run, grab, found);
       }
@@ -845,7 +852,7 @@ class Pass {
     if (job && more.length === 0) {
       await this.patch({ grabbed: true, downloadId: job.id });
       await this.settle(grab.id, { ok: false, unanswered: true, downloadId: job.id });
-      await this.removeJob(job, 'name_and_time', { loose: true, sonarrAway: true });
+      await this.removeJob(job, 'name', { loose: true, sonarrAway: true });
     }
     return wait('Sonarr to answer again');
   }
@@ -857,7 +864,7 @@ class Pass {
    */
   private async locate(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, grab: EpisodeFixCall, history: readonly ArrReleaseHistoryRecord[]): Promise<Located> {
     const after = Number(grab.intent.historyAfter ?? 0);
-    const before = new Set([...((grab.intent.queued as string[] | undefined) ?? []), ...history.filter((h) => h.id <= after && h.downloadId).map((h) => h.downloadId!)]);
+    const before = new Set([...this.wereThere(grab), ...history.filter((h) => h.id <= after && h.downloadId).map((h) => h.downloadId!)]);
     const mine = this.grabsOf(a, grab, history).filter((h) => h.downloadId !== null);
     const named = (n: string | null | undefined) => !!n && normalizeReleaseName(n) === a.normalizedTitle;
     const onE = history.find((h) => h.id > after && h.eventType.toLowerCase() === 'downloadfolderimported' && h.downloadId !== null && !before.has(h.downloadId) && h.episodeId !== null && run.episodeIds.includes(h.episodeId) && (named(h.sourceTitle) || mine.some((m) => m.downloadId === h.downloadId)));
@@ -872,9 +879,7 @@ class Pass {
     }
     const [queue, jobs] = await Promise.all([this.sonarr.getQueueAll(), this.clientJobs()]);
     const ours = this.jobsOf(a, grab, jobs);
-    // A job of that name that was added at another time is someone else's, also where Sonarr lists it.
-    const theirs = new Set(jobs.filter((j) => named(j.name) && !ours.includes(j)).map((j) => j.id));
-    const listed = queue.filter((q) => named(q.title) && !(q.downloadId && theirs.has(q.downloadId)));
+    const listed = queue.filter((q) => named(q.title));
     const ids = [...new Set([...listed.flatMap((q) => (q.downloadId ? [q.downloadId] : [])), ...ours.map((j) => j.id)])].filter((id) => !before.has(id));
     if (ids.length > 1) return { at: 'not_ours', ids, why: `The download client has this release more than once (${ids.join(', ')}), and Sonarr did not say which one is ours. They were left alone. A person has to look at them.` };
     if (ids.length > 0 || listed.some((q) => !q.downloadId)) {
@@ -890,20 +895,13 @@ class Pass {
     if (grab.result?.ok === false) return { at: 'nowhere' };
     return (await this.absent(a, FIX_GRAB_LOOKUP_MS)) ? { at: 'nowhere' } : { at: 'looking' };
   }
-  /**
-   * Jobs that can only be this grab's: the name of the release, not there right before the grab, and added at its time. The
-   * client counts whole seconds by its own clock, so what it added or finished can seem to be a moment older than the grab.
-   */
+  /** Jobs that can be this grab's: the name of the release, and not there right before the grab. It is ours when it is the only one. */
   private jobsOf(a: EpisodeFixAttemptRow, grab: EpisodeFixCall, jobs: readonly FixJob[]): FixJob[] {
-    const at = new Date(grab.at).getTime();
-    const before = (grab.intent.queued as string[] | undefined) ?? [];
-    return jobs.filter(
-      (j) =>
-        normalizeReleaseName(j.name) === a.normalizedTitle &&
-        !before.includes(j.id) &&
-        (j.finishedAt === null || j.finishedAt.getTime() >= at - MINUTE) &&
-        (j.addedAt === undefined || (j.addedAt.getTime() >= at - MINUTE && j.addedAt.getTime() <= at + FIX_GRAB_ADDED_MS)),
-    );
+    return jobs.filter((j) => normalizeReleaseName(j.name) === a.normalizedTitle && !this.wereThere(grab).includes(j.id));
+  }
+  /** The ids that were there right before the grab: Sonarr's queue for the show, and the client's jobs of that name. */
+  private wereThere(grab: EpisodeFixCall | null): string[] {
+    return (grab?.intent.queued as string[] | undefined) ?? [];
   }
 
   private grabsOf(a: EpisodeFixAttemptRow, grab: EpisodeFixCall, history: readonly ArrReleaseHistoryRecord[]): ArrReleaseHistoryRecord[] {
@@ -919,19 +917,26 @@ class Pass {
   }
   /**
    * Remove our own job in the download client itself, because Sonarr does not list it. `proof`: Sonarr recorded the id for our
-   * grab, or it is the one job with the name of the release that was added when the grab was sent.
+   * grab, or it was the only job with the name of the release that was not there before it.
    */
-  private removeJob(job: FixJob, proof: 'grab' | 'name_and_time', o: { loose: boolean; sonarrAway?: boolean }): Promise<boolean> {
-    return this.takeOut('remove_job', job.id, { name: job.name, finished: job.finishedAt !== null, proof }, o, () => this.deps.downloadClient.remove(job.id));
+  private removeJob(job: FixJob, proof: 'grab' | 'name', o: { loose: boolean; sonarrAway?: boolean }): Promise<boolean> {
+    let last = job;
+    const send = async () => {
+      // Read once more right before each request: a job that has finished by now leaves its folder behind.
+      last = (await this.clientJobs()).find((j) => j.id === job.id) ?? last;
+      await this.deps.downloadClient.remove(job.id);
+    };
+    return this.takeOut('remove_job', job.id, { name: job.name, proof }, o, send, () => (last.folder ? { folder: last.folder } : {}));
   }
   /**
-   * One removal: the intent, the request, and what both lists show after it. A download that nothing holds can be imported any
-   * minute, so there the request is repeated within the pass until it worked.
+   * One removal: the intent, the request, and what both lists show after it. A client that verifies, repairs or unpacks a job
+   * ignores the delete and answers with success, so while it lists the job the request is repeated, to the end of the pass. So
+   * is that for a download that nothing holds, which can be imported any minute.
    */
-  private async takeOut(kind: string, downloadId: string, intent: Record<string, unknown>, o: { loose?: boolean; elsewhere?: boolean; sonarrAway?: boolean }, send: () => Promise<unknown>): Promise<boolean> {
+  private async takeOut(kind: string, downloadId: string, intent: Record<string, unknown>, o: { loose?: boolean; elsewhere?: boolean; sonarrAway?: boolean }, send: () => Promise<unknown>, note: () => Record<string, unknown> = () => ({})): Promise<boolean> {
     if (await this.triedJustNow(kind, o.loose)) return false;
     const call = await this.begin(kind, { ...intent, downloadId });
-    const from = this.now().getTime();
+    let listed = this.now().getTime();
     for (let tries = 1; ; tries += 1) {
       let error: string | null = null;
       try {
@@ -944,13 +949,16 @@ class Pass {
       const left = o.sonarrAway ? { record: null, job: (await this.clientJobs()).find((j) => j.id === downloadId) ?? null } : await this.whereIs(downloadId);
       // In a client this app cannot look into, only Sonarr's own word counts.
       const gone = !left.record && !left.job && !(o.elsewhere && error !== null);
-      const otherWay = kind === 'remove_job' ? left.record !== null : left.record === null;
+      // Nothing holds it and Sonarr has let go of it: the client is asked itself. A held one is Sonarr's to remove when it lists it.
+      const otherWay = kind === 'remove_job' ? !o.loose && left.record !== null && left.job !== null : left.record === null && (o.loose === true || !left.job);
       const now = this.now().getTime();
-      if (gone || otherWay || !o.loose || now - from >= FIX_LOOSE_PASS_MS || now >= this.until) {
-        await this.settle(call, { gone, ...(tries > 1 ? { tries } : {}), ...(error ? { error } : {}) });
+      if (left.job) listed = now;
+      // Only Sonarr still shows it: its next round, within a minute, tells whether that is old news.
+      if (gone || otherWay || now >= this.until || now - listed >= FIX_LOOSE_PASS_MS) {
+        await this.settle(call, { gone, ...note(), ...(tries > 1 ? { tries } : {}), ...(error ? { error } : {}) });
         return gone;
       }
-      for (let i = 0; i < LOOSE_RETRY_POLLS; i += 1) await this.nap();
+      for (let i = 0; i < (o.loose ? LOOSE_RETRY_POLLS : REMOVAL_RETRY_POLLS); i += 1) await this.nap();
     }
   }
 
@@ -985,11 +993,19 @@ class Pass {
     const grab = lastCall(await this.attempt(), 'grab');
     const loose = grab?.result?.ok !== true;
     const elsewhere = grab !== null && this.elsewhere(grab);
+    const proof = ((grab?.result?.recordedOn as unknown[] | undefined) ?? []).length > 0 ? 'grab' : 'name';
     const from = this.now().getTime();
+    let listed = from;
     for (;;) {
       const a = await this.attempt();
-      const { record, job } = await this.whereIs(downloadId);
+      const { record, job } = await this.whereIs(downloadId).catch(async (err: unknown) => {
+        // Sonarr is away, and would import what nothing holds as soon as it is back.
+        const job = loose && isUpstream(err) ? (await this.clientJobs()).find((j) => j.id === downloadId) : undefined;
+        if (job) await this.removeJob(job, proof, { loose, sonarrAway: true });
+        throw err;
+      });
       const waited = this.now().getTime() - from;
+      if (job) listed = this.now().getTime();
       if (record || job) {
         if (a.missingSince !== null || (record && a.unlistedSince !== null)) await this.patch({ missingSince: null, ...(record ? { unlistedSince: null } : {}) });
       }
@@ -997,15 +1013,14 @@ class Pass {
         if (await this.removeDownload('remove_download', record, downloadId, { loose, elsewhere })) return true;
       } else if (job) {
         if (loose ? waited >= FIX_LOOSE_LOOK_MS : await this.unlisted(a)) {
-          const proof = await this.proofOf(a, grab, job);
-          return proof !== null && this.removeJob(job, proof, { loose });
+          if (await this.removeJob(job, proof, { loose })) return true;
         }
       } else if (grab?.result?.imported === true || ['remove_download', 'remove_job'].some((k) => lastCall(a, k)?.result?.gone === true)) {
         return true;
       } else if (!loose || waited >= FIX_LOOSE_LOOK_MS) {
         return elsewhere ? false : this.lost(downloadId);
       }
-      if (!loose || this.now().getTime() - from >= FIX_LOOSE_PASS_MS || this.now().getTime() >= this.until) return false;
+      if (!loose || this.now().getTime() >= this.until || this.now().getTime() - listed >= FIX_LOOSE_PASS_MS) return false;
       await this.nap();
     }
   }
@@ -1014,12 +1029,6 @@ class Pass {
     if (a.unlistedSince !== null) return this.since(a.unlistedSince) >= FIX_QUEUE_GONE_MS;
     await this.patch({ unlistedSince: this.now() });
     return false;
-  }
-  private async proofOf(a: EpisodeFixAttemptRow, grab: EpisodeFixCall | null, job: FixJob): Promise<'grab' | 'name_and_time' | null> {
-    if (!grab) return null;
-    const history = await this.sonarr.getSeriesReleaseHistory((await readEpisodeFixRun({ db: this.deps.db, runId: this.runId })).run.seriesId);
-    if (this.grabsOf(a, grab, history).some((h) => h.downloadId === job.id)) return 'grab';
-    return this.jobsOf(a, grab, [job]).length > 0 ? 'name_and_time' : null;
   }
   private async attempt(): Promise<EpisodeFixAttemptRow> {
     return (await readEpisodeFixRun({ db: this.deps.db, runId: this.runId })).current!;
@@ -1030,7 +1039,7 @@ class Pass {
     const last = current && lastCall(current, kind);
     // A download that nothing holds is not left waiting, until the run is overdue and staff know of it.
     if (loose && this.now() < run.deadlineAt) return false;
-    return !!last && last.result?.gone === false && this.since(last.at) < FIX_REMOVAL_RETRY_MS;
+    return !!last && last.result?.gone === false && this.since(last.resultAt ?? last.at) < FIX_REMOVAL_RETRY_MS;
   }
 
   /**
@@ -1050,7 +1059,9 @@ class Pass {
     const after = Number(lastCall(a, 'grab')?.intent.historyAfter ?? 0);
     const grabbed = history.find((h) => h.id > after && h.eventType.toLowerCase() === 'grabbed' && h.downloadId !== a.downloadId && h.episodeId !== null && run.episodeIds.includes(h.episodeId));
     if (grabbed) return this.decide('not_fixed', `Someone sent another copy for this episode: "${grabbed.sourceTitle ?? 'unnamed'}" (${grabbed.downloadId ?? 'no download id'}). It was left alone.`);
-    const job = (await this.clientJobs()).find((j) => j.id !== a.downloadId && name(j.name) === a.normalizedTitle && (j.finishedAt === null || j.finishedAt > a.createdAt));
+    // What was there before the grab is no second copy of it. A Retry gives a job a new id.
+    const there = this.wereThere(lastCall(a, 'grab'));
+    const job = (await this.clientJobs()).find((j) => j.id !== a.downloadId && name(j.name) === a.normalizedTitle && !there.includes(j.id));
     if (job) return this.decide('not_fixed', `The download client has the same release a second time (${job.id}). It was left alone: Sonarr may import it onto the episode.`);
     return null;
   }
@@ -1579,16 +1590,21 @@ class Pass {
    * Take our own things out of Sonarr, read what the episode holds, then end. `needs_staff` leaves everything where it is.
    * A run that says "not fixed" or "stopped" says that the current file is still there, so that is read first.
    */
-  private async end({ run, current }: EpisodeFixRunRecord): Promise<Step> {
+  private async end({ run, current, attempts }: EpisodeFixRunRecord): Promise<Step> {
     const ending = run.ending!;
     if (current && ending.state !== 'needs_staff') {
       const left = await this.cleanUp(run, current);
       if (left) return left;
     }
     const sides = await this.sides(run);
-    if ((ending.state === 'stopped' || ending.state === 'not_fixed') && !(sides.e.kind === 'file' && same(sides.e.file, this.old(run)))) {
-      await this.finish(run, 'superseded', `${ending.reason} By then the episode no longer held the file the Fix had started with.`, true, sides);
-      return 'done';
+    const changed = (ending.state === 'stopped' || ending.state === 'not_fixed') && !(sides.e.kind === 'file' && same(sides.e.file, this.old(run)));
+    if (changed || ending.state === 'superseded') {
+      const own = await this.ownOnEpisode(run, attempts);
+      const reason = own ? `${changed ? `${ending.reason} ` : ''}${ownImport(own)}` : changed ? `${ending.reason} By then the episode no longer held the file the Fix had started with.` : ending.reason;
+      if (changed || own) {
+        await this.finish(run, 'superseded', reason, true, sides, own !== null);
+        return 'done';
+      }
     }
     // Whatever lies on the spare episode now was not proved to be ours, so it stays, and somebody has to know.
     const grab = current && ending.state !== 'needs_staff' ? lastCall(current, 'grab') : null;
@@ -1600,10 +1616,21 @@ class Pass {
     return 'done';
   }
 
+  /** Did Sonarr import a download of this very run onto the episode by itself? The exchange carries no download id. */
+  private async ownOnEpisode(run: EpisodeFixRunRow, attempts: readonly EpisodeFixAttemptRow[]): Promise<string | null> {
+    const ids = attempts.flatMap((x) => (x.downloadId ? [x.downloadId] : []));
+    if (ids.length === 0) return null;
+    const history = await this.sonarr.getSeriesReleaseHistory(run.seriesId);
+    return history.find((h) => h.eventType.toLowerCase() === 'downloadfolderimported' && h.downloadId !== null && ids.includes(h.downloadId) && h.episodeId !== null && run.episodeIds.includes(h.episodeId))?.downloadId ?? null;
+  }
+
   private async cleanUp(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow): Promise<Step | null> {
     const grab = lastCall(a, 'grab');
     if (!grab) return null;
     if (a.downloadId === null && (await this.historySince(run, grab)) === null) return this.takeBackUnseen(a, grab);
+    // A download that nothing holds goes before everything else: it can be imported any minute, or when Sonarr is back.
+    const loose = grab.result !== undefined && grab.result.ok !== true && grab.result.imported !== true;
+    if (loose && a.downloadId !== null && !(await this.gone(a.downloadId))) return wait('our download to leave the queue');
     if (!(await this.importsQuiet())) return wait('an import that is still running');
     const ourCopy = async (): Promise<FileOnDisk | 'unseen' | null> => {
       const [sides, history] = await Promise.all([this.sides(run), this.sonarr.getSeriesReleaseHistory(run.seriesId)]);
@@ -1639,8 +1666,8 @@ class Pass {
     return (await this.gone(id)) ? null : wait('our download to leave the queue');
   }
 
-  /** `sides`: what was read in this very step; null when the show is gone. */
-  private async finish(run: EpisodeFixRunRow, state: EpisodeFixFinalState, reason: string, tellStaff: boolean, sides: Sides | null): Promise<void> {
+  /** `sides`: what was read in this very step; null when the show is gone. `own`: the episode got a download of this run. */
+  private async finish(run: EpisodeFixRunRow, state: EpisodeFixFinalState, reason: string, tellStaff: boolean, sides: Sides | null, own = false): Promise<void> {
     const rec = await readEpisodeFixRun({ db: this.deps.db, runId: run.id });
     // Staff who were told that it could not end hear that it did.
     const tell = tellStaff || run.report !== null;
@@ -1653,7 +1680,7 @@ class Pass {
       report: tell
         ? {
             title: `Fix needs a person: ${sides?.title ?? 'a show'} ${rec.fix.targetLabel ?? ''}`.trim(),
-            body: episodeFixReport(rec, state, reason, sides),
+            body: episodeFixReport(rec, state, reason, sides, own),
             season: run.seasonNumber,
             episode: lead?.episodeNumber ?? Number(numbers?.[2] ?? 0),
           }
@@ -1662,8 +1689,17 @@ class Pass {
   }
 }
 
+/** Sonarr was faster than the removal. */
+const ownImport = (id: string) => `Sonarr put the download on the episode by itself before it could be taken back. It was this Fix's own download (${id}). The old file is gone from the episode, and nobody has checked the new one.`;
+
+/** The download client removes a finished job, but not the folder with its files. What still lies there, one line each. */
+export function leftFolders(attempts: readonly EpisodeFixAttemptRow[]): string[] {
+  const folders = attempts.flatMap((a) => calls(a, 'remove_job').flatMap((c) => (c.result?.gone === true && typeof c.result.folder === 'string' ? [c.result.folder] : [])));
+  return folders.map((f) => `Left on the download disk: ${f}. The download client keeps the folder of a finished job, and nothing will use it.`);
+}
+
 /** What staff read about a run that needs them: the evidence, each copy and why it failed, and what is where now. */
-function episodeFixReport(rec: EpisodeFixRunRecord, state: EpisodeFixFinalState, reason: string, sides: Sides | null): string {
+function episodeFixReport(rec: EpisodeFixRunRecord, state: EpisodeFixFinalState, reason: string, sides: Sides | null, own: boolean): string {
   const { run, attempts } = rec;
   const d = run.diagnosis as Partial<Pick<FixDiagnosis, 'evidence'>> & { couldNotTell?: string[] };
   const holds = (name: string, side: Side) => `${name}: ${side.kind === 'file' ? `${side.file.path} (${side.file.size} bytes, file ${side.file.id})` : side.kind === 'none' ? 'no file' : side.kind === 'gone' ? 'not in the series' : 'could not be told'}`;
@@ -1672,7 +1708,7 @@ function episodeFixReport(rec: EpisodeFixRunRecord, state: EpisodeFixFinalState,
     completed: 'The new copy is in place.',
     not_fixed: `The Fix found no copy it could use.${sides ? ' The current file is still there.' : ''}`,
     stopped: 'The Fix was stopped.',
-    superseded: 'The file changed another way while the Fix was working. Check that it is right: the old file may be gone.',
+    superseded: own ? 'The Fix lost control of its own download. Check that the new file is right: the old one is gone.' : 'The file changed another way while the Fix was working. Check that it is right: the old file may be gone.',
     needs_staff: 'The Fix stopped half way and needs a person.',
   };
   return [
@@ -1691,6 +1727,7 @@ function episodeFixReport(rec: EpisodeFixRunRecord, state: EpisodeFixFinalState,
       const why = a.outcomeReason ?? checks.failed?.map((f) => f.text).join(' ');
       return [`- ${a.releaseTitle}: ${a.outcome !== null ? a.outcome : state === 'needs_staff' ? 'in use when the run ended' : 'not used'}${why ? `. ${why}` : ''}`, ...(checks.notes ?? []).map((n) => `  ${n}`)].join('\n');
     }),
+    ...leftFolders(attempts),
     '',
     `Run ${run.id}`,
   ].join('\n');
