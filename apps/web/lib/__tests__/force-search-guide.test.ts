@@ -282,6 +282,12 @@ describe('the staff path: one sentence per Import Check reason', () => {
     expect(staffText({ check: null, targetLabel: t, kind: 'sonarr' })).toBe(
       `A download for ${t} is stuck in the queue, and it cannot be added on its own.`,
     );
+    // OP1572: the repair that is open is another episode's.
+    const other = plan({ state: 'staff', otherRepair: true });
+    expect(stepHeading(other, t, null)).toBe(`A download for ${t} needs staff`);
+    expect(staffText({ check: check({ reason: 'ok' }), targetLabel: t, kind: 'sonarr', otherRepair: true })).toBe(
+      'This download also holds an episode that is being repaired, so staff need to look at it.',
+    );
     expect(staffText({ check: null, targetLabel: t, kind: 'sonarr', activeRequest: true })).toBe(
       `A repair is already open for ${t}. Staff can check its progress and the download.`,
     );

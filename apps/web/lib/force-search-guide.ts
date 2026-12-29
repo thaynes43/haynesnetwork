@@ -230,6 +230,8 @@ export function staffText(input: {
   targetLabel: string;
   kind: GuideArrKind;
   activeRequest?: boolean;
+  /** The open repair is another episode's, and this download holds that one too (OP1572). */
+  otherRepair?: boolean;
   /** False when an open repair has nothing in the queue. */
   hasDownload?: boolean;
 }): string {
@@ -240,6 +242,7 @@ export function staffText(input: {
     return `An earlier repair of ${targetLabel} is still being checked. No download for it is in the queue.`;
   if (input.activeRequest)
     return `A repair is already open for ${targetLabel}. Staff can check its progress and the download.`;
+  if (input.otherRepair) return 'This download also holds an episode that is being repaired, so staff need to look at it.';
   if (!check)
     return `A download for ${targetLabel} is stuck in the queue, and it cannot be added on its own.`;
   const mismatch = `This download's name does not match ${targetLabel}, so it will not be added automatically.`;

@@ -47,6 +47,7 @@ import {
   forgetReleaseLists,
   planApplies,
   planFixWithEpisodes,
+  refuseStuckForOthers,
   seasonPlanTouches,
   type FixPlan,
   type PlanReplacement,
@@ -56,11 +57,12 @@ import {
   heldPacksRefusal,
   leftOutStates,
   needsRedownloadSetting,
-  othersQueuedIn,
   readQueuedCopies,
   refuseUnplacedCopy,
+  restOfDownload,
   seasonCopiesRefusal,
   withJustGrabbed,
+  type PackStuck,
   type QueuedCopies,
 } from './queued-copies';
 import { languagePlanApplies, readLanguagePlan } from './language-replace';
@@ -138,6 +140,10 @@ export interface RunFixRequestResult {
   leftOut?: LeftOutEpisode[];
   /** Season Fix: episodes searched without blocking their pack, which also holds a left-out episode. */
   packKept?: string[];
+  /** Other missing episodes of a blocked download, whose copy there was stuck: searched for too (OP1572). */
+  alsoSearched?: string[];
+  /** Those of them whose search could not be sent. */
+  notAlsoSearched?: string[];
 }
 
 const nowIso = () => new Date().toISOString();
@@ -202,6 +208,54 @@ function leftInQueue(base: string, episodes: readonly string[]): FixActionEntry 
     episodes: [...episodes],
     note: 'the download the current file came from is still in the download queue with these, so it is not marked failed: only the file is replaced',
   });
+}
+
+type OthersSearched = Pick<RunFixRequestResult, 'alsoSearched' | 'notAlsoSearched'>;
+
+/**
+ * D-15 (OP1572) — the search for the other missing episodes of a marked download, and its audit step. It is a command of
+ * its own: Sonarr reports a command's result for its last episode only, and the Fix goes by the asked episode's.
+ * `coveredByArr`: the episodes the *arr's own Redownload Failed searches. It never throws, so it can follow a failed step.
+ */
+async function searchOthers(
+  arr: ArrClientBundle,
+  base: string,
+  stuck: readonly PackStuck[] | undefined,
+  coveredByArr: ReadonlySet<number>,
+): Promise<{ actions: FixActionEntry[]; result: OthersSearched }> {
+  if (!stuck || stuck.length === 0) return { actions: [], result: {} };
+  const name = (list: readonly PackStuck[]) => list.map(({ episodeId, label }) => ({ episodeId, label }));
+  const labels = (list: readonly PackStuck[]) => list.map((e) => e.label);
+  const wanted = stuck.filter((e) => e.search);
+  const left = stuck.filter((e) => !e.search);
+  const own = wanted.filter((e) => !coveredByArr.has(e.episodeId));
+  const endpoint = `POST ${base}/command`;
+  const about = { episodes: name(wanted), ...(left.length > 0 ? { notSearched: name(left) } : {}) };
+  if (own.length === 0) {
+    return {
+      actions: [
+        stepOk('search_others', endpoint, {
+          ...about,
+          skipped: true,
+          ...(wanted.length > 0 ? { searchedBy: 'sonarr' } : { note: 'not monitored or not aired, so not searched' }),
+        }),
+      ],
+      result: wanted.length > 0 ? { alsoSearched: labels(wanted) } : {},
+    };
+  }
+  try {
+    const command = await arr.write.sonarr.searchEpisodes(own.map((e) => e.episodeId));
+    return {
+      actions: [stepOk('search_others', endpoint, { ...about, commandId: command.id, commandName: command.name })],
+      result: { alsoSearched: labels(wanted) },
+    };
+  } catch (err) {
+    const covered = wanted.filter((e) => coveredByArr.has(e.episodeId));
+    return {
+      actions: [{ ...stepFailed('search_others', endpoint, err), ...about }],
+      result: { ...(covered.length > 0 ? { alsoSearched: labels(covered) } : {}), notAlsoSearched: labels(own) },
+    };
+  }
 }
 
 const seasonsOf = (children: readonly MediaChildTarget[]): EpisodeSeasons =>
@@ -310,8 +364,9 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
   let targetLabel: string | null = null;
   let episodeFileId: number | null = null;
   let episodeSeasons: EpisodeSeasons | undefined;
+  let children: MediaChildTarget[] = [];
   if (targetChildId !== null) {
-    const children = await listMediaChildren({
+    children = await listMediaChildren({
       db: input.db,
       arr: input.arr,
       mediaItemId: item.id,
@@ -329,10 +384,13 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
 
   // D-15 (OP1559): the reads above take time, so the queue is read once more before anything is written.
   const queued = await assertNoCopyOnItsWay(input.arr, { arrKind: kind, arrItemId: item.arrItemId, scope, episodeId: targetChildId });
-  // D-15 (OP1572): a download that still holds another episode in the queue is not marked. The planned Fix replaces only
-  // the file then, and checks what would replace it, whichever guards are on.
+  // D-15 (OP1572): a download that still has another missing episode in the queue is for the planned Fix, whichever guards
+  // are on: it knows when to leave that download alone, and what else to search for when it marks it.
   if (queued && remedies && (kind === 'sonarr' || kind === 'radarr')) {
-    const holdsMore = (downloadId: string | null) => othersQueuedIn(queued, downloadId, targetChildId!).length > 0;
+    const holdsMore = (downloadId: string | null) => {
+      const { coming, stuck } = restOfDownload(queued, downloadId, [targetChildId!], children);
+      return coming.length + stuck.length > 0;
+    };
     if ([...queued.holds.keys()].some(holdsMore)) {
       const history = await guardArrCall(`sonarr GET /history/series?seriesId=${item.arrItemId}`, () =>
         input.arr.read.sonarr.getSeriesReleaseHistory(item.arrItemId),
@@ -798,6 +856,20 @@ async function runSeasonFix(
     );
   }
 
+  // D-15 (OP1572): missing episodes with a stuck copy in a download that is marked below. The season search covers the
+  // season's own.
+  const onDiskIds = onDisk.map((c) => c.arrChildId);
+  const stuckIn = new Map(
+    recorded.flatMap((g) =>
+      g.downloadId && !held.has(g.downloadId)
+        ? restOfDownload(queued, g.downloadId, onDiskIds, children).stuck.map((e) => [e.episodeId, { ...e, downloadId: g.downloadId! }] as const)
+        : [],
+    ),
+  );
+  const packStuck = [...stuckIn.values()].filter((e) => e.seasonNumber !== seasonNumber);
+  if (packStuck.length > 0 && history.length === 0) history = await readHistory();
+  await refuseStuckForOthers(input.db, item.id, [...stuckIn.values()]);
+
   // D-09: pending row + fix_requested event commit before any mutating *arr call.
   const { fixRequestId } = await createFixRequest({
     db: input.db,
@@ -814,8 +886,8 @@ async function runSeasonFix(
     reasonText: input.reasonText ?? null,
   });
 
-  const fail = async (entry: FixActionEntry, err: unknown): Promise<never> => {
-    await recordFixAction({ db: input.db, fixRequestId, transition: 'failed', actions: [entry] });
+  const fail = async (entry: FixActionEntry, err: unknown, more: FixActionEntry[] = []): Promise<never> => {
+    await recordFixAction({ db: input.db, fixRequestId, transition: 'failed', actions: [entry, ...more] });
     throw new ArrUpstreamError(
       err instanceof Error ? err.message : `season fix step ${entry.step} failed`,
       { cause: err, recorded: true },
@@ -948,6 +1020,19 @@ async function runSeasonFix(
   }
   await recordFixAction({ db: input.db, fixRequestId, transition: 'actioned', pathTaken, actions });
 
+  /** Once per Fix, after the season's own search, whatever became of that one: the marks are behind both. */
+  const alongside = () =>
+    searchOthers(
+      input.arr,
+      base,
+      packStuck,
+      new Set(
+        packStuck
+          .filter((e) => arrSearched.has(`dl:${e.downloadId}`) && history.some((h) => h.eventType === 'grabbed' && h.downloadId === e.downloadId && h.episodeId === e.episodeId))
+          .map((e) => e.episodeId),
+      ),
+    );
+
   // ---- Step 3: SeasonSearch for the whole season — unless (D-25) the *arr's own Redownload
   // Failed searches after some marks. Its search covers every episode of each such download
   // (upstream: every grabbed record of the downloadId), so the Fix searches only the season's
@@ -978,21 +1063,24 @@ async function runSeasonFix(
     }
     leftForFix = leftForFix.filter((id) => !covered.has(id));
     if (leftForFix.length === 0) {
+      const others = await alongside();
       await recordFixAction({
         db: input.db,
         fixRequestId,
         transition: 'search_triggered',
-        actions: [searchLeftToArr(base, 'sonarr')],
+        actions: [searchLeftToArr(base, 'sonarr'), ...others.actions],
       });
-      return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, ...did() };
+      return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, ...did(), ...others.result };
     }
   }
   const commandEndpoint = `POST ${base}/command`;
+  let others: Awaited<ReturnType<typeof alongside>>;
   try {
     const command =
       arrSearched.size > 0 || leftOut.length > 0
         ? await input.arr.write.sonarr.searchEpisodes(leftForFix)
         : await input.arr.write.sonarr.searchSeason(item.arrItemId, seasonNumber);
+    others = await alongside();
     await recordFixAction({
       db: input.db,
       fixRequestId,
@@ -1002,15 +1090,15 @@ async function runSeasonFix(
           commandId: command.id,
           commandName: command.name,
         }),
+        ...others.actions,
       ],
     });
   } catch (err) {
-    if (err instanceof ArrError)
-      await fail(stepFailed('trigger_search', commandEndpoint, err), err);
+    if (err instanceof ArrError) await fail(stepFailed('trigger_search', commandEndpoint, err), err, (await alongside()).actions);
     throw err;
   }
 
-  return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, ...did() };
+  return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, ...did(), ...others.result };
 }
 
 /**
@@ -1078,19 +1166,21 @@ async function runGuardedFix(
   }
 
   // D-15 (OP1559): the plan can take a minute, so the queue is read once more before anything is written. When it shows
-  // more of the download to mark by then, the plan is made again without that mark (OP1572), which happens once at most.
-  for (;;) {
+  // more of the download to mark by then, the plan is made again with that (OP1572).
+  for (let again = 0; ; again += 1) {
     const queued = await assertNoCopyOnItsWay(input.arr, {
       arrKind: kind,
       arrItemId: item.arrItemId,
       scope: resolved.scope,
       episodeId: resolved.targetChildId,
     });
-    if (!queued || plan.kind !== 'blocklist' || othersQueuedIn(queued, plan.grab?.downloadId, resolved.targetChildId!).length === 0) break;
+    if (!queued || plan.kind !== 'blocklist' || !packGrew(plan, queued, resolved.targetChildId!, children)) break;
+    if (again === 3) throw new FixPlanChangedError(PACK_KEEPS_CHANGING);
     copies = queued;
     ({ plan, children } = await readPlan());
     refuseIfChanged(plan);
   }
+  if (plan.kind !== 'delete' && plan.kind !== 'language') await refuseStuckForOthers(input.db, item.id, plan.packStuck);
   if (plan.kind === 'language') throw new Error('runGuardedFix: the Language Replace runs in runLanguageFix');
 
   const targetLabel = plan.targetLabel;
@@ -1110,8 +1200,8 @@ async function runGuardedFix(
     reasonText: input.reasonText ?? null,
   });
 
-  const fail = async (entry: FixActionEntry, err: unknown): Promise<never> => {
-    await recordFixAction({ db: input.db, fixRequestId, transition: 'failed', actions: [entry] });
+  const fail = async (entry: FixActionEntry, err: unknown, more: FixActionEntry[] = []): Promise<never> => {
+    await recordFixAction({ db: input.db, fixRequestId, transition: 'failed', actions: [entry, ...more] });
     throw new ArrUpstreamError(err instanceof Error ? err.message : `fix step ${entry.step} failed`, { cause: err, recorded: true });
   };
   const planEntry = stepOk('guard_plan', `${base} (read-only plan)`, {
@@ -1126,28 +1216,43 @@ async function runGuardedFix(
       throw err;
     }
   };
-  const search = async (run: () => Promise<{ id: number; name: string }>): Promise<void> => {
+  // The missing episodes of a marked download are searched for right after, whatever became of the Fix's own search: the
+  // mark is behind both (OP1572).
+  const search = async (
+    run: () => Promise<{ id: number; name: string }>,
+    stuck?: readonly PackStuck[],
+    coveredByArr: ReadonlySet<number> = new Set(),
+  ): Promise<OthersSearched> => {
     const endpoint = `POST ${base}/command`;
+    const alongside = () => searchOthers(input.arr, base, stuck, coveredByArr);
     try {
       const requestedAt = nowIso();
       const command = await run();
+      const others = await alongside();
       await recordFixAction({
         db: input.db,
         fixRequestId,
         transition: 'search_triggered',
-        actions: [stepOk('trigger_search', endpoint, {
-          commandId: command.id,
-          commandName: command.name,
-          ...(kind === 'sonarr' && resolved.scope === 'episode' ? { requestedAt } : {}),
-        })],
+        actions: [
+          stepOk('trigger_search', endpoint, {
+            commandId: command.id,
+            commandName: command.name,
+            ...(kind === 'sonarr' && resolved.scope === 'episode' ? { requestedAt } : {}),
+          }),
+          ...others.actions,
+        ],
       });
+      return others.result;
     } catch (err) {
-      if (err instanceof ArrError) await fail(stepFailed('trigger_search', endpoint, err), err);
+      if (err instanceof ArrError) await fail(stepFailed('trigger_search', endpoint, err), err, (await alongside()).actions);
       throw err;
     }
   };
-  const leaveSearchToArr = async () =>
-    recordFixAction({ db: input.db, fixRequestId, transition: 'search_triggered', actions: [searchLeftToArr(base, kind)] });
+  const leaveSearchToArr = async (stuck?: readonly PackStuck[], coveredByArr: ReadonlySet<number> = new Set()): Promise<OthersSearched> => {
+    const others = await searchOthers(input.arr, base, stuck, coveredByArr);
+    await recordFixAction({ db: input.db, fixRequestId, transition: 'search_triggered', actions: [searchLeftToArr(base, kind), ...others.actions] });
+    return others.result;
+  };
   const searchTarget = () =>
     kind === 'sonarr'
       ? input.arr.write.sonarr.searchEpisodes([resolved.targetChildId!])
@@ -1207,9 +1312,10 @@ async function runGuardedFix(
         stepOk('mark_failed', endpoint, { status: 200 }),
       ],
     });
-    if (arrSearches) await leaveSearchToArr();
-    else await search(searchTarget);
-    return { id: fixRequestId, status: 'search_triggered', pathTaken: 'blocklist_search', targetLabel, grabBlocked: true, fileRemoved: false };
+    const others = arrSearches
+      ? await leaveSearchToArr(plan.packStuck, new Set(plan.grab.grabbedEpisodeIds))
+      : await search(searchTarget, plan.packStuck);
+    return { id: fixRequestId, status: 'search_triggered', pathTaken: 'blocklist_search', targetLabel, grabBlocked: true, fileRemoved: false, ...others };
   }
 
   if (plan.kind === 'delete') {
@@ -1302,10 +1408,13 @@ async function runGuardedFix(
     }
     await recordFixAction({ db: input.db, fixRequestId, transition: 'actioned', pathTaken: 'blocklist_search', actions });
     const left = plan.searchEpisodeIds.filter((id) => !covered.has(id));
-    if (plan.wholeSeason && covered.size === 0) await search(() => sonarr.searchSeason(item.arrItemId, plan.seasonNumber));
-    else if (left.length === 0) await leaveSearchToArr();
-    else await search(() => sonarr.searchEpisodes(left));
-    return { id: fixRequestId, status: 'search_triggered', pathTaken: 'blocklist_search', targetLabel, ...did };
+    const others =
+      plan.wholeSeason && covered.size === 0
+        ? await search(() => sonarr.searchSeason(item.arrItemId, plan.seasonNumber), plan.packStuck)
+        : left.length === 0
+          ? await leaveSearchToArr(plan.packStuck, covered)
+          : await search(() => sonarr.searchEpisodes(left), plan.packStuck, covered);
+    return { id: fixRequestId, status: 'search_triggered', pathTaken: 'blocklist_search', targetLabel, ...did, ...others };
   }
 
   const actions: FixActionEntry[] = [planEntry, ...leftOutEntry(base, plan.leftOut)];
@@ -1366,7 +1475,7 @@ async function runLanguageFix(
       wantedLanguage: input.wantedLanguage!,
       known,
     });
-    const { plan, release, listKey, episodeSeasons } = read;
+    const { plan, release, listKey, episodeSeasons, children } = read;
     if (input.planDigest !== undefined && input.planDigest !== plan.digest) {
       throw new FixPlanChangedError(
         'Something changed since you looked, so nothing was done. Check the new preview before you confirm.',
@@ -1375,25 +1484,29 @@ async function runLanguageFix(
     if (plan.verdict === 'no_language_release' || release === null || release.indexerId === null) {
       throw new FixRefusedError(
         'no_language_release',
-        `No release with ${plan.wanted.name} audio is available that the library would take, so nothing was removed.`,
+        plan.queueKeepsOut
+          ? `A release with ${plan.wanted.name} audio is there, but this file's download still holds ${(plan.packQueued ?? []).join(', ')} in the download queue, which keeps it out for now. Nothing was removed. Staff can take a look.`
+          : `No release with ${plan.wanted.name} audio is available that the library would take, so nothing was removed.`,
       );
     }
-    return { plan, release: { ...release, indexerId: release.indexerId }, listKey, episodeSeasons };
+    return { plan, release: { ...release, indexerId: release.indexerId }, listKey, episodeSeasons, children };
   };
   let read = await readPlan();
 
   // D-15 (OP1559): the plan can take a minute, so the queue is read once more before anything is written. When it shows
-  // more of the download to mark by then, the plan is made again without that mark (OP1572), which happens once at most.
-  for (;;) {
+  // more of the download to mark by then, the plan is made again with that (OP1572).
+  for (let again = 0; ; again += 1) {
     const queued = await assertNoCopyOnItsWay(input.arr, {
       arrKind: kind,
       arrItemId: item.arrItemId,
       scope: resolved.scope,
       episodeId: resolved.targetChildId,
     });
-    if (!queued || othersQueuedIn(queued, read.plan.grab?.downloadId, resolved.targetChildId!).length === 0) break;
+    if (!queued || !packGrew(read.plan, queued, resolved.targetChildId!, read.children)) break;
+    if (again === 3) throw new FixPlanChangedError(PACK_KEEPS_CHANGING);
     read = await readPlan(queued);
   }
+  await refuseStuckForOthers(input.db, item.id, read.plan.packStuck);
   const { plan, release, listKey, episodeSeasons } = read;
 
   const targetLabel = plan.targetLabel;
@@ -1430,8 +1543,8 @@ async function runLanguageFix(
     }),
   ];
   // A step that fails after an earlier write keeps the whole trail, so the record shows what was already done.
-  const fail = async (entry: FixActionEntry, err: unknown): Promise<never> => {
-    await recordFixAction({ db: input.db, fixRequestId, transition: 'failed', actions: [...actions, entry] });
+  const fail = async (entry: FixActionEntry, err: unknown, more: FixActionEntry[] = []): Promise<never> => {
+    await recordFixAction({ db: input.db, fixRequestId, transition: 'failed', actions: [...actions, entry, ...more] });
     throw new ArrUpstreamError(err instanceof Error ? err.message : `fix step ${entry.step} failed`, { cause: err, recorded: true });
   };
   if (plan.grab) {
@@ -1458,6 +1571,8 @@ async function runLanguageFix(
       }),
     );
   }
+  // The download was marked and Sonarr searches nothing by itself (`redownloadKept` marks nothing), so none is covered.
+  const alongside = () => searchOthers(input.arr, base, plan.packStuck, new Set());
   if (plan.file) {
     const endpoint =
       kind === 'sonarr' ? `DELETE ${base}/episodefile/${plan.file.fileId}` : `DELETE ${base}/moviefile/${plan.file.fileId}`;
@@ -1465,7 +1580,7 @@ async function runLanguageFix(
       if (kind === 'sonarr') await input.arr.write.sonarr.deleteEpisodeFile(plan.file.fileId);
       else await input.arr.write.radarr.deleteMovieFile(plan.file.fileId);
     } catch (err) {
-      if (err instanceof ArrError) await fail(stepFailed('delete_file', endpoint, err), err);
+      if (err instanceof ArrError) await fail(stepFailed('delete_file', endpoint, err), err, (await alongside()).actions);
       throw err;
     }
     actions.push(stepOk('delete_file', endpoint, { status: 200 }));
@@ -1484,6 +1599,7 @@ async function runLanguageFix(
   }
   if (!grabFailure) {
     forgetReleaseLists([listKey]);
+    const others = await alongside();
     await recordFixAction({
       db: input.db,
       fixRequestId,
@@ -1495,9 +1611,10 @@ async function runLanguageFix(
           languages: release.languages,
           quality: release.qualityName,
         }),
+        ...others.actions,
       ],
     });
-    return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, ...did, grabbedRelease: release.title };
+    return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, ...did, ...others.result, grabbedRelease: release.title };
   }
 
   // A 4xx: the *arr refused the grab (the row left its 30-minute cache, the site refused the file). Anything else, a
@@ -1517,14 +1634,21 @@ async function runLanguageFix(
         ? await input.arr.write.sonarr.searchEpisodes([resolved.targetChildId!])
         : await input.arr.write.radarr.searchMovies([item.arrItemId]);
   } catch (searchErr) {
-    await recordFixAction({ db: input.db, fixRequestId, transition: 'failed', actions: [grabFailed, stepFailed('trigger_search', searchEndpoint, searchErr)] });
+    const others = await alongside();
+    await recordFixAction({
+      db: input.db,
+      fixRequestId,
+      transition: 'failed',
+      actions: [grabFailed, stepFailed('trigger_search', searchEndpoint, searchErr), ...others.actions],
+    });
     throw new ArrUpstreamError(searchErr instanceof Error ? searchErr.message : 'fix step trigger_search failed', { cause: searchErr, recorded: true });
   }
+  const others = await alongside();
   await recordFixAction({
     db: input.db,
     fixRequestId,
     transition: 'search_triggered',
-    actions: [grabFailed, stepOk('trigger_search', searchEndpoint, { commandId: command.id, commandName: command.name })],
+    actions: [grabFailed, stepOk('trigger_search', searchEndpoint, { commandId: command.id, commandName: command.name }), ...others.actions],
   });
   return {
     id: fixRequestId,
@@ -1532,9 +1656,23 @@ async function runLanguageFix(
     pathTaken,
     targetLabel,
     ...did,
+    ...others.result,
     grabbedRelease: null,
     mayFindOldRelease: plan.file !== null && !did.grabBlocked && plan.grabState !== 'already_failed',
   };
+}
+
+const PACK_KEEPS_CHANGING = 'The download this came from keeps changing in the queue, so nothing was done. Try again in a little while.';
+
+/** Whether the queue now shows more of the download a plan marks than the plan knew: what must be left alone or searched. */
+function packGrew(
+  plan: { grab: { downloadId?: string | null } | null; packStuck?: readonly PackStuck[] },
+  copies: QueuedCopies,
+  episodeId: number,
+  children: readonly MediaChildTarget[],
+): boolean {
+  const { coming, stuck } = restOfDownload(copies, plan.grab?.downloadId, [episodeId], children);
+  return coming.length > 0 || stuck.some((e) => !plan.packStuck?.some((p) => p.episodeId === e.episodeId));
 }
 
 function replacementRefused(replacement: PlanReplacement): 'same_release' | 'no_replacement' | null {

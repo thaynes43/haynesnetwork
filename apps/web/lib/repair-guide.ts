@@ -326,6 +326,31 @@ export function confirmLabelFor(plan: GuidePlan | null): string {
   return plan.deletes.length === 1 ? 'Delete it and search again' : `Delete ${plan.deletes.length} files and search again`;
 }
 
+/** Why nothing is offered for a file whose download still has another episode coming (OP1572). */
+export function packQueuedText(labels: readonly string[]): string {
+  return `The download this file came from still has ${andList(labels)} in the download queue, so it cannot be blocked, and this file cannot be replaced safely. Nothing was changed.`;
+}
+
+const inSameDownload = (labels: readonly string[]) =>
+  `${andList(labels)} ${plural(labels.length, 'is in the same download and has no file yet', 'are in the same download and have no files yet')}`;
+
+/** The missing episodes of a blocked download that a Fix will search for too (OP1572); null when there are none. */
+export function packStuckText(stuck: ReadonlyArray<{ label: string; search: boolean }> | undefined): string | null {
+  const labels = (stuck ?? []).filter((e) => e.search).map((e) => e.label);
+  return labels.length > 0 ? `${inSameDownload(labels)}, so ${plural(labels.length, 'it is', 'they are')} searched for too.` : null;
+}
+
+/** What a finished Fix did about them. It stays on screen after the searches end, so it says only what was sent. */
+export function alsoSearchedLines(done: { alsoSearched?: readonly string[]; notAlsoSearched?: readonly string[] }): string[] {
+  const { alsoSearched = [], notAlsoSearched = [] } = done;
+  return [
+    ...(alsoSearched.length > 0 ? [`${inSameDownload(alsoSearched)}, so ${plural(alsoSearched.length, 'it was', 'they were')} searched for too.`] : []),
+    ...(notAlsoSearched.length > 0
+      ? [`${inSameDownload(notAlsoSearched)}, but the search for ${plural(notAlsoSearched.length, 'it', 'them')} could not be started. Use Force Search on ${plural(notAlsoSearched.length, 'it', 'each of them')}.`]
+      : []),
+  ];
+}
+
 /** The other episodes of the pack a Language Replace leaves alone: on disk, or still in the queue (OP1572). */
 export function packStaysWith(plan: { packKept: ReadonlyArray<{ label: string }>; packQueued?: readonly string[] }): string | null {
   return [...plan.packKept.map((e) => e.label), ...(plan.packQueued ?? [])].join(', ') || null;

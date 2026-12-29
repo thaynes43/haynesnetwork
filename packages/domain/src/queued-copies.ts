@@ -4,7 +4,7 @@ import type { ArrDownloadClientConfig, SonarrQueueRecord } from '@hnet/arr';
 import type { ArrClientBundle } from './arr-clients';
 import { FixRefusedError } from './errors';
 import { arrSearchesAfterMarkFailed, type LeftOutEpisode } from './fix-guards';
-import { guardArrCall } from './media-children';
+import { guardArrCall, hasAired, type MediaChildTarget } from './media-children';
 import { queueRecordState } from './queue-state';
 
 type CopyState = LeftOutEpisode['state'];
@@ -18,8 +18,11 @@ export interface QueuedCopies {
   unplaced: ReadonlyArray<{ seasonNumber: number | null; state: CopyState }>;
   /** Every download id in the queue, whatever its state. */
   listed: ReadonlySet<string>;
-  /** What each download that has not failed still holds, a stuck one too, by download id (null: a record names no episode). */
-  holds: ReadonlyMap<string, ReadonlyArray<number | null>>;
+  /**
+   * What each download that has not failed still holds, by download id and episode (null: a record names no episode).
+   * `stuck` is finished but not added; any other record of the episode in that download makes it a `copy`.
+   */
+  holds: ReadonlyMap<string, ReadonlyMap<number | null, 'copy' | 'stuck'>>;
 }
 
 /** Reads the whole queue of the series, after `known` when a Fix reads it again: a copy seen once stays left out. */
@@ -42,7 +45,10 @@ export function copiesIn(queue: readonly SonarrQueueRecord[], known?: QueuedCopi
     if (record.downloadId) listed.add(record.downloadId);
     const state = queueRecordState(record);
     if (record.downloadId && state !== 'failed') {
-      holds.set(record.downloadId, [...new Set([...(holds.get(record.downloadId) ?? []), record.episodeId ?? null])]);
+      const held = new Map(holds.get(record.downloadId));
+      const id = record.episodeId ?? null;
+      if (state !== 'stuck' || !held.has(id)) held.set(id, state === 'stuck' ? 'stuck' : 'copy');
+      holds.set(record.downloadId, held);
     }
     if (state !== 'on_its_way' && state !== 'stopped') continue;
     if (record.episodeId == null) {
@@ -57,12 +63,37 @@ export function copiesIn(queue: readonly SonarrQueueRecord[], known?: QueuedCopi
   return { episodes, downloads, unplaced, listed, holds };
 }
 
+/** A missing episode with a stuck copy in a download a Fix marks. `search`: monitored and aired, so it is searched for too. */
+export interface PackStuck {
+  episodeId: number;
+  label: string;
+  seasonNumber: number | null;
+  search: boolean;
+}
+
 /**
- * D-15 (OP1572) — what a download still holds in the queue besides this episode. Marking it failed would cost those, and
- * the episode's Fix looks for its own episode only. A stuck download counts here: its file is in and can still be added.
+ * D-15 (OP1572) — what a download still holds in the queue besides the episodes a Fix is for. `coming`: the download is
+ * neither marked nor removed for these, because the copy is moving or stopped, or its record names no episode. `stuck`:
+ * missing episodes whose copy here is finished but not added; the download is marked, and they are searched for too. An
+ * episode that has a file, or another copy in the queue, loses nothing and is in neither.
  */
-export function othersQueuedIn(copies: QueuedCopies, downloadId: string | null | undefined, episodeId: number): Array<number | null> {
-  return (downloadId ? (copies.holds.get(downloadId) ?? []) : []).filter((id) => id !== episodeId);
+export function restOfDownload(
+  copies: QueuedCopies,
+  downloadId: string | null | undefined,
+  own: readonly number[],
+  children: readonly MediaChildTarget[],
+): { coming: Array<number | null>; stuck: PackStuck[] } {
+  const coming: Array<number | null> = [];
+  const stuck: PackStuck[] = [];
+  for (const [id, state] of (downloadId ? copies.holds.get(downloadId) : undefined) ?? []) {
+    if (id !== null && own.includes(id)) continue;
+    const child = children.find((c) => c.arrChildId === id);
+    if (state === 'copy' || !child) coming.push(id);
+    else if (!child.hasFile && !copies.episodes.has(child.arrChildId)) {
+      stuck.push({ episodeId: child.arrChildId, label: child.label, seasonNumber: child.seasonNumber, search: child.monitored && hasAired(child) });
+    }
+  }
+  return { coming, stuck };
 }
 
 /** Those episodes as an answer or a record names them. */

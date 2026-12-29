@@ -653,6 +653,7 @@ function QueueAwareForceSearch({
           targetLabel: label,
           kind,
           activeRequest: data.activeRequest,
+          otherRepair: data.otherRepair,
           hasDownload: data.download !== null,
         });
         return (
@@ -669,7 +670,8 @@ function QueueAwareForceSearch({
                 </>
               ) : (
                 <>
-                  Staff can add it by hand. <Link href={ticketHref(data, why)}>Open a ticket</Link>{' '}
+                  {data.otherRepair ? null : 'Staff can add it by hand. '}
+                  <Link href={ticketHref(data, why)}>Open a ticket</Link>{' '}
                   with the details filled in and it goes straight to them. Nothing was changed.
                 </>
               )}

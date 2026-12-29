@@ -27,7 +27,7 @@ import { seerrIssueLinkFor } from './seerr-issue-link';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
 import { resolveFixTarget, type FixScope, type SearchScope } from './action-scope';
 import type { ArrClientBundle } from './arr-clients';
-import { actedOnEpisodeIds, leftOutEpisodeIds } from './fix-guards';
+import { actedOnEpisodeIds, alsoSearchedEpisodeIds, leftOutEpisodeIds } from './fix-guards';
 import { guardArrCall } from './media-children';
 import { leftOutStates, readQueuedCopies } from './queued-copies';
 import {
@@ -252,7 +252,8 @@ export function wrongContentSlot(carries: ReadonlyArray<{ detail: unknown }>, fi
 export async function openFixWaitsFor(input: {
   db?: DbClient;
   mediaItemId: string;
-  askedEpisodeId: number;
+  /** null: every open Fix counts (OP1572, a Fix that is not on record yet). */
+  askedEpisodeId: number | null;
   episodes: ReadonlyArray<{ episodeId: number | null; seasonNumber: number | null }>;
   seasons: EpisodeSeasons;
 }): Promise<boolean> {
@@ -294,6 +295,37 @@ export async function openFixWaitsFor(input: {
       return waited.some((id) => e.seasonNumber === null || (input.seasons.get(id) ?? e.seasonNumber) === e.seasonNumber);
     });
   });
+}
+
+/**
+ * D-15 (OP1572) — which of a marked download's other missing episodes another open Fix or Repair Request waits for. An
+ * audio preference touches no file, so it does not count. A repair that names no episode counts for its whole season.
+ */
+export async function openWorkWaitsFor(input: {
+  db?: DbClient;
+  mediaItemId: string;
+  episodes: ReadonlyArray<{ episodeId: number; seasonNumber: number | null }>;
+}): Promise<ReadonlySet<number>> {
+  if (input.episodes.length === 0) return new Set();
+  const repairs = await resolveDb(input.db)
+    .select({ seasonNumber: repairRequests.seasonNumber, targetChildIds: repairRequests.targetChildIds })
+    .from(repairRequests)
+    .where(
+      and(
+        eq(repairRequests.mediaItemId, input.mediaItemId),
+        inArray(repairRequests.status, ['pending', 'actioned']),
+        ne(repairRequests.kind, 'audio_preference'),
+      ),
+    );
+  const seasons: EpisodeSeasons = new Map(input.episodes.flatMap((e) => (e.seasonNumber === null ? [] : [[e.episodeId, e.seasonNumber] as const])));
+  const waited = new Set<number>();
+  for (const e of input.episodes) {
+    const repair = repairs.some((r) =>
+      r.targetChildIds.length > 0 ? r.targetChildIds.includes(e.episodeId) : r.seasonNumber === null || e.seasonNumber === null || r.seasonNumber === e.seasonNumber,
+    );
+    if (repair || (await openFixWaitsFor({ db: input.db, mediaItemId: input.mediaItemId, askedEpisodeId: null, episodes: [e], seasons }))) waited.add(e.episodeId);
+  }
+  return waited;
 }
 
 function refuseOverlap(open: readonly FixGrain[], grain: FixGrain, seasons: EpisodeSeasons | undefined): void {
@@ -976,7 +1008,8 @@ export async function completeFixRequests(
         if (matchedEventIds.length !== replacementIds.length) continue;
       }
       // A season Fix's own work never includes an episode it left out, whose copy was already coming (OP1563).
-      const leftOut = leftOutEpisodeIds(fix.actionsTaken).map(String);
+      // Nor does it include another episode of a download it marked, which it searched for too (OP1572).
+      const leftOut = [...leftOutEpisodeIds(fix.actionsTaken), ...alsoSearchedEpisodeIds(fix.actionsTaken)].map(String);
       const childMatch =
         fix.targetArrChildId === null
           ? leftOut.length > 0

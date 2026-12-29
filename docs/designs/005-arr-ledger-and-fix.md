@@ -2,8 +2,8 @@
 
 - **Status:** Accepted
 - **Last updated:** 2026-12-29 (**D-09/D-15**, OP1572: a Fix on one episode leaves its file's download alone while
-  that download still has another episode in the queue, and Force Search leaves a download to staff while any open Fix
-  waits for another episode in it).
+  another episode's copy in it is still coming, and searches for the missing episodes too when their copy in it is stuck;
+  Force Search leaves a download to staff while any open Fix waits for another episode in it).
   Before that 2026-12-29 (**D-09/D-15**, OP1571: a Fix and a Repair Request take the same title lock, and a season
   Fix does not hold up a repair of an episode it left out; a collection's Search Missing leaves out what has a copy in the
   queue, and the next press goes on with the titles the last one did not get to).
@@ -544,7 +544,8 @@ are blocked. The refusal says that a fix that covers this, or part of it, is ope
   up.
 - *What a Force Search would touch* (OP1571, OP1572). A removal takes a whole download, and an import takes one file, which
   can hold several episodes. Either goes to staff when an open file Fix still waits for one of the other episodes it would
-  touch (`openFixWaitsFor`, DESIGN-055 D-07).
+  touch (`openFixWaitsFor`, DESIGN-055 D-07). A Fix that would mark a download with a stuck copy of a missing episode asks
+  the same, of open Repair Requests too (`openWorkWaitsFor`, D-15 rule 5).
 - *Two people at once.* The requester lock does not order two people, so `createFixRequest` takes a second
   `pg_advisory_xact_lock` per title (`fix_titles`, media item id), always straight after the requester lock.
   `createRepairRequest` takes the same two (`lockForNewRequest`, OP1571), so a Fix and a Repair Request also take turns, and
@@ -808,13 +809,40 @@ path that can mark or delete (the flow above, the guarded plan and the Language 
    cannot be grabbed, the fallback search is an ordinary one: unless the old download is blocked it can pick the old
    release again, and the result (`mayFindOldRelease`) and the guide say so.
 4. The result carries `grabBlocked` and `fileRemoved`, so the guide says only what was done.
-5. **A download that still has another episode in the queue is neither marked nor removed (OP1572).** A mark goes by
-   download, so it would cost that episode's copy, and this Fix searches for its own episode only. Every queue record of
-   the download counts, one that names no episode too, unless it has failed: a finished one that is stuck still has its
-   file, which Force Search or the janitor can add. The Fix asks nothing. It deletes the bad file, searches for the episode
-   by id, and records a skipped `mark_failed` step that names the other episodes (`path_taken = delete_search`). The queue
-   is read for this in the plan and again right before the row is written. When the download turns up only then, the plan
-   is made again, or refused if the person had confirmed a preview (`FIX_PLAN_CHANGED`).
+5. **What another episode in the same download means (OP1572).** A mark goes by download, and this Fix searches for its
+   own episode only. The Fix asks nothing: it reads the download's queue records and works it out (`restOfDownload`). A
+   failed record never counts.
+
+   | The other episode's record in that download | What the Fix does |
+   | --- | --- |
+   | Moving, paused or stalled, or it names no episode (or one Sonarr does not list) | The download is neither marked nor removed. The bad file is deleted and the episode searched for by id; a skipped `mark_failed` step names the others (`path_taken = delete_search`). |
+   | Stuck (finished, not added), and the episode has a file, or another copy moving or stopped in the queue | It does not count. The download is marked and the episode searched for, as without it. |
+   | Stuck, and the episode has no file | The download is marked and the episode searched for, and the other episode is searched for too, if it is monitored and has aired. |
+
+   An episode with several records in the download takes the first row that fits one of them, and one episode in the first
+   row decides for the whole download. The queue is read for this in the plan and again right before the row is written.
+   When it shows more by then, the plan is made again, or refused if the person had confirmed a preview
+   (`FIX_PLAN_CHANGED`); after three times it is refused too.
+   - **The search for the others** is a command of its own, sent right after the Fix's search whether or not that one
+     went out. One command for all would lose the asked episode's result: Sonarr reports a command by its last episode,
+     and an error on one episode skips the rest (4.0.20.3012). It is recorded as the step `search_others`, with the
+     episodes by id and label, and those not searched because they are not monitored or have not aired (`notSearched`).
+     When Sonarr's Redownload Failed searches for them after the mark (D-25), the step says so and nothing is sent. The
+     result names them (`alsoSearched`), or says their search could not be started (`notAlsoSearched`), which does not
+     fail the Fix. Their import does not complete the Fix: `completeFixRequests` leaves them out for a season Fix, and an
+     episode's Fix goes by its own episode.
+   - **When someone else waits for one of them, staff.** While another open file Fix, or an open Repair Request that
+     touches files, waits for such a missing episode, nothing is written (`nothing_safe`), and the answer names it.
+   - **What a mark does to the queue.** Marking a grab failed blocks the release and records the failure, but leaves the
+     download in Sonarr's queue (`FailedDownloadService.MarkAsFailed` publishes no tracked download, 4.0.20.3012). While
+     it is there, Sonarr turns down any release that is no better than it, for every episode in it (`QueueSpecification`).
+     For the asked episode that is as it was before OP1572. For the others it means that their search finds only something
+     better than the stuck copy, until the download leaves the queue.
+   - **A season Fix** marks by the same rule for a stuck copy: a missing episode of another season, or one that was not
+     chosen, is searched for too (its own season search covers the rest), and the pack goes to staff while someone else
+     waits for it. A stuck record that names no episode does not hold a season Fix up.
+
+   What follows is for the first row only.
    - **What stops a loop.** The old release is not blocked, so the Replacement Preview (DESIGN-055 D-09) always runs here,
      with the guards off too. The file goes only when Sonarr would take a different release; the same one is told by the
      file's names, by its group, quality and size, and by the name the download was grabbed under. Sonarr's own check

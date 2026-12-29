@@ -35,7 +35,8 @@ type Queued = { episode: number | null; season?: number | null; download?: strin
 
 /**
  * Season 1: E1 to E3 on disk, E4 and E5 missing (E5 is not monitored). `grabs` maps an episode to its downloads, oldest
- * first; `files` lets two episodes share one file; `redownload` is Sonarr's own Redownload Failed. E1 of Season 2 is there to prove it is never touched.
+ * first; `files` lets two episodes share one file; `redownload` is Sonarr's own Redownload Failed. E1 of Season 2 is there to prove it is never touched,
+ * and its E2 is missing (OP1572).
  */
 async function season(input: {
   grabs?: Record<number, string[]>;
@@ -68,7 +69,7 @@ async function season(input: {
   const queue = input.queue ?? (() => []);
   const stub = stubArrBundle([
     ...(input.routes ?? []),
-    { path: '/api/v3/episode', body: [...episodes, episodeJson(id(21), 2, 1, { seriesId: series })] },
+    { path: '/api/v3/episode', body: [...episodes, episodeJson(id(21), 2, 1, { seriesId: series }), episodeJson(id(22), 2, 2, { seriesId: series, hasFile: false, episodeFileId: 0 })] },
     {
       path: '/api/v3/queue',
       status: input.queueStatus ?? 200,
@@ -404,6 +405,44 @@ describe.each([
     expect(t.searched()).toEqual([{ name: 'SeasonSearch', seriesId: t.series, seasonNumber: 1 }]);
   });
 
+  // OP1572: a stuck copy of a missing episode, in a download the Fix marks.
+  const STUCK = { status: 'completed', state: 'importBlocked', tracked: 'warning' };
+
+  it.each([
+    { redownload: false, searched: (t: { series: number; id: (n: number) => number }) => [{ name: 'SeasonSearch', seriesId: t.series, seasonNumber: 1 }, { name: 'EpisodeSearch', episodeIds: [t.id(22)] }] },
+    { redownload: true, searched: () => [] },
+  ])('searches a missing episode of another season whose stuck copy is in a pack it marks (Redownload Failed $redownload)', async ({ redownload, searched }) => {
+    const t = await season({ redownload, grabs: { 1: ['pack'], 2: ['pack'], 3: ['pack'], 4: ['pack'], 22: ['pack'] }, queue: () => [{ episode: 22, season: 2, download: 'pack', ...STUCK }] });
+    expect(await t.fix()).toMatchObject({ grabBlocked: true, alsoSearched: [expect.stringMatching(/^S02E02/)] });
+    expect(t.marked()).toEqual([t.grab('pack')]);
+    expect(t.searched()).toEqual(searched(t));
+    const [row] = await t.fixes();
+    expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'search_others', ok: true, episodes: [{ episodeId: t.id(22), label: expect.stringMatching(/^S02E02/) }] }));
+    // Its import is not the Fix's own.
+    await ingestLedgerEvents({
+      db: tdb.db, source: 'sonarr',
+      events: [{ mediaItemId: t.item.id, eventType: 'imported', source: 'sonarr', occurredAt: new Date(Date.now() + 1000), sourceEventId: `imp-${t.series}-22`, payload: { episodeId: t.id(22), arrInstanceId: 'main' } }],
+    });
+    await completeFixRequests({ db: tdb.db });
+    expect(await t.fixes()).toMatchObject([{ status: 'search_triggered' }]);
+  });
+
+  it('adds no search for a stuck copy of a missing episode of its own season, which the season search covers', async () => {
+    const t = await season({ grabs: { ...SOLO, 4: ['a'] }, queue: () => [{ episode: 4, download: 'a', ...STUCK }] });
+    expect(await t.fix()).not.toHaveProperty('alsoSearched');
+    expect(t.searched()).toEqual([{ name: 'SeasonSearch', seriesId: t.series, seasonNumber: 1 }]);
+  });
+
+  it('leaves a pack to staff while an open Fix waits for a missing episode of it in another season', async () => {
+    const t = await season({ grabs: { 1: ['pack'], 2: ['b'], 3: ['c'], 22: ['pack'] }, queue: () => [{ episode: 22, season: 2, download: 'pack', ...STUCK }] });
+    const open = await createFixRequest({ db: tdb.db, requesterId: t.member.id, mediaItemId: t.item.id, scope: 'episode', targetArrChildId: t.id(22), episodeSeasons: new Map([[t.id(22), 2]]), reason: 'wont_play_corrupt' });
+    const err = await t.fix().catch((e: unknown) => e);
+    expect(wireShape(err, 'fix.create')).toMatchObject({ message: expect.stringMatching(/also holds S02E02.*, which is being repaired/), data: { appCode: 'FIX_REFUSED', refusal: 'nothing_safe' } });
+    expect([t.marked(), t.searched()]).toEqual([[], []]);
+    await closeFix(open.fixRequestId);
+    expect(await t.fix()).toMatchObject({ grabBlocked: true });
+  });
+
   it('is not completed by the copy it left out, only by another episode of the show', async () => {
     const t = await season({ grabs: { ...SOLO, 2: ['b', 'queued-2'] }, queue: () => [{ episode: 2 }] });
     const { id: fixId } = await t.fix();
@@ -508,6 +547,26 @@ describe('a pack held for the copy of an episode that was not picked', () => {
     const err = await t.api.fix.create({ ...picked, reason: 'wont_play_corrupt' }).catch((e: unknown) => e);
     expect(wireShape(err, 'fix.create').data).toMatchObject({ appCode: 'FIX_REFUSED', refusal });
     expect([t.marked(), t.searched()]).toEqual([[], []]);
+  });
+});
+
+describe('a stuck copy of a missing episode in a pack, with some episodes picked (OP1572)', () => {
+  it('is searched too, and its import does not complete the Fix', async () => {
+    await setRepairGuideRemedies({ db: tdb.db, remedies: GUARDS_ON, actorId: null });
+    resetReleaseSearchState();
+    const t = await season({ grabs: { 1: ['pack'], 2: ['b'], 3: ['c'], 4: ['pack'] }, queue: () => [{ episode: 4, download: 'pack', status: 'completed', state: 'importBlocked', tracked: 'warning' }] });
+    const picked = { ...t.target, episodeIds: [t.id(1)] };
+    const { plan } = await t.api.fix.preview(picked);
+    expect(plan).toMatchObject({ kind: 'season', packStuck: [{ episodeId: t.id(4), search: true }], searchEpisodeIds: [t.id(1)] });
+    expect(await t.api.fix.create({ ...picked, reason: 'wont_play_corrupt', planDigest: plan!.digest })).toMatchObject({ alsoSearched: [expect.stringMatching(/^S01E04/)] });
+    expect(t.marked()).toEqual([t.grab('pack')]);
+    expect(t.searched()).toEqual([{ name: 'EpisodeSearch', episodeIds: [t.id(1)] }, { name: 'EpisodeSearch', episodeIds: [t.id(4)] }]);
+    await ingestLedgerEvents({
+      db: tdb.db, source: 'sonarr',
+      events: [{ mediaItemId: t.item.id, eventType: 'imported', source: 'sonarr', occurredAt: new Date(Date.now() + 1000), sourceEventId: `imp-${t.series}-4`, payload: { episodeId: t.id(4), arrInstanceId: 'main' } }],
+    });
+    await completeFixRequests({ db: tdb.db });
+    expect(await t.fixes()).toMatchObject([{ status: 'search_triggered' }]);
   });
 });
 

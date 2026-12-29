@@ -289,7 +289,9 @@ describe('queue-aware Force Search (DESIGN-055 D-07)', () => {
       for (const requesterId of [memberId, other.id, null]) {
         await withFix({ requesterId }, async () => {
           const plan = await planForceSearch(ask(arr));
-          expect(plan).toMatchObject({ state: 'staff', activeRequest: true, removeWhy: null, ontoChoices: [] });
+          expect(plan).toMatchObject({ state: 'staff', otherRepair: true, removeWhy: null, ontoChoices: [] });
+          // The asked episode has no repair of its own (OP1572 L2).
+          expect(plan).not.toHaveProperty('activeRequest');
           await expect(runForceSearch({ ...ask(arr), confirm: { digest: before.digest } })).rejects.toBeInstanceOf(FixPlanChangedError);
           await expect(runForceSearch({ ...ask(arr), confirm: { digest: plan.digest } })).rejects.toBeInstanceOf(FixRefusedError);
         });
@@ -306,7 +308,7 @@ describe('queue-aware Force Search (DESIGN-055 D-07)', () => {
         expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'remove_and_search' });
       });
       await withFix({ episodeId: E4, requesterId: null, reason: 'wrong_content', slot: [E4, E5] }, async () => {
-        expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'staff', activeRequest: true });
+        expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'staff', otherRepair: true });
       });
     });
 
@@ -364,7 +366,7 @@ describe('queue-aware Force Search (DESIGN-055 D-07)', () => {
       const otherFile = paperCandidate({ id: 2, path: '/downloads/tv/x/The.Paper.S01E01.mkv', relativePath: 'The.Paper.S01E01.mkv', name: 'The.Paper.S01E01', seasonNumber: 1, episodes: [{ id: 9101, seriesId: 864, seasonNumber: 1, episodeNumber: 1, title: 'P', hasFile: false }] });
       await withSeasonFix(1, async () => {
         arr.state.candidates = [paperCandidate({ rejections: DEFECT }), otherFile];
-        expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'staff', activeRequest: true });
+        expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'staff', otherRepair: true });
         arr.state.candidates = [paperCandidate(), otherFile];
         const plan = await planForceSearch(ask(arr));
         expect(plan).toMatchObject({ state: 'import', check: { file: { targetIds: [E6] } } });
@@ -394,7 +396,7 @@ describe('queue-aware Force Search (DESIGN-055 D-07)', () => {
         db: t.db, requesterId: memberId, requesterIsAdmin: true, mediaItemId: paperItemId, scope: 'episode', targetArrChildId: E8, reason: 'wont_play_corrupt',
       });
       try {
-        expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'staff', activeRequest: true, ontoChoices: [] });
+        expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'staff', otherRepair: true, ontoChoices: [] });
       } finally {
         await t.db.update(fixRequests).set({ status: 'closed_manually' }).where(eq(fixRequests.id, fixRequestId));
       }
@@ -431,11 +433,11 @@ describe('queue-aware Force Search (DESIGN-055 D-07)', () => {
         const before = await planForceSearch(asked);
         await leaveOut([E6]);
         const plan = await planForceSearch(asked);
-        expect(plan).toMatchObject({ state: 'staff', activeRequest: true, removeWhy: null, ontoChoices: [], download: { downloadId: 'SABnzbd_nzo_paper' } });
+        expect(plan).toMatchObject({ state: 'staff', otherRepair: true, removeWhy: null, ontoChoices: [], download: { downloadId: 'SABnzbd_nzo_paper' } });
         if (before.state !== 'staff') {
           await expect(runForceSearch({ ...asked, confirm: { digest: before.digest } })).rejects.toBeInstanceOf(FixPlanChangedError);
         }
-        await expect(runForceSearch({ ...asked, confirm: { digest: plan.digest } })).rejects.toThrow('A download for this is stuck and needs staff to look at it.');
+        await expect(runForceSearch({ ...asked, confirm: { digest: plan.digest } })).rejects.toThrow('This download also holds an episode that is being repaired, so staff need to look at it.');
         expect(arr.state.calls.filter((c) => c.method !== 'GET')).toEqual([]);
         // A Fix of another season holds none of it.
         if (!queue.some((r) => r.episodeId === null)) {

@@ -136,6 +136,8 @@ export interface ForceSearchPlan {
   intendedImportTargetIds?: number[];
   /** An open request is being observed; this plan grants no new import or search and reveals no parent identity. */
   activeRequest?: boolean;
+  /** Staff only because an open Fix waits for another episode in this download; the asked one has none (OP1572). */
+  otherRepair?: boolean;
 }
 
 export interface ForceSearchPlanInput {
@@ -231,6 +233,7 @@ export function publicPlan(plan: ForceSearchPlan): ForceSearchPlan {
       ? { intendedImportTargetIds: plan.intendedImportTargetIds }
       : {}),
     ...(plan.activeRequest ? { activeRequest: true } : {}),
+    ...(plan.otherRepair ? { otherRepair: true } : {}),
   };
 }
 
@@ -448,17 +451,16 @@ async function buildPlan(input: ForceSearchPlanInput): Promise<InternalPlan> {
   const seasons: EpisodeSeasons = new Map(episodes.map((e) => [e.id, e.seasonNumber]));
   const act = async (next: InternalPlan, fileEpisodeIds: readonly number[]): Promise<InternalPlan> => {
     const records = next.state === 'remove_and_search' ? downloadRecords : [];
-    const held = await openFixWaitsFor({
-      db: input.db,
-      mediaItemId: item.id,
-      askedEpisodeId: target.id,
-      seasons,
-      episodes: [
-        ...records.map((r) => ({ episodeId: r.episodeId ?? null, seasonNumber: seasons.get(r.episodeId ?? 0) ?? r.seasonNumber ?? null })),
-        ...fileEpisodeIds.map((episodeId) => ({ episodeId, seasonNumber: seasons.get(episodeId) ?? null })),
-      ],
-    });
-    return finish(held ? { ...next, state: 'staff', removeWhy: null, ontoChoices: [], replaces: [], activeRequest: true } : next);
+    const waits = (episodes: Parameters<typeof openFixWaitsFor>[0]['episodes']) =>
+      openFixWaitsFor({ db: input.db, mediaItemId: item.id, askedEpisodeId: target.id, seasons, episodes });
+    const held = await waits([
+      ...records.map((r) => ({ episodeId: r.episodeId ?? null, seasonNumber: seasons.get(r.episodeId ?? 0) ?? r.seasonNumber ?? null })),
+      ...fileEpisodeIds.map((episodeId) => ({ episodeId, seasonNumber: seasons.get(episodeId) ?? null })),
+    ]);
+    if (!held) return finish(next);
+    // A season Fix can cover the asked episode too: then the repair that is open is this one's.
+    const own = await waits([{ episodeId: target.id, seasonNumber: target.seasonNumber }]);
+    return finish({ ...next, state: 'staff', removeWhy: null, ontoChoices: [], replaces: [], ...(own ? { activeRequest: true } : { otherRepair: true }) });
   };
   if (picked.state === 'failed') return act({ ...plan, state: 'remove_and_search', removeWhy: 'failed' }, []);
   if (!downloadId) return finish({ ...plan, state: 'staff' });
@@ -550,6 +552,7 @@ function finish(plan: InternalPlan): InternalPlan {
       reason: plan.check?.reason ?? null,
       ...(plan.ownedImport ? { ownedImport: plan.ownedImport.plan.digest } : {}),
       ...(plan.activeRequest ? { activeRequest: true } : {}),
+      ...(plan.otherRepair ? { otherRepair: true } : {}),
     }),
   };
 }
@@ -683,7 +686,9 @@ export async function runQueueAwareForceSearch(
       'needs_guide',
       plan.state === 'staff' && plan.activeRequest && plan.download === null
         ? 'A repair of this is still open, and no download for it is in the queue. Staff can check what happened to it.'
-        : (REFUSAL_COPY[plan.state] ?? 'Open Force Search again to review it.'),
+        : plan.otherRepair
+          ? 'This download also holds an episode that is being repaired, so staff need to look at it.'
+          : (REFUSAL_COPY[plan.state] ?? 'Open Force Search again to review it.'),
     );
   }
 

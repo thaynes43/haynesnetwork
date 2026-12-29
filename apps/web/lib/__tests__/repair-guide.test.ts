@@ -21,7 +21,10 @@ import {
   languagePlans,
   orderPlayTargets,
   ordinal,
+  packQueuedText,
   packStaysWith,
+  packStuckText,
+  alsoSearchedLines,
   refusalFor,
   remapChoiceOn,
   stepAfterChoice,
@@ -209,6 +212,24 @@ describe('the preview: refusals, gone lines and the confirm', () => {
     expect(refusalFor({ ...deletePlan('ok'), packQueued: ['S01E02'] } as GuidePlan, OFF)).toBeNull();
     // It is not the person's "replace just this one" choice.
     expect(confirmFieldsFor(plan, undefined)).toEqual({ planDigest: plan.digest });
+  });
+
+  it('OP1572: a queued download is the reason given when it is the reason', () => {
+    expect(packQueuedText(['S01E02 · Two'])).toBe(
+      'The download this file came from still has S01E02 · Two in the download queue, so it cannot be blocked, and this file cannot be replaced safely. Nothing was changed.',
+    );
+  });
+
+  it('OP1572: names the missing episodes of a blocked download that are searched for too', () => {
+    const e = (n: number, search = true) => ({ episodeId: n, label: `S01E0${n}`, seasonNumber: 1, search });
+    expect(packStuckText(undefined)).toBeNull();
+    expect(packStuckText([e(2, false)])).toBeNull();
+    expect(packStuckText([e(2), e(3, false)])).toBe('S01E02 is in the same download and has no file yet, so it is searched for too.');
+    expect(packStuckText([e(2), e(3)])).toBe('S01E02 and S01E03 are in the same download and have no files yet, so they are searched for too.');
+    expect(alsoSearchedLines({})).toEqual([]);
+    expect(alsoSearchedLines({ alsoSearched: ['S01E02'] })).toEqual(['S01E02 is in the same download and has no file yet, so it was searched for too.']);
+    expect(alsoSearchedLines({ alsoSearched: ['S01E02', 'S01E03'] })).toEqual(['S01E02 and S01E03 are in the same download and have no files yet, so they were searched for too.']);
+    expect(alsoSearchedLines({ notAlsoSearched: ['S01E02'] })).toEqual(['S01E02 is in the same download and has no file yet, but the search for it could not be started. Use Force Search on it.']);
   });
 
   it('OP1572: names what else the pack of a Language Replace holds, on disk or in the queue', () => {

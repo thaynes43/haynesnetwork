@@ -29,6 +29,11 @@ export function isExistingFileRejection(reason: string): boolean {
   return /\bexisting file\b/i.test(reason);
 }
 
+/** A rejection the *arr gives only because of what is in its download queue ("Release in queue ...", 4.0.20). */
+export function isQueueRejection(reason: string): boolean {
+  return /\brelease in queue\b/i.test(reason);
+}
+
 /** A release the *arr would take with the file gone: approved, or rejected only for the existing file. */
 export function wouldTakeWithoutFile(release: ArrRelease): boolean {
   if (release.approved) return true;
@@ -276,6 +281,14 @@ export function leftOutEpisodeIds(actions: readonly FixActionEntry[]): number[] 
   return actions
     .filter((a) => a.step === 'left_out')
     .flatMap((a) => (Array.isArray(a.episodes) ? (a.episodes as LeftOutEpisode[]) : []))
+    .map((e) => e.episodeId);
+}
+
+/** The other episodes of a marked download that a Fix searched for too (OP1572). Their imports are not its own. */
+export function alsoSearchedEpisodeIds(actions: readonly FixActionEntry[]): number[] {
+  return actions
+    .filter((a) => a.step === 'search_others')
+    .flatMap((a) => (Array.isArray(a.episodes) ? (a.episodes as Array<{ episodeId: number }>) : []))
     .map((e) => e.episodeId);
 }
 
