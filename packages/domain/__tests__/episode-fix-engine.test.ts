@@ -1206,6 +1206,7 @@ describe('the low points of the review', () => {
     const { run } = await toEnd(runId);
     expect(run.state).toBe('not_fixed');
     expect(run.report).toContain('left alone');
+    expect(run.report).toContain(`- ${s.releases[0]!.title}: not used`);
     expect(s.disk.get(P_PATH)?.what).toBe('SOMEBODY');
     expect((await read(runId)).attempts[0]!.calls.some((c) => c.kind === 'stage')).toBe(false);
     expect(s.holds(E)).toBe('OLD');

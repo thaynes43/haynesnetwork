@@ -40,7 +40,7 @@ import { addTicketReply, createTicket } from './tickets';
 export const EPISODE_FIX_DEADLINE_MS = 24 * 3_600_000;
 /**
  * How long a worker owns a run without renewing. Every wait inside a pass renews it, and so does every write to Sonarr when
- * its intent is saved: the longest of those calls gives up after 30 seconds. Leases are compared with the database's own
+ * its intent is saved: the longest of those calls, the grab, gives up after 2 minutes. Leases are compared with the database's own
  * clock, so workers with different clocks agree on who owns a run.
  */
 export const EPISODE_FIX_LEASE_MS = 5 * 60_000;

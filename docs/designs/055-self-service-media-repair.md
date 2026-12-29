@@ -1792,7 +1792,8 @@ is left alone, because a person may have started it, and the ticket names it.
 and for 2 seconds after a grab. A download counts as gone only when the run's own removal was read back from Sonarr's queue
 **and** the download client, or when neither of them listed it for 10 minutes. A read that fails starts the 10 minutes again.
 The same rule holds for a grab whose outcome is unknown, with Sonarr's history as a third place to look. Until then the run
-does not take the next release and does not end, also not after a Stop or its deadline.
+does not take the next release and does not end, also not after a Stop or its deadline. Sonarr takes a download out by itself
+once it is staged, so a run that is stopped after that ends 10 minutes later. Its copy is removed from P first.
 
 **Keep the hold short.** Staging starts on the first pass after the download has finished. A download still held 30 minutes
 after it finished is removed and the run ends `not_fixed`.
@@ -2111,7 +2112,7 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | What happens | Result |
 |---|---|
 | Sonarr, the download client or an indexer is down | The run waits and retries reads until its 24 hours end, then `not_fixed`, once Sonarr answers again and shows that the current file is there. The current file is untouched. **A run with a download or a staged copy still in Sonarr does not end before that is removed**, however long Sonarr is down: once it ends, the janitor and Sonarr itself may import the download onto E, unchecked. Meanwhile the viewer sees the waiting text of the state table |
-| The app restarts, or two workers run | A lease on the run row lets one worker act. It lasts 5 minutes by the database's clock, whatever a worker's own clock says, and is renewed when a write's intent is saved; a call to Sonarr gives up after 30 seconds. A lapsed lease refuses every write. Every write has an intent row first. An unknown result is read back, never repeated blind |
+| The app restarts, or two workers run | A lease on the run row lets one worker act. It lasts 5 minutes by the database's clock, whatever a worker's own clock says, and is renewed when a write's intent is saved; the longest call to Sonarr, a grab, gives up after 2 minutes. A lapsed lease refuses every write. Every write has an intent row first. An unknown result is read back, never repeated blind |
 | Another copy of the episode is in the queue, and its download has stopped (paused, or stalled in the client) | It is somebody's download. The run ends `not_fixed` for staff before anything is downloaded, also when it is seen only right before the grab. Nothing is started or removed. Our own download is different: the 6-hour rule below applies to it. Test: `downloads and removes nothing beside a copy whose download was paused` |
 | Double press, or two people press | A unique open-run index per episode file. The second press joins the first. Another Fix, repair or re-map on any episode of the file or on the Staging Episode, or on the season of either, is refused while the run is open, and a Force Search on any of them never offers the held download |
 | The grab is recorded on the wrong episode, or on none, also after a timeout | The download is removed at once. Next release. Tests: `removes a grab at once that timed out and was recorded on E`; `removes a download at once that Sonarr took but never wrote down, and takes the next release` |
@@ -2136,13 +2137,26 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | Every copy matches the current file | Evidence that the episode may be right already. `not_fixed`, and the ticket says so |
 | Watch marks cannot be saved | The fix continues, and the ticket or run record says so |
 
+**The engine on the disposable Sonarr (runs 015 and 016, 2026-12-29).** The app's own worker and staff tool, 17 scenarios, no
+failure. In each, the files on disk at the end were read by name and exact size:
+
+- the normal path; a scan at a chosen moment between the two entries; 27 scans at random moments in one pass;
+- Sonarr killed in the staging copy, with and without a scan after it, and between the two entries, with and without scans;
+- the worker killed between the two entries: the next one waited for the lease, then finished;
+- a Stop during a grab that Sonarr answered late, gave up on after 100 seconds, or died in before writing it down;
+- a Stop right after a restart, a deadline that passed while Sonarr was down, a partial file of someone else at P's name;
+- the switch turned off before the exchange, then a Stop; a retried job, seen in time and not.
+
+Only the retried job that was not seen in time cost the old file, which is the first bypass below. The download jobs of this
+rig finish at once, and its download client is a stub: a real SABnzbd was not part of it.
+
 **Failures found on the disposable Sonarr (4.0.20.3012, run 009, 2026-12-29).** Each lost a file, or could have. Each has a
 rule above and a test in `packages/domain/__tests__/episode-fix-engine.test.ts`, against a stub Sonarr (`stub-sonarr.ts`)
 that behaves as the real one did. The number is the proof's scenario.
 
 | What happened | Rule | What the run does now | Fixture test |
 |---|---|---|---|
-| The finished job came back in the client under a new id, as a Retry in SABnzbd likely does. Sonarr imported it onto E and the old file was gone (1c) | 3 | Seen while held: ends, E untouched, the second job named in the ticket. Not seen in time: a bypass | `ends without touching E when the same release appears under another download id` |
+| The finished job came back in the client under a new id, as a Retry in SABnzbd likely does. Sonarr imported it onto E and the old file was gone (1c) | 3 | Seen while held: ends, E untouched, the second job stays in the client and is named in the ticket. When Sonarr removes the first job it deletes the download's folder, so a second job that uses the same folder has no files left (run 016). Not seen in time: a bypass | `ends without touching E when the same release appears under another download id` |
 | Someone grabbed the same release for E (1c) | 3 | The same | `ends without touching E when anything is grabbed for E while a download is held` |
 | P left the series, and Sonarr's clean-up removed its history. The next round imported onto E (1c) | 3 | P is read on every pass. Gone: the download is removed at once | `removes the held download when P is no longer in the series` |
 | A `DownloadedEpisodesScan` with only the folder's path imported onto E (1c) | 3 | Cannot be stopped from here. The app sends none. E's changed file ends the run | `ends superseded, with a ticket, when E changed while a download was held` |
@@ -2164,7 +2178,7 @@ shorter hold.
 
 | What | Why it stays | What it can cost |
 |---|---|---|
-| Sonarr stops in the seconds between its download client taking our grab and its history recording it, and starts again after the download has finished | Nothing holds that download, and Sonarr's first round imports it. The worker removes it as soon as it sees it, which is in time only while it still downloads | The old file, replaced by a copy no one checked. It is the release the run had chosen. The run ends `superseded` and staff are told |
+| Sonarr stops, or gives up on a client that takes more than 100 seconds to answer, between its download client taking our grab and its history recording it | Nothing holds that download, and Sonarr's first round imports it. The worker removes it as soon as it sees it, which is in time only while it still downloads | The old file, replaced by a copy no one checked. It is the release the run had chosen. The run ends `superseded` and staff are told |
 | The finished job is retried in the download client, or the same release is grabbed for E, just before Sonarr's next round | Sonarr imports within about a minute, and the worker looks about every two | The old file, replaced by a copy no one checked. It is the same release the run had chosen |
 | A script or a person sends a path-only `DownloadedEpisodesScan` | Sonarr then has no download id to compare | The same |
 | Sonarr takes a better release for E by itself (RSS) while ours is held | Its own upgrades are outside this design | The old file, as with any upgrade today. E holds Sonarr's choice |

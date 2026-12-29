@@ -206,7 +206,7 @@ describe('the lease', () => {
     const { runId } = await grabbing();
     await t.db.update(episodeFixRuns).set({ leaseUntil: sql`clock_timestamp() + interval '5 seconds'` }).where(eq(episodeFixRuns.id, runId));
     await beginEpisodeFixCall({ ...own(runId), kind: 'grab', intent: {} });
-    expect(await leaseLeft(runId)).toBeGreaterThan(4 * 60_000); // The *arr client gives a call up after 30 seconds.
+    expect(await leaseLeft(runId)).toBeGreaterThan(4 * 60_000); // The longest call, the grab, gives up after 2 minutes.
   });
 
   it('refuses every write once it lapsed, also when nobody else took the run', async () => {

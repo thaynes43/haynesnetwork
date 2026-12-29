@@ -1371,7 +1371,7 @@ function episodeFixReport(rec: EpisodeFixRunRecord, state: EpisodeFixFinalState,
     ...attempts.map((a) => {
       const checks = a.checks as Partial<CopyCheckResult>;
       const why = a.outcomeReason ?? checks.failed?.map((f) => f.text).join(' ');
-      return [`- ${a.releaseTitle}: ${a.outcome === null ? 'in use when the run ended' : a.outcome}${why ? `. ${why}` : ''}`, ...(checks.notes ?? []).map((n) => `  ${n}`)].join('\n');
+      return [`- ${a.releaseTitle}: ${a.outcome !== null ? a.outcome : state === 'needs_staff' ? 'in use when the run ended' : 'not used'}${why ? `. ${why}` : ''}`, ...(checks.notes ?? []).map((n) => `  ${n}`)].join('\n');
     }),
     '',
     `Run ${run.id}`,
