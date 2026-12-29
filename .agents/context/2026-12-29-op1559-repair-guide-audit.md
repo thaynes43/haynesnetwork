@@ -1,7 +1,7 @@
 # OP1559: Repair Guide dead-end audit (TV episodes)
 
-Status: DRAFT. Every row is read from code until the "Seen" column says otherwise.
-Code read: branch `agent/op1559-dead-ends` at `90045886` (#1108 included). Sonarr source: tag `v4.0.20.3012`, commit
+Status: final. 12 of the 31 state rows were reproduced in the local fixture app; 19 are read from code only.
+Code read: branch `agent/op1559-dead-ends` at `90045886` (#1108 included as it stood then; its later commit `42e0149a` was not reviewed). Sonarr source: tag `v4.0.20.3012`, commit
 `cab419ade8`. Audit only: no product code changed.
 
 **Yardstick (owner ruling, 2026-12-28 ET).** "Fix" asks the viewer nothing. The backend works out what is wrong and
@@ -78,23 +78,23 @@ them (`fix-plan.ts:470-489`); the blocklist path returns before it reaches them 
 
 ## State matrix
 
-"Seen": **R** reproduced in the local fixture app, **C** read from code. "Works?" is whether what the viewer is offered can fix
+"Seen": **R** reproduced in the local fixture app as a member with every remedy on, **C** read from code only. "Works?" is whether what the viewer is offered can fix
 the episode. The two right-hand columns are the ones the one-press Fix needs.
 
 ### On disk, from its own single download, at target
 
 | # | Viewer picks | Viewer reads | Server does | Next step offered | Works? | Server could work out by itself | Action that would fix it | Seen |
 |---|---|---|---|---|---|---|---|---|
-| 1 | Won't play | Play check, then "marked as failed... a search for a replacement starts". Then "This episode was not fixed. Sonarr searched and did not start a download. Your current file was not changed." | Blocklist path | Search again; Fix again | No (step 4) | At target or not, and the best replacement, from one release list. The person's plays and which server they hit (`readPlaybackEvidence`) | Grab the chosen replacement over the file; if the only fault is a known-issue server, say so and name another server | C |
+| 1 | Won't play | Play check, then "marked as failed... a search for a replacement starts". Then "This episode was not fixed. Sonarr searched and did not start a download. Your current file was not changed." | Blocklist path | Search again; Fix again | No (step 4) | At target or not, and the best replacement, from one release list. The person's plays and which server they hit (`readPlaybackEvidence`) | Grab the chosen replacement over the file; if the only fault is a known-issue server, say so and name another server | R |
 | 2 | Wrong version or quality | As 1, no play check | Blocklist path | As 1 | No | As 1 | As 1. If the file is at target and nothing better exists, say it is already the best the library takes | C |
 | 3 | Wrong language, file has it | "This file already has X audio" and how to pick the track | Reads the file; may set Plex's audio language | Set for everyone (original language only) | Yes | The file's tracks, the show's original language, the Plex setting. **Not** which language the person wanted | Set the Plex preference when the original language is present and not first | C |
 | 4 | Wrong language, file lacks it | Preview of a release with that audio, or "No release with X audio is available" and "Ask staff" | Language Replace: delete, then grab the named release | Ask staff | Yes when a release exists | File lacks the household or original language; whether a release has it | Language Replace | C |
 | 5 | Subtitles missing | "Bazarr is searching for subtitles" | Bazarr search, fire and forget | None | Maybe; no result is ever shown | `mediaInfo.subtitles` says whether the file has any | Bazarr search, without holding the episode (problem 5) | C |
-| 6 | A different episode of this show | "What do you want to do?", then "Couldn't fix this episode" | Nothing | Done; or "Move this file" when its own slot is free | No, unless the move applies | The Title Check flag when the file **name** disagrees. The files' own identities: same size or length as another episode of the season | Grab the right release over it (#1562), or the re-map when the file belongs in a free slot | C |
+| 6 | A different episode of this show | "What do you want to do?", then "Couldn't fix this episode" | Nothing | Done; or "Move this file" when its own slot is free | No, unless the move applies | The Title Check flag when the file **name** disagrees. The files' own identities: same size or length as another episode of the season | Grab the right release over it (#1562), or the re-map when the file belongs in a free slot | R |
 | 7 | It plays a different show | "Couldn't fix this episode" | Nothing (`assertEpisodeFixSafe` refuses too) | Done | No | As 6; content identity needs the picture or subtitles | As 6 | C |
-| 8 | Something else, no flag | "Replace this episode's file" ends as 7. "Continue with a different issue" takes text, then runs 1 | Nothing, or blocklist path | As 7 or 1 | No | As 1 | As 1; the text helps staff only | C |
+| 8 | Something else, no flag | "Replace this episode's file" ends as 7. "Continue with a different issue" takes text, then runs 1 | Nothing, or blocklist path | As 7 or 1 | No | As 1 | As 1; the text helps staff only | R |
 | 9 | Any reason, flagged episode | Fix opens on "It plays a different show", so the default press ends as 7 | Nothing | "Move it" on the row when the slot is free | Only the move | The flag says which episode the file is | As 6 | C |
-| 10 | Force Search | "Searching", then after 15 minutes "No release found yet" | EpisodeSearch, file in place | Search again; See every release, which answers "already has a file" | No | As 1 | As 1 | C |
+| 10 | Force Search | "Searching", then after 15 minutes "No release found yet" | EpisodeSearch, file in place | Search again; See every release, which answers "already has a file" | No | As 1 | As 1 | R |
 
 ### On disk, other shapes
 
@@ -108,33 +108,43 @@ the episode. The two right-hand columns are the ones the one-press Fix needs.
 
 | # | State | Viewer reads | Server does | Next step offered | Works? | Server could work out by itself | Action that would fix it | Seen |
 |---|---|---|---|---|---|---|---|---|
-| 14 | Missing | No Fix button. Force Search; See every release | EpisodeSearch, or the picked grab | Both | Yes | Whether any release exists, and why each was refused | Search; if nothing is approved, the recommended release from the list | C |
+| 14 | Missing | No Fix button. Force Search; See every release | EpisodeSearch, or the picked grab | Both | Yes | Whether any release exists, and why each was refused | Search; if nothing is approved, the recommended release from the list | R |
 | 15 | Missing, downloading | "Already on its way" with progress | Nothing | Wait | Yes | The queue | Wait and report | C |
 | 16 | Missing, download failed | "Remove and search" | Remove with blocklist, one search | Confirm | Yes | The queue state | Same, without the confirm | C |
 | 17 | Missing, import blocked | Import, Import onto..., Remove and search, or staff | Import Check, then ManualImport | Confirm, choose, or a ticket | Yes, or staff | The Import Check verdict and Title Evidence | Same, choosing the evidenced target | C |
-| 18 | **On disk, replacement downloading or import-blocked, Fix pressed** | Same promise as 1. Nothing mentions the download | Marks the **newest** grab failed: the good replacement, not the file's own | As 1 | No, and it harms the repair | The queue, which Fix never reads | Wait, or finish the import (17) | C |
+| 18 | **On disk, replacement downloading or import-blocked, Fix pressed** | Same promise as 1. Nothing mentions the download | Marks the **newest** grab failed: the good replacement, not the file's own | As 1 | No, and it harms the repair | The queue, which Fix never reads | Wait, or finish the import (17) | R |
 
 ### Something already open, or no answer
 
 | # | State | Viewer reads | Server does | Next step offered | Works? | Server could work out by itself | Action that would fix it | Seen |
 |---|---|---|---|---|---|---|---|---|
 | 19 | Own Fix open and searching | Live chip, no buttons | Observes its command | Wait | Yes | - | Wait | C |
-| 20 | Own subtitle request open | Both buttons, as if free. Then "Couldn't check what this would do: An open fix (id) already targets this episode", "Try again" | Refuses, for up to 48 hours | Try again, which cannot work | No | The open row is a subtitle request, which touches no file | Do not count it as open (as Audio Preference already is not) | C |
-| 21 | Someone else's Fix open | "Fix in progress", no buttons, for up to 48 hours | Refuses | None | No | How that Fix ended | Show its result; free the episode when it is settled | C |
-| 22 | Search result not confirmed | "A new copy may still arrive, so check back later" | Keeps the Fix open until the 48-hour sweep | None. Both buttons are gone, and only staff have a Close button | No | The file on disk, the queue and the grab history again, later | Re-read and decide; if nothing is queued or grabbed, treat as 1 | C |
-| 23 | Search ended with 0 | As 1 | Fix failed; episode free | Search again | No at target | As 1 | As 1 | C |
-| 24 | After "Search again" | "Searching for a release" for up to 15 minutes, even if Sonarr ended at once with 0. Above it: "The bad release is blocked and a search for a replacement is running." | Plain Force Search; the Fix's observer is not used | Search again | No | The command's own result, as #1108 reads it for the first search | As 1 | C |
-| 25 | "Search again" while something is queued | May read "Could not check the status... Retrying" while polling has stopped | Returns `on_its_way`, records no search | None | Yes, by waiting | The queue | Show the download | C |
-| 26 | New copy imported | "Done. The new copy is in." | Completed on verified import | Fix again | Yes | - | - | C |
-| 27 | Replacement download failed | "The replacement download failed." | Fix failed; the janitor may retry once | Fix again | Maybe | The failed release | Grab the next candidate | C |
-| 28 | Hourly limit reached | "You have reached your hourly limit of media actions" (or the raw server text in the preview) | Refuses before searching | Wait an hour | Later | How much is left before starting | One press costs one unit, whatever it runs inside | C |
-| 29 | Sonarr down at the preview | Raw text: "Couldn't check what this would do: sonarr GET /history/series..." | Nothing | Try again | Later | Sonarr is unreachable | Record the request and run it when Sonarr answers | C |
-| 30 | Sonarr down at the confirm | "The request was recorded as failed; an admin can see the details." | Nothing was recorded when planning failed | None | Later | As 29 | As 29 | C |
+| 20 | Own subtitle request open | Both buttons, as if free. Then "Couldn't check what this would do: An open fix (id) already targets this episode", "Try again" | Refuses, for up to 48 hours | Try again, which cannot work | No | The open row is a subtitle request, which touches no file | Do not count it as open (as Audio Preference already is not) | R |
+| 21 | Someone else's Fix open | "Fix in progress", no buttons, for up to 48 hours | Refuses | None | No | How that Fix ended | Show its result; free the episode when it is settled | R |
+| 22 | Search result not confirmed | "A new copy may still arrive, so check back later" | Keeps the Fix open until the 48-hour sweep | None. Both buttons are gone, and only staff have a Close button | No | The file on disk, the queue and the grab history again, later | Re-read and decide; if nothing is queued or grabbed, treat as 1 | R |
+| 23 | Search ended with 0 | As 1 | Fix failed; episode free | Search again | No at target | As 1 | As 1 | R |
+| 24 | "Search again" pressed as soon as it is offered | "A download for this is stuck and needs staff to look at it." Nothing is stuck and nothing was downloaded | Refuses: the Fix row is still open although the page shows its end | Search again, refused until the row closes (up to 75 seconds between checks, longer if they are missed) | No | That its own Fix has just ended with 0 | As 1 | R |
+| 25 | "Search again" accepted | "Searching for a release" for up to 15 minutes, even if Sonarr ended at once with 0. Above it: "The bad release is blocked and a search for a replacement is running." | Plain Force Search; the Fix's observer is not used | Search again | No | The command's own result, as #1108 reads it for the first search | As 1 | C |
+| 26 | "Search again" while something is queued | May read "Could not check the status... Retrying" while polling has stopped | Returns `on_its_way`, records no search | None | Yes, by waiting | The queue | Show the download | C |
+| 27 | New copy imported | "Done. The new copy is in." | Completed on verified import | Fix again | Yes | - | - | C |
+| 28 | Replacement download failed | "The replacement download failed." | Fix failed; the janitor may retry once | Fix again | Maybe | The failed release | Grab the next candidate | C |
+| 29 | Hourly limit reached | "You have reached your hourly limit of media actions" (or the raw server text in the preview) | Refuses before searching | Wait an hour | Later | How much is left before starting | One press costs one unit, whatever it runs inside | C |
+| 30 | Sonarr down at the preview | Raw text: "Couldn't check what this would do: sonarr GET /history/series..." | Nothing | Try again | Later | Sonarr is unreachable | Record the request and run it when Sonarr answers | R |
+| 31 | Sonarr down at the confirm | "The request was recorded as failed; an admin can see the details." | Nothing was recorded when planning failed | None | Later | As 30 | As 30 | C |
+
+What the reproductions cover, exactly: row 14 only the buttons shown; row 18 only that Fix stays offered, says nothing about the running
+download, and still marks a grab failed and searches (that the newest grab is the replacement is from code). The fixture's
+"nothing found" window is 30 seconds, not 15 minutes. The subtitle request in row 20 also makes the visible Force Search
+answer "ask staff to check this repair" (code: `owned-sonarr-import.ts:1170-1178, 1305`).
 
 The hourly limit is 25 when a role has no row (`media-action-budgets.ts:28`). HANDOFF records the Default role at **5** since
 2026-07-28 (PLAN-041 Gap B). I did not read the live value. At 5, two rounds of Fix plus "Search again" and one list use it up.
 
 ## Ranked problems
+
+Reproduced: 1 up to the first retry (the stub was told to answer 0, so this proves what the app says and does, not that Sonarr
+finds nothing), 2, 3, 5, 6, 8, 10, 11 (a member sees "Filing tickets needs the post permission"), 12, and the first half of 4. The rest
+are from code. Problem 7 was not reached: the test stopped at problem 3.
 
 Owner column: **#1108**, **#1562** (the replacement mechanism), **this story**, or **owner decision** when it changes download, deletion,
 budget or access policy.
@@ -143,18 +153,19 @@ budget or access policy.
 |---|---|---|---|---|
 | 1 | Fix, nothing, retry, nothing. The app promises a replacement it could know is impossible, and each try costs an hourly action | `fix-plan.ts:446-460` returns the blocklist plan without reading a release list; `fix-flow.ts:922-952` marks and searches with the file in place; `fix-guards.ts:32` already answers the question | In the plan, read the release list. Nothing would replace it: say so and stop. Something would: grab that release explicitly (step 4 point 7), and mark the old download failed only once the new file is in | #1562, with an **owner decision**: it downloads an equal-ranked copy over a file Sonarr calls good enough, and Q-13's import gap applies |
 | 2 | "Wrong episode", "different show" and "Replace this episode's file" always end in "Couldn't fix this episode", with only Done. On a flagged episode that is the default path | `repair-guide.tsx:710-723`; `apps/web/lib/repair-guide.ts:52-53`; `fix-plan.ts:729-737`; preselected at `item-detail.tsx:536` | The mechanism in #1562. Until then, record the report for staff instead of dropping it | #1562 (Q-13, **owner decision**) |
-| 3 | Pressing Fix while the better copy is downloading blocks the better copy | `fix-plan.ts:442` uses the newest grab from `fix-guards.ts:197-218`; neither reads the queue nor ties the grab to the file's import record | Read the queue first and use Force Search's plan (`queue-aware-search.ts:409-472`) when something is there. Mark only the grab whose `downloadId` imported the current file | This story |
-| 4 | Asking for subtitles locks the episode for up to 48 hours, while the page shows both buttons and says "check its status below" with nothing below | `fix-requests.ts:260-276` ignores the reason; `item-detail.tsx:425-429` hides subtitle fixes; copy at `apps/web/lib/app-error.ts:14` | Leave subtitle requests out of the open check for file repairs, as `fix-requests.ts:134-135` does for Audio Preference | This story |
-| 5 | An unconfirmed search removes every button for up to 48 hours. Other viewers read "Fix in progress" the whole time | `episode-fix-search.ts:107-111`; `item-detail.tsx:179-200`; Close exists only at `apps/web/app/(app)/admin/fixes/page.tsx:48`, though the API lets the requester close their own | Re-read file, queue and history after the window and settle on what they show; keep it open only if a download is really there | This story (follows #1108) |
-| 6 | After "Search again" the honest result is lost: 15 minutes of "Searching" when Sonarr answered in seconds | `repair-guide.tsx:349-356` switches to `searchProgress`; `action-progress.ts:365-367` waits out a clock and never reads the command | Observe the retry's own command as the Fix does; or drop the retry once problem 1 is fixed | This story, or #1108 |
-| 7 | Force Search on an episode that has a file: nothing found, then "See every release", then "already has a file", then back to Fix | `force-search-dialog.tsx` offers the list for any episode; `release-pick.ts:1021` and `:1340` refuse one with a file | Do not offer it there today; #1562 may allow it for a replacement | This story to hide; **owner decision** to allow |
-| 8 | "The request was recorded as failed; an admin can see the details", when nothing was recorded | `fix-flow.ts:843` plans before `createFixRequest` at 865; one message for both at `app-error.ts:17-18` | A different message when nothing was written; or write the request first and let the backend retry it | This story |
-| 9 | Errors with internal ids and API paths, and a "Try again" that cannot work | `repair-guide.tsx:1005-1016` prints `preview.error.message`; text from `fix-requests.ts:274, 285` | Use `describeMutationError`, and no "Try again" for an open fix or the limit | This story (goes away with the preview) |
-| 10 | "Ask staff" and "ticket" are the last resort of most refusals, but a role needs the `post` grant to file one | `bulletin-client.tsx:849, 938-950`; grant rows only, no default (`packages/db/src/schema/enums.ts:1234-1242`) | Let a refused Fix file its own staff item | **Owner decision** (access), or this story if the Fix itself records it |
-| 11 | The line above the result keeps saying a search is running after it ended | `repair-guide.tsx:1127-1134` depends only on the path taken | Drop it once the result is known | #1108 |
-| 12 | "Search again" with a download already queued can show "Could not check the status... Retrying" and never retry | `queue-aware-search.ts:611-624` records no search; `repair-guide.tsx:353` still switches; `action-progress.tsx:65` stops on NOT_FOUND | Handle `on_its_way` in the retry | This story |
-| 13 | A second Fix marks the same download failed again. Nothing changes | `fix-plan.ts:446`; the plan does not look for an earlier `downloadFailed` | Skip a grab that is already failed | This story |
-| 14 | "Did not start a download", then a copy arrives | Step 4 point 8; `episode-fix-search.ts:261-262` treats 0 as final | Check Sonarr's pending queue before calling it final | #1108 (rare) |
+| 3 | The app says "not fixed" and offers "Search again"; pressing it answers "A download for this is stuck and needs staff to look at it", which is false | The page reports the end from its own live read (`action-progress.ts:626-632`), but the Fix row closes only at the next check, 1, 8, 30, 75 or 150 seconds in (`fix-requests.ts:578`) or at a sync. Until then `owned-sonarr-import.ts:1170-1178, 1280-1305` treats any open Fix with an empty queue as `staff` (`queue-aware-search.ts:384-393, 577, 625-630`) | Store the end when the page reads it, before offering the retry; and never call an empty queue "stuck" | #1108 |
+| 4 | Pressing Fix while the better copy is downloading blocks the better copy | `fix-plan.ts:442` uses the newest grab from `fix-guards.ts:197-218`; neither reads the queue nor ties the grab to the file's import record | Read the queue first and use Force Search's plan (`queue-aware-search.ts:409-472`) when something is there. Mark only the grab whose `downloadId` imported the current file | This story |
+| 5 | Asking for subtitles locks the episode for up to 48 hours, while the page shows both buttons and says "check its status below" with nothing below | `fix-requests.ts:260-276` ignores the reason; `item-detail.tsx:425-429` hides subtitle fixes; the raw text in problem 10 is what the viewer sees; copy at `apps/web/lib/app-error.ts:14` | Leave subtitle requests out of the open check for file repairs, as `fix-requests.ts:134-135` does for Audio Preference | This story |
+| 6 | An unconfirmed search removes every button for up to 48 hours. Other viewers read "Fix in progress" the whole time | `episode-fix-search.ts:107-111`; `item-detail.tsx:179-200`; Close exists only at `apps/web/app/(app)/admin/fixes/page.tsx:48`, though the API lets the requester close their own | Re-read file, queue and history after the window and settle on what they show; keep it open only if a download is really there | This story (follows #1108) |
+| 7 | After "Search again" the honest result is lost: 15 minutes of "Searching" when Sonarr answered in seconds | `repair-guide.tsx:349-356` switches to `searchProgress`; `action-progress.ts:365-367` waits out a clock and never reads the command | Observe the retry's own command as the Fix does; or drop the retry once problem 1 is fixed | This story, or #1108 |
+| 8 | Force Search on an episode that has a file: nothing found, then "See every release", then "already has a file", then back to Fix | `force-search-dialog.tsx` offers the list for any episode; `release-pick.ts:1021` and `:1340` refuse one with a file | Do not offer it there today; #1562 may allow it for a replacement | This story to hide; **owner decision** to allow |
+| 9 | "The request was recorded as failed; an admin can see the details", when nothing was recorded | `fix-flow.ts:843` plans before `createFixRequest` at 865; one message for both at `app-error.ts:17-18` | A different message when nothing was written; or write the request first and let the backend retry it | This story |
+| 10 | Errors with internal ids and API paths, and a "Try again" that cannot work | `repair-guide.tsx:1005-1016` prints `preview.error.message`; text from `fix-requests.ts:274, 285` | Use `describeMutationError`, and no "Try again" for an open fix or the limit | This story (goes away with the preview) |
+| 11 | "Ask staff" and "ticket" are the last resort of most refusals, but a role needs the `post` grant to file one | `bulletin-client.tsx:849, 938-950`; grant rows only, no default (`packages/db/src/schema/enums.ts:1234-1242`) | Let a refused Fix file its own staff item | **Owner decision** (access), or this story if the Fix itself records it |
+| 12 | The line above the result keeps saying a search is running after it ended | `repair-guide.tsx:1127-1134` depends only on the path taken | Drop it once the result is known | #1108 |
+| 13 | "Search again" with a download already queued can show "Could not check the status... Retrying" and never retry | `queue-aware-search.ts:611-624` records no search; `repair-guide.tsx:353` still switches; `action-progress.tsx:65` stops on NOT_FOUND | Handle `on_its_way` in the retry | This story |
+| 14 | A second Fix marks the same download failed again. Nothing changes | `fix-plan.ts:446`; the plan does not look for an earlier `downloadFailed` | Skip a grab that is already failed | This story |
+| 15 | "Did not start a download", then a copy arrives | Step 4 point 8; `episode-fix-search.ts:261-262` treats 0 as final | Check Sonarr's pending queue before calling it final | #1108 (rare) |
 
 ## Capabilities reachable today only through the guide's questions
 
@@ -203,3 +214,13 @@ deletes, then grabs, with the watch state carried. No viewer path reaches it.
   stream, so a name that agrees proves nothing about the content.
 - **Cannot be known without asking or looking:** which language a person wanted when the file has several; that the picture
   is corrupt or shows another episode, when name, length and size all look right.
+
+## How the reproductions were run
+
+One run of a temporary Playwright spec against a production build with stub Sonarr, as a member. It is not in this commit. Eight of its
+twelve scenarios completed. Four stopped early: one found problem 3, and three (Sonarr down at the confirm, retry with a queued
+download, hourly limit) used an episode without staged history, so the test set-up was wrong. A corrected second run was queued
+but not started; those rows stay "C". Rows with a Title Check flag, a pack and a language were not run.
+
+Not checked: any live system. In particular the live reason for the 0 of 99, the live hourly limit, and which roles hold the
+`post` grant.
