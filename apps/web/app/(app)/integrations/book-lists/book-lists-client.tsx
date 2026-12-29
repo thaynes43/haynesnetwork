@@ -2,7 +2,9 @@
 
 // ADR-127 / DESIGN-056 D-08 (PLAN-092 S3) — Book lists: FIND a book, keep it on MY LISTS, and ask for its ebook or
 // audiobook (MY REQUESTS). Three ?tab= views over one route, like the Goodreads page. Saving and asking are separate
-// buttons with separate words. A saved list never needs Open Library, so an outage only ever stops Find.
+// buttons with separate words. A saved list never needs Open Library, so an outage only ever stops Find. A book shows
+// once everywhere, its ebook and audiobook side by side, and one Request book press looks for both (ADR-128). What the
+// page says about asking lives in REQUEST_WORDS.
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -21,6 +23,7 @@ import { describeMutationError } from '@/lib/app-error';
 import {
   FORMAT_NAME,
   LABEL_TONE,
+  REQUEST_WORDS,
   bookByline,
   bookSearchInput,
   elsewhereLinks,
@@ -33,7 +36,13 @@ import { trpc, type RouterOutputs } from '@/lib/trpc-client';
 type SearchResult = RouterOutputs['bookLists']['search'];
 type ListSummary = RouterOutputs['bookLists']['lists'][number];
 type FoundBook = Extract<SearchResult, { outcome: 'ok' }>['books'][number];
-type RequestRow = RouterOutputs['bookLists']['requests'][number];
+type RequestEntry = RouterOutputs['bookLists']['requests'][number];
+/** What a format slot needs to know about its book, wherever the row is. */
+interface SlotBook {
+  book: { workKey: string; title: string };
+  requestable: boolean;
+  states: Record<BookFormat, BookFormatState>;
+}
 
 const FORMATS = ['ebook', 'audiobook'] as const;
 const DEFAULT_LIST = 'Want to read';
@@ -55,7 +64,8 @@ function BookRow({
   detail: string;
   formats: ReactNode;
   action?: ReactNode;
-  note: string | null;
+  /** Left out where a row never speaks (My requests), which then holds no message line. */
+  note?: string | null;
 }) {
   return (
     <li className="bl-row" data-testid="book-row" data-work={book.workKey}>
@@ -86,10 +96,12 @@ function BookRow({
         {formats}
         {action}
       </div>
-      {/* Always one line tall, so a message never moves the rows below it (ADR-015). */}
-      <p className="bl-row__note" role="status">
-        {note}
-      </p>
+      {/* Always one line tall (two on a phone), so a message never moves the rows below it (ADR-015). */}
+      {note !== undefined ? (
+        <p className="bl-row__note" role="status">
+          {note}
+        </p>
+      ) : null}
     </li>
   );
 }
@@ -127,70 +139,78 @@ function FormatState({
   );
 }
 
-/**
- * The two format slots. Each holds a state or a request button in the same box, so a press only changes the words. A
- * request needs a saved book (D-04), so asking for an unsaved one saves it first.
- */
-interface FormatSlotsProps {
-  found: FoundBook;
+/** The latest word on each format: my requests first, then what the row was loaded with, then a press just made. */
+function formatStates(
+  found: SlotBook,
+  entry: RequestEntry | undefined,
+  sent: boolean,
+): Record<BookFormat, BookFormatState> {
+  const of = (format: BookFormat): BookFormatState => {
+    const asked = entry?.formats[format];
+    if (asked?.requested && asked.label) return asked;
+    if (found.states[format].label) return found.states[format];
+    return { label: sent ? 'Looking for it' : null, libraryItemId: null };
+  };
+  return { ebook: of('ebook'), audiobook: of('audiobook') };
+}
+
+/** The formats a press would look for: those neither in the library nor requested. */
+const openFormats = (states: Record<BookFormat, BookFormatState>) =>
+  FORMATS.filter((format) => !states[format].label);
+
+/** What the row says before a press when only one format is left to look for; nothing otherwise. */
+function useRequestHint(found: SlotBook): string | null {
+  const requestsQ = trpc.bookLists.requests.useQuery();
+  const entry = requestsQ.data?.find((r) => r.workKey === found.book.workKey);
+  const states = formatStates(found, entry, false);
+  const [left, ...rest] = openFormats(states);
+  if (!left || rest.length > 0 || !found.requestable) return null;
+  const have = left === 'ebook' ? 'audiobook' : 'ebook';
+  return REQUEST_WORDS.onlyOther(have, states[have].label === 'In your library');
+}
+
+interface RequestSlotsProps {
+  found: SlotBook;
   /** Find only: `null` while the lists are still loading, so an already saved book is not saved twice. */
   saved?: boolean | null;
   save?: () => Promise<unknown>;
   onNote: (note: string | null) => void;
 }
 
-function FormatSlots(props: FormatSlotsProps) {
-  return (
-    <>
-      {FORMATS.map((format) => (
-        <FormatSlot key={format} format={format} {...props} />
-      ))}
-    </>
-  );
-}
-
-function FormatSlot({
-  found,
-  format,
-  saved,
-  save,
-  onNote,
-}: FormatSlotsProps & { format: BookFormat }) {
+/**
+ * The ebook and audiobook side by side, and one Request book button over the formats still to look for: both
+ * columns, or the one left. A press fills the same boxes with the states, so it only changes the words (ADR-015). A
+ * request needs a saved book (D-04), so asking for an unsaved one saves it first.
+ */
+function RequestSlots({ found, saved, save, onNote }: RequestSlotsProps) {
   const utils = trpc.useUtils();
   const requestsQ = trpc.bookLists.requests.useQuery();
   const request = trpc.bookLists.request.useMutation();
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
+  // The pressed button is gone once its answer shows, so the keyboard's place moves to the first state it asked for.
+  const [target, setTarget] = useState<BookFormat | null>(null);
   const pressed = useRef(false);
   const stateRef = useRef<HTMLElement>(null);
   const { book, requestable } = found;
-  const asked = requestsQ.data?.find((r) => r.workKey === book.workKey && r.format === format);
-  // The newest answer wins: my own requests, then what this row was loaded with, then the press just accepted.
-  const state: BookFormatState = asked?.label
-    ? asked
-    : found.states[format].label
-      ? found.states[format]
-      : { label: sent ? 'Looking for it' : null, libraryItemId: null };
-  // The pressed button is gone once its answer shows, so the keyboard's place moves to the answer.
+  const entry = requestsQ.data?.find((r) => r.workKey === book.workKey);
+  const states = formatStates(found, entry, sent);
+  const open = openFormats(states);
+  const answered = target !== null && states[target].label !== null;
   useEffect(() => {
-    if (!state.label || !pressed.current) return;
+    if (!answered || !pressed.current) return;
     pressed.current = false;
     if (document.activeElement === document.body) stateRef.current?.focus({ preventScroll: true });
-  }, [state.label]);
-  if (state.label) return <FormatState format={format} state={state} focusRef={stateRef} />;
-  if (!requestable)
-    return (
-      <span className="bl-format bl-format--muted" data-testid={`format-${format}`}>
-        {FORMAT_NAME[format]}: not in English
-      </span>
-    );
+  }, [answered]);
 
   const press = async () => {
     if (busy) return;
+    const looking = open;
     setBusy(true);
     pressed.current = true;
+    setTarget(looking[0] ?? null);
     onNote(null);
-    const ask = () => request.mutateAsync({ workKey: book.workKey, format });
+    const ask = () => request.mutateAsync({ workKey: book.workKey });
     let problem: string | null = null;
     try {
       if (save && !saved) await save();
@@ -206,30 +226,62 @@ function FormatSlot({
       }
       setSent(true);
     } catch (error) {
-      problem = failure(error, 'That request didn’t go through. Try again.');
+      problem =
+        codeOf(error) === 'NOT_FOUND'
+          ? REQUEST_WORDS.notOnList
+          : failure(error, REQUEST_WORDS.failed);
     }
     // Also after an error: a lost reply may still have made the request, and then there is nothing to report.
     await utils.bookLists.requests.invalidate();
-    const made = utils.bookLists.requests
-      .getData()
-      ?.some((r) => r.workKey === book.workKey && r.format === format);
+    const mine = utils.bookLists.requests.getData()?.find((r) => r.workKey === book.workKey);
+    const made = looking.every((format) => mine?.formats[format].requested);
     const failed = problem !== null && !made;
     if (failed) pressed.current = false;
-    onNote(failed ? problem : `${FORMAT_NAME[format]} requested.`);
+    onNote(failed ? problem : REQUEST_WORDS.done(looking));
     setBusy(false);
   };
+
+  const first = open[0];
   return (
-    <button
-      type="button"
-      className="btn bl-format"
-      data-testid={`request-${format}`}
-      disabled={requestsQ.isPending || saved === null}
-      aria-disabled={busy || undefined}
-      aria-label={`${busy ? 'Requesting…' : `Request ${format}`}: ${book.title}`}
-      onClick={() => void press()}
-    >
-      {busy ? 'Requesting…' : `Request ${format}`}
-    </button>
+    <>
+      {FORMATS.map((format) => {
+        if (states[format].label)
+          return (
+            <FormatState
+              key={format}
+              format={format}
+              state={states[format]}
+              focusRef={format === target ? stateRef : undefined}
+            />
+          );
+        if (format !== first) return null;
+        if (!requestable)
+          return open.map((closed) => (
+            <span
+              key={closed}
+              className="bl-format bl-format--muted"
+              data-testid={`format-${closed}`}
+            >
+              {FORMAT_NAME[closed]}: {REQUEST_WORDS.notEnglish}
+            </span>
+          ));
+        return (
+          <button
+            key="request"
+            type="button"
+            className={`btn bl-format${open.length > 1 ? ' bl-format--wide' : ''}`}
+            data-testid="request-book"
+            data-formats={open.join(' ')}
+            disabled={requestsQ.isPending || saved === null}
+            aria-disabled={busy || undefined}
+            aria-label={`${busy ? REQUEST_WORDS.busy : REQUEST_WORDS.button}: ${book.title}`}
+            onClick={() => void press()}
+          >
+            {busy ? REQUEST_WORDS.busy : REQUEST_WORDS.button}
+          </button>
+        );
+      })}
+    </>
   );
 }
 
@@ -355,7 +407,7 @@ function FindTab({
         <p className="field-hint bl-search__hint">
           {failed && !lists
             ? 'Your lists didn’t load, so you can’t save or request yet. Reload the page.'
-            : 'Requesting a book also saves it to this list.'}
+            : REQUEST_WORDS.savesFirst}
         </p>
       </form>
 
@@ -418,6 +470,7 @@ function FoundRow({
   const { book } = found;
   const saved = lists?.find((l) => l.id === listId)?.workKeys.includes(book.workKey) ?? false;
   const savedAnywhere = lists?.some((l) => l.workKeys.includes(book.workKey)) ?? null;
+  const hint = useRequestHint(found);
   const saveLabel = saved ? 'Saved' : add.isPending ? 'Saving…' : 'Save';
   const save = () => add.mutateAsync({ listId, book: book as BookCandidateWire });
   const onSave = async () => {
@@ -435,8 +488,8 @@ function FoundRow({
       book={book}
       coverUrl={found.coverUrl}
       detail={bookByline(book.authors, book.firstPublishYear)}
-      note={note}
-      formats={<FormatSlots found={found} saved={savedAnywhere} save={save} onNote={setNote} />}
+      note={note ?? hint}
+      formats={<RequestSlots found={found} saved={savedAnywhere} save={save} onNote={setNote} />}
       action={
         <button
           type="button"
@@ -646,6 +699,7 @@ function ListRow({
   onRemoved: () => Promise<unknown>;
 }) {
   const [note, setNote] = useState<string | null>(null);
+  const hint = useRequestHint(item);
   const remove = trpc.bookLists.removeItem.useMutation({
     onSuccess: onRemoved,
     onError: (error) => setNote(failure(error, 'That didn’t come off the list. Try again.')),
@@ -655,8 +709,8 @@ function ListRow({
       book={item.book}
       coverUrl={item.coverUrl}
       detail={bookByline(item.book.authors, item.book.firstPublishYear)}
-      note={note}
-      formats={<FormatSlots found={item} onNote={setNote} />}
+      note={note ?? hint}
+      formats={<RequestSlots found={item} onNote={setNote} />}
       action={
         <ConfirmButton
           className="btn danger bl-save"
@@ -692,7 +746,7 @@ function RequestsTab({ onFind }: { onFind: () => void }) {
         <p>
           <strong>No requests yet.</strong>
         </p>
-        <p>Find a book and ask for the ebook or the audiobook.</p>
+        <p>{REQUEST_WORDS.none}</p>
         <p>
           <button type="button" className="btn" onClick={onFind}>
             Find a book
@@ -702,24 +756,41 @@ function RequestsTab({ onFind }: { onFind: () => void }) {
     );
   return (
     <>
-      <p className="muted bl-status">
-        We check for books about once an hour. “Not found yet” means we’ll keep checking.
-      </p>
+      <p className="muted bl-status">{REQUEST_WORDS.checking}</p>
       <ul className="bl-rows" aria-label="Your requests" data-testid="book-requests">
-        {rows.map((row: RequestRow) => (
-          <BookRow
-            key={row.id}
-            book={row}
-            coverUrl={row.coverUrl}
-            detail={`${bookByline(row.authors)} · Requested ${new Date(
-              row.requestedAt,
-            ).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`}
-            note={null}
-            formats={<FormatState format={row.format} state={row} />}
-          />
+        {rows.map((entry) => (
+          <RequestRow key={entry.workKey} entry={entry} />
         ))}
       </ul>
     </>
+  );
+}
+
+/**
+ * One book, its ebook and audiobook side by side, and the day it was first asked for. There is nothing to press: a
+ * format with no row yet (a request from before ADR-128) reads "In your library" when it is, and otherwise waits for the
+ * hourly pass to add it.
+ */
+function RequestRow({ entry }: { entry: RequestEntry }) {
+  return (
+    <BookRow
+      book={entry}
+      coverUrl={entry.coverUrl}
+      detail={`${bookByline(entry.authors)} · ${REQUEST_WORDS.requestedOn(entry.requestedAt)}`}
+      formats={FORMATS.map((format) =>
+        entry.formats[format].label ? (
+          <FormatState key={format} format={format} state={entry.formats[format]} />
+        ) : (
+          <span
+            key={format}
+            className="bl-format bl-format--muted"
+            data-testid={`format-${format}`}
+          >
+            {FORMAT_NAME[format]}: {REQUEST_WORDS.notYet}
+          </span>
+        ),
+      )}
+    />
   );
 }
 
@@ -792,10 +863,12 @@ export function BookListsClient() {
           <KindIcon kind="book" className="gr-head__icon" /> Book lists
         </h1>
       </div>
-      <p className="muted integrations-intro">
-        Find a book, save it to a list, and ask for the ebook or the audiobook. Requests are picked
-        up within about an hour.
-      </p>
+      <div className="integrations-intro bl-intro">
+        <p className="muted">{REQUEST_WORDS.intro}</p>
+        <p className="muted" data-testid="book-request-rule">
+          {REQUEST_WORDS.both}
+        </p>
+      </div>
       <div>
         <div className="library-tabs" role="tablist" aria-label="Book lists views">
           {TABS.map((tab, index) => (

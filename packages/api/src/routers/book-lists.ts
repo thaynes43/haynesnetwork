@@ -1,4 +1,5 @@
-// ADR-127 / DESIGN-056 D-07 (PLAN-092 S3) — native book lists: search, personal lists, and one request per format.
+// ADR-127 / DESIGN-056 D-07 (PLAN-092 S3) — native book lists: search, personal lists, and requests. A request asks
+// for both formats, one row each (ADR-128).
 // Every procedure sits behind the `integrations` section, and the acting user id is always the session's: another
 // person's list, item or request answers NOT_FOUND, for an admin too. Only `search` calls outside this app.
 import { z } from 'zod';
@@ -18,6 +19,7 @@ import {
   requestListBook,
   searchBooks,
   type ListBookState,
+  type ListRequestFormatView,
 } from '@hnet/domain';
 import { bookCandidateSchema, type BookCandidate } from '@hnet/openlibrary';
 import { mapDomainErrors, resolveOpenLibraryClient, router, type SessionUser } from '../trpc';
@@ -178,26 +180,39 @@ export const bookListsRouter = router({
     }),
   ),
 
-  /** One request per person, work and format (D-04): a second press or a retry returns the same one. */
-  request: integrationsProcedure.input(z.object({ workKey, format })).mutation(({ ctx, input }) =>
-    mapDomainErrors(async () => {
-      const row = await requestListBook({ db: ctx.db, userId: ctx.user.id, ...input });
-      return { requestId: row.id };
-    }),
-  ),
+  /**
+   * ADR-128: one press asks for the book, so both formats, one row each (D-04); a second press or a retry returns the
+   * same two. `format` is what a page from before ADR-128 still sends: it is accepted and ignored.
+   */
+  request: integrationsProcedure
+    .input(z.object({ workKey, format: format.optional() }))
+    .mutation(({ ctx, input }) =>
+      mapDomainErrors(async () => {
+        const rows = await requestListBook({
+          db: ctx.db,
+          userId: ctx.user.id,
+          workKey: input.workKey,
+        });
+        return { requestIds: { ebook: rows.ebook.id, audiobook: rows.audiobook.id } };
+      }),
+    ),
 
+  /** One entry per work, newest request first, its ebook and audiobook side by side (D-08). */
   requests: integrationsProcedure.query(async ({ ctx }) => {
     const state = stateFor(ctx.user);
-    const rows = await getListRequestViews({ db: ctx.db, userId: ctx.user.id });
-    return rows.map((row) => ({
-      id: row.id,
-      workKey: row.workKey,
-      format: row.format,
-      title: row.title,
-      authors: row.authors,
-      coverUrl: coverUrl(row.coverId),
-      requestedAt: row.requestedAt.toISOString(),
-      ...state(row.state),
+    const views = await getListRequestViews({ db: ctx.db, userId: ctx.user.id });
+    const slot = (format: ListRequestFormatView) => ({
+      /** False while this format has no row: a request from before ADR-128, until the next pass adds it. */
+      requested: format.requestId !== null,
+      ...state(format.state),
+    });
+    return views.map((view) => ({
+      workKey: view.workKey,
+      title: view.title,
+      authors: view.authors,
+      coverUrl: coverUrl(view.coverId),
+      requestedAt: view.requestedAt.toISOString(),
+      formats: { ebook: slot(view.formats.ebook), audiobook: slot(view.formats.audiobook) },
     }));
   }),
 });

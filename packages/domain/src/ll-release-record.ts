@@ -45,7 +45,8 @@ export function collectionFormatForSource(source: string): LlFormat {
 
 /**
  * The formats a want asks LazyLibrarian for: both for a goodreads want; the missing format for a pairing want (from its
- * anchor's media kind); the collection's own format for a collection want; none for a comic (Kapowarr's). Pure.
+ * anchor's media kind); the collection's own format for a collection want; its own `list_format` for a list request
+ * (a Book List request is two rows, one per format, ADR-128); none for a comic (Kapowarr's). Pure.
  */
 export function llAcquiredFormats(
   want: { origin: BookRequestOrigin; comicStatus?: string | null; listFormat?: LlFormat | null },

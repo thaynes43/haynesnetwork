@@ -21,6 +21,7 @@ import {
   renameBookList,
 } from '../src/book-lists';
 import {
+  fillListRequestTwins,
   getListBookStates,
   getListRequests,
   getListRequestViews,
@@ -119,12 +120,61 @@ function fixture(initial: LlBookStatus[] = [llBook()]) {
   const pacer = vi.fn(async (_index: number) => {});
   return { ll, gb, snapshot, get, add, queue, search, pacer };
 }
-async function save(format: 'ebook' | 'audiobook' = 'audiobook') {
+type Format = 'ebook' | 'audiobook';
+let focus: Format = 'audiobook';
+/**
+ * Request the book (ADR-128: both formats) with its OTHER format already in the library, so the pass has one format
+ * of real work to do and `request()` is that format's row. Tests of both formats at once build their own fixture.
+ */
+async function save(format: Format = 'audiobook') {
+  focus = format;
+  await library(
+    format === 'audiobook'
+      ? {
+          source: 'kavita',
+          mediaKind: 'book',
+          attrs: { heldBooks: [{ title: book.title, author: book.authors[0], isbn: null }] },
+        }
+      : {},
+  );
   await addBookListItem({ db: t.db, userId, book });
-  return requestListBook({ db: t.db, userId, workKey: book.workKey, format });
+  return (await requestListBook({ db: t.db, userId, workKey: book.workKey }))[format];
 }
-async function request() {
-  return (await getListRequests({ db: t.db, userId }))[0]!;
+async function request(format: Format = focus) {
+  return (await getListRequests({ db: t.db, userId })).find((r) => r.listFormat === format)!;
+}
+/** A one-format request as it was made before ADR-128, through the single writer. */
+async function legacyRequest(
+  format: Format,
+  owner = userId,
+  work: BookListCandidate = book,
+  set: Partial<typeof bookRequests.$inferInsert> = {},
+) {
+  const { insertBookRequest } = await import('../src/book-request-events');
+  return (await t.db.transaction((tx) =>
+    insertBookRequest(
+      tx,
+      {
+        writer: 'requestListBook',
+        reason: 'list_want_minted',
+        detail: { authors: work.authors, coverId: work.coverId },
+        actor: 'user',
+        actorUserId: owner,
+      },
+      {
+        origin: 'list',
+        listUserId: owner,
+        listWorkKey: work.workKey,
+        listFormat: format,
+        listIsbn13: work.edition?.isbn13 ?? null,
+        title: work.title,
+        author: work.authors.join(', '),
+        ebookStatus: format === 'ebook' ? 'requested' : 'landed',
+        audioStatus: format === 'audiobook' ? 'requested' : 'landed',
+        ...set,
+      },
+    ),
+  ))!;
 }
 async function library(overrides: Partial<typeof booksItems.$inferInsert> = {}) {
   const [item] = await t.db
@@ -153,6 +203,7 @@ afterAll(async () => {
   await t?.stop();
 });
 beforeEach(async () => {
+  focus = 'audiobook';
   await t.db.delete(llFormatReleases);
   await t.db.delete(bookRequestEvents);
   await t.db.delete(bookRequests);
@@ -189,82 +240,99 @@ describe('native lists and request boundary (D-03/D-04)', () => {
       () => deleteBookList({ db: t.db, userId: otherId, listId: item.listId }),
       () => addBookListItem({ db: t.db, userId: otherId, listId: item.listId, book }),
       () => removeBookListItem({ db: t.db, userId: otherId, itemId: item.id }),
-      () => requestListBook({ db: t.db, userId: otherId, workKey: book.workKey, format: 'ebook' }),
+      () => requestListBook({ db: t.db, userId: otherId, workKey: book.workKey }),
     ])
       await expect(action()).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(await getBookLists({ db: t.db, userId: otherId })).toEqual([]);
   });
-  it('two concurrent presses and a retry mint exactly one audited request', async () => {
+  it('one press makes both rows; two concurrent presses and a retry still leave two, each minted once', async () => {
     await addBookListItem({ db: t.db, userId, book });
-    const input = { db: t.db, userId, workKey: book.workKey, format: 'audiobook' as const };
+    const input = { db: t.db, userId, workKey: book.workKey };
     const [a, b] = await Promise.all([requestListBook(input), requestListBook(input)]);
-    expect(a.id).toBe(b.id);
-    expect((await requestListBook(input)).id).toBe(a.id);
-    expect(await getListRequests({ db: t.db, userId })).toHaveLength(1);
+    expect(b).toEqual(a);
+    expect(await requestListBook(input)).toEqual(a);
+    const rows = await getListRequests({ db: t.db, userId });
+    expect(rows.map((r) => r.listFormat).sort()).toEqual(['audiobook', 'ebook']);
+    expect(rows.map((r) => r.id).sort()).toEqual([a.ebook.id, a.audiobook.id].sort());
     const events = await t.db.select().from(bookRequestEvents);
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      kind: 'mint',
-      actor: 'user',
-      actorUserId: userId,
-      after: { list_format: 'audiobook', list_work_key: book.workKey },
-    });
-    expect(a.ebookStatus).toBe('landed');
-    expect(a.audioStatus).toBe('requested');
+    expect(events).toHaveLength(2);
+    for (const format of ['ebook', 'audiobook'])
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          kind: 'mint',
+          reason: 'list_want_minted',
+          actor: 'user',
+          actorUserId: userId,
+          after: expect.objectContaining({ list_format: format, list_work_key: book.workKey }),
+        }),
+      );
+    // Each row asks for its own format only; the other column holds the sentinel no reader shows (D-04).
+    expect(a.ebook).toMatchObject({ ebookStatus: 'requested', audioStatus: 'landed' });
+    expect(a.audiobook).toMatchObject({ ebookStatus: 'landed', audioStatus: 'requested' });
+  });
+  it('a press on a one-format request adds only the missing format and leaves the old row alone', async () => {
+    const old = await legacyRequest('ebook');
+    await addBookListItem({ db: t.db, userId, book });
+    const rows = await requestListBook({ db: t.db, userId, workKey: book.workKey });
+    expect(rows.ebook).toEqual(old);
+    expect(rows.audiobook).toMatchObject({ listFormat: 'audiobook', audioStatus: 'requested' });
+    expect(await getListRequests({ db: t.db, userId })).toHaveLength(2);
   });
   it('requires membership and refuses known non-English works without a request', async () => {
     await expect(
-      requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'ebook' }),
+      requestListBook({ db: t.db, userId, workKey: book.workKey }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await addBookListItem({ db: t.db, userId, book: { ...book, languages: ['fre'] } });
-    await expect(
-      requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'ebook' }),
-    ).rejects.toThrow('Only English');
+    await expect(requestListBook({ db: t.db, userId, workKey: book.workKey })).rejects.toThrow(
+      'Only English',
+    );
     expect(await getListRequests({ db: t.db, userId })).toEqual([]);
   });
   it('removing the item and list keeps both format requests and permits idempotent retry', async () => {
-    const a = await save();
-    const b = await requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'ebook' });
-    const [list] = await getBookLists({ db: t.db, userId });
-    const item = (await getBookList({ db: t.db, userId, listId: list!.id })).items[0]!;
+    const item = await addBookListItem({ db: t.db, userId, book });
+    const rows = await requestListBook({ db: t.db, userId, workKey: book.workKey });
     await removeBookListItem({ db: t.db, userId, itemId: item.id });
-    await deleteBookList({ db: t.db, userId, listId: list!.id });
-    expect(
-      (await requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'audiobook' })).id,
-    ).toBe(a.id);
+    await deleteBookList({ db: t.db, userId, listId: item.listId });
+    expect(await requestListBook({ db: t.db, userId, workKey: book.workKey })).toEqual(rows);
     expect((await getListRequests({ db: t.db, userId })).map((r) => r.id).sort()).toEqual(
-      [a.id, b.id].sort(),
+      [rows.ebook.id, rows.audiobook.id].sort(),
     );
   });
   it('requests and states are private and the unasked sentinel is never held', async () => {
-    const row = await save();
+    await addBookListItem({ db: t.db, userId, book });
+    const rows = await requestListBook({ db: t.db, userId, workKey: book.workKey });
     expect(await getListRequests({ db: t.db, userId: otherId })).toEqual([]);
     expect(
       (await getListBookStates({ db: t.db, userId, works: [book] }))[book.workKey],
     ).toMatchObject({
-      ebook: { label: null },
-      audiobook: { label: 'Looking for it', requestId: row.id },
+      ebook: { label: 'Looking for it', requestId: rows.ebook.id },
+      audiobook: { label: 'Looking for it', requestId: rows.audiobook.id },
     });
     expect(
-      (await getListBookStates({ db: t.db, userId: otherId, works: [book] }))[book.workKey]!
-        .audiobook.label,
-    ).toBeNull();
-    expect(await getBookRequestDetail({ db: t.db, requestId: row.id })).toBeNull();
+      (await getListBookStates({ db: t.db, userId: otherId, works: [book] }))[book.workKey],
+    ).toMatchObject({ ebook: { label: null }, audiobook: { label: null } });
+    for (const row of [rows.ebook, rows.audiobook])
+      expect(await getBookRequestDetail({ db: t.db, requestId: row.id })).toBeNull();
   });
-  it('release ownership asks only for the chosen format and history retains it', async () => {
-    const row = await save();
-    expect(llAcquiredFormats(row)).toEqual(['audiobook']);
+  it('each row owns only its own format in LazyLibrarian, and history keeps it', async () => {
+    await addBookListItem({ db: t.db, userId, book });
+    const rows = await requestListBook({ db: t.db, userId, workKey: book.workKey });
+    expect(llAcquiredFormats(rows.ebook)).toEqual(['ebook']);
+    expect(llAcquiredFormats(rows.audiobook)).toEqual(['audiobook']);
     await t.db.transaction(async (tx) => {
       await updateBookRequests(
         tx,
         { writer: 'fixture', reason: 'll_pushed' },
-        eq(bookRequests.id, row.id),
+        eq(bookRequests.origin, 'list'),
         { llBookId: volume.volumeId },
       );
     });
-    expect([...(await liveLlFormatOwners(t.db)).get(volume.volumeId)!]).toEqual(['audiobook']);
+    expect([...(await liveLlFormatOwners(t.db)).get(volume.volumeId)!].sort()).toEqual([
+      'audiobook',
+      'ebook',
+    ]);
     expect(
-      (await listRequestEvents({ db: t.db, requestId: row.id, limit: 10 })).want,
+      (await listRequestEvents({ db: t.db, requestId: rows.audiobook.id, limit: 10 })).want,
     ).toMatchObject({ origin: 'list', listFormat: 'audiobook' });
   });
 });
@@ -338,7 +406,7 @@ describe('library and resolve identity (#693)', () => {
 
 describe('hand-off, push and reconcile (D-05)', () => {
   it.each(['ebook', 'audiobook'] as const)(
-    'queues only %s; a retry searches once and mints no second request',
+    'with the other format in the library, queues only %s; a retry searches once and mints nothing more',
     async (format) => {
       await save(format);
       const f = fixture([]);
@@ -347,7 +415,11 @@ describe('hand-off, push and reconcile (D-05)', () => {
       expect(f.add).toHaveBeenCalledTimes(1);
       expect(f.queue).toHaveBeenCalledExactlyOnceWith(volume.volumeId, format);
       expect(f.search).toHaveBeenCalledTimes(1);
-      expect(await getListRequests({ db: t.db, userId })).toHaveLength(1);
+      expect(await getListRequests({ db: t.db, userId })).toHaveLength(2);
+      expect(await request(format === 'ebook' ? 'audiobook' : 'ebook')).toMatchObject({
+        llBookId: null,
+        [format === 'ebook' ? 'audioStatus' : 'ebookStatus']: 'landed',
+      });
     },
   );
   it('a crash after queueBook retries from Wanted with one search and one request', async () => {
@@ -362,7 +434,7 @@ describe('hand-off, push and reconcile (D-05)', () => {
     await runListBookRequests({ db: t.db, ...f, now });
     expect(f.queue).toHaveBeenCalledTimes(1);
     expect(f.search).toHaveBeenCalledTimes(1);
-    expect(await getListRequests({ db: t.db, userId })).toHaveLength(1);
+    expect(await getListRequests({ db: t.db, userId })).toHaveLength(2);
   });
   it('a search that throws after dispatch is never replayed', async () => {
     await save();
@@ -479,7 +551,7 @@ describe('hand-off, push and reconcile (D-05)', () => {
   it('keeps authoritative coauthors after item deletion and lands from their physical identity', async () => {
     const coauthored = { ...book, authors: ['Sarah J. Maas', 'Another Writer'] };
     const item = await addBookListItem({ db: t.db, userId, book: coauthored });
-    await requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'audiobook' });
+    await requestListBook({ db: t.db, userId, workKey: book.workKey });
     await removeBookListItem({ db: t.db, userId, itemId: item.id });
     const held = await library({
       author: coauthored.authors.join(', '),
@@ -487,14 +559,23 @@ describe('hand-off, push and reconcile (D-05)', () => {
     });
     const f = fixture();
     await runListBookRequests({ db: t.db, ...f, now });
-    expect((await request()).matchedBooksItemId).toBe(held.id);
-    expect(f.gb.resolveVolume).not.toHaveBeenCalled();
+    // The audiobook lands from the library with no lookup. The ebook is looked for, and the fixture's one-author
+    // volume is refused against the full credits.
+    expect(await request('audiobook')).toMatchObject({
+      matchedBooksItemId: held.id,
+      llBookId: null,
+    });
+    expect(f.queue).not.toHaveBeenCalled();
   });
   it('a recent ebook search cannot cover newly queued audio', async () => {
     await save('ebook');
     const f = fixture();
     await runListBookRequests({ db: t.db, ...f, now });
-    await requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'audiobook' });
+    // The audiobook leaves the library, so its row reopens and is queued after the ebook's search.
+    await t.db
+      .update(booksItems)
+      .set({ deletedAt: now })
+      .where(eq(booksItems.mediaKind, 'audiobook'));
     const coverage = new Map<string, Set<'ebook' | 'audiobook'>>();
     await runListBookRequests({ db: t.db, ...f, now, searchCoverage: coverage });
     expect(f.search).toHaveBeenCalledTimes(2);
@@ -503,10 +584,11 @@ describe('hand-off, push and reconcile (D-05)', () => {
   it('one failing request leaves the next one runnable', async () => {
     await save();
     await addBookListItem({ db: t.db, userId, book: { ...book, workKey: 'OL456W' } });
-    await requestListBook({ db: t.db, userId, workKey: 'OL456W', format: 'ebook' });
+    await requestListBook({ db: t.db, userId, workKey: 'OL456W' });
     const f = fixture();
     f.gb.resolveVolume.mockRejectedValueOnce(new Error('network'));
     const report = await runListBookRequests({ db: t.db, ...f, now });
+    // The second work has the same title, so its ebook is the library copy too: only its audiobook is pushed.
     expect(report.failed).toBe(1);
     expect(report.pushed).toBe(1);
     expect(f.search).toHaveBeenCalledTimes(1);
@@ -592,8 +674,8 @@ it('an unusable post-add snapshot stops queueing and backs off further addBook c
 it.each(['before', 'after'])(
   'a rejected read %s add stops writes for later requests',
   async (when) => {
-    await save();
-    await save('ebook');
+    await addBookListItem({ db: t.db, userId, book });
+    await requestListBook({ db: t.db, userId, workKey: book.workKey });
     const f = fixture([]);
     f.get.mockResolvedValueOnce(new Map(f.snapshot));
     if (when === 'after') f.get.mockResolvedValueOnce(new Map(f.snapshot));
@@ -603,7 +685,9 @@ it.each(['before', 'after'])(
     expect(f.add).toHaveBeenCalledTimes(when === 'after' ? 1 : 0);
     expect(f.queue).not.toHaveBeenCalled();
     expect(f.search).not.toHaveBeenCalled();
-    expect((await request()).mintBackoffCount).toBe(when === 'after' ? 1 : 0);
+    // Only the format that tried the add backs off.
+    const misses = (await getListRequests({ db: t.db, userId })).map((r) => r.mintBackoffCount);
+    expect(misses.sort()).toEqual([0, when === 'after' ? 1 : 0]);
   },
 );
 
@@ -653,7 +737,7 @@ it('an open GB breaker blocks addBook for an already-resolved request', async ()
 it('an omnibus ISBN falls through to a guarded English title lookup', async () => {
   const candidate = { ...book, title: 'Mistborn', authors: ['Brandon Sanderson'] };
   await addBookListItem({ db: t.db, userId, book: candidate });
-  await requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'ebook' });
+  await requestListBook({ db: t.db, userId, workKey: book.workKey });
   const f = fixture([llBook({ title: 'Mistborn', author: 'Brandon Sanderson' })]);
   f.gb.resolveVolume
     .mockResolvedValueOnce({ ...volume, title: 'Mistborn Trilogy', authors: candidate.authors })
@@ -668,7 +752,11 @@ it('an omnibus ISBN falls through to a guarded English title lookup', async () =
     },
     { title: 'Mistborn', author: 'Brandon Sanderson', language: 'en', confirmComic: true },
   ]);
-  expect(f.queue).toHaveBeenCalledExactlyOnceWith(volume.volumeId, 'ebook');
+  // The second format reuses the book the first one found: no third lookup, one queue each.
+  expect(f.queue.mock.calls.map(([id, format]) => `${id} ${format}`).sort()).toEqual([
+    `${volume.volumeId} audiobook`,
+    `${volume.volumeId} ebook`,
+  ]);
 });
 
 it('checks the budget again before English fallback without counting budget exhaustion as a miss', async () => {
@@ -728,8 +816,9 @@ it('paces each LL write and logs only counts or request id and a reason', async 
   await runListBookRequests({ db: t.db, ...f, now, logger: { info } });
   expect(f.pacer.mock.calls.map(([index]) => index)).toEqual([0, 1, 2]);
   expect(info).toHaveBeenLastCalledWith('goodreads-sync: list hand-off complete', {
-    examined: 1,
-    landed: 0,
+    twins: 0,
+    examined: 2,
+    landed: 1,
     resolved: 1,
     pushed: 1,
     failed: 0,
@@ -743,14 +832,11 @@ it('paces each LL write and logs only counts or request id and a reason', async 
   expect(JSON.stringify(info.mock.calls)).not.toContain(userId);
 });
 
-it('format, language and invalid-list-input refusals carry a typed domain code', async () => {
-  await expect(
-    requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'comic' as 'ebook' }),
-  ).rejects.toMatchObject({ code: 'BOOK_LIST_REFUSED' });
+it('language and invalid-list-input refusals carry a typed domain code', async () => {
   await addBookListItem({ db: t.db, userId, book: { ...book, languages: ['fre'] } });
-  await expect(
-    requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'ebook' }),
-  ).rejects.toMatchObject({ code: 'BOOK_LIST_REFUSED' });
+  await expect(requestListBook({ db: t.db, userId, workKey: book.workKey })).rejects.toMatchObject({
+    code: 'BOOK_LIST_REFUSED',
+  });
   await expect(createBookList({ db: t.db, userId, name: '' })).rejects.toMatchObject({
     code: 'BOOK_LIST_REFUSED',
   });
@@ -915,49 +1001,291 @@ describe('a Kavita series that holds several books', () => {
     expect(f.gb.resolveVolume).not.toHaveBeenCalled();
     expect(f.queue).not.toHaveBeenCalled();
     expect(await getListRequestViews({ db: t.db, userId })).toMatchObject([
-      { format: 'ebook', state: { label: 'In your library', libraryItemId: item.id } },
+      { formats: { ebook: { state: { label: 'In your library', libraryItemId: item.id } } } },
     ]);
   });
 });
 
 describe('getListRequestViews', () => {
+  const setStatus = (id: string, set: Parameters<typeof updateBookRequests>[3]) =>
+    t.db.transaction((tx) =>
+      updateBookRequests(
+        tx,
+        { writer: 'fixture', reason: 'll_reconciled' },
+        eq(bookRequests.id, id),
+        set,
+      ),
+    );
+  const press = async (owner = userId, work: BookListCandidate = book) => {
+    await addBookListItem({ db: t.db, userId: owner, book: work });
+    return requestListBook({ db: t.db, userId: owner, workKey: work.workKey });
+  };
+
   it.each([
     ['requested', 'Looking for it'],
     ['wanted', 'Looking for it'],
     ['grabbed', 'Downloading'],
     ['landed', 'Arriving'],
     ['missing', 'Not found yet'],
-  ] as const)('reads %s as "%s" from the asked format only', async (audioStatus, label) => {
-    const row = await save();
-    await t.db.transaction((tx) =>
-      updateBookRequests(
-        tx,
-        { writer: 'fixture', reason: 'll_reconciled' },
-        eq(bookRequests.id, row.id),
-        { audioStatus },
-      ),
-    );
-    const view = { workKey: book.workKey, format: 'audiobook', authors: book.authors };
-    expect(await getListRequestViews({ db: t.db, userId })).toMatchObject([
-      { ...view, id: row.id, title: book.title, state: { label, libraryItemId: null } },
+  ] as const)('reads %s as "%s" for its own format only', async (audioStatus, label) => {
+    const rows = await press();
+    await setStatus(rows.audiobook.id, { audioStatus });
+    expect(await getListRequestViews({ db: t.db, userId })).toEqual([
+      {
+        workKey: book.workKey,
+        title: book.title,
+        authors: book.authors,
+        coverId: null,
+        requestedAt: rows.ebook.createdAt,
+        formats: {
+          ebook: {
+            requestId: rows.ebook.id,
+            requestedAt: rows.ebook.createdAt,
+            state: { label: 'Looking for it', libraryItemId: null, requestId: rows.ebook.id },
+          },
+          audiobook: {
+            requestId: rows.audiobook.id,
+            requestedAt: rows.audiobook.createdAt,
+            state: { label, libraryItemId: null, requestId: rows.audiobook.id },
+          },
+        },
+      },
     ]);
-    expect(await getListRequestViews({ db: t.db, userId: otherId })).toEqual([]);
   });
-  it('a missed lookup reads "Not found yet", and the newest request comes first', async () => {
-    const row = await save();
-    await requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'ebook' });
-    await t.db.transaction((tx) =>
-      updateBookRequests(
-        tx,
-        { writer: 'fixture', reason: 'list_lookup_missed' },
-        eq(bookRequests.id, row.id),
-        { mintBackoffCount: 1 },
-      ),
-    );
+  it('a book asked for twice is one entry, and its formats change independently', async () => {
+    const first = await press();
+    const again = await press();
+    expect(again).toEqual(first);
+    await setStatus(first.ebook.id, { ebookStatus: 'grabbed' });
+    await setStatus(first.audiobook.id, { mintBackoffCount: 1 });
+    expect(await getListRequests({ db: t.db, userId })).toHaveLength(2);
     expect(await getListRequestViews({ db: t.db, userId })).toMatchObject([
-      { format: 'ebook', state: { label: 'Looking for it' } },
-      { format: 'audiobook', state: { label: 'Not found yet' } },
+      {
+        workKey: book.workKey,
+        formats: {
+          ebook: { state: { label: 'Downloading' } },
+          audiobook: { state: { label: 'Not found yet' } },
+        },
+      },
     ]);
+  });
+  it('a request from before ADR-128 shows its one format; the other reads the library or nothing', async () => {
+    const old = await legacyRequest('ebook');
+    const view = async () => (await getListRequestViews({ db: t.db, userId }))[0]!;
+    expect((await view()).formats).toEqual({
+      ebook: {
+        requestId: old.id,
+        requestedAt: old.createdAt,
+        state: { label: 'Looking for it', libraryItemId: null, requestId: old.id },
+      },
+      audiobook: {
+        requestId: null,
+        requestedAt: null,
+        state: { label: null, libraryItemId: null, requestId: null },
+      },
+    });
+    const held = await library();
+    expect((await view()).formats.audiobook.state).toEqual({
+      label: 'In your library',
+      libraryItemId: held.id,
+      requestId: null,
+    });
+  });
+  it('two people asking for the same work never see each other', async () => {
+    const mine = await press();
+    const theirs = await legacyRequest('audiobook', otherId);
+    const ids = async (owner: string) =>
+      (await getListRequestViews({ db: t.db, userId: owner })).map((view) => [
+        view.formats.ebook.requestId,
+        view.formats.audiobook.requestId,
+      ]);
+    expect(await ids(userId)).toEqual([[mine.ebook.id, mine.audiobook.id]]);
+    expect(await ids(otherId)).toEqual([[null, theirs.id]]);
+    const stranger = (await createUser(t.db)).id;
+    expect(await getListRequestViews({ db: t.db, userId: stranger })).toEqual([]);
+  });
+  it('a request whose book left every list still shows, with its credits and cover', async () => {
+    const work = { ...book, authors: ['Sarah J. Maas', 'Another Writer'], coverId: 42 };
+    const item = await addBookListItem({ db: t.db, userId, book: work });
+    await requestListBook({ db: t.db, userId, workKey: book.workKey });
+    await removeBookListItem({ db: t.db, userId, itemId: item.id });
+    await deleteBookList({ db: t.db, userId, listId: item.listId });
+    expect(await getListRequestViews({ db: t.db, userId })).toMatchObject([
+      {
+        workKey: book.workKey,
+        authors: work.authors,
+        coverId: 42,
+        formats: {
+          ebook: { state: { label: 'Looking for it' } },
+          audiobook: { state: { label: 'Looking for it' } },
+        },
+      },
+    ]);
+  });
+  it('newest first request first; a format added later moves nothing and keeps the first copy', async () => {
+    const older = await legacyRequest('ebook');
+    await setStatus(older.id, { createdAt: new Date('2026-12-20T10:00:00Z') });
+    const newer = { ...book, workKey: 'OL456W', title: 'Another Book' };
+    await press(userId, newer);
+    // The older book's audiobook arrives today, under a later title; the row keeps its first request's copy.
+    await legacyRequest('audiobook', userId, {
+      ...book,
+      title: 'A Court of Mist and Fury: A Novel',
+    });
+    const views = await getListRequestViews({ db: t.db, userId });
+    expect(views.map((view) => view.workKey)).toEqual(['OL456W', book.workKey]);
+    expect(views[1]).toMatchObject({
+      title: book.title,
+      requestedAt: new Date('2026-12-20T10:00:00Z'),
+      formats: {
+        ebook: { requestedAt: new Date('2026-12-20T10:00:00Z') },
+        audiobook: { requestId: expect.any(String) },
+      },
+    });
+    expect(views[1]!.formats.audiobook.requestedAt!.getTime()).toBeGreaterThan(
+      new Date('2026-12-20T10:00:00Z').getTime(),
+    );
+  });
+});
+
+describe('ADR-128: every list request looks for both formats', () => {
+  it('the pass adds the other format to a one-format request once, copied from it, without changing it', async () => {
+    const work = { ...book, authors: ['Sarah J. Maas', 'Another Writer'], coverId: 7 };
+    const old = await legacyRequest('ebook', userId, work);
+    const before = await request('ebook');
+    expect(await fillListRequestTwins({ db: t.db, rows: [before] })).toBe(1);
+    expect(await fillListRequestTwins({ db: t.db, rows: [before] })).toBe(0);
+    expect(await request('ebook')).toEqual(before);
+    const twin = await request('audiobook');
+    expect(twin).toMatchObject({
+      origin: 'list',
+      listUserId: userId,
+      listWorkKey: work.workKey,
+      listFormat: 'audiobook',
+      listIsbn13: old.listIsbn13,
+      title: old.title,
+      author: old.author,
+      ebookStatus: 'landed',
+      audioStatus: 'requested',
+      llBookId: null,
+    });
+    const [mint] = await t.db
+      .select()
+      .from(bookRequestEvents)
+      .where(eq(bookRequestEvents.requestId, twin.id));
+    expect(mint).toMatchObject({
+      kind: 'mint',
+      reason: 'list_twin_minted',
+      actor: 'sync',
+      actorUserId: null,
+      detail: { authors: work.authors, coverId: 7, twinOf: old.id },
+    });
+    // Two runs, still two rows and one twin mint.
+    const f = fixture();
+    const first = await runListBookRequests({ db: t.db, ...f, now });
+    const second = await runListBookRequests({ db: t.db, ...f, now });
+    expect([first.twins, second.twins]).toEqual([0, 0]);
+    expect(await getListRequests({ db: t.db, userId })).toHaveLength(2);
+    expect(
+      await t.db
+        .select()
+        .from(bookRequestEvents)
+        .where(eq(bookRequestEvents.reason, 'list_twin_minted')),
+    ).toHaveLength(1);
+  });
+  it('a run fills a one-format request and then looks for both, with one search', async () => {
+    await legacyRequest('ebook');
+    const f = fixture([]);
+    const report = await runListBookRequests({ db: t.db, ...f, now });
+    await runListBookRequests({ db: t.db, ...f, now });
+    expect(report).toMatchObject({ twins: 1, examined: 2, pushed: 2, failed: 0 });
+    expect(f.add).toHaveBeenCalledTimes(1);
+    expect(f.queue.mock.calls.map(([, format]) => format).sort()).toEqual(['audiobook', 'ebook']);
+    expect(f.search).toHaveBeenCalledTimes(1);
+    expect(await getListRequests({ db: t.db, userId })).toHaveLength(2);
+  });
+  it('a parked one-format request spawns no twin', async () => {
+    await legacyRequest('ebook', userId, book, { unroutableReason: 'wrong_volume' });
+    const f = fixture([]);
+    expect(await runListBookRequests({ db: t.db, ...f, now })).toMatchObject({ twins: 0 });
+    expect(await getListRequests({ db: t.db, userId })).toHaveLength(1);
+  });
+  it('one press: one lookup, one addBook, one queueBook per format and one searchBook for both', async () => {
+    await addBookListItem({ db: t.db, userId, book });
+    await requestListBook({ db: t.db, userId, workKey: book.workKey });
+    const f = fixture([]);
+    await runListBookRequests({ db: t.db, ...f, now });
+    await runListBookRequests({ db: t.db, ...f, now });
+    expect(f.gb.resolveVolume).toHaveBeenCalledTimes(1);
+    expect(f.add).toHaveBeenCalledExactlyOnceWith(volume.volumeId);
+    expect(f.queue.mock.calls.map(([id, format]) => `${id} ${format}`).sort()).toEqual([
+      `${volume.volumeId} audiobook`,
+      `${volume.volumeId} ebook`,
+    ]);
+    expect(f.search).toHaveBeenCalledTimes(1);
+    expect(Math.max(...f.queue.mock.invocationCallOrder)).toBeLessThan(
+      f.search.mock.invocationCallOrder[0]!,
+    );
+    const rows = await getListRequests({ db: t.db, userId });
+    expect(
+      rows.map((r) => [r.llBookId, r.listFormat === 'ebook' ? r.ebookStatus : r.audioStatus]),
+    ).toEqual([
+      [volume.volumeId, 'wanted'],
+      [volume.volumeId, 'wanted'],
+    ]);
+  });
+  it('a format already found reuses its book in a later run, with no second lookup', async () => {
+    await legacyRequest('ebook', userId, book, { llBookId: volume.volumeId });
+    const f = fixture([llBook({ ebookStatus: 'Wanted' })]);
+    await runListBookRequests({ db: t.db, ...f, now });
+    expect(f.gb.resolveVolume).not.toHaveBeenCalled();
+    expect(f.add).not.toHaveBeenCalled();
+    expect(await request('audiobook')).toMatchObject({
+      llBookId: volume.volumeId,
+      audioStatus: 'wanted',
+    });
+    expect(f.queue).toHaveBeenCalledExactlyOnceWith(volume.volumeId, 'audiobook');
+  });
+  it('never reuses a book that is not the same work', async () => {
+    await legacyRequest('ebook', userId, book, { llBookId: 'dune' });
+    const f = fixture([llBook({ bookId: 'dune', title: 'Dune Messiah', author: 'Frank Herbert' })]);
+    await runListBookRequests({ db: t.db, ...f, now });
+    expect(f.gb.resolveVolume).toHaveBeenCalled();
+    expect((await request('audiobook')).llBookId).not.toBe('dune');
+  });
+  it('a failure on one format does not lose the other', async () => {
+    await addBookListItem({ db: t.db, userId, book });
+    await requestListBook({ db: t.db, userId, workKey: book.workKey });
+    const f = fixture([]);
+    const queue = f.queue.getMockImplementation()!;
+    f.queue.mockImplementation(async (id, format) => {
+      if (format === 'ebook') throw new Error('fixture failure');
+      return queue(id, format);
+    });
+    const report = await runListBookRequests({ db: t.db, ...f, now });
+    expect(report).toMatchObject({ failed: 1, pushed: 1 });
+    expect(f.search).toHaveBeenCalledTimes(1);
+    expect(await request('audiobook')).toMatchObject({ audioStatus: 'wanted' });
+    expect(await request('ebook')).toMatchObject({
+      ebookStatus: 'requested',
+      llBookId: volume.volumeId,
+    });
+    // The next run asks for the ebook it could not queue.
+    f.queue.mockImplementation(queue);
+    await runListBookRequests({ db: t.db, ...f, now });
+    expect(await request('ebook')).toMatchObject({ ebookStatus: 'wanted' });
+  });
+  it('two people with the same work keep their own rows and twins', async () => {
+    await legacyRequest('ebook');
+    await legacyRequest('audiobook', otherId);
+    const f = fixture([]);
+    const report = await runListBookRequests({ db: t.db, ...f, now });
+    expect(report.twins).toBe(2);
+    for (const owner of [userId, otherId]) {
+      const rows = await getListRequests({ db: t.db, userId: owner });
+      expect(rows.map((r) => r.listFormat).sort()).toEqual(['audiobook', 'ebook']);
+      expect(rows.every((r) => r.listUserId === owner)).toBe(true);
+    }
   });
 });
 
@@ -1110,8 +1438,8 @@ it('parked list rows cannot reach addBook', async () => {
 });
 
 it('queues both requested formats before a single book search and records both formats covered', async () => {
-  await save();
-  await requestListBook({ db: t.db, userId, workKey: book.workKey, format: 'ebook' });
+  await addBookListItem({ db: t.db, userId, book });
+  await requestListBook({ db: t.db, userId, workKey: book.workKey });
   const f = fixture();
   const coverage = new Map<string, Set<'ebook' | 'audiobook'>>();
   await runListBookRequests({ db: t.db, ...f, now, searchCoverage: coverage });

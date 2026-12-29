@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bookByline, bookSearchInput, elsewhereLinks } from '../book-lists';
+import { REQUEST_WORDS, bookByline, bookSearchInput, elsewhereLinks } from '../book-lists';
 
 describe('bookSearchInput', () => {
   it.each([
@@ -40,5 +40,39 @@ describe('bookByline', () => {
     expect(bookByline(['A', 'B', 'C'], 2001)).toBe('A, B, C · 2001');
     expect(bookByline(['A', 'B', 'C', 'D', 'E'])).toBe('A, B and 3 more');
     expect(bookByline([], null)).toBe('Author unknown');
+  });
+});
+
+describe('REQUEST_WORDS (ADR-128)', () => {
+  const every = () =>
+    Object.values(REQUEST_WORDS).flatMap((words) =>
+      typeof words === 'string'
+        ? [words]
+        : [
+            ...(['ebook', 'audiobook'] as const).flatMap((format) => [
+              String((words as (...args: unknown[]) => string)(format, true)),
+              String((words as (...args: unknown[]) => string)(format, false)),
+            ]),
+            String((words as (...args: unknown[]) => string)([])),
+          ],
+    );
+  it('says plainly that one press looks for both formats', () => {
+    expect(REQUEST_WORDS.both).toContain('both the ebook and the audiobook');
+    expect(REQUEST_WORDS.done(['ebook', 'audiobook'])).toBe(
+      'Requested. We’ll look for the ebook and the audiobook.',
+    );
+    expect(REQUEST_WORDS.done(['audiobook'])).toBe('Requested. We’ll look for the audiobook.');
+    expect(REQUEST_WORDS.onlyOther('ebook', true)).toBe(
+      'Your library has the ebook, so Request book looks for the audiobook only.',
+    );
+    expect(REQUEST_WORDS.onlyOther('audiobook', false)).toBe(
+      'The audiobook is already requested, so Request book adds the ebook.',
+    );
+  });
+  it('uses no em dash and no internal names', () => {
+    for (const words of every()) {
+      expect(words).not.toMatch(/—|–/);
+      expect(words).not.toMatch(/LazyLibrarian|pairing|work key|format pairing|origin|twin/i);
+    }
   });
 });

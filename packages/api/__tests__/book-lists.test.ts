@@ -2,7 +2,7 @@
 // stub, and nothing here reaches Google Books or LazyLibrarian.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { bookRequests, booksItems, bookSearchCache, rateLimit } from '@hnet/db/schema';
-import { syncBooks } from '@hnet/domain';
+import { insertBookRequest, syncBooks } from '@hnet/domain';
 import {
   OpenLibraryHttpError,
   OpenLibraryTimeoutError,
@@ -47,7 +47,7 @@ const french: BookCandidate = {
 
 let t: TestDb;
 let one: Caller, two: Caller, admin: Caller, reader: Caller, outsider: Caller, anonymous: Caller;
-let oneId: string;
+let oneId: string, readerId: string;
 let answer: () => Promise<BookCandidate[]>;
 let calls: BookSearchQuery[];
 
@@ -89,9 +89,9 @@ beforeEach(async () => {
   oneId = first.id;
   one = as(sessionUser(first, { integrations: 'read_only', books: 'read_only' }));
   two = as(sessionUser(await createUser(t.db), { integrations: 'edit', books: 'read_only' }));
-  reader = as(
-    sessionUser(await createUser(t.db), { integrations: 'read_only', books: 'disabled' }),
-  );
+  const readerUser = await createUser(t.db);
+  readerId = readerUser.id;
+  reader = as(sessionUser(readerUser, { integrations: 'read_only', books: 'disabled' }));
   outsider = as(sessionUser(await createUser(t.db), { integrations: 'disabled', books: 'edit' }));
   admin = as(sessionUser(await createUser(t.db, { admin: true })));
   anonymous = as(null);
@@ -109,7 +109,7 @@ describe('bookLists access', () => {
       () => c.bookLists.deleteList({ listId: id }),
       () => c.bookLists.addItem({ book }),
       () => c.bookLists.removeItem({ itemId: id }),
-      () => c.bookLists.request({ workKey: book.workKey, format: 'ebook' }),
+      () => c.bookLists.request({ workKey: book.workKey }),
       () => c.bookLists.requests(),
     ];
     for (const run of every(anonymous)) expect(await codeOf(run)).toBe('UNAUTHORIZED');
@@ -119,7 +119,7 @@ describe('bookLists access', () => {
 
   it('keeps lists, items and requests private between people, an admin included', async () => {
     const saved = await one.bookLists.addItem({ book });
-    await one.bookLists.request({ workKey: book.workKey, format: 'audiobook' });
+    await one.bookLists.request({ workKey: book.workKey });
     for (const other of [two, admin]) {
       expect(await other.bookLists.lists()).toEqual([]);
       expect(await other.bookLists.requests()).toEqual([]);
@@ -129,11 +129,14 @@ describe('bookLists access', () => {
         () => other.bookLists.deleteList({ listId: saved.listId }),
         () => other.bookLists.addItem({ listId: saved.listId, book: french }),
         () => other.bookLists.removeItem({ itemId: saved.itemId }),
-        () => other.bookLists.request({ workKey: book.workKey, format: 'audiobook' }),
+        () => other.bookLists.request({ workKey: book.workKey }),
       ])
         expect(await codeOf(run)).toBe('NOT_FOUND');
       const found = await other.bookLists.search({ mode: 'title', title: 'paper moon' });
-      expect(found.outcome === 'ok' && found.books[0]!.states.audiobook.label).toBeNull();
+      expect(found.outcome === 'ok' && found.books[0]!.states).toEqual({
+        ebook: { label: null, libraryItemId: null },
+        audiobook: { label: null, libraryItemId: null },
+      });
     }
     const list = await one.bookLists.list({ listId: saved.listId });
     expect(list).toMatchObject({ name: 'Want to read', items: [{ itemId: saved.itemId }] });
@@ -173,7 +176,7 @@ describe('bookLists.search', () => {
       outcome: 'unavailable',
     });
     const { listId } = await one.bookLists.addItem({ book });
-    await one.bookLists.request({ workKey: book.workKey, format: 'ebook' });
+    await one.bookLists.request({ workKey: book.workKey });
     expect((await one.bookLists.list({ listId })).items).toHaveLength(1);
     expect(await one.bookLists.requests()).toHaveLength(1);
   });
@@ -236,46 +239,78 @@ describe('bookLists lists and items', () => {
 });
 
 describe('bookLists.request', () => {
-  it('needs a saved book, asks for one format, and keeps one row through repeats', async () => {
-    const press = () => one.bookLists.request({ workKey: book.workKey, format: 'audiobook' });
+  const both = { label: 'Looking for it', libraryItemId: null };
+  it('needs a saved book, asks for both formats, and keeps two rows through repeats', async () => {
+    const press = () => one.bookLists.request({ workKey: book.workKey });
     expect(await codeOf(press)).toBe('NOT_FOUND');
     const { listId } = await one.bookLists.addItem({ book });
     const [a, b] = await Promise.all([press(), press()]);
     expect([b, await press()]).toEqual([a, a]);
-    expect(await rowsOf(oneId)).toHaveLength(1);
+    const rows = await rowsOf(oneId);
+    expect(rows.map((row) => row.listFormat).sort()).toEqual(['audiobook', 'ebook']);
+    expect(rows.map((row) => row.id).sort()).toEqual(
+      [a.requestIds.ebook, a.requestIds.audiobook].sort(),
+    );
     const [item] = (await one.bookLists.list({ listId })).items;
-    expect(item!.states).toEqual({
-      ebook: { label: null, libraryItemId: null },
-      audiobook: { label: 'Looking for it', libraryItemId: null },
-    });
+    expect(item!.states).toEqual({ ebook: both, audiobook: both });
+  });
+
+  it('a page from before both formats were always asked for still works, and asks for both', async () => {
+    await one.bookLists.addItem({ book });
+    const old = await one.bookLists.request({ workKey: book.workKey, format: 'audiobook' });
+    expect(await one.bookLists.request({ workKey: book.workKey, format: 'ebook' })).toEqual(old);
+    expect((await rowsOf(oneId)).map((row) => row.listFormat).sort()).toEqual([
+      'audiobook',
+      'ebook',
+    ]);
+    expect(
+      await codeOf(() =>
+        one.bookLists.request({ workKey: book.workKey, format: 'comic' as never }),
+      ),
+    ).toBe('BAD_REQUEST');
   });
 
   it('refuses a work with no known English edition, in words', async () => {
     await one.bookLists.addItem({ book: french });
     const { code, message } = await refusal(() =>
-      one.bookLists.request({ workKey: french.workKey, format: 'ebook' }),
+      one.bookLists.request({ workKey: french.workKey }),
     );
     expect(code).toBe('UNPROCESSABLE_CONTENT');
     expect(message).toContain('Only English books');
+    expect(await rowsOf(oneId)).toEqual([]);
   });
 
-  it('keeps the request, its credits and cover after the book leaves the list', async () => {
+  it('my requests: one entry per book with both formats, kept after the book leaves the list', async () => {
     const { itemId, listId } = await one.bookLists.addItem({ book });
-    const { requestId } = await one.bookLists.request({ workKey: book.workKey, format: 'ebook' });
+    await one.bookLists.request({ workKey: book.workKey });
+    await one.bookLists.request({ workKey: book.workKey });
     await one.bookLists.removeItem({ itemId });
     await one.bookLists.deleteList({ listId });
-    expect(await one.bookLists.requests()).toMatchObject([
+    expect(await one.bookLists.requests()).toEqual([
       {
-        id: requestId,
         workKey: book.workKey,
-        format: 'ebook',
         title: book.title,
         authors: book.authors,
         coverUrl: 'https://covers.openlibrary.org/b/id/100-M.jpg',
-        label: 'Looking for it',
-        libraryItemId: null,
+        requestedAt: expect.any(String),
+        formats: {
+          ebook: { requested: true, ...both },
+          audiobook: { requested: true, ...both },
+        },
       },
     ]);
+  });
+
+  it('two people asking for the same work each see only their own', async () => {
+    await one.bookLists.addItem({ book });
+    await one.bookLists.request({ workKey: book.workKey });
+    await two.bookLists.addItem({ book });
+    await two.bookLists.request({ workKey: book.workKey });
+    expect(await rowsOf(oneId)).toHaveLength(2);
+    const mine = await one.bookLists.requests();
+    const theirs = await two.bookLists.requests();
+    expect([mine.length, theirs.length]).toEqual([1, 1]);
+    expect(await admin.bookLists.requests()).toEqual([]);
   });
 
   it('links a held format only for a person who can open the library page', async () => {
@@ -319,6 +354,65 @@ describe('bookLists.request', () => {
       expect(found.outcome === 'ok' && found.books[0]!.states).toEqual({
         ebook: { label: 'In your library', libraryItemId: link },
         audiobook: { label: null, libraryItemId: null },
+      });
+    }
+  });
+
+  it('a one-format request from before ADR-128 shows its other format from the library, linked only for Books', async () => {
+    await syncBooks({
+      db: t.db,
+      syncedSources: ['kavita'],
+      rows: [
+        {
+          source: 'kavita',
+          mediaKind: 'book',
+          externalId: 'k-held',
+          libraryId: '1',
+          libraryName: 'Books',
+          title: held.title,
+          sortTitle: 'held lantern',
+          author: held.authors.join(', '),
+          narrator: null,
+          seriesName: null,
+          year: null,
+          releasedAt: null,
+          genres: [],
+          coverRef: null,
+          deepLinkUrl: 'https://kavita/held',
+          pageCount: null,
+          wordCount: null,
+          durationSeconds: null,
+          sizeBytes: null,
+          attrs: { heldBooks: [{ title: held.title, author: held.authors[0], isbn: null }] },
+          sourceAddedAt: null,
+          sourceUpdatedAt: null,
+        },
+      ],
+    });
+    const [item] = await t.db.select().from(booksItems).where(eq(booksItems.externalId, 'k-held'));
+    for (const [who, id, link] of [
+      [one, oneId, item!.id],
+      [reader, readerId, null],
+    ] as const) {
+      await t.db.transaction((tx) =>
+        insertBookRequest(
+          tx,
+          { writer: 'fixture', reason: 'list_want_minted', actor: 'user', actorUserId: id },
+          {
+            origin: 'list',
+            listUserId: id,
+            listWorkKey: held.workKey,
+            listFormat: 'audiobook',
+            title: held.title,
+            author: held.authors.join(', '),
+            ebookStatus: 'landed',
+            audioStatus: 'requested',
+          },
+        ),
+      );
+      expect((await who.bookLists.requests())[0]!.formats).toEqual({
+        ebook: { requested: false, label: 'In your library', libraryItemId: link },
+        audiobook: { requested: true, label: 'Looking for it', libraryItemId: null },
       });
     }
   });

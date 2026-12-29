@@ -8,6 +8,7 @@
 // providers (Hardcover / Trakt / …) slot in as sibling cards.
 import { useRouter } from 'next/navigation';
 import { KindIcon } from '@/components/kind-icon';
+import { REQUEST_WORDS } from '@/lib/book-lists';
 import { trpc } from '@/lib/trpc-client';
 import { isFirstSyncPending } from '@/lib/integrations-coverage';
 
@@ -92,6 +93,7 @@ function BookListsCard() {
   const listsQ = trpc.bookLists.lists.useQuery();
   const requestsQ = trpc.bookLists.requests.useQuery();
   const saved = new Set(listsQ.data?.flatMap((list) => list.workKeys)).size;
+  // One entry per book, however many formats were asked for (DESIGN-056 D-08).
   const requested = requestsQ.data?.length ?? 0;
   return (
     <button
@@ -110,9 +112,7 @@ function BookListsCard() {
       </span>
       <span className="hub-card__stats">
         {saved === 0 && requested === 0 ? (
-          <span className="hub-card__hint">
-            Find a book, save it to a list, and ask for the ebook or audiobook.
-          </span>
+          <span className="hub-card__hint">{REQUEST_WORDS.hub}</span>
         ) : (
           <>
             <span className="hub-card__stat">
@@ -121,7 +121,7 @@ function BookListsCard() {
             </span>
             <span className="hub-card__stat">
               <span className="hub-card__num">{requested}</span>
-              <span className="hub-card__unit">{requested === 1 ? 'request' : 'requests'}</span>
+              <span className="hub-card__unit">requested {requested === 1 ? 'book' : 'books'}</span>
             </span>
           </>
         )}
