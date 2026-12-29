@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.133.8](https://github.com/thaynes43/haynesnetwork/compare/v0.133.7...v0.133.8) (2026-12-29)
+
+
+### Bug Fixes
+
+* no form of a service key is left in an error text ([#1144](https://github.com/thaynes43/haynesnetwork/issues/1144)) ([7657189](https://github.com/thaynes43/haynesnetwork/commit/7657189b376b69bd4f7df1c4098bb99ca8923bac))
+
 ## [0.133.7](https://github.com/thaynes43/haynesnetwork/compare/v0.133.6...v0.133.7) (2026-12-29)
 
 
