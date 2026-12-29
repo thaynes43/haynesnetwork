@@ -1,7 +1,7 @@
 // ADR-109 C-04 / DESIGN-055 D-02 (PLAN-077 P2) — the Repair Request single writer on embedded Postgres: the pending row
 // and its ledger event commit together; the hourly budget is shared with Fix and Force Search; one open repair or fix per
 // grain, checked both ways; transitions; completion read from the ingested import; the 48-hour timeout.
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { fixRequests, ledgerEvents, repairRequests } from '@hnet/db/schema';
 import {
@@ -187,5 +187,71 @@ describe('Repair Requests (DESIGN-055 D-02)', () => {
     expect((await expireStaleRepairRequests({ db: t.db, horizonMs: 60_000, asOf: later })).timedOut).toEqual([stale.repairRequestId]);
     // The grain is free again.
     await importRepair({ seasonNumber: 4, targetChildIds: [400] });
+  });
+
+  // OP1571: the requester lock does not order two people, so both writers also take the title's lock.
+  describe('a Fix and a Repair Request by two people at once', () => {
+    let ben: string;
+    beforeAll(async () => {
+      ben = (await createUser(t.db)).id;
+    });
+    type Db = { db?: typeof t.db };
+    const fix = (o: Partial<Parameters<typeof createFixRequest>[0]>) =>
+      createFixRequest({ db: t.db, requesterId: ben, requesterIsAdmin: true, mediaItemId: showId, reason: 'wont_play_corrupt', ...o });
+    const EPISODE_FIX = { scope: 'episode', targetArrChildId: 85215, episodeSeasons: new Map([[85215, 2]]) } as const;
+    const movieRepair = { scope: 'item' as const, seasonNumber: null, targetChildIds: [] as number[] };
+    const targets = [
+      ['an episode', (o: Db) => fix({ ...EPISODE_FIX, ...o }), (o: Db) => importRepair(o)],
+      ['a season', (o: Db) => fix({ scope: 'season', seasonNumber: 2, ...o }), (o: Db) => importRepair({ kind: 'remap', scope: 'season', targetChildIds: [85210, 85211], ...o })],
+      ['a movie', (o: Db) => fix({ mediaItemId: movieId, scope: 'item', ...o }), (o: Db) => importRepair({ ...movieRepair, mediaItemId: movieId, ...o })],
+    ] as const;
+
+    /** Opens `first` and keeps its transaction open until `second` waits for a lock; what became of `second`. */
+    const during = async (first: (o: Db) => Promise<unknown>, second: (o: Db) => Promise<unknown>) => {
+      const settled: string[] = [];
+      let other: Promise<unknown> = Promise.resolve();
+      await t.db.transaction(async (tx) => {
+        await first({ db: tx as unknown as typeof t.db });
+        other = second({}).then(
+          () => settled.push('created'),
+          (e: unknown) => settled.push(e instanceof FixAlreadyOpenError ? 'refused' : String(e)),
+        );
+        for (let i = 0; i < 100 && settled.length === 0; i += 1) {
+          const { rows } = await t.db.execute<{ n: number }>(
+            sql`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`,
+          );
+          if (rows[0]!.n > 0) break;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        expect(settled).toEqual([]);
+      });
+      await other;
+      return settled;
+    };
+
+    it.each(targets)('on %s: whichever comes second waits, then is refused', async (_name, openFix, openRepair) => {
+      expect(await during(openFix, openRepair)).toEqual(['refused']);
+      await t.db.update(fixRequests).set({ status: 'closed_manually' });
+      expect(await during(openRepair, openFix)).toEqual(['refused']);
+    });
+
+    it('two repairs on one target too', async () => {
+      expect(await during((o) => importRepair(o), (o) => importRepair({ requesterId: ben, ...o }))).toEqual(['refused']);
+    });
+
+    it('on two titles in opposite order: every call ends, with one thing open per title', async () => {
+      for (let round = 0; round < 5; round += 1) {
+        await t.db.delete(repairRequests);
+        await t.db.update(fixRequests).set({ status: 'closed_manually' });
+        const movie = { ...movieRepair, mediaItemId: movieId };
+        const results = await Promise.allSettled([
+          fix(EPISODE_FIX), importRepair({ ...movie }),
+          fix({ mediaItemId: movieId, scope: 'item' }), importRepair(),
+          importRepair({ ...movie, requesterId: null }), importRepair({ requesterId: null }),
+        ]);
+        for (const r of results) if (r.status === 'rejected') expect(r.reason).toBeInstanceOf(FixAlreadyOpenError);
+        expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(2);
+      }
+    });
   });
 });

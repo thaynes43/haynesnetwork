@@ -28,6 +28,7 @@ import { listMediaChildren } from './media-children';
 import { resolveSearchTarget, type SearchScope } from './action-scope';
 import { consoleDomainLogger } from './domain-logger';
 import { planRollupSearch, sendRollupSearch, type RollupSearch, type SearchLeftOutEpisode, type UnplacedDownload } from './rollup-search';
+import type { QueuedCopies } from './queued-copies';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 import { queueAwareEligible, runQueueAwareForceSearch, type ForceSearchDownload, type ForceSearchOutcome } from './queue-aware-search';
 
@@ -59,6 +60,8 @@ export interface RunForceSearchInput {
    * or a removal it never showed).
    */
   searchOnly?: boolean;
+  /** With `searchOnly`: the show's copies in a queue read once for the whole collection. They are left out (OP1571). */
+  copies?: QueuedCopies;
   /** How long a queue-aware import waits for the ManualImport command (tests shorten it). */
   commandWait?: { timeoutMs: number; intervalMs: number };
 }
@@ -96,7 +99,7 @@ export interface RunForceSearchResult {
 export async function runForceSearch(input: RunForceSearchInput): Promise<RunForceSearchResult> {
   const db = resolveDb(input.db);
   let rollup: RollupSearch | null = null;
-  if (!input.searchOnly) {
+  if (!input.searchOnly || input.copies) {
     const [row] = await db
       .select({
         id: mediaItems.id,
@@ -113,19 +116,19 @@ export async function runForceSearch(input: RunForceSearchInput): Promise<RunFor
         targetChildId: input.targetChildId,
         seasonNumber: input.seasonNumber,
       });
-      const remedies = await getRepairGuideRemedies(db);
       if (
+        !input.searchOnly &&
         queueAwareEligible({
           arrKind: row.arrKind,
           scope: resolved.scope,
           targetChildId: resolved.targetChildId,
-          importCheckOn: remedies.import_check,
+          importCheckOn: (await getRepairGuideRemedies(db)).import_check,
         })
       ) {
         return runQueueAwareForceSearch(input, (opts) => searchOnce(input, opts));
       }
       if (row.arrKind === 'sonarr' && row.deletedFromArrAt === null && (resolved.scope === 'season' || resolved.scope === 'show')) {
-        rollup = await planRollupSearch({ db: input.db, arr: input.arr, item: row, seasonNumber: resolved.seasonNumber });
+        rollup = await planRollupSearch({ db: input.db, arr: input.arr, item: row, seasonNumber: resolved.seasonNumber, copies: input.copies });
       }
       if (rollup && rollup.episodes.length === 0 && rollup.seasons.length === 0) {
         // Nothing left to search: nothing is sent, so nothing is recorded and no budget is used.

@@ -14,8 +14,10 @@
 //  • app-managed (books/audiobooks, librettoRecipeId known) → `collections.forceSearchCollection`
 //    (the shipped Libretto/LazyLibrarian on-demand leg, gated by the books force_search_book grant).
 import { useState } from 'react';
+import Link from 'next/link';
 import { MediaAction } from '@hnet/ui';
-import { trpc } from '@/lib/trpc-client';
+import { trpc, type RouterOutputs } from '@/lib/trpc-client';
+import { collectionNotSearchedText } from '@/lib/force-search-guide';
 import { describeMutationError } from '@/lib/app-error';
 import { Modal } from '@/components/modal';
 
@@ -29,6 +31,10 @@ interface Outcome {
   failed: number;
   rateLimited: boolean;
   unreachable: boolean;
+  /** Movies and TV: the download queue could not be read, so nothing was sent (OP1571). */
+  queueUnread?: boolean;
+  /** Movies and TV: the titles some or all of which was not searched. */
+  notSearched?: RouterOutputs['ledger']['forceSearchCollection']['notSearched'];
 }
 
 export function CollectionForceSearch({
@@ -60,6 +66,8 @@ export function CollectionForceSearch({
         failed: res.failed,
         rateLimited: res.rateLimited,
         unreachable: false,
+        queueUnread: res.queueUnread,
+        notSearched: res.notSearched,
       });
       onDone?.();
     },
@@ -128,10 +136,24 @@ export function CollectionForceSearch({
               <p className="fix-done__lead">
                 {outcome.unreachable
                   ? 'The collections service was unreachable, so nothing was searched. Try again in a bit.'
-                  : outcome.searched > 0
-                    ? `Searching for ${outcome.searched} missing ${noun}${outcome.searched === 1 ? '' : 's'} now.`
-                    : 'Nothing to search — everything in this collection is already on the shelf.'}
+                  : outcome.queueUnread
+                    ? 'The download queue could not be read, so nothing was searched. Try again in a bit.'
+                    : outcome.searched > 0
+                      ? `Searching for ${outcome.searched} missing ${noun}${outcome.searched === 1 ? '' : 's'} now.`
+                      : outcome.notSearched?.length || outcome.failed > 0 || outcome.rateLimited
+                        ? 'Nothing was searched.'
+                        : 'Nothing to search — everything in this collection is already on the shelf.'}
               </p>
+              {outcome.notSearched?.length ? (
+                <ul className="repair-guide__facts" data-testid="collection-not-searched">
+                  {outcome.notSearched.map((row) => (
+                    <li key={row.mediaItemId}>
+                      <Link href={`/library/${row.mediaItemId}`}>{row.title}</Link>:{' '}
+                      {collectionNotSearchedText(row, target.provider === 'arr' && target.arrKind === 'sonarr')}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
               {outcome.rateLimited ? (
                 <p className="muted">
                   You hit the hourly search limit, so the rest were left for later.

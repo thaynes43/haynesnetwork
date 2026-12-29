@@ -8,7 +8,8 @@ import { ZodError } from 'zod';
 import { ArrHttpError, ArrParseError, ArrTimeoutError } from './errors';
 import { redactSecrets } from './redact';
 
-export type QueryParams = Record<string, string | number | boolean | undefined>;
+/** A list is sent as one parameter per value (`?seriesIds=1&seriesIds=2`), which is how the *arrs bind one. */
+export type QueryParams = Record<string, string | number | boolean | readonly number[] | undefined>;
 
 /**
  * One request's options. `headers` adds request-specific headers (ADR-111 C-03: Seerr's `X-API-User`, which makes the
@@ -104,7 +105,8 @@ export class ArrHttp {
   buildUrl(path: string, query?: QueryParams): string {
     const url = new URL(`${this.base}/${path.replace(/^\/+/, '')}`);
     for (const [key, value] of Object.entries(query ?? {})) {
-      if (value !== undefined) url.searchParams.set(key, String(value));
+      if (Array.isArray(value)) for (const v of value) url.searchParams.append(key, String(v));
+      else if (value !== undefined) url.searchParams.set(key, String(value));
     }
     return url.toString();
   }

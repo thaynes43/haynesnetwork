@@ -234,6 +234,20 @@ function targetNoun(scope: FixScope): string {
   return scope === 'item' ? 'movie' : scope;
 }
 
+/**
+ * DESIGN-005 D-09 / DESIGN-055 D-02 — the locks a new Fix or Repair Request opens under, held to the end of its
+ * transaction: the requester's, for the hourly budget, then the title's, so two people on one title take turns and the
+ * second sees what the first opened (OP1563, OP1571). Only createFixRequest and createRepairRequest call it, and it is the
+ * first thing in the transaction, also where a caller passes its own: whoever holds the title's lock waits for no other
+ * advisory lock, and whoever waits here holds no row, so no two can wait for each other.
+ */
+export async function lockForNewRequest(tx: Transaction, input: { requesterId: string | null; mediaItemId: string }): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext('fix_requests'), hashtext(${input.requesterId ?? 'staff-tool'}))`,
+  );
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fix_titles'), hashtext(${input.mediaItemId}))`);
+}
+
 export interface CreateFixRequestInput {
   db?: DbClient;
   /**
@@ -289,17 +303,13 @@ export interface CreateFixRequestResult {
  * submissions can't slip past (R-47): hourly rate limit (admins bypass), one open fix
  * per (media_item_id, target_arr_child_id), kind-specific target validation (D-15),
  * and no fixes on tombstoned items (nothing to fix in the *arr). A second lock, per title, covers two
- * people at once. It is taken only here and always after the requester's, so no two calls can wait for each other.
+ * people at once (`lockForNewRequest`).
  */
 export async function createFixRequest(
   input: CreateFixRequestInput,
 ): Promise<CreateFixRequestResult> {
   return inTransaction(input.db, async (tx) => {
-    // Serialize this requester's submissions for the rate-limit count (D-09).
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext('fix_requests'), hashtext(${input.requesterId ?? 'staff-tool'}))`,
-    );
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fix_titles'), hashtext(${input.mediaItemId}))`);
+    await lockForNewRequest(tx, input);
 
     let requester: { id: string; email: string | null; displayName: string | null; roleId: string | null } | null = null;
     if (input.requesterId !== null) {

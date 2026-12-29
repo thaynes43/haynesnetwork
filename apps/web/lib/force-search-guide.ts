@@ -489,3 +489,31 @@ export function followQueuedDownload(
   if (now.state === 'search' || openWithNothingQueued(now)) return { state: 'left', download: null };
   return { state: 'needs_look', download: now.download };
 }
+
+/**
+ * DESIGN-043 D-02 (OP1571): what a collection's "Search Missing" did not search, one line per title, in counts. Each reads
+ * on from the title.
+ */
+export function collectionNotSearchedText(
+  row: RouterOutputs['ledger']['forceSearchCollection']['notSearched'][number],
+  isShow: boolean,
+): string {
+  if (!isShow) return row.stopped > 0 ? 'a new copy was found, but its download has stopped.' : 'a new copy is already on its way.';
+  const { onItsWay, stopped, unplaced, failedSeasons } = row;
+  const parts = [
+    ...(onItsWay > 0
+      ? [onItsWay === 1 ? '1 episode already has a new copy on its way.' : `${onItsWay} episodes already have new copies on their way.`]
+      : []),
+    ...(stopped > 0
+      ? [stopped === 1 ? '1 episode has a copy whose download has stopped.' : `${stopped} episodes have copies whose downloads have stopped.`]
+      : []),
+    ...(unplaced !== null
+      ? [`A download ${unplaced === 'stopped' ? 'that has stopped ' : ''}does not say which episodes it holds, so what it may hold was not searched.`]
+      : []),
+    ...(failedSeasons > 0
+      ? [`The ${failedSeasons === 1 ? 'search for 1 season' : `searches for ${failedSeasons} seasons`} may not have started.`]
+      : []),
+  ];
+  const text = parts.join(' ');
+  return text.charAt(0).toLowerCase() + text.slice(1);
+}

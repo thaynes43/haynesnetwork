@@ -2117,16 +2117,15 @@ export async function startStubArr(): Promise<StubArrServer> {
         case '/queue': {
           // PLAN-015 / D-20 — serve the staged queue, server-side filtered by the parent id
           // (seriesIds/movieIds/artistIds), exactly like the real *arrs (verified live 2026-07-07).
-          const parentParam =
-            query.seriesIds ?? query.movieIds ?? query.artistIds ?? undefined;
-          const parentId = parentParam !== undefined ? Number(parentParam) : undefined;
+          // The *arrs bind these as lists, one parameter per id: a collection's search asks for several (OP1571).
+          const parentIds = ['seriesIds', 'movieIds', 'artistIds'].flatMap((k) => url.searchParams.getAll(k)).map(Number);
           const served = releasePickFixtures ? [...queueRecords, ...releaseGrabQueue] : queueRecords;
           const records =
-            parentId === undefined
+            parentIds.length === 0
               ? served
               : served.filter(
                   (r) =>
-                    r.seriesId === parentId || r.movieId === parentId || r.artistId === parentId,
+                    [r.seriesId, r.movieId, r.artistId].some((id) => id != null && parentIds.includes(Number(id))),
                 );
           return json(res, 200, {
             page: 1,

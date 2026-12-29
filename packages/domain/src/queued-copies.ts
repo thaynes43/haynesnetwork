@@ -1,6 +1,6 @@
 // DESIGN-005 D-15 (OP1563) — the copies of a series' episodes that are already in the download queue, as a season Fix and
 // the overlap check read them, and what follows for a download the Fix would mark failed.
-import type { ArrDownloadClientConfig } from '@hnet/arr';
+import type { ArrDownloadClientConfig, SonarrQueueRecord } from '@hnet/arr';
 import type { ArrClientBundle } from './arr-clients';
 import { FixRefusedError } from './errors';
 import { arrSearchesAfterMarkFailed, type LeftOutEpisode } from './fix-guards';
@@ -26,8 +26,12 @@ export async function readQueuedCopies(
   seriesId: number,
   known?: QueuedCopies,
 ): Promise<QueuedCopies> {
+  return copiesIn(await guardArrCall(`sonarr GET /queue?seriesIds=${seriesId}`, () => arr.read.sonarr.getQueue(seriesId)), known);
+}
+
+/** The copies in the queue records of one series. */
+export function copiesIn(queue: readonly SonarrQueueRecord[], known?: QueuedCopies): QueuedCopies {
   const listed = new Set(known?.listed);
-  const queue = await guardArrCall(`sonarr GET /queue?seriesIds=${seriesId}`, () => arr.read.sonarr.getQueue(seriesId));
   const episodes = new Map(known?.episodes);
   const downloads = new Map(known?.downloads);
   const unplaced: Array<QueuedCopies['unplaced'][number]> = [];

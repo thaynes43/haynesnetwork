@@ -6,7 +6,7 @@ import type { ArrClientBundle } from './arr-clients';
 import type { LeftOutEpisode } from './fix-guards';
 import { openSeasonFixEpisodes } from './fix-requests';
 import { guardArrCall, hasAired, listMediaChildren, type MediaChildTarget } from './media-children';
-import { readQueuedCopies } from './queued-copies';
+import { readQueuedCopies, type QueuedCopies } from './queued-copies';
 
 export interface SearchLeftOutEpisode extends LeftOutEpisode {
   seasonNumber: number | null;
@@ -38,9 +38,11 @@ export async function planRollupSearch(input: {
   item: { id: string; arrItemId: number; title: string };
   /** Null for the whole show. */
   seasonNumber: number | null;
+  /** The show's part of a queue the caller has read already. */
+  copies?: QueuedCopies;
 }): Promise<RollupSearch | null> {
   const { arr, item, seasonNumber } = input;
-  const copies = await readQueuedCopies(arr, item.arrItemId);
+  const copies = input.copies ?? (await readQueuedCopies(arr, item.arrItemId));
   if (copies.episodes.size === 0 && copies.unplaced.length === 0) return null;
   const covers = (season: number | null) => seasonNumber === null || season === seasonNumber;
   const children = (await listMediaChildren({ db: input.db, arr, mediaItemId: item.id })).filter((c) => covers(c.seasonNumber));

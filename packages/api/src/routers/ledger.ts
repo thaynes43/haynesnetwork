@@ -440,7 +440,8 @@ export const ledgerRouter = router({
    * capped. Gating is EXACTLY the per-item movies/TV path (PR #375): `authedProcedure` + the shared
    * per-requester hourly budget drawn per member inside runForceSearch/recordSearchRequest (admins
    * bypass) — NO new grant. Audit is per member (the 'search_requested' ledger event, same-tx as the
-   * *arr command). Returns the honest tally (candidates/searched/failed/rateLimited/cap).
+   * *arr command). Returns the honest tally (candidates/searched/failed/rateLimited/cap), what was
+   * left out because it is in the download queue already, and whether that queue could be read (OP1571).
    */
   forceSearchCollection: authedProcedure
     .input(

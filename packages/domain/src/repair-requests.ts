@@ -32,7 +32,7 @@ import {
 import { inTransaction } from './db-client';
 import { seerrIssueLinkFor } from './seerr-issue-link';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
-import { FIX_TIMEOUT_HORIZON_MS, OPEN_FIX_STATUSES, countRecentFixBudget } from './fix-requests';
+import { FIX_TIMEOUT_HORIZON_MS, OPEN_FIX_STATUSES, countRecentFixBudget, lockForNewRequest } from './fix-requests';
 
 /** D-02: the statuses that hold the one-open-repair-per-grain rule. */
 export const OPEN_REPAIR_STATUSES = ['pending', 'actioned'] as const satisfies readonly RepairRequestStatus[];
@@ -170,14 +170,12 @@ async function findOpenFixForRepair(
 /**
  * DESIGN-055 D-02 — the single writer opening a Repair Request: the pending row (actionsTaken[0] = the requester
  * snapshot) and its `repair_requested` ledger event in ONE transaction, before any *arr call. Guards inside the same
- * transaction, under the per-requester advisory lock createFixRequest uses: the shared hourly budget (admins bypass),
- * one open repair or fix per grain, no repair on a tombstoned item.
+ * transaction, under the two locks createFixRequest takes (`lockForNewRequest`): the shared hourly budget (admins
+ * bypass), one open repair or fix per grain, no repair on a tombstoned item.
  */
 export async function createRepairRequest(input: CreateRepairRequestInput): Promise<{ repairRequestId: string }> {
   return inTransaction(input.db, async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext('fix_requests'), hashtext(${input.requesterId ?? 'staff-tool'}))`,
-    );
+    await lockForNewRequest(tx, input);
     let requester: { id: string; email: string | null; displayName: string | null; roleId: string | null } | null = null;
     if (input.requesterId !== null) {
       const [row] = await tx
