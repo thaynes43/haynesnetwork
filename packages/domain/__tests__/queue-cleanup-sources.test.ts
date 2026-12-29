@@ -333,7 +333,7 @@ describe('the LazyLibrarian adapter (D-18): reads, and the only writes', () => {
     expect(history.map((u) => u.searchParams.get('archive')).sort()).toEqual(['0', '1']);
     for (const u of history) {
       expect(u.searchParams.get('nzo_ids')!.split(',').sort()).toEqual([
-        'nzo-failed-0002',
+        'SABnzbd_nzo_failed_0002',
         'nzo-flight-0003',
         'nzo-gone-0004',
         'nzo-strand-0001',
@@ -357,11 +357,11 @@ describe('the LazyLibrarian adapter (D-18): reads, and the only writes', () => {
     const llCalls: string[] = [];
     const adapter = llAdapter({ sabCalls, llCalls });
     const items = await adapter.observe();
-    const failed = items.filter((i) => i.downloadId === 'nzo-failed-0002');
+    const failed = items.filter((i) => i.downloadId === 'SABnzbd_nzo_failed_0002');
     expect(await adapter.act('bad_release', failed)).toEqual({ searched: [] });
     const del = sabCalls.filter((u) => u.searchParams.get('name') === 'delete');
     expect(del).toHaveLength(1);
-    expect(del[0]!.searchParams.get('value')).toBe('nzo-failed-0002');
+    expect(del[0]!.searchParams.get('value')).toBe('SABnzbd_nzo_failed_0002');
     expect(del[0]!.searchParams.get('del_files')).toBeNull();
     await adapter.retryImports!();
     expect(llCalls).toContain('forceProcess');

@@ -13,6 +13,8 @@ import { normalizeReleaseName } from './fix-guards';
 export const FIX_RUN_HOLD_REASON = 'Belongs to a one-press Fix, which decides what happens to it.';
 /** The reason it records on somebody else's download that names an episode a Fix Run holds, for as long as the run is open. */
 export const FIX_RUN_WAIT_REASON = 'Names an episode that a one-press Fix is working on, so it waits until that Fix has ended.';
+/** The reason it records on a failed download that waited for a run which then put a checked copy on that episode. */
+export const FIX_RUN_DONE_REASON = 'A one-press Fix has put a checked copy on this episode since, so no other is searched for.';
 
 /**
  * Is an open Fix Run at work on this target? A run covers every episode of its file, and its Fix Request names only one of
@@ -62,6 +64,10 @@ export interface FixRunHold {
   seriesId: number;
   /** Every episode of the file being fixed, and the Staging Episodes. */
   episodeIds: ReadonlySet<number>;
+  /** The episodes that got its checked copy. Empty unless it ended as `completed`. */
+  replaced: ReadonlySet<number>;
+  /** The downloads it sent for itself. */
+  downloadIds: ReadonlySet<string>;
   openedAt: Date;
   /** Null: the run is open. */
   endedAt: Date | null;
@@ -69,8 +75,11 @@ export interface FixRunHold {
 
 /** The open runs, and those that ended after `endedSince`. */
 export async function readFixRunHolds(input: { db?: DbClient; endedSince?: Date } = {}): Promise<FixRunHold[]> {
-  const rows = await resolveDb(input.db)
+  const db = resolveDb(input.db);
+  const rows = await db
     .select({
+      id: episodeFixRuns.id,
+      state: episodeFixRuns.state,
       mediaItemId: episodeFixRuns.mediaItemId,
       seriesId: episodeFixRuns.seriesId,
       episodeIds: episodeFixRuns.episodeIds,
@@ -80,7 +89,17 @@ export async function readFixRunHolds(input: { db?: DbClient; endedSince?: Date 
     })
     .from(episodeFixRuns)
     .where(or(isNull(episodeFixRuns.finishedAt), input.endedSince ? gt(episodeFixRuns.finishedAt, input.endedSince) : undefined));
-  return rows.map(({ episodeIds, stagingEpisodeIds, ...run }) => ({ ...run, episodeIds: new Set([...episodeIds, ...stagingEpisodeIds]) }));
+  if (rows.length === 0) return [];
+  const sent = await db
+    .select({ runId: episodeFixAttempts.runId, downloadId: episodeFixAttempts.downloadId })
+    .from(episodeFixAttempts)
+    .where(inArray(episodeFixAttempts.runId, rows.map((r) => r.id)));
+  return rows.map(({ id, state, episodeIds, stagingEpisodeIds, ...run }) => ({
+    ...run,
+    episodeIds: new Set([...episodeIds, ...stagingEpisodeIds]),
+    replaced: new Set(state === 'completed' ? episodeIds : []),
+    downloadIds: new Set(sent.flatMap((a) => (a.runId === id && a.downloadId !== null ? [a.downloadId] : []))),
+  }));
 }
 
 /** A show that open Fix Runs are at work on, and the episodes they hold there. */

@@ -57,7 +57,7 @@ export const LL_HISTORY_SAMPLE: Array<Record<string, unknown>> = [
   llRow({
     BookID: 'bkFailed0002',
     NZBtitle: 'Author Two - Book Two (Retail)',
-    DownloadID: 'nzo-failed-0002',
+    DownloadID: 'SABnzbd_nzo_failed_0002',
     AuxInfo: 'eBook',
     Status: 'Snatched',
   }),
@@ -243,7 +243,7 @@ export const SAB_HISTORY_SAMPLE: SabSlotSample[] = [
   {
     archive: false,
     slot: sabSlot({
-      nzo_id: 'nzo-failed-0002',
+      nzo_id: 'SABnzbd_nzo_failed_0002',
       name: 'Author Two - Book Two (Retail)',
       status: 'Failed',
       fail_message: 'Repair failed, not enough repair blocks (1175 short)',

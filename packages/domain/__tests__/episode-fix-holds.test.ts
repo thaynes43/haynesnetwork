@@ -14,6 +14,7 @@ import type { SonarrHistoryRecord, SonarrImportHistoryRecord, SonarrQueueRecord 
 import { buildArrActivityAdapter } from '../src/activity/arr-adapter';
 import {
   FIX_RUN_HOLD_REASON,
+  FIX_RUN_DONE_REASON,
   FIX_RUN_WAIT_REASON,
   isHeldByFixRun,
   readFixRunDownloads,
@@ -67,7 +68,7 @@ beforeEach(async () => {
 });
 
 /** The run ends. */
-const end = (at = NOW) => t.db.update(episodeFixRuns).set({ state: 'not_fixed', finishedAt: at });
+const end = (at = NOW, state: EpisodeFixState = 'not_fixed') => t.db.update(episodeFixRuns).set({ state, finishedAt: at });
 
 /** A Fix Run that grabbed RELEASE for P. */
 async function run(state: EpisodeFixState = 'downloading', downloadId: string | null = OURS) {
@@ -303,8 +304,27 @@ describe('a download of somebody else that names a held episode (edge cases of #
     expect((await janitor([], [failure(), failure({ historyId: 12, targetId: NEXT, downloadId: 'never seen' })], later(30))).did).toEqual([`search ${E}`]);
   });
 
+  it.each([['before', -90 * 60_000], ['during', -60_000]])('that failed %s a run which replaced the file is closed without a search, with the reason', async (_, ago) => {
+    await run('exchanging');
+    keepRows = true;
+    const pack = [failure({ failedAt: new Date(NOW.getTime() + ago) }), failure({ historyId: 10, targetId: P })];
+    expect((await janitor([], pack)).did).toEqual([]);
+    await end(NOW, 'completed');
+    const { did, rows } = await janitor([], pack);
+    // The spare episode has no copy of the run's any more, so its failure is searched as after any other ending.
+    expect(did).toEqual([`search ${P}`]);
+    expect(rows.filter((r) => r.reason === FIX_RUN_DONE_REASON)).toEqual([{ downloadId: 'theirs', action: 'none', reason: FIX_RUN_DONE_REASON }]);
+    expect((await janitor([], pack)).did).toEqual([]);
+    // A download that fails after the run is one like any other.
+    const later = new Date(NOW.getTime() + 3_600_000);
+    expect((await janitor([], [failure({ downloadId: 'new', failedAt: new Date(later.getTime() - 60_000) })], later)).did).toEqual([`search ${E}`]);
+  });
+
   /** The janitor's own client for Sonarr, over a show with these episodes. */
-  async function realJanitor(episodes: Array<{ id: number; season: number; hasFile?: boolean; monitored?: boolean }>) {
+  async function realJanitor(
+    episodes: Array<{ id: number; season: number; hasFile?: boolean; monitored?: boolean }>,
+    o: { queue?: boolean; history?: Array<{ eventType: string; downloadId: string; episodeId: number; at: number }> } = {},
+  ) {
     const sent: string[] = [];
     const command = (what: string) => (sent.push(what), Promise.resolve({ id: 1, name: 'x', status: 'queued' }));
     const none = { getQueueAll: async () => [], getHistorySince: async () => [], getDownloadClientConfig: async () => ({ autoRedownloadFailed: false }) };
@@ -313,7 +333,9 @@ describe('a download of somebody else that names a held episode (edge cases of #
       read: {
         sonarr: {
           ...none,
-          getQueueAll: async () => [record],
+          getQueueAll: async () => (o.queue === false ? [] : [record]),
+          getHistorySince: async (_: Date, type: string) =>
+            (o.history ?? []).filter((h) => h.eventType === type).map((h, i) => ({ id: i + 1, seriesId: SERIES, sourceTitle: h.downloadId, date: new Date(NOW.getTime() + h.at).toISOString(), data: {}, ...h })),
           getSeriesById: async () => ({ id: SERIES, monitored: true }),
           getSeasonMonitoring: async () => [...new Set(episodes.map((e) => e.season))].map((seasonNumber) => ({ seasonNumber, monitored: true })),
           listEpisodes: async () =>
@@ -346,9 +368,49 @@ describe('a download of somebody else that names a held episode (edge cases of #
     ];
     expect(await realJanitor(show)).toEqual({ sent: ['remove', `show ${SERIES}`], actions: ['blocklisted_searched done'] });
     await run();
-    expect(await realJanitor(show)).toEqual({ sent: ['remove', `episodes ${NEXT}`, `season 2 of ${SERIES}`], actions: ['blocklisted_searched done'] });
+    expect(await realJanitor(show)).toEqual({ sent: ['remove', `episodes ${NEXT}`, `season 2 of ${SERIES}`], actions: ['blocklisted_searched done', 'none observed', 'none observed'] });
     // Nothing else is wanted: nothing is searched, and the record does not say so.
-    expect(await realJanitor(show.filter((e) => e.id !== NEXT && e.season === 1))).toEqual({ sent: ['remove'], actions: ['removed_blocklisted done'] });
+    expect(await realJanitor(show.filter((e) => e.id !== NEXT && e.season === 1))).toEqual({ sent: ['remove'], actions: ['removed_blocklisted done', 'none observed', 'none observed'] });
+  });
+
+  const heldOnes = (o: { hasFile?: boolean; monitored?: boolean } = {}) => [{ id: E, season: 1, hasFile: true }, { id: NEXT, season: 1, hasFile: true }, { id: P, season: 1, ...o }];
+  it('and the held ones are searched once the run has ended, those that are still missing and monitored', async () => {
+    await run();
+    keepRows = true;
+    await realJanitor(heldOnes());
+    // For as long as the run is open nothing more happens.
+    expect((await realJanitor(heldOnes(), { queue: false })).sent).toEqual([]);
+    await end();
+    expect((await realJanitor(heldOnes(), { queue: false })).sent).toEqual([`episodes ${P}`]);
+    expect((await realJanitor(heldOnes(), { queue: false })).sent).toEqual([]);
+  });
+  it.each([['has a file by then', { hasFile: true }], ['is not monitored', { monitored: false }]])('but not one that %s', async (_, how) => {
+    await run();
+    keepRows = true;
+    await realJanitor(heldOnes(how));
+    await end();
+    expect((await realJanitor(heldOnes(how), { queue: false })).sent).toEqual([]);
+  });
+
+  it("that failed on the spare episode is searched after the run, although the run's own grab came later", async () => {
+    await run();
+    keepRows = true;
+    const history = [
+      { eventType: 'downloadFailed', downloadId: 'theirs', episodeId: P, at: -30 * 60_000 },
+      { eventType: 'grabbed', downloadId: OURS, episodeId: P, at: -20 * 60_000 },
+    ];
+    expect((await realJanitor(heldOnes(), { queue: false, history })).sent).toEqual([]);
+    await end();
+    expect((await realJanitor(heldOnes(), { queue: false, history })).sent).toEqual([`episodes ${P}`]);
+  });
+  it('but not when somebody else sent for it again', async () => {
+    await run();
+    await end();
+    const history = [
+      { eventType: 'downloadFailed', downloadId: 'theirs', episodeId: P, at: -30 * 60_000 },
+      { eventType: 'grabbed', downloadId: 'another', episodeId: P, at: -20 * 60_000 },
+    ];
+    expect((await realJanitor(heldOnes(), { queue: false, history })).sent).toEqual([]);
   });
 });
 
