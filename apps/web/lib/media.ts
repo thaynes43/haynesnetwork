@@ -9,6 +9,9 @@ export type ArrKindName = 'sonarr' | 'radarr' | 'lidarr';
 // detail view and both dialogs agree on the shape carried into the tRPC mutations.
 export type ActionScope = 'item' | 'show' | 'season' | 'episode' | 'artist' | 'album';
 
+/** Client mirror of @hnet/domain OPEN_FIX_STATUSES (this file never imports domain). */
+export const OPEN_FIX_STATUSES: ReadonlySet<string> = new Set(['pending', 'actioned', 'search_triggered']);
+
 export interface ActionTarget {
   scope: ActionScope;
   /** What the dialog names in its copy, e.g. 'S01E02 · Chapter 2' / 'Season 2' / a title. */
@@ -17,7 +20,7 @@ export interface ActionTarget {
   childId?: number;
   /** Sonarr season number — for 'season'. */
   seasonNumber?: number;
-  /** One episode: it has a file on disk (never sent; "See every release" is for a missing episode, and an empty end says the file is still there). */
+  /** One episode: it has a file on disk (never sent; "See every release" is for a missing episode). */
   hasFile?: boolean;
 }
 
@@ -279,7 +282,7 @@ export function actionPhaseCopy(input: {
   message?: string;
   /** A repair of this is still open, so nothing can be tried again from the app. */
   held?: boolean;
-  /** The file it had is known to be there still: it had one, and this action removed nothing. */
+  /** The file it had is known to be there still, as this text is shown. */
   fileKept?: boolean;
 }): string {
   const manager = ARR_MANAGER_NAMES[input.kind] ?? 'the manager';

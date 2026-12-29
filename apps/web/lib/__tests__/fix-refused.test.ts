@@ -2,7 +2,7 @@
 // DESIGN-005 D-15 (OP1559) — what the Fix dialogs show when a Fix is refused because a copy is already in the queue: the
 // outcome with "Done" in place of the form, as information (on its way) or a warning (stopped), never as a red error.
 // The real dialogs over the real tRPC client and React Query, with a stubbed link in place of the network.
-import { act, createElement } from 'react';
+import { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TRPCClientError, type TRPCLink } from '@trpc/client';
@@ -34,6 +34,11 @@ let host: HTMLElement;
 let client: QueryClient;
 let guideOn: boolean;
 let answers: Record<string, unknown>;
+/** Calls that wait until the test answers them, and every call made, in order. */
+let held: Record<string, () => void>;
+let holding: Set<string>;
+let asked: string[];
+let target: typeof TARGET | null;
 const onSubmitted = vi.fn<() => void>();
 const onSearched = vi.fn<(search: unknown) => void>();
 const onClose = vi.fn<() => void>();
@@ -42,6 +47,7 @@ const link: TRPCLink<AppRouter> =
   () =>
   ({ op }) =>
     observable((observer) => {
+      asked.push(op.path);
       const data =
         op.path === 'fix.guideConfig'
           ? {
@@ -55,13 +61,38 @@ const link: TRPCLink<AppRouter> =
           : op.path === 'fix.titleFlags'
             ? { flags: [], remapOn: false }
             : answers[op.path];
-      if (data instanceof Error) {
-        observer.error(data as never);
-        return;
-      }
-      observer.next({ result: { type: 'data', data } });
-      observer.complete();
+      const answer = () => {
+        if (data instanceof Error) {
+          observer.error(data as never);
+          return;
+        }
+        observer.next({ result: { type: 'data', data } });
+        observer.complete();
+      };
+      if (holding.has(op.path)) held[op.path] = answer;
+      else answer();
     });
+
+/** The title page's part: it keeps the dialog mounted and opens and closes it. */
+function Page() {
+  const [open, setOpen] = useState(true);
+  return createElement(
+    'div',
+    null,
+    createElement('button', { onClick: () => setOpen(true) }, PAGE_BUTTON),
+    createElement(FixDialog, {
+      open,
+      onClose: () => {
+        onClose();
+        setOpen(false);
+      },
+      item: { id: ID, arrKind: 'sonarr', title: 'The Show' },
+      target,
+      onSubmitted,
+      onSearched,
+    }),
+  );
+}
 
 async function show() {
   const api = trpc.createClient({ links: [link] });
@@ -70,18 +101,7 @@ async function show() {
       createElement(
         trpc.Provider,
         { client: api, queryClient: client } as never,
-        createElement(
-          QueryClientProvider,
-          { client },
-          createElement(FixDialog, {
-            open: true,
-            onClose,
-            item: { id: ID, arrKind: 'sonarr', title: 'The Show' },
-            target: TARGET,
-            onSubmitted,
-            onSearched,
-          }),
-        ),
+        createElement(QueryClientProvider, { client }, createElement(Page)),
       ),
     );
     await vi.advanceTimersByTimeAsync(20);
@@ -89,13 +109,43 @@ async function show() {
   await settle();
 }
 const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(20)));
+const PAGE_BUTTON = 'Open it again';
 const buttons = () =>
-  [...host.querySelectorAll('button')].map((b) => b.textContent).filter((t) => t !== '');
+  [...host.querySelectorAll('button')]
+    .map((b) => b.textContent)
+    .filter((t) => t !== '' && t !== PAGE_BUTTON);
 async function press(name: string) {
   const button = [...host.querySelectorAll('button')].find((b) => b.textContent === name);
   if (!button) throw new Error(`no "${name}" among ${buttons().join(', ')}`);
   await act(async () => {
     button.click();
+    await vi.advanceTimersByTimeAsync(20);
+  });
+  await settle();
+}
+
+const FIXED = {
+  id: ID,
+  pathTaken: 'blocklist_search',
+  targetLabel: TARGET.label,
+  grabBlocked: true,
+  fileRemoved: false,
+};
+/** The guide asks one question at a time. */
+async function submitNow() {
+  for (let i = 0; i < 4 && !buttons().includes('Submit fix'); i += 1) await press('Next');
+  await press('Submit fix');
+}
+async function close() {
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+    await vi.advanceTimersByTimeAsync(20);
+  });
+}
+async function answerNow(path: string) {
+  await act(async () => {
+    holding.delete(path);
+    held[path]!();
     await vi.advanceTimersByTimeAsync(20);
   });
   await settle();
@@ -110,6 +160,10 @@ beforeEach(() => {
   root = createRoot(host);
   guideOn = false;
   answers = {};
+  held = {};
+  holding = new Set();
+  asked = [];
+  target = TARGET;
   onSubmitted.mockClear();
   onSearched.mockClear();
   onClose.mockClear();
@@ -186,6 +240,8 @@ describe.each([
     await submitFix(refused(MOVING, { appCode: 'FIX_REFUSED', refusal: 'on_its_way' }));
     await press('Done');
     expect(onClose).toHaveBeenCalledTimes(1);
+    expect(buttons()).toEqual([]);
+    await press(PAGE_BUTTON);
     if (!on) expect(buttons()).toContain('Submit fix');
   });
 
@@ -207,11 +263,103 @@ describe.each([
     await press('Search again');
     expect(onSearched).toHaveBeenCalledWith({
       input: expect.objectContaining({ mediaItemId: ID, scope: 'episode', targetChildId: 5 }),
-      label: TARGET.label,
     });
-    // This Fix removed nothing and the episode has a file, so that is known.
-    expect(host.textContent).toContain(
-      'No other copy was found. The current file is still there. Staff can take it from here.',
+  });
+
+  it('"Search again" still reaches the title page when the dialog is closed before the answer', async () => {
+    guideOn = on;
+    answers['fix.create'] = FIXED;
+    answers['fix.progress'] = { phase: 'nothing_found' };
+    answers['fix.forceSearch'] = { outcome: 'searched', download: null };
+    answers['fix.searchProgress'] = { phase: 'searching' };
+    holding.add('fix.forceSearch');
+    await show();
+    await submitNow();
+    await press('Search again');
+    await close();
+    expect(onSearched).not.toHaveBeenCalled();
+    await answerNow('fix.forceSearch');
+    expect(onSearched).toHaveBeenCalledWith({
+      input: expect.objectContaining({ mediaItemId: ID, scope: 'episode', targetChildId: 5 }),
+    });
+
+    // The next Fix in this dialog follows itself, not that search.
+    await press(PAGE_BUTTON);
+    asked = [];
+    await submitNow();
+    expect(asked).toContain('fix.progress');
+    expect(asked).not.toContain('fix.searchProgress');
+    expect(buttons()).toContain('Search again');
+  });
+
+  it('"Search again" answered during the next Fix in the same dialog leaves that Fix alone', async () => {
+    guideOn = on;
+    answers['fix.create'] = FIXED;
+    answers['fix.progress'] = { phase: 'nothing_found' };
+    answers['fix.forceSearch'] = { outcome: 'searched', download: null };
+    holding.add('fix.forceSearch');
+    await show();
+    await submitNow();
+    await press('Search again');
+    await close();
+    await press(PAGE_BUTTON);
+    await submitNow();
+    expect(buttons()).toContain('Search again');
+    await answerNow('fix.forceSearch');
+    expect(onSearched).toHaveBeenCalledTimes(1);
+    expect(asked).not.toContain('fix.searchProgress');
+  });
+
+  it('a Fix answered after the dialog was closed refreshes the page and is not what the next open shows', async () => {
+    guideOn = on;
+    answers['fix.create'] = FIXED;
+    answers['fix.progress'] = { phase: 'searching' };
+    holding.add('fix.create');
+    await show();
+    await submitNow();
+    await close();
+    await answerNow('fix.create');
+    expect(onSubmitted).toHaveBeenCalled();
+    await press(PAGE_BUTTON);
+    expect(host.querySelector('.action-progress')).toBeNull();
+  });
+});
+
+describe('the classic dialog with its own episode picker', () => {
+  const pick = async (id: number) => {
+    const select = host.querySelector('select')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(
+        select,
+        String(id),
+      );
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(20);
+    });
+  };
+
+  it('keeps the episode that was sent: the picker is off meanwhile, and the ticket names that episode', async () => {
+    target = null;
+    answers['ledger.children'] = [
+      { arrChildId: 5, label: 'S01E05 · The Test', hasFile: true, seasonNumber: 1 },
+      { arrChildId: 6, label: 'S01E06 · Another', hasFile: true, seasonNumber: 1 },
+    ];
+    answers['fix.create'] = refused(STOPPED, {
+      appCode: 'FIX_REFUSED',
+      refusal: 'download_stopped',
+    });
+    holding.add('fix.create');
+    await show();
+    await pick(5);
+    await submitNow();
+    expect(host.querySelector('select')!.disabled).toBe(true);
+    await pick(6);
+    await answerNow('fix.create');
+    const href = decodeURIComponent(
+      host.querySelector('.status-note a')!.getAttribute('href')!.replace(/\+/g, ' '),
     );
+    expect(href).toContain('S01E05 · The Test');
+    expect(href).toContain('episode=5');
+    expect(href).not.toContain('Another');
   });
 });

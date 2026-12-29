@@ -1702,14 +1702,18 @@ episode, so the server answers `retryAllowed: false` with `askStaff: true` when 
 `nothing_found`, `stalled` or `failed` and such a request is open: on the episode, on its season or on the whole title.
 A subtitle request holds nothing. The unproved ends in the table, and an observed download that is stuck, answer the
 same. The sentence is "No new copy was found. Staff can take it from here.", or "No other copy was found. The current
-file is still there. …" when the episode had a file and the action did not remove it. "Ask staff" opens a prefilled
-ticket and looks like the small button it replaces. It stands in the place each surface already reserves for the button
-(the live block's retry slot, the title page's action slot), so nothing moves (hard rule 9). A Release Pick or a staff
-replacement that alone holds the episode keeps Force Search on the title page, because it can still add their finished
-download (P4 decision 38). A search started from the title or by "Search again" in a Fix keeps its row while the request
-holds the episode, for as long as the page is open; the row lets go when the request ends. A search leaves no durable
-row (ADR-028), so after a reload only an open Fix on that episode shows there. An end that is only waiting to be saved,
-a failed download the next sync settles, seasons, movies and music are unchanged.
+file is still there. …" when that is known as the text is shown: the live episode list has the file, and the episode's
+own open Fix holds it. A season or title request, or a Repair Request, leaves the file unmentioned. "Ask staff" opens a
+prefilled ticket and looks like the small button it replaces. It stands in the place each surface already reserves for
+the button (the live block's retry slot, the title page's action slot), so nothing moves (hard rule 9). A Release Pick
+or a staff replacement that alone holds the episode keeps Force Search on the title page, because it can still add their
+finished download (P4 decision 38). A search started from the title or by "Search again" in a Fix keeps its row while
+the request holds the episode, for as long as the page is open; the row lets go when the request ends. A held answer is
+read again about once a minute while the page is visible, so it lets go without a reload. When the search or Fix is not
+known any more (`NOT_FOUND`) the row lets go too; on any other error it keeps its last answer and tries again a minute
+later. An ended action that nothing holds is not read again. A search leaves no durable row (ADR-028), so after a reload
+only an open Fix on that episode shows there. An end that is only waiting to be saved, a failed download the next sync
+settles, seasons, movies and music are unchanged.
 
 **On the title page** a held episode shows the sentence as text under its row, not only in the chip's tooltip. The line
 comes with the page's load and keeps its space if the hold ends during the visit (hard rule 9).

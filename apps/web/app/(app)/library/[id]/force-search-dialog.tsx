@@ -367,7 +367,6 @@ function QueueAwareForceSearch({
                 staffAbout={{ mediaItemId: item.id, episodeId: done.input.targetChildId ?? null, label: done.targetLabel }}
                 retryLabel="Search again"
                 retryPending={search.isPending}
-                fileKept={target?.hasFile === true}
               />
               {releasePickOn && live.progress?.phase === 'nothing_found' && !live.progress.askStaff ? (
                 <section className="repair-guide__group release-pick__entry">
@@ -767,7 +766,6 @@ function ClassicForceSearchDialog({
             onRetry={() => search.mutate({ ...done.input })}
             retryLabel="Search again"
             retryPending={search.isPending}
-            fileKept={target?.hasFile === true}
           />
           <p className="muted">
             You can close this. The live status stays on the title until it finishes.

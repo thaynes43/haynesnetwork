@@ -24,7 +24,7 @@
 // (`modal--guide`) and only its body scrolls, so a step that replaces another never moves anything else. Copy follows
 // the owner's rules: plain, friendly, no em-dashes, no names, links where there is somewhere to go.
 import Link from 'next/link';
-import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ConsumeLink } from '@hnet/ui';
 import { trpc, type RouterOutputs } from '@/lib/trpc-client';
 import { ticketComposeHref } from '@/lib/ticket-compose-link';
@@ -70,6 +70,7 @@ import { REMAP_CHOICE_LABELS, remapKindFor, titleFlagText } from '@/lib/remap-gu
 import { Modal } from '@/components/modal';
 import {
   ActionProgressBlock,
+  grainOf,
   useActionProgress,
   type ProgressSource,
   type SearchProgressInput,
@@ -106,7 +107,7 @@ export interface RepairGuideProps {
   knownIssueServers: readonly string[];
   onSubmitted: () => void;
   /** "Search again" started a search: the title page follows it too, and refreshes. */
-  onSearched: (search: { input: SearchProgressInput; label: string }) => void;
+  onSearched: (search: { input: SearchProgressInput }) => void;
   /** DESIGN-055 D-10 (PLAN-077 P3) — opened from a Seerr report: the reason its type points at, preselected. */
   initialReason?: FixReasonName | null;
   /** D-11 — a short note above the guide's steps when it opened from a Seerr report. */
@@ -132,8 +133,6 @@ interface DoneState {
   grabBlocked?: boolean;
   fileRemoved?: boolean;
   mayFindOldRelease?: boolean;
-  /** The target had a file and this Fix did not remove it. */
-  fileKept: boolean;
 }
 
 type AudioPreview = RouterOutputs['fix']['audioPreference'];
@@ -262,9 +261,8 @@ export function RepairGuide({
   const picked = (children.data ?? []).find((c) => c.arrChildId === pickedChild);
   const effectiveTarget: ActionTarget | null =
     target ??
-    (isTv && pickedChild !== '' ? { scope: 'episode', childId: pickedChild, label: picked?.label ?? '', hasFile: picked?.hasFile } : null);
+    (isTv && pickedChild !== '' ? { scope: 'episode', childId: pickedChild, label: picked?.label ?? '' } : null);
   const scopeInput = targetToInput(effectiveTarget);
-  const targetHasFile = effectiveTarget?.hasFile === true;
   const isSeason = effectiveTarget?.scope === 'season';
   const isEpisode = effectiveTarget?.scope === 'episode';
   const titleFlags = trpc.fix.titleFlags.useQuery(
@@ -354,31 +352,32 @@ export function RepairGuide({
         grabBlocked: result.grabBlocked,
         fileRemoved: result.fileRemoved,
         mayFindOldRelease: result.mayFindOldRelease,
-        fileKept: result.fileRemoved === false && targetHasFile,
-        searchInput: {
-          mediaItemId: variables.mediaItemId,
-          scope: variables.scope,
-          targetChildId: variables.targetChildId,
-          seasonNumber: variables.seasonNumber,
-        },
+        searchInput: grainOf(variables),
       });
       setStep('done');
       onSubmitted();
     },
   });
+  /** One per opening, as in the classic dialog: an answer that lands after a close changes only the title page. */
+  const visit = useRef(0);
   const retrySearch = trpc.fix.forceSearch.useMutation({
-    onError: (err) => setError(describeGuideError(err)),
-    onSuccess: (result) => {
-      setError(null);
+    onMutate: () => visit.current,
+    onError: (err, _variables, sentIn) => {
+      if (sentIn === visit.current) setError(describeGuideError(err));
+    },
+    onSuccess: (result, variables, sentIn) => {
+      // The dialog may have been closed meanwhile: the page is still told, but the next Fix starts clean.
+      const here = sentIn === visit.current;
+      if (here) setError(null);
       if (result.outcome === 'on_its_way' || result.outcome === 'stopped') {
         // Nothing was searched, so there is no new search to follow: follow what is already there.
-        setOnItsWay({ state: result.outcome, download: result.download ?? null, at: Date.now() });
+        if (here) setOnItsWay({ state: result.outcome, download: result.download ?? null, at: Date.now() });
         onSubmitted();
         return;
       }
-      setRetried(true);
+      if (here) setRetried(true);
       void utils.fix.searchProgress.invalidate();
-      if (done !== null) onSearched({ input: done.searchInput, label: done.targetLabel ?? item.title });
+      onSearched({ input: grainOf(variables) });
     },
   });
   /** A copy was found but its download has stopped: the way on is staff (DESIGN-005 D-15). */
@@ -399,6 +398,7 @@ export function RepairGuide({
   const live = useActionProgress(source, { onTerminal: () => onSubmitted() });
 
   function close() {
+    visit.current += 1;
     setStep(firstStep);
     setPickedChild('');
     setChosen(new Set());
@@ -1199,7 +1199,6 @@ export function RepairGuide({
                       onRetry={() => retrySearch.mutate({ ...done.searchInput })}
                       retryLabel="Search again"
                       retryPending={retrySearch.isPending}
-                      fileKept={done.fileKept}
                       staffAbout={{
                         mediaItemId: item.id,
                         episodeId: item.arrKind === 'sonarr' ? (done.searchInput.targetChildId ?? null) : null,

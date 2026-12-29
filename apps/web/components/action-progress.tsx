@@ -5,12 +5,13 @@
 // the phase is non-terminal (stop on terminal/unmount — never a polling storm), and
 // render the live phase as a compact chip (button slots, table rows) or the full
 // dialog block (big meter + plain-language copy + retry + per-child roll-up).
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { trpc } from '@/lib/trpc-client';
 import { PhaseChip, ProgressMeter } from '@hnet/ui';
 import {
   ACTION_PHASE_LABELS,
+  OPEN_FIX_STATUSES,
   actionPhaseCopy,
   actionPhaseTone,
   formatEta,
@@ -43,6 +44,12 @@ export interface SearchProgressInput {
   seasonNumber?: number;
 }
 
+/** The grain a Fix or Force Search was sent for, from its own variables: what a dialog shows can change meanwhile. */
+export function grainOf(sent: SearchProgressInput): SearchProgressInput {
+  const { mediaItemId, scope, targetChildId, seasonNumber } = sent;
+  return { mediaItemId, scope, targetChildId, seasonNumber };
+}
+
 /**
  * What to poll: a fix row's progress, the latest force-search on a grain, or (DESIGN-055 D-06, PLAN-077 P5) a Repair
  * Request that grabbed a release from the Release Pick (`fix.repairProgress`).
@@ -58,6 +65,8 @@ export type ProgressSource =
 const FAST_POLL_MS = 2_500;
 export const SLOW_POLL_MS = 5_000;
 export const TABLE_POLL_MS = 8_000;
+/** An ended action that an open request still holds: read now and then, so it lets go by itself (OP1559). */
+const HELD_POLL_MS = 60_000;
 
 const PLACEHOLDER_UUID = '00000000-0000-0000-0000-000000000000';
 
@@ -69,7 +78,9 @@ function nextPollMs(query: PollableQueryState, slowMs: number): number | false {
   // A vanished anchor (e.g. the search event aged out) has nothing to poll.
   if (query.state.error?.data?.code === 'NOT_FOUND') return false;
   const data = query.state.data;
-  if (data && isTerminalActionPhase(data.phase) && !data.awaitingSync) return false;
+  if (data && isTerminalActionPhase(data.phase) && !data.awaitingSync) {
+    return data.askStaff ? HELD_POLL_MS : false;
+  }
   const phase = data?.phase;
   return phase === 'grabbed' || phase === 'downloading' || phase === 'importing'
     ? FAST_POLL_MS
@@ -88,7 +99,8 @@ export interface UseActionProgressResult {
  * Poll the progress source. `source: null` disables entirely (no query, no poll).
  * `onTerminal` fires once per terminal transition (refresh hooks — e.g. re-arming
  * the Fix button state on the item), and again when an ended action stops, or starts,
- * being held by an open request (`askStaff`).
+ * being held by an open request (`askStaff`). A held answer is read again about once a minute while the page is visible;
+ * when what it was about is not known any more, it counts as not held.
  */
 export function useActionProgress(
   source: ProgressSource | null,
@@ -136,7 +148,12 @@ export function useActionProgress(
         : source?.kind === 'repair'
           ? repairQuery
           : null;
-  const progress = (active?.data as ActionProgressData | undefined) ?? null;
+  const answer = (active?.data as ActionProgressData | undefined) ?? null;
+  const gone = active?.error?.data?.code === 'NOT_FOUND';
+  const progress = useMemo(
+    () => (answer?.askStaff && gone ? { ...answer, askStaff: undefined, retryAllowed: undefined } : answer),
+    [answer, gone],
+  );
 
   // Fire onTerminal once per ENTRY into a terminal phase — a later non-terminal
   // observation (e.g. a retry re-opened the window) re-arms it. An answer that is being
@@ -272,8 +289,34 @@ export interface ActionProgressBlockProps extends UseActionProgressResult {
   retryPending?: boolean;
   /** Who the "Ask staff" ticket is about, shown in the retry's place when only staff can move it on. */
   staffAbout?: StaffAbout;
-  /** The target had a file and this action did not remove it, so an empty end can say it is still there. */
-  fileKept?: boolean;
+}
+
+/**
+ * "The current file is still there" is said only when it is known as the text is shown: the live episode list, read
+ * after the text appeared, has the file, and the episode's own open Fix holds it. A season or title request may have
+ * removed files, and any other request is not in the title's Fix list, so then nothing is said (OP1559).
+ */
+function HeldCopy({ about, progress, kind }: { about: StaffAbout; progress: ActionProgressData; kind: ArrKindName }) {
+  const { mediaItemId, episodeId } = about;
+  const enabled = progress.phase === 'nothing_found' && episodeId !== null;
+  const children = trpc.ledger.children.useQuery({ mediaItemId }, { enabled, staleTime: 0 });
+  const detail = trpc.ledger.detail.useQuery({ id: mediaItemId }, { enabled, staleTime: 0 });
+  const read = [children, detail].every((q) => q.isSuccess && q.isFetchedAfterMount);
+  const episode = children.data?.find((c) => c.arrChildId === episodeId);
+  const open = (detail.data?.fixes ?? []).filter(
+    (f) => OPEN_FIX_STATUSES.has(f.status) && f.reason !== 'missing_subtitles',
+  );
+  const own = open.some((f) => f.targetScope === 'episode' && f.targetArrChildId === episodeId);
+  const wider = open.some(
+    (f) => f.targetScope === 'item' || (f.targetScope === 'season' && f.targetSeason === episode?.seasonNumber),
+  );
+  return actionPhaseCopy({
+    phase: progress.phase,
+    kind,
+    message: progress.message,
+    held: true,
+    fileKept: enabled && read && episode?.hasFile === true && own && !wider,
+  });
 }
 
 /**
@@ -291,7 +334,6 @@ export function ActionProgressBlock({
   retryLabel = 'Search again',
   retryPending = false,
   staffAbout,
-  fileKept,
 }: ActionProgressBlockProps) {
   const phase = progress?.phase ?? null;
   const terminal = phase !== null && isTerminalActionPhase(phase);
@@ -318,15 +360,18 @@ export function ActionProgressBlock({
             ? 'Checking status…'
             : progress.label !== undefined && progress.message !== undefined
               ? progress.message
-              : actionPhaseCopy({
-                  phase: progress.phase,
-                  kind,
-                  progressPct: progress.progressPct,
-                  etaSeconds: progress.etaSeconds,
-                  message: progress.message,
-                  held: progress.askStaff,
-                  fileKept,
-                })}
+              : progress.askStaff && staffAbout ? (
+                  <HeldCopy about={staffAbout} progress={progress} kind={kind} />
+                ) : (
+                  actionPhaseCopy({
+                    phase: progress.phase,
+                    kind,
+                    progressPct: progress.progressPct,
+                    etaSeconds: progress.etaSeconds,
+                    message: progress.message,
+                    held: progress.askStaff,
+                  })
+                )}
       </p>
       {/* The retry slot is ALWAYS rendered (reserved height) — it fills in on the
           never-stuck terminals instead of appearing and pushing the dialog taller. */}

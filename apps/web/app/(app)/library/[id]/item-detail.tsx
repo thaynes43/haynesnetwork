@@ -32,6 +32,7 @@ import {
   EVENT_TYPE_LABELS,
   FIX_REASON_LABELS,
   FIX_STATUS_LABELS,
+  OPEN_FIX_STATUSES,
   RESOLUTION_LABELS,
   fixStatusTone,
   formatBytes,
@@ -87,9 +88,6 @@ type PendingAction = {
   seerrIssueId?: number | null;
 };
 
-/** Client mirror of @hnet/domain OPEN_FIX_STATUSES (lib/media never imports domain). */
-const OPEN_FIX_STATUSES = new Set(['pending', 'actioned', 'search_triggered']);
-
 /** An open fix row as ledger.detail returns it (the lock's data source). */
 interface OpenFixRow {
   id: string;
@@ -123,7 +121,6 @@ function searchInputKey(kind: ArrKindName, input: SearchProgressInput): string {
 
 interface LiveSearch {
   input: SearchProgressInput;
-  label: string;
 }
 
 /**
@@ -468,10 +465,10 @@ export function ItemDetail({
         (f.targetSeason ?? null) === seasonNumber,
     ) ?? null;
 
-  const registerSearch = (search: { input: SearchProgressInput; label: string }) => {
+  const registerSearch = ({ input }: LiveSearch) => {
     setLiveSearches((prev) => ({
       ...prev,
-      [searchInputKey(kindName, search.input)]: search,
+      [searchInputKey(kindName, input)]: { input },
     }));
     refresh();
   };
@@ -576,7 +573,7 @@ export function ItemDetail({
                 const flag = scope === 'episode' ? flagByEpisode.get(child.arrChildId) : undefined;
                 setAction({
                   mode: 'fix',
-                  target: { scope, childId: child.arrChildId, label: child.label, hasFile: child.hasFile },
+                  target: { scope, childId: child.arrChildId, label: child.label },
                   reason: flag ? 'wrong_content' : null,
                 });
               }}
