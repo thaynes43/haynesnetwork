@@ -1,6 +1,6 @@
 # PLAN-092: Native book lists (OP1504)
 
-- **Status:** Installed 2026-12-28 in v0.129.0. Personal acceptance is open. Execution: `haynesnetwork-1228-174752`.
+- **Status:** Installed; v0.130.0 is live since 2026-12-29 03:09Z. The owner accepted search and sign-in on v0.129.1 (2026-12-28, 19:41 ET). The both-formats request is not accepted yet. Execution: `haynesnetwork-1229-004252`.
 - **Design:** ADR-127, ADR-128 (a request looks for both formats, 2026-12-29), DESIGN-056. Coordinator: `haynesnetwork-1225-134723`. The tracker item is OP1504; progress and evidence live there.
 
 | Slice | Scope | Depends on |
@@ -40,7 +40,7 @@ S3 also closes a gap found on 2026-12-28: a Kavita series holding several books 
 
 ### Still open
 
-- **Personal acceptance.** Nobody has signed in and used the live page yet. Check: search, save, reload, request the book, then see both formats move on after the hourly run (:41). Since ADR-128 the page has one Request book button per book (see below).
+- **Personal acceptance.** The owner accepted search and sign-in on v0.129.1 (2026-12-28, 19:41 ET: "Works but ...", which led to ADR-128). Still open for v0.130.0: My requests shows a book once with both formats, and one Request book press moves both on after the hourly run (:41).
 - **Ebooks, OP1539.** The app has read nothing from Kavita since 2026-12-19, because Kavita 0.9.2.0 refuses the admin password. Ebooks added since then do not match, and an ebook request cannot turn to "In your library". Audiobooks are not affected. The sign-in choice is with the owner.
 - **Who sees it.** The page sits behind the `integrations` section. Opening it to more roles is the owner's decision.
 
@@ -52,6 +52,18 @@ Owner ruling, 2026-12-29: "We should always look for both regardless of what is 
 - **Page.** One "Request book" per book in Find and My lists, the two formats' states side by side, and the line on what a press does; My requests is one row per book, newest first request first, with no buttons. DESIGN-056 D-04 to D-06, D-08, D-09; PRD R-273; glossary T-351.
 - **Rollout.** Old pages keep working (a `format` is accepted and ignored). A new page that gets an old pod's My requests answer (no `formats`) reads it as no requests rather than failing, until a new pod answers. An older pod during the rollout can still make one-format rows; the next pass adds their twins. Live rows from v0.129.x, if any, get their twins at the first run after release.
 - **Open check, not changed here.** Format pairing is out of this change's scope. Its want check reads only `pairing` rows (and its id reuse only `goodreads` and `pairing`), so once a list request's ebook lands in the library, pairing may add its own audiobook want beside the list's open audiobook row. That was already possible for a one-format list request before ADR-128; whether it doubles a queue or a search should be checked before the next pairing change.
+
+**Live as v0.130.0, 2026-12-29 03:09Z.** #1106 (`d1de4651`), release #1107 (`cf132991`), haynes-ops #5587 (`512605b4`),
+digest `sha256:2e7bacc1…`. Web 3/3, all 26 CronJob templates on it, no older pod. No migration.
+
+- `book-search-live.ts` in each web pod, real Open Library: 14 of 15 on the first run. "Educated" on one pod got no fresh
+  answer in 14.2 s and fell back to an earlier saved one. The rerun on that pod passed 5 of 5 ("Educated" 8.2 s). The
+  release changed no search code. The script does not print why a search failed, so the cause is not proved.
+- Signed out: the page answers 307 to sign-in with its return address; `bookLists.requests` and `bookLists.request` answer 401.
+- Independent review of three heads, final verdict merge on `f372e9e1`. The check that stops one format reusing another
+  work's book is proved by mutation: "looks up its own book when its other format, handled later, points at another work"
+  fails when only that check is removed.
+- **Not tested live:** a signed-in press, and a real request going through both formats. None was made.
 
 ## State at the 2026-12-25 pause (historical)
 
