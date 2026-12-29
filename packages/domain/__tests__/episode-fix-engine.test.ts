@@ -4011,6 +4011,8 @@ describe('a download that Sonarr never wrote down, with Sonarr back at once (rig
     expect(at).toHaveLength(1);
     expect(at[0]! - back).toBeLessThanOrEqual(10_000);
     expect(s.removed).toEqual([nzo('g1')]);
+    // Its video stays on the download disk. The ticket and `fix-show` name it.
+    expect(leftFolders((await read(runId)).attempts)).toEqual([expect.stringContaining('/dl/')]);
     s.round();
     untouched();
     expect((await toEnd(runId)).run.state).toBe('completed');

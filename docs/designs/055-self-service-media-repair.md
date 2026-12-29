@@ -2450,7 +2450,7 @@ Compared with the source of 5.2.0, neither stand-in shows this:
 | With "new NZB on failure" on, a failed job can bring another one from the indexer | Off on the live system |
 | For a download of one file, the history names that file and not its folder | The report then names the file as left over |
 
-**With a real SABnzbd 5.2.0 (runs 024 to 031, 2026-12-29).** SABnzbd itself, unmodified but for a gate that can hold its
+**With a real SABnzbd 5.2.0 (runs 024 to 032, 2026-12-29).** SABnzbd itself, unmodified but for a gate that can hold its
 verification, repair or unpacking. Its 66 Python source files are identical to those of the live pod. It has the live settings:
 `no_dupes` 3, `backup_for_duplicates` on with no folder for saved .nzb files, direct unpack on, pre-check off, hopeless jobs
 failed, history kept. It fetches generated videos, posted as RAR parts with par2, from a local news server stub. Sonarr is the
@@ -2481,13 +2481,14 @@ emptied both lists, so that guard is needed. The jobs of other people, their row
 | The same release is another person's job, before or after our grab, with the grab recorded | Theirs was never asked for. Before: the run waits. After: only ours was removed | The same |
 | The same, with a grab that Sonarr did not write down | Before: only ours was removed. After: two jobs that can be ours, so neither was touched, and staff get both ids | The same |
 | Sonarr killed before it wrote the grab down, away until the app had removed the job | Removed in SABnzbd, nothing of it on the disk, the same release taken again | The same |
-| The same, a small job, Sonarr back 0 to 20 seconds later | See the next paragraph | Removed 25 to 28 seconds after Sonarr's start, 2 to 5 seconds before its first round. 12 runs, the old file never lost |
+| The same, a small job, Sonarr back 0 to 20 seconds later | Removed 4 to 7 seconds after Sonarr's start. 5 runs, the old file never lost | Removed 25 to 28 seconds after Sonarr's start, 2 to 5 seconds before its first round. 12 runs, the old file never lost |
 | Both away, SABnzbd back after 100 seconds and Sonarr after 140 | Removed 2.4 seconds after SABnzbd answered | Removed 68 seconds after it, when Sonarr was back |
 | SABnzbd restarts during the removal, Sonarr is back a minute after it | Removed 9 seconds after SABnzbd answered | Not asked again until the next pass, 22 seconds after Sonarr was back |
 
 - **Found: only Sonarr's timing kept the old file.** A finished job that nothing holds was removed 20 seconds after Sonarr answered
   again, because the app first waited for Sonarr to list it. That was 2 to 5 seconds before Sonarr's first round, which comes 30
   seconds after its start. Decision 11 has the rule now: the app asks Sonarr's history once more and removes the job at once.
+  Sonarr also has a round 5 seconds after any grab. On the rig that was the run's own next one, 7 seconds after the removal.
 - **Found: 10 minutes lost on every failed download, and a good release burnt after the app's own removal.** Decisions 3 and 11
   have the rules now.
 - **Found: the app stopped hearing SABnzbd.** While both were away the time for one answer doubled with every refused connection.
@@ -2548,7 +2549,7 @@ shorter hold.
 
 | What | Why it stays | What it can cost |
 |---|---|---|
-| Sonarr stops, or gives up on a client that takes more than 100 seconds to answer, between its download client taking our grab and its history recording it | Nothing holds that download, and Sonarr's first round imports it. A live worker takes it out within the same pass, in the client itself when Sonarr is away and the client will soon have fetched it. **Known limit: that needs a pass that is running.** Sonarr's first round comes 30 seconds after its start. When the worker dies as well, as when the node of both restarts, or when a pass ends after its 30 minutes with the job still there, the next pass can come too late. See "How long nobody looks" below | The old file, replaced by a copy no one checked. It is the release the run had chosen. The run ends `superseded` and staff are told |
+| Sonarr stops, or gives up on a client that takes more than 100 seconds to answer, between its download client taking our grab and its history recording it | Nothing holds that download, and Sonarr's first round imports it. A live worker takes it out within the same pass, in the client itself when Sonarr is away and the client will soon have fetched it. **Known limit: that needs a pass that is running.** Sonarr's first round comes 30 seconds after its start, or 5 seconds after any other grab. When the worker dies as well, as when the node of both restarts, or when a pass ends after its 30 minutes with the job still there, the next pass can come too late. See "How long nobody looks" below | The old file, replaced by a copy no one checked. It is the release the run had chosen. The run ends `superseded` and staff are told |
 | A download that nothing holds is being unpacked, so the client ignores its delete, and Sonarr's round comes in the last seconds before the next request | The client has no other way to stop it | The same as above. The run then says that it was its own download |
 | An older image of this app runs while a run is open | It does not know the hold | The old file. OPS-020 forbids a rollout or rollback with a run open |
 | The finished job, or an older one of the episode, is retried in either SABnzbd, or the same release is grabbed for E, just before Sonarr's next round | Sonarr imports within about a minute, and the worker looks about every two | The old file, replaced by a copy no one checked. It is the same release the run had chosen |
