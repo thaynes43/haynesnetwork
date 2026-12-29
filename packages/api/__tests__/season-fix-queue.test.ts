@@ -465,6 +465,24 @@ describe('"Search again" after a Fix that did not act on every episode', () => {
     }
   });
 
+  it('searches an episode with no download record that the Fix searched too', async () => {
+    await setRepairGuideRemedies({ db: tdb.db, remedies: { ...allRemediesOff(), replacement_preview: true }, actorId: null });
+    resetReleaseSearchState();
+    // E3 is on disk with no record. The Fix searches it by id beside a copy, or with the whole season when nothing is queued.
+    for (const before of [[{ episode: 2 }], []]) {
+      let queued: Queued[] = before;
+      const t = await season({ grabs: { 1: ['a'], 2: ['b'] }, queue: () => queued });
+      await t.fix();
+      expect(t.searched()).toEqual([
+        before.length > 0
+          ? { name: 'EpisodeSearch', episodeIds: [t.id(1), t.id(3), t.id(4)] }
+          : { name: 'SeasonSearch', seriesId: t.series, seasonNumber: 1 },
+      ]);
+      queued = [{ episode: 2 }];
+      expect(await again(t)).toEqual([{ name: 'EpisodeSearch', episodeIds: [t.id(1), t.id(3), t.id(4)] }]);
+    }
+  });
+
   it('takes no episode from a subtitle request, or from a Fix of another season', async () => {
     await setRepairGuideRemedies({ db: tdb.db, remedies: allRemediesOff(), actorId: null });
     const t = await season({ grabs: SOLO, queue: () => [{ episode: 2 }], routes: [{ method: 'PATCH', path: '/api/series', body: {} }] });

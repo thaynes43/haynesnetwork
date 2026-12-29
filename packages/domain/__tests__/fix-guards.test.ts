@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { arrReleaseHistoryRecordSchema, arrReleaseSchema, radarrMovieFileSchema, type ArrRelease } from '@hnet/arr';
 import {
+  actedOnEpisodeIds,
   audioLanguageName,
   backingDownloads,
   checkReplacement,
@@ -293,5 +294,14 @@ describe('the download behind the current file (DESIGN-005 D-15, OP1559)', () =>
     expect(read(imported, null)).toEqual(['no_file', null]);
     expect(read([])).toEqual(['no_record', null]);
     expect(read([rec(1, 'grabbed', 1, 'A', undefined, 8), rec(2, 'downloadFolderImported', 2, 'A', 70, 8)])).toEqual(['no_record', null]);
+  });
+});
+
+describe('the episodes a season Fix acts on, from its record (DESIGN-005 D-15, OP1563)', () => {
+  const at = '2026-12-29T00:00:00.000Z';
+  it('are what its plan searches and what its steps name, and a row from before the plan recorded them still reads', () => {
+    const marked = [{ step: 'mark_failed', at, episodeIds: [1] }, { step: 'left_out', at, episodes: [{ episodeId: 2 }] }];
+    expect(actedOnEpisodeIds([{ step: 'guard_plan', at, chosen: ['E1'] }, ...marked])).toEqual([1]);
+    expect(actedOnEpisodeIds([{ step: 'guard_plan', at, searchEpisodeIds: [1, 3] }, ...marked])).toEqual([1, 3, 1]);
   });
 });

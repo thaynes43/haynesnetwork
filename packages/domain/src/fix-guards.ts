@@ -279,14 +279,19 @@ export function leftOutEpisodeIds(actions: readonly FixActionEntry[]): number[] 
     .map((e) => e.episodeId);
 }
 
-/** The steps that name the episodes on disk a season Fix acts on: those it looked up, marked or deleted a file of. */
+/** The steps that name the episodes on disk a season Fix looked up, marked or deleted a file of. */
 const ACTED_ON_STEPS = new Set(['resolve_grab', 'mark_failed', 'delete_file']);
 
-/** The episodes on disk a season Fix's audit trail says it acts on (OP1563). */
+/**
+ * The episodes a season Fix's audit trail says it is for (OP1563): what those steps name, and what its plan searches. A
+ * guarded Fix from before its plan recorded that has only the steps.
+ */
 export function actedOnEpisodeIds(actions: readonly FixActionEntry[]): number[] {
+  const list = (ids: unknown): unknown[] => (Array.isArray(ids) ? ids : []);
   return actions
-    .filter((a) => ACTED_ON_STEPS.has(a.step))
-    .flatMap((a) => [a.episodeId, ...(Array.isArray(a.episodeIds) ? (a.episodeIds as unknown[]) : [])])
+    .flatMap((a) =>
+      a.step === 'guard_plan' ? list(a.searchEpisodeIds) : ACTED_ON_STEPS.has(a.step) ? [a.episodeId, ...list(a.episodeIds)] : [],
+    )
     .filter((id): id is number => typeof id === 'number');
 }
 

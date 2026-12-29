@@ -1551,6 +1551,8 @@ function planSummary(plan: Exclude<FixPlan, { kind: 'language' }>): Record<strin
     plan: `season_${plan.mode}`,
     digest: plan.digest,
     chosen: plan.chosen.map((e) => e.label),
+    // OP1563: by id, for a later "Search again". A whole-season search covers every episode that was chosen.
+    searchEpisodeIds: [...new Set([...(plan.wholeSeason ? plan.chosen.map((e) => e.episodeId) : []), ...plan.searchEpisodeIds])],
     marks: plan.marks.map((m) => ({ grabHistoryId: m.grabId, episodes: m.episodes.map((e) => e.label) })),
     heldBack: plan.heldBack.map((h) => ({ chosen: h.chosen.map((e) => e.label), others: h.others.map((e) => e.label) })),
     noRecord: plan.noRecord.map((e) => e.label),

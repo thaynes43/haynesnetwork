@@ -828,8 +828,9 @@ deletes and marks nothing. When the queue cannot be read, nothing is sent.
    episode and finds no packs, so an episode on disk is not searched for an upgrade then, as it would be by a season search.
    **While a season Fix is open on that season, the episodes it acts on are searched too, on disk or not:** a Fix that
    marked the old download failed leaves the bad file in place. They come from the Fix's own record (`actedOnEpisodeIds`:
-   the episodes in its `resolve_grab`, `mark_failed` and `delete_file` steps), so an episode it left out, held back or was
-   not asked about is not among them. Those with a copy stay out. A subtitle request adds none.
+   the episodes in its `resolve_grab`, `mark_failed` and `delete_file` steps, and `searchEpisodeIds` in its `guard_plan`),
+   so an episode it left out, held back or was not asked about is not among them. A row without `searchEpisodeIds`, from
+   before it was recorded, is read from its steps alone. Those with a copy stay out. A subtitle request adds none.
 3. **A whole show goes season by season, as Sonarr's own show search does** (`SeriesSearchService`, 4.0.20.3012): a season
    with a copy as in rule 2, and every other **monitored** season by its own `SeasonSearch`, complete ones included. With no
    season monitored, the missing episodes are searched by id. That is the queue, the episode list, the series, at most one
@@ -842,14 +843,19 @@ deletes and marks nothing. When the queue cannot be read, nothing is sent.
    they are counted by season. It also names the seasons where only missing episodes are searched for (`missingOnly`), and
    says when the ones being fixed are too (`fixing`). After "Search again" on a finished season Fix this list takes the
    place of the Fix's own, so a stopped copy is named once.
-7. **One search of several fails:** the rest are still sent, and the result names the seasons whose search failed
-   (`failed`). It is an error only when nothing could be sent. Either way one warning goes to the server log with the event
-   id and the season numbers (`[force-search] search_failed`).
+7. **One search of several fails:** when Sonarr answers with an HTTP error, the rest are still sent. After a timeout or a
+   dropped connection the rest are not tried, because a Sonarr that hangs could hold the request for 30 seconds per season.
+   The result names the seasons whose search failed or was not tried (`failed`), as ones that "may not have started". It is
+   an error only when nothing could be sent. Either way one warning goes to the server log with the event id, the season
+   numbers and the kind of failure (`[force-search] search_failed`).
 8. The `search_requested` event is committed before the first command and never changed after it, so it holds what was
    **planned**: `leftOut`, `unplaced`, `plannedEpisodeIds` and `plannedSeasons`. A failure is not in it.
 9. The live status (D-20) follows the plan. A season's plan is one command, so a failure there is an error and nothing is
    followed. A show has one headline and no line per season, so a failed season is never shown as searching by itself; when
    nothing is grabbed the headline ends as `nothing_found` after the usual 15 minutes, failed seasons or not.
+
+Known limit: rule 2 does not cover an open Fix of one episode, or a season Fix that completed on its first import while its
+other episodes still wait. An episode of those that is on disk is not searched beside a copy.
 
 It does not read the history, so a copy grabbed in the last moments that the queue does not show yet is searched again. The
 bulk "Search Missing" of a collection still sends `SeriesSearch` without reading the queue.

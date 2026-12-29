@@ -3,7 +3,7 @@
 // other missing ones are, and nothing is ever marked failed or deleted.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { ArrHttpError } from '@hnet/arr';
+import { ArrHttpError, ArrTimeoutError } from '@hnet/arr';
 import * as schema from '@hnet/db/schema';
 import { FOUND_NOTHING_WINDOW_MS } from '@hnet/domain';
 import { bootMigratedDb, caller, createUser, makeCtx, seedMediaItem, sessionUser, wireShape, type TestDb } from './helpers';
@@ -166,11 +166,21 @@ describe('Force Search on a whole show', () => {
     expect(none.searched()).toEqual([{ name: 'EpisodeSearch', episodeIds: [none.id(1, 3), none.id(1, 4), none.id(2, 1), none.id(2, 2)] }]);
   });
 
-  /** Sonarr refuses the commands `fails` picks. */
-  const refusing = async (t: Awaited<ReturnType<typeof show>>, fails: (command: { name: string; seasonNumber?: number }) => boolean) => {
+  let refused = 0;
+  const HTTP_500 = new ArrHttpError(500, 'POST', 'http://sonarr.test/api/v3/command');
+  /** The commands `fails` picks fail with `error`: by default Sonarr answers with an HTTP error. */
+  const refusing = async (
+    t: Awaited<ReturnType<typeof show>>,
+    fails: (command: { name: string; seasonNumber?: number }) => boolean,
+    error: Error = HTTP_500,
+  ) => {
     const sonarr = t.stub.bundle.write.sonarr;
     const [bySeason, byId] = [sonarr.searchSeason.bind(sonarr), sonarr.searchEpisodes.bind(sonarr)];
-    const refuse = () => Promise.reject(new ArrHttpError(500, 'POST', 'http://sonarr.test/api/v3/command'));
+    const refuse = () => {
+      refused += 1;
+      return Promise.reject(error);
+    };
+    refused = 0;
     sonarr.searchSeason = (series, seasonNumber) => (fails({ name: 'SeasonSearch', seasonNumber }) ? refuse() : bySeason(series, seasonNumber));
     sonarr.searchEpisodes = (ids) => (fails({ name: 'EpisodeSearch' }) ? refuse() : byId(ids));
     return t.api.fix.forceSearch(t.whole);
@@ -186,12 +196,31 @@ describe('Force Search on a whole show', () => {
     expect(event!.payload).toMatchObject({ plannedEpisodeIds: [season.id(1, 3), season.id(1, 4)], plannedSeasons: [2, 3] });
     expect(JSON.stringify(event!.payload)).not.toContain('failed');
     expect(warn.mock.calls.map(([line]) => JSON.parse(line as string) as unknown)).toEqual([
-      { level: 'warn', time: expect.any(String), msg: '[force-search] search_failed', eventId: event!.id, failedSeasons: [2], nothingSent: false },
+      { level: 'warn', time: expect.any(String), msg: '[force-search] search_failed', eventId: event!.id, failedSeasons: [2], nothingSent: false, code: 'ARR_HTTP_ERROR' },
     ]);
 
     const byId = await show([{ at: [1, 2] }]);
     expect(await refusing(byId, (c) => c.name === 'EpisodeSearch')).toMatchObject({ outcome: 'searched', failed: ['Season 1'] });
     warn.mockRestore();
+  });
+
+  it.each([
+    ['a timeout', new ArrTimeoutError('POST', 'http://sonarr.test/api/v3/command', 30_000), 'ARR_TIMEOUT'],
+    ['a dropped connection', new TypeError('fetch failed'), 'NETWORK_ERROR'],
+  ])('stops at %s, and names that season and every one not tried', async (_name, error, code) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const t = await show([{ at: [1, 2] }]);
+    expect(await refusing(t, (c) => c.seasonNumber !== undefined, error)).toMatchObject({ outcome: 'searched', failed: ['Season 2', 'Season 3'] });
+    expect(refused).toBe(1);
+    expect(t.searched()).toEqual([{ name: 'EpisodeSearch', episodeIds: [t.id(1, 3), t.id(1, 4)] }]);
+    expect(JSON.parse(log.mock.calls[0]![0] as string)).toMatchObject({ failedSeasons: [2, 3], nothingSent: false, code });
+
+    const first = await show([{ at: [1, 2] }]);
+    const err = await refusing(first, () => true, error).catch((e: unknown) => e);
+    expect(refused).toBe(1);
+    expect(wireShape(err, 'fix.forceSearch').data).toMatchObject({ appCode: 'ARR_UPSTREAM_UNAVAILABLE' });
+    expect(JSON.parse(log.mock.calls[1]![0] as string)).toMatchObject({ failedSeasons: [1, 2, 3], nothingSent: true });
+    log.mockRestore();
   });
 
   it('does not show a search that failed as running for good', async () => {

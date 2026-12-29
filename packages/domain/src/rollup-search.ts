@@ -1,7 +1,7 @@
 // DESIGN-005 D-17 (OP1563): what a Force Search on a season or a whole show sends when copies of some of its episodes are
 // already in the download queue. search-flow.ts writes the audit event between the plan and the sending.
 import type { DbClient } from '@hnet/db';
-import { ArrError } from '@hnet/arr';
+import { ArrHttpError } from '@hnet/arr';
 import type { ArrClientBundle } from './arr-clients';
 import type { LeftOutEpisode } from './fix-guards';
 import { openSeasonFixEpisodes } from './fix-requests';
@@ -95,28 +95,39 @@ export async function planRollupSearch(input: {
   };
 }
 
-/** Sends every search of the plan, past one that fails. `error` is the first failure, `commandName` null when nothing was sent. */
+/**
+ * Sends the plan's searches. One that Sonarr answers with an HTTP error does not stop the rest. A timeout or a dropped
+ * connection does: each season after it could wait as long again, so those are not tried and count as failed too.
+ * `error` is the first failure; `commandName` is null when nothing was sent.
+ */
 export async function sendRollupSearch(
   sonarr: ArrClientBundle['write']['sonarr'],
   seriesId: number,
   plan: RollupSearch,
-): Promise<{ commandName: string | null; failedSeasons: number[]; error: ArrError | null }> {
-  const failedSeasons: number[] = [];
+): Promise<{ commandName: string | null; failedSeasons: number[]; error: Error | null }> {
+  const byId = plan.episodes.map((e) => e.episodeId);
+  const searches: Array<{ seasons: number[]; send: () => Promise<{ name: string }> }> = [
+    ...(byId.length > 0
+      ? [{ seasons: [...new Set(plan.episodes.flatMap((e) => e.seasonNumber ?? []))], send: () => sonarr.searchEpisodes(byId) }]
+      : []),
+    ...plan.seasons.map((season) => ({ seasons: [season], send: () => sonarr.searchSeason(seriesId, season) })),
+  ];
   let commandName: string | null = null;
-  let error: ArrError | null = null;
-  const send = async (seasons: number[], run: () => Promise<{ name: string }>): Promise<void> => {
+  let error: Error | null = null;
+  const failedSeasons: number[] = [];
+  for (const [i, { seasons, send }] of searches.entries()) {
     try {
-      commandName = (await run()).name;
+      commandName = (await send()).name;
     } catch (err) {
-      if (!(err instanceof ArrError)) throw err;
-      error ??= err;
-      failedSeasons.push(...seasons);
+      // The client throws fetch's own error, not an ArrError, when the connection is refused or dropped.
+      error ??= err instanceof Error ? err : new Error(String(err));
+      if (err instanceof ArrHttpError) {
+        failedSeasons.push(...seasons);
+        continue;
+      }
+      failedSeasons.push(...searches.slice(i).flatMap((s) => s.seasons));
+      break;
     }
-  };
-  if (plan.episodes.length > 0) {
-    const seasons = [...new Set(plan.episodes.flatMap((e) => e.seasonNumber ?? []))];
-    await send(seasons, () => sonarr.searchEpisodes(plan.episodes.map((e) => e.episodeId)));
   }
-  for (const season of plan.seasons) await send([season], () => sonarr.searchSeason(seriesId, season));
   return { commandName, failedSeasons, error };
 }

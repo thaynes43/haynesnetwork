@@ -246,8 +246,11 @@ async function searchOnce(
     const write = input.arr.write;
     if (opts.rollup) {
       const { commandName, failedSeasons, error } = await sendRollupSearch(write.sonarr, item.arrItemId, opts.rollup);
-      if (error) consoleDomainLogger.warn('[force-search] search_failed', { eventId, failedSeasons, nothingSent: commandName === null });
-      if (commandName === null) throw error;
+      if (error) {
+        const code = (error as { code?: string }).code ?? 'NETWORK_ERROR';
+        consoleDomainLogger.warn('[force-search] search_failed', { eventId, failedSeasons, nothingSent: commandName === null, code });
+      }
+      if (commandName === null) throw new ArrUpstreamError(error?.message ?? 'force-search command failed', { cause: error });
       return { eventId, targetLabel, commandName, failedSeasons };
     }
     const command =
