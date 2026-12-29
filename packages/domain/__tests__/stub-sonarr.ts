@@ -92,6 +92,8 @@ export class StubSonarr {
   mediaInfoOn = true;
   originalLanguage = 'English';
   redownloadFailed = false;
+  /** Someone removed the show: its queue records are gone with it, the download is not. */
+  showGone = false;
   /** Commands stay queued. */
   frozen = false;
   down = false;
@@ -342,6 +344,7 @@ export class StubSonarr {
   private answer(method: string, path: string, q: URLSearchParams, body: Record<string, unknown>): Response {
     const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'content-type': 'application/json' } });
     const page = (records: unknown[]) => json({ page: 1, pageSize: 1000, totalRecords: records.length, records });
+    if (this.showGone && /^\/(series|episode|episodefile|history\/series|rename|manualimport|release)(\/|$)/.test(path) && (method === 'GET' || path.startsWith('/episodefile'))) return json({ message: 'NotFound' }, 404);
     if (method === 'GET') {
       if (path === '/series/77') return json({ id: 77, title: 'Some Show', sortTitle: 'some show', year: 2020, tvdbId: 1, monitored: true, monitorNewItems: 'all', qualityProfileId: 1, rootFolderPath: '/tv', path: ROOT, tags: [], seriesType: 'standard', seasonFolder: true, status: 'ended', ended: true, added: '2020-01-01T00:00:00Z', originalLanguage: { id: 1, name: this.originalLanguage } });
       if (path === '/episode') return json(this.episodes.map((e) => ({ ...e, hasFile: e.episodeFileId !== 0 })));

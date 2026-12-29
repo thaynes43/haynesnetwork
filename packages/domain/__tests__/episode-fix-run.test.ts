@@ -11,7 +11,7 @@ import {
   ticketReplies,
   tickets,
 } from '@hnet/db';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   EPISODE_FIX_LEASE_MS,
   EpisodeFixLeaseLostError,
@@ -86,7 +86,13 @@ const start = (o: Partial<StartEpisodeFixRunInput> = {}) =>
     ...o,
   });
 const own = (runId: string, now = NOW) => ({ db: t.db, runId, owner: ME, now });
-const claim = (now = NOW, owner = ME) => claimEpisodeFixRun({ db: t.db, owner, now });
+const claim = (owner = ME) => claimEpisodeFixRun({ db: t.db, owner });
+/** Leases run on the database's clock, so a test lets one lapse there. */
+const lapse = (runId: string) => t.db.update(episodeFixRuns).set({ leaseUntil: sql`clock_timestamp()` }).where(eq(episodeFixRuns.id, runId));
+const leaseLeft = async (runId: string) => {
+  const { rows } = await t.db.execute<{ left: number }>(sql`SELECT extract(epoch FROM lease_until - clock_timestamp())::float * 1000 AS left FROM episode_fix_runs WHERE id = ${runId}`);
+  return rows[0]!.left;
+};
 const audit = async (fixRequestId: string) => (await t.db.select().from(fixRequests).where(eq(fixRequests.id, fixRequestId)))[0]!;
 const RELEASE = { guid: 'g1', indexerId: 1, title: 'Some.Show.S01E03.1080p.WEB-GRP', body: { quality: {}, languages: [] } };
 /** A run of ours with one release open, in `grabbing`. */
@@ -162,47 +168,74 @@ describe('another Fix or repair while a run is open', () => {
 
   it('is allowed again once the run has ended', async () => {
     const { runId } = await start({ episodeIds: [3, 4] });
-    await claimEpisodeFixRun({ db: t.db, owner: ME, now: NOW });
+    await claim();
     await finishEpisodeFixRun({ db: t.db, runId, owner: ME, state: 'stopped', reason: 'Stopped.', report: null, now: NOW });
     await fix({});
   });
 });
 
 describe('the lease', () => {
+  const writes = (runId: string) => [
+    () => renewEpisodeFixLease(own(runId)),
+    () => moveEpisodeFixRun({ ...own(runId), to: 'downloading' }),
+    () => beginEpisodeFixCall({ ...own(runId), kind: 'grab', intent: {} }),
+    () => patchEpisodeFixAttempt({ ...own(runId), set: { grabbed: true } }),
+    () => setEpisodeFixEnding({ ...own(runId), ending: { state: 'not_fixed', reason: 'x', tellStaff: false } }),
+    () => finishEpisodeFixRun({ ...own(runId), state: 'not_fixed', reason: 'x', report: null }),
+  ];
+
   it('gives a run to one worker, and to another only after it lapsed', async () => {
     const { runId } = await start();
-    const got = await Promise.all([claim(NOW, 'a'), claim(NOW, 'b')]);
+    const got = await Promise.all([claim('a'), claim('b')]);
     expect(got.filter(Boolean)).toEqual([runId]);
-    expect(await claim(later(EPISODE_FIX_LEASE_MS - 1), 'c')).toBeNull();
-    expect(await claim(later(EPISODE_FIX_LEASE_MS), 'c')).toBe(runId);
+    expect(await claim('c')).toBeNull();
+    await lapse(runId);
+    expect(await claim('c')).toBe(runId);
+  });
+
+  it("goes by the database's clock, whatever a worker's own clock says", async () => {
+    const { runId } = await start();
+    await claim();
+    expect(await leaseLeft(runId)).toBeGreaterThan(EPISODE_FIX_LEASE_MS - 60_000);
+    await renewEpisodeFixLease(own(runId, later(10 * 86_400_000))); // Ten days ahead: still ours.
+    await lapse(runId);
+    await expect(renewEpisodeFixLease(own(runId, later(-10 * 86_400_000)))).rejects.toThrow(EpisodeFixLeaseLostError);
+  });
+
+  it('is renewed when a write is about to be sent, for longer than that call can take', async () => {
+    const { runId } = await grabbing();
+    await t.db.update(episodeFixRuns).set({ leaseUntil: sql`clock_timestamp() + interval '5 seconds'` }).where(eq(episodeFixRuns.id, runId));
+    await beginEpisodeFixCall({ ...own(runId), kind: 'grab', intent: {} });
+    expect(await leaseLeft(runId)).toBeGreaterThan(4 * 60_000); // The *arr client gives a call up after 30 seconds.
+  });
+
+  it('refuses every write once it lapsed, also when nobody else took the run', async () => {
+    const { runId } = await grabbing();
+    await lapse(runId);
+    const { run, current } = await readEpisodeFixRun({ db: t.db, runId });
+    for (const write of writes(runId)) await expect(write()).rejects.toThrow(EpisodeFixLeaseLostError);
+    expect(await readEpisodeFixRun({ db: t.db, runId })).toMatchObject({ run: { state: run.state, ending: null }, current: { calls: current!.calls, grabbed: false } });
   });
 
   it('refuses every write of a worker that lost its lease', async () => {
     const { runId } = await grabbing();
-    const late = later(EPISODE_FIX_LEASE_MS);
-    await claim(late, 'worker-b');
-    for (const write of [
-      () => renewEpisodeFixLease(own(runId, late)),
-      () => moveEpisodeFixRun({ ...own(runId, late), to: 'downloading' }),
-      () => beginEpisodeFixCall({ ...own(runId, late), kind: 'grab', intent: {} }),
-      () => patchEpisodeFixAttempt({ ...own(runId, late), set: { grabbed: true } }),
-      () => setEpisodeFixEnding({ ...own(runId, late), ending: { state: 'not_fixed', reason: 'x', tellStaff: false } }),
-      () => finishEpisodeFixRun({ ...own(runId, late), state: 'not_fixed', reason: 'x', report: null }),
-    ]) await expect(write()).rejects.toThrow(EpisodeFixLeaseLostError);
-    await releaseEpisodeFixLease(own(runId, late));
+    await lapse(runId);
+    await claim('worker-b');
+    for (const write of writes(runId)) await expect(write()).rejects.toThrow(EpisodeFixLeaseLostError);
+    await releaseEpisodeFixLease(own(runId));
     expect((await readEpisodeFixRun({ db: t.db, runId })).run.leaseOwner).toBe('worker-b');
   });
 
   it('lets only the oldest open run of a series advance', async () => {
     const first = await start();
     const second = await start({ episodeId: 9, episodeIds: [9], now: later(1000) });
-    expect(await claim(later(2000))).toBe(first.runId);
-    expect(await claim(later(2000), 'b')).toBeNull();
+    expect(await claim()).toBe(first.runId);
+    expect(await claim('b')).toBeNull();
     await releaseEpisodeFixLease(own(first.runId));
-    expect(await claimEpisodeFixRun({ db: t.db, owner: ME, except: new Set([first.runId]), now: later(3000) })).toBeNull();
-    await claim(later(3000));
+    expect(await claimEpisodeFixRun({ db: t.db, owner: ME, except: new Set([first.runId]) })).toBeNull();
+    await claim();
     await finishEpisodeFixRun({ ...own(first.runId, later(3000)), state: 'stopped', reason: 'x', report: null });
-    expect(await claim(later(4000))).toBe(second.runId);
+    expect(await claim()).toBe(second.runId);
   });
 });
 
@@ -269,7 +302,7 @@ describe('ending', () => {
     expect(fix.status).toBe('failed');
 
     const two = await start({ requesterId: viewer, now: later(1000) });
-    await claim(later(1000));
+    await claim();
     await finishEpisodeFixRun({ ...own(two.runId, later(1000)), state: 'needs_staff', reason: 'Again.', report: { ...report, body: 'Second.' } });
     expect(await t.db.select().from(tickets)).toHaveLength(1);
     expect((await t.db.select().from(ticketReplies)).map((r) => [r.body, r.authorUserId])).toEqual([['Second.', viewer]]);

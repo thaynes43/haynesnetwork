@@ -2,11 +2,11 @@
 // (stub-sonarr.ts). The tests named in D-16's failure table are here under those names. Two promises are checked in
 // every test: the old file's bytes exist until the new file is in place, and nothing is deleted that the run did not record.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { sql } from 'drizzle-orm';
 import { appSettings, episodeFixAttempts, episodeFixRuns, fixRequests, ledgerEvents, notificationOutbox, ticketReplies, tickets } from '@hnet/db';
 import {
   advanceEpisodeFixRuns,
   buildArrClientBundle,
-  EPISODE_FIX_LEASE_MS,
   FIX_CLEANING_MS,
   FIX_HOLD_MS,
   FIX_NO_PROGRESS_MS,
@@ -118,6 +118,8 @@ async function pass(o: Partial<EpisodeFixEngineDeps> = {}) {
   s.round();
   return passes[0] ?? null;
 }
+/** The dead worker's lease runs out, on the database's clock. */
+const lapse = () => t.db.update(episodeFixRuns).set({ leaseUntil: sql`clock_timestamp()` });
 const read = (runId: string) => readEpisodeFixRun({ db: t.db, runId });
 async function until(runId: string, state: string, each: () => void = () => {}, max = 400) {
   for (let i = 0; i < max; i += 1) {
@@ -152,6 +154,14 @@ async function held(o?: Parameters<typeof press>[0]) {
   s.round();
   expect(s.holds(E)).toBe('OLD');
   return runId;
+}
+/** A held download, until the scan that comes before its import has ended. */
+async function looked(runId: string) {
+  for (let i = 0; i < 5; i += 1) {
+    if ((await read(runId)).attempts[0]!.calls.at(-1)?.kind === 'look') return;
+    await pass({ maxSteps: 1 });
+  }
+  throw new Error('never looked');
 }
 /** One step at a time until the run is about to do what `state` does. */
 async function before(runId: string, state: string) {
@@ -199,7 +209,7 @@ describe('the normal path', () => {
     expect(s.jobs).toEqual([]);
     expect(s.bazarr).toBe(1);
     expect(attempts.map((a) => [a.outcome, a.calls.map((c) => c.kind)])).toEqual([
-      ['used', ['grab', 'stage', 'exchange', 'rescan', 'delete_old', 'rename', 'title_check', 'subtitles']],
+      ['used', ['grab', 'look', 'stage', 'exchange', 'rescan', 'delete_old', 'rename', 'title_check', 'subtitles']],
     ]);
     expect(attempts[0]!.calls.every((c) => c.result !== undefined)).toBe(true);
     // The grab names the spare episode, and never the one being fixed.
@@ -342,16 +352,17 @@ describe('found on the disposable Sonarr', () => {
     expect(s.records.find((r) => r.path === P_PATH)!.what.runTime).toBe('25:00');
     const { run, attempts } = await toEnd(runId);
     expect(run.state).toBe('completed');
-    expect(attempts[0]!.calls.map((c) => c.kind).slice(0, 4)).toEqual(['grab', 'stage', 'delete_staged', 'stage']);
+    expect(attempts[0]!.calls.map((c) => c.kind).slice(0, 6)).toEqual(['grab', 'look', 'stage', 'delete_staged', 'look', 'stage']);
     expect(s.onDisk('NEW1')).toEqual([OLD_PATH]);
   });
 
   it('does not trust a completed import: a partial file already at the target name is caught', async () => {
     const runId = await held();
+    await looked(runId);
     s.disk.set(P_PATH, content('NEW1', 7, '25:00', { partOf: 2_000_001 }));
     await pass();
     const { run, attempts } = await toEnd(runId);
-    // The import reported success and linked the partial file; it was deleted, never exchanged.
+    // The import reported success and a scan linked the partial file; it was deleted, never exchanged.
     expect(attempts[0]!.calls.find((c) => c.kind === 'delete_staged')!.intent.size).toBe(7);
     expect(run.state).toBe('completed');
     expect(s.holds(E)).not.toBe(null);
@@ -479,6 +490,7 @@ describe('found on the disposable Sonarr', () => {
 
   it('waits for an import left over from before a restart', async () => {
     const runId = await held();
+    await looked(runId);
     s.frozen = true;
     await pass({ passMs: 10_000 });
     s.restart(); // The queued staging import survives.
@@ -1139,6 +1151,83 @@ describe('an empty spare episode after an import of ours', () => {
   });
 });
 
+describe('the low points of the review', () => {
+  const stop = (runId: string) => requestEpisodeFixStop({ db: t.db, runId, actorId: null, now: new Date(clock) });
+  const partial = (): Content => ({ ...content('SOMEBODY', 5_000, '21:00'), partOf: 9_000 });
+
+  it.each([
+    ['downloading', 'not_fixed'],
+    ['exchanging', 'not_fixed'],
+    ['cleaning', 'needs_staff'],
+  ])('ends when the show has left Sonarr at %s: its download goes first, and staff are told', async (state, end) => {
+    const runId = await press();
+    await before(runId, state);
+    s.showGone = true;
+    s.refuse.add('remove');
+    if (state === 'downloading') {
+      for (let i = 0; i < 8; i += 1) await pass();
+      expect((await read(runId)).run.finishedAt).toBeNull();
+    }
+    s.refuse.delete('remove');
+    const { run } = await toEnd(runId);
+    expect(run.state).toBe(end);
+    expect(run.outcomeReason).toContain('no longer in Sonarr');
+    expect(run.report).toContain('could not be read');
+    expect(run.report).not.toContain('still there');
+    expect(s.jobs).toEqual([]);
+  });
+
+  it('gives the delete of the old file a full 24 hours from its first try, also when the run was paused before it', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+    clock += 3 * FIX_CLEANING_MS;
+    await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it("deletes the old file only while nothing works on the show's files, a scan of the whole library included", async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    s.frozen = true;
+    s.commands.push({ id: 1, name: 'RefreshSeries', status: 'started', body: {} });
+    for (let i = 0; i < 3; i += 1) await pass({ passMs: 0 });
+    expect(sent('DELETE /episodefile')).toEqual([]);
+    expect((await read(runId)).attempts[0]!.calls.filter((c) => c.kind === 'rescan')).toEqual([]);
+    s.frozen = false;
+    s.commands = [];
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it("leaves a partial file alone that lay at the spare episode's name before our copy, and tells staff", async () => {
+    const runId = await held();
+    s.disk.set(P_PATH, partial());
+    const { run } = await toEnd(runId);
+    expect(run.state).toBe('not_fixed');
+    expect(run.report).toContain('left alone');
+    expect(s.disk.get(P_PATH)?.what).toBe('SOMEBODY');
+    expect((await read(runId)).attempts[0]!.calls.some((c) => c.kind === 'stage')).toBe(false);
+    expect(s.holds(E)).toBe('OLD');
+    expect(s.jobs).toEqual([]);
+  });
+
+  it.each(['staging', 'its end'])('leaves a smaller file alone that someone put there while our import ran: seen at %s', async (when) => {
+    const runId = await held();
+    s.refuse.add('copy');
+    await pass({ maxSteps: 3 });
+    expect((await read(runId)).attempts[0]!.calls.at(-1)!.kind).toBe('stage');
+    s.put([P], { ...partial(), partOf: undefined });
+    s.event('downloadFolderImported', 'Other', 'nzo-theirs', P, { fileId: String(s.ep(P).episodeFileId) });
+    if (when === 'its end') await stop(runId);
+    const { run } = await toEnd(runId);
+    expect(run.state).toBe(when === 'its end' ? 'stopped' : 'not_fixed');
+    expect(run.report).toContain('left alone');
+    expect(s.holds(P)).toBe('SOMEBODY');
+    expect(s.holds(E)).toBe('OLD');
+    expect(s.jobs).toEqual([]);
+  });
+});
+
 describe('what a stop and the switch hold back (M2)', () => {
   /** Do something right before the engine saves the intent of a write: at its last read of the commands. */
   const atLastLook = (runId: string, happens: () => Promise<unknown>, commandsRead: number) => {
@@ -1163,7 +1252,10 @@ describe('what a stop and the switch hold back (M2)', () => {
   ] as const)('%s is not sent when %s came after the step had begun', async (state, what, commandsRead) => {
     const runId = await press();
     await before(runId, state);
-    if (state === 'staging') s.round();
+    if (state === 'staging') {
+      s.round();
+      await looked(runId);
+    }
     const writes = s.sent.filter((x) => /ManualImport|episodefile/.test(x.what)).length;
     const back = atLastLook(runId, () => (what === 'a stop' ? stop(runId) : off()), commandsRead);
     await pass({ maxSteps: 1 });
@@ -1264,7 +1356,7 @@ describe('a stop after each state', () => {
     s.finish();
     const killed = s.kill(write, after);
     await Promise.race([pass(), killed]);
-    clock += EPISODE_FIX_LEASE_MS;
+    await lapse();
     s.work();
     s.round();
     const { run } = await toEnd(runId);
@@ -1282,7 +1374,7 @@ describe('a stop after each state', () => {
       await before(runId, 'exchanging');
       const killed = s.kill('ManualImport', after);
       await Promise.race([pass(), killed]);
-      clock += EPISODE_FIX_LEASE_MS;
+      await lapse();
       s.work();
       const { run } = await toEnd(runId);
       expect(run.state).toBe('completed');
@@ -1301,7 +1393,7 @@ describe('a stop after each state', () => {
     expect(run.state).toBe('completed');
     // A scan shows the partial file, the run deletes it, waits until Sonarr lists the download again, and stages it again.
     expect(attempts.map((a) => a.outcome)).toEqual(['used']);
-    expect(attempts[0]!.calls.map((c) => c.kind).slice(0, 5)).toEqual(['grab', 'stage', 'look', 'delete_staged', 'stage']);
+    expect(attempts[0]!.calls.map((c) => c.kind).slice(0, 7)).toEqual(['grab', 'look', 'stage', 'look', 'delete_staged', 'look', 'stage']);
     expect(s.onDisk('NEW1')).toEqual([OLD_PATH]);
     expect([...s.disk.keys()]).toHaveLength(4);
   });
@@ -1378,6 +1470,7 @@ describe('the switch', () => {
 
   it('turned off in the middle of a pass, stops at the next step', async () => {
     const runId = await held();
+    await looked(runId);
     const off = deps();
     await advanceEpisodeFixRuns({ ...off, sleep: async (ms) => {
       await off.sleep!(ms);

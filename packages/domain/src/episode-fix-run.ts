@@ -36,7 +36,11 @@ import { addTicketReply, createTicket } from './tickets';
 
 /** Time per press (D-16's bounds, starting values). */
 export const EPISODE_FIX_DEADLINE_MS = 24 * 3_600_000;
-/** How long a worker owns a run without renewing. Every wait inside a pass renews it. */
+/**
+ * How long a worker owns a run without renewing. Every wait inside a pass renews it, and so does every write to Sonarr when
+ * its intent is saved: the longest of those calls gives up after 30 seconds. Leases are compared with the database's own
+ * clock, so workers with different clocks agree on who owns a run.
+ */
 export const EPISODE_FIX_LEASE_MS = 5 * 60_000;
 export const EPISODE_FIX_BOUND_WINDOW_MS = 30 * 24 * 3_600_000;
 
@@ -85,12 +89,19 @@ async function audit(tx: Transaction, run: Pick<EpisodeFixRunRow, 'id' | 'fixReq
     .where(eq(fixRequests.id, run.fixRequestId));
 }
 
+/** A lease that starts now, by the database's clock. */
+const newLease = () => sql`clock_timestamp() + ${EPISODE_FIX_LEASE_MS / 1000} * interval '1 second'`;
+/** Read after the row is locked, so the time spent waiting for the lock counts. */
+async function databaseTime(tx: Transaction): Promise<Date> {
+  const { rows } = await tx.execute<{ now: string }>(sql`SELECT (extract(epoch FROM clock_timestamp()) * 1000)::text AS now`);
+  return new Date(Number(rows[0]!.now));
+}
+
 /** The run, locked, open and owned by this worker. */
 async function owned(tx: Transaction, input: Owned): Promise<EpisodeFixRunRow> {
-  const now = input.now ?? new Date();
   const [run] = await tx.select().from(episodeFixRuns).where(eq(episodeFixRuns.id, input.runId)).for('update');
   if (!run) throw new NotFoundError(`Fix run ${input.runId} not found`);
-  if (run.finishedAt !== null || run.leaseOwner !== input.owner || run.leaseUntil === null || run.leaseUntil <= now) {
+  if (run.finishedAt !== null || run.leaseOwner !== input.owner || run.leaseUntil === null || run.leaseUntil <= (await databaseTime(tx))) {
     throw new EpisodeFixLeaseLostError(`Fix run ${run.id} is not this worker's any more`);
   }
   return run;
@@ -266,8 +277,7 @@ export async function requestEpisodeFixStop(input: { db?: DbClient; runId: strin
  * Take the next run to advance. Only the oldest open run of a series is ever active, so two runs never use one show's
  * spare episodes or commands at the same time. A run another worker owns is left alone, and so are the series behind it.
  */
-export async function claimEpisodeFixRun(input: { db?: DbClient; owner: string; except?: ReadonlySet<string>; now?: Date }): Promise<string | null> {
-  const now = input.now ?? new Date();
+export async function claimEpisodeFixRun(input: { db?: DbClient; owner: string; except?: ReadonlySet<string> }): Promise<string | null> {
   return inTransaction(input.db, async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('episode_fix_runs'), hashtext('claim'))`);
     const open = await tx
@@ -275,6 +285,7 @@ export async function claimEpisodeFixRun(input: { db?: DbClient; owner: string; 
       .from(episodeFixRuns)
       .where(isNull(episodeFixRuns.finishedAt))
       .orderBy(asc(episodeFixRuns.createdAt), asc(episodeFixRuns.id));
+    const now = await databaseTime(tx);
     const seen = new Set<number>();
     for (const run of open) {
       if (seen.has(run.seriesId)) continue;
@@ -282,7 +293,7 @@ export async function claimEpisodeFixRun(input: { db?: DbClient; owner: string; 
       if (input.except?.has(run.id) || (run.leaseUntil !== null && run.leaseUntil > now)) continue;
       await tx
         .update(episodeFixRuns)
-        .set({ leaseOwner: input.owner, leaseUntil: new Date(now.getTime() + EPISODE_FIX_LEASE_MS) })
+        .set({ leaseOwner: input.owner, leaseUntil: newLease() })
         .where(eq(episodeFixRuns.id, run.id));
       return run.id;
     }
@@ -291,10 +302,9 @@ export async function claimEpisodeFixRun(input: { db?: DbClient; owner: string; 
 }
 
 export async function renewEpisodeFixLease(input: Owned): Promise<void> {
-  const now = input.now ?? new Date();
   await inTransaction(input.db, async (tx) => {
     const run = await owned(tx, input);
-    await tx.update(episodeFixRuns).set({ leaseUntil: new Date(now.getTime() + EPISODE_FIX_LEASE_MS) }).where(eq(episodeFixRuns.id, run.id));
+    await tx.update(episodeFixRuns).set({ leaseUntil: newLease() }).where(eq(episodeFixRuns.id, run.id));
   });
 }
 
@@ -437,6 +447,7 @@ export async function beginEpisodeFixCall(input: Owned & { kind: string; intent:
       .update(episodeFixAttempts)
       .set({ calls: [...attempt.calls, call], updatedAt: now })
       .where(eq(episodeFixAttempts.id, attempt.id));
+    await tx.update(episodeFixRuns).set({ leaseUntil: newLease() }).where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'call', now, { attemptNo: attempt.attemptNo, call: id, intent: input.intent });
     return id;
   });
