@@ -697,6 +697,7 @@ export async function runListBookRequests(input: {
           note(row, 'mint_backoff');
           continue;
         }
+        const acceptHit = listBookHitAcceptor(identity);
         const lookup = async (english: boolean) => {
           if (input.budget && !(await gbBudgetCanStart(input.budget))) {
             note(row, 'budget');
@@ -716,7 +717,7 @@ export async function runListBookRequests(input: {
                     language: 'en',
                     confirmComic: true,
                     // OP1567: the walk skips another edition of the work and goes on to the exact one.
-                    accept: listBookHitAcceptor(identity),
+                    accept: acceptHit,
                   }
                 : {
                     isbn: row.listIsbn13,
@@ -738,7 +739,13 @@ export async function runListBookRequests(input: {
           !volume.isComic &&
           volume.comicChecked === true &&
           gbLanguageMatches(volume.language, 'en') &&
-          listBookIdentityMatches(identity, { ...volume, author: volume.authors?.join(', ') });
+          // The acceptor, so a split edition ("Part 1") answering the first lookup goes on to the English one (OP1567).
+          acceptHit({
+            title: volume.title ?? null,
+            subtitle: volume.subtitle ?? null,
+            authors: volume.authors ?? [],
+            language: volume.language ?? null,
+          });
         let result = await lookup(false);
         if (result?.outcome === 'unclassified') continue;
         if (!result || (result.outcome !== 'resolved' && result.outcome !== 'no_match')) {

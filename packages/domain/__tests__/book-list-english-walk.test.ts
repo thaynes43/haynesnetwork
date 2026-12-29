@@ -255,6 +255,103 @@ describe('a split edition is never this work (OP1567 review)', () => {
   });
 });
 
+describe('a split edition with no count is never this work either (OP1567 second review)', () => {
+  const naming = (title: string, subtitle: string | null = null, authors = ['Author']) => ({
+    title,
+    subtitle,
+    authors,
+    language: 'en',
+  });
+  const accepts = (wantTitle: string, title: string, subtitle: string | null = null) =>
+    listBookHitAcceptor({ title: wantTitle, author: 'Author', authors: ['Author'] })(
+      naming(title, subtitle),
+    );
+  const identity = (wantTitle: string, title: string, subtitle: string | null = null) =>
+    listBookIdentityMatches(
+      { title: wantTitle, author: 'Author', authors: ['Author'] },
+      { title, subtitle, author: 'Author', authors: ['Author'] },
+    );
+
+  it.each([
+    ['Shogun', 'Shogun (Part 1)'],
+    ['Shogun', 'Shogun (Part One)'],
+    ['Shogun', 'Shogun (Volume 1)'],
+    ['Shogun', 'Shogun (Vol. 1)'],
+    ['Shogun', 'Shogun (Vol 1)'],
+    ['Shogun', 'Shogun [Volume 1]'],
+    ['Shogun', 'Shogun (Tome 1)'],
+    ['Shogun', 'Shogun (Large Print, Volume 1)'],
+    ['Shogun', 'Shogun (Part 1) (Unabridged)'],
+    ['Shogun', 'Shogun (Vol. 1/2)'],
+    ['Shogun', 'Shogun (Part 1/2)'],
+    ['Shogun', 'Shogun: Volume 1 of II'],
+    ['Shogun', 'Shogun: Volume 1 of a 2-volume set'],
+    ['The Way of Kings (The Stormlight Archive, #1)', 'The Way of Kings (Part One)'],
+    ['Words of Radiance (The Stormlight Archive, #2)', 'Words of Radiance (Part 2)'],
+  ])('%s refuses "%s", which the identity check alone takes', (want, hit) => {
+    expect(identity(want, hit)).toBe(true);
+    expect(accepts(want, hit)).toBe(false);
+  });
+
+  it.each([
+    ['Shogun', 'Shogun (Pt. 1)'],
+    ['Shogun', 'Shogun (Volume I)'],
+    ['Shogun', 'Shogun (First Part)'],
+    ['Shogun', 'Shogun (Second Volume)'],
+    ['Shogun', 'Shogun (1st Part)'],
+  ])('%s refuses "%s" (abbreviated, Roman and ordinal markers)', (want, hit) => {
+    expect(accepts(want, hit)).toBe(false);
+  });
+
+  it.each([
+    ["Caliban's War (The Expanse, #2)", "Caliban's War (The Expanse, Book 2)"],
+    ["Caliban's War (The Expanse, #2)", "Caliban's War (The Expanse, #2)"],
+    ["Caliban's War (The Expanse, #2)", "Caliban's War (Book 2)"],
+    ['The Way of Kings', 'The Way of Kings: Book One of the Stormlight Archive'],
+  ])('%s still takes the series position "%s"', (want, hit) => {
+    expect(accepts(want, hit)).toBe(true);
+  });
+
+  it.each([
+    ['Part of Your World', 'Part of Your World'],
+    ['The Volume of Things Unsaid', 'The Volume of Things Unsaid'],
+    ['Dead Witch Walking', 'Dead Witch Walking (Part of The Hollows, #1)'],
+    ["The Captain's Daughter", "The Captain's Daughter (Egypt Mysteries, #1)"],
+    ['11/22/63', '11/22/63'],
+    ['11/22/63', '11/22/63: A Novel'],
+  ])('%s is not refused for the plain word in "%s"', (want, hit) => {
+    expect(accepts(want, hit)).toBe(true);
+  });
+
+  it('a wanted title that names its part finds that part, under any of the part words', () => {
+    const want = 'Beacon 23: Part Four: Company';
+    expect(accepts(want, 'Beacon 23: Part Four: Company')).toBe(true);
+    expect(accepts(want, 'Beacon 23', 'Part Four: Company')).toBe(true);
+    expect(accepts(want, 'Beacon 23: Part One: Little Noises')).toBe(false);
+    // Part, volume and tome are one marker.
+    expect(accepts('Shogun (Volume 1)', 'Shogun (Part 1)')).toBe(true);
+    expect(accepts('Shogun (Volume 1)', 'Shogun (Tome One)')).toBe(true);
+    expect(accepts('Shogun (Volume 1)', 'Shogun (Part 1/2)')).toBe(false);
+  });
+
+  it('the walk over [Shogun (Movie Tie-In), Shogun (Part 1), Shogun] ends on Shogun', async () => {
+    const shogun = constructed('Shogun', 'James Clavell', [
+      hit('shogun-tie-in', 'Shogun (Movie Tie-In)', {
+        authors: ['James Clavell'],
+        categories: ['Fiction'],
+      }),
+      hit('shogun-part-1', 'Shogun (Part 1)', {
+        authors: ['James Clavell'],
+        categories: ['Fiction'],
+      }),
+      hit('shogun', 'Shogun', { authors: ['James Clavell'], categories: ['Fiction'] }),
+    ]);
+    const { volume, calls } = await englishLookup(shogun);
+    expect(volume?.volumeId).toBe('shogun');
+    expect(calls).toEqual(['search en intitle:Shogun+inauthor:James Clavell', 'volume shogun']);
+  });
+});
+
 describe('a skipped comic edition keeps the lookup closed (OP1567 review)', () => {
   const watchmen = constructed('Watchmen', 'Alan Moore', [
     hit('watchmen-deluxe', 'Watchmen (Deluxe Edition)', {

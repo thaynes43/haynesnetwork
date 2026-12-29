@@ -1847,6 +1847,54 @@ describe('OP1567: the English lookup walks real Google Books answers to the exac
     expect(calls).toEqual(['search en intitle:Dune+inauthor:Frank Herbert', 'volume 74t50gEACAAJ']);
   });
 
+  it.each([
+    ['the tie-in, then "Shogun (Part 1)"', ['shogun-tie-in', 'shogun-part-1', 'shogun']],
+    ['"Shogun (Part 1)" as the top hit of the first lookup', ['shogun-part-1', 'shogun-tie-in', 'shogun']],
+  ])('a Shogun request resolves past %s to the whole book', async (_name, order) => {
+    // Constructed hits (the review's case); LazyLibrarian could hold either, so the wrong one would be queued at once.
+    const shogunHit = (id: string, title: string) => ({
+      id,
+      title,
+      authors: ['James Clavell'],
+      language: 'en',
+      categories: ['Fiction'],
+    });
+    const tieIn = shogunHit('shogun-tie-in', 'Shogun (Movie Tie-In)');
+    const partOne = shogunHit('shogun-part-1', 'Shogun (Part 1)');
+    const whole = shogunHit('shogun', 'Shogun');
+    const hits = order.map((id) => [tieIn, partOne, whole].find((h) => h.id === id)!);
+    await addBookListItem({
+      db: t.db,
+      userId,
+      book: { ...duneBook, title: 'Shogun', authors: ['James Clavell'] },
+    });
+    await requestListBook({ db: t.db, userId, workKey: book.workKey });
+    const f = fixture([
+      llBook({ bookId: 'shogun-part-1', title: 'Shogun (Part 1)', author: 'James Clavell' }),
+      llBook({ bookId: 'shogun', title: 'Shogun', author: 'James Clavell' }),
+    ]);
+    const { fetchImpl, calls } = replayFetch({
+      title: 'Shogun',
+      author: 'James Clavell',
+      authors: ['James Clavell'],
+      plain: hits,
+      english: hits,
+    });
+    await runListBookRequests({ db: t.db, ...f, gb: replayClient(fetchImpl), now });
+    const rows = await getListRequests({ db: t.db, userId });
+    expect(rows.map((r) => r.llBookId)).toEqual(['shogun', 'shogun']);
+    expect(calls).toEqual([
+      'search intitle:Shogun+inauthor:James Clavell',
+      `volume ${order[0]}`,
+      'search en intitle:Shogun+inauthor:James Clavell',
+      'volume shogun',
+    ]);
+    expect(f.queue.mock.calls.map(([id, format]) => `${id} ${format}`).sort()).toEqual([
+      'shogun audiobook',
+      'shogun ebook',
+    ]);
+  });
+
   it('a Watchmen request stays refused when the only other hit after a comic edition is a sparse record', async () => {
     // Constructed hits (the review's case): the comic edition is skipped by the list check, the sparse one is not.
     const deluxe = {
