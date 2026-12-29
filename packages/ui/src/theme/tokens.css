@@ -29,6 +29,8 @@
 /* Shipped theme — dark (default, DESIGN-004 D-01). */
 [data-theme='hnet-dark'] {
   --color-accent: #78be20;
+  /* Green used as TEXT (links, chips, the current page). The brand green reads well on dark surfaces. */
+  --color-accent-text: var(--color-accent);
   --color-accent-contrast: #0f1115;
   --color-bg: #000000;
   --color-surface: #111317;
@@ -56,13 +58,17 @@
 /* Shipped theme — light. */
 [data-theme='hnet-light'] {
   --color-accent: #78be20;
+  /* Green used as TEXT. The brand green is only 2.3:1 on white, so text wears this darker green and the brand green
+     stays for fills, borders and the mark. Both this and the muted gray are held at 4.5:1 or better on every surface
+     by packages/ui/__tests__/contrast.test.ts (DESIGN-006 D-04). */
+  --color-accent-text: #426d0e;
   --color-accent-contrast: #0f1115;
   --color-bg: #f2f4f5;
   --color-surface: #ffffff;
   --color-surface-2: #eef1f3;
   --color-border: #c6c9ca;
   --color-text: #53565a;
-  --color-text-muted: #9aa0a6;
+  --color-text-muted: #5e6369;
   --color-topbar: #ffffff;
   --color-danger: #c0392b;
   --color-danger-strong: #97271a;

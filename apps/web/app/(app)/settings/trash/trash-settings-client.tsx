@@ -234,6 +234,7 @@ export function TrashSettingsClient({
       <h1 className="page-title">Trash settings</h1>
 
       <SafetyBanner
+        audience="admin"
         status={status.data}
         loading={status.isLoading}
         failed={status.error !== null}

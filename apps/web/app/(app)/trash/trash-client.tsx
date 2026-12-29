@@ -1016,6 +1016,7 @@ function TrashContent({
       <h1 className="page-title">Trash</h1>
 
       <SafetyBanner
+        audience={viewerIsAdmin ? 'admin' : 'viewer'}
         status={status.data}
         loading={status.isLoading}
         failed={status.error !== null}

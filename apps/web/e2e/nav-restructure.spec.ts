@@ -245,7 +245,7 @@ test.describe('nav restructure — menu-item push + active-state correctness (DE
   }) => {
     await signIn(page, 'admin');
     await page.goto('/metrics');
-    // The universal bar carries no active-state mechanism, so a menu route highlights nothing —
+    // Only the four entries can be marked (DESIGN-004 D-27), so a menu route highlights nothing:
     // no link is aria-current and none wears an active class.
     await expect(page.locator('.topbar__nav a[aria-current]')).toHaveCount(0);
     await expect(page.locator('.topbar__nav a.is-active')).toHaveCount(0);
@@ -256,5 +256,44 @@ test.describe('nav restructure — menu-item push + active-state correctness (DE
       'Tickets',
       'Trash',
     ]);
+  });
+
+  test('the entry for the current page is marked by color and aria-current, and nothing moves', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await signIn(page, 'admin');
+    const links = page.locator('.topbar__nav a');
+    const boxes = () =>
+      links.evaluateAll((els) =>
+        els.map((el) => {
+          const r = el.getBoundingClientRect();
+          return [r.x, r.y, r.width, r.height].map((n) => Math.round(n * 10) / 10);
+        }),
+      );
+    // Home is not in the row: nothing is marked, and this is the geometry every page must keep.
+    await expect(page.locator('.topbar__nav a[aria-current]')).toHaveCount(0);
+    const before = await boxes();
+
+    for (const [name, path] of [
+      ['Portal', '/portal'],
+      ['Library', '/library'],
+      ['Tickets', '/bulletin'],
+      ['Trash', '/trash'],
+    ] as const) {
+      await links.filter({ hasText: name }).click();
+      await page.waitForURL((url) => url.pathname === path);
+      const current = page.locator('.topbar__nav a[aria-current]');
+      await expect(current).toHaveText([name]);
+      await expect(current).toHaveAttribute('aria-current', 'page');
+      const other = links.filter({ hasNotText: name }).first();
+      const colorOf = (el: Element) => getComputedStyle(el).color;
+      expect(await current.evaluate(colorOf)).not.toBe(await other.evaluate(colorOf));
+      expect(await boxes()).toEqual(before);
+    }
+
+    // My Plex lives under /library but belongs to the account menu.
+    await page.goto('/library/plex');
+    await expect(page.locator('.topbar__nav a[aria-current]')).toHaveCount(0);
   });
 });

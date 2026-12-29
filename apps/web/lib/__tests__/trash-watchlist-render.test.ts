@@ -26,7 +26,9 @@ const safe: SafetyStatus = {
 };
 
 const banner = (status: SafetyStatus) =>
-  renderToStaticMarkup(createElement(SafetyBanner, { status, loading: false, failed: false }));
+  renderToStaticMarkup(
+    createElement(SafetyBanner, { audience: 'admin', status, loading: false, failed: false }),
+  );
 
 /** The text React renders for a string (apostrophes are escaped in markup). */
 const esc = (s: string) => s.replace(/'/g, '&#x27;');

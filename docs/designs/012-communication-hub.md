@@ -351,7 +351,9 @@ only display labels moved to Helpdesk language (D-04's admin grid included).
 - **Compose (requirement 2).** NEVER stacks above the wall: a "New ticket" button (the `post`
   grant) opens a multi-field **Modal** (ADR-014) — title ("What's wrong?"), the category icon
   grid (single-select, recolor-only), the optional linked-title search (the D-08 popover picker),
-  details. Intake copy routes SITE bugs to GitHub (requirement 3 — the MOTD already links it).
+  details. Intake copy routes SITE bugs to GitHub (requirement 3). _Amended 2026-12-29: the sentence links to the issues page
+  itself (`SITE_ISSUES_URL`), here and in the empty list. It used to say "linked from the Home banner", which is there only
+  while an admin has a message posted._
   Success PUSHES the new ticket's detail page (the "it's filed" confirmation).
 - **Detail (requirement 6).** `/bulletin/ticket/[id]` — the `/library/[id]` drill-in grammar:
   BackLink (`from=helpdesk`), the `.detail-head` hero (poster/category tile · title · state +

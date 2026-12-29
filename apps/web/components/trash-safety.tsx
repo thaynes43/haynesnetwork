@@ -2,8 +2,13 @@
 
 // DESIGN-010 D-04 — the Maintainerr safety banner, shared by /trash (the user-facing
 // deletion surfaces) and /settings/trash (rules + operational settings — ADR-032 moved
-// them out of the Trash tabs). Reserved height in every state (ADR-015): the banner
-// recolors between loading/safe/warn/down, it never appears/disappears under the page.
+// them out of the Trash tabs).
+//
+// Two audiences (D-04 amended 2026-12-29). An ADMIN always sees it, with reserved height in every state (ADR-015): it
+// recolors between loading/safe/warn/down and never appears or disappears under the page. A VIEWER sees it only when
+// something is wrong, in plain words: "Maintainerr connected" answers no question a viewer has. Checking
+// draws nothing either, so on a good day the page never moves. It can appear later only when a fresh read finds a
+// problem, which is the one time a viewer should be interrupted.
 import type { ReactNode } from 'react';
 import { SWEEP_PAUSED_COPY, type TrashSweepBannerName } from '@/lib/trash';
 
@@ -32,16 +37,54 @@ const INTEGRATION_LABELS: Record<string, string> = {
   seerr: 'Seerr',
 };
 
-/** DESIGN-010 D-04 — the safety banner. Reserved height in every state (ADR-015). */
+/** What a viewer is told, or null when nothing is wrong (or not known yet). */
+function viewerProblem(
+  status: SafetyStatus | undefined,
+  failed: boolean,
+): { state: 'warn' | 'down'; text: string } | null {
+  if (failed || (status !== undefined && !status.reachable)) {
+    return {
+      state: 'down',
+      text: 'Trash is paused right now. You can look around, but nothing can be saved or deleted until it’s back.',
+    };
+  }
+  if (status === undefined) return null;
+  if (!status.safe) {
+    return {
+      state: 'warn',
+      text: 'Deletions are paused while a problem is fixed. You can still save titles.',
+    };
+  }
+  return status.sweepPause ? { state: 'warn', text: SWEEP_PAUSED_COPY[status.sweepPause] } : null;
+}
+
+/** DESIGN-010 D-04 — the safety banner: always there for an admin, problems only for a viewer. */
 export function SafetyBanner({
+  audience,
   status,
   loading,
   failed,
 }: {
+  audience: 'admin' | 'viewer';
   status: SafetyStatus | undefined;
   loading: boolean;
   failed: boolean;
 }) {
+  if (audience === 'viewer') {
+    const problem = loading ? null : viewerProblem(status, failed);
+    if (problem === null) return null;
+    return (
+      <div
+        className="trash-safety"
+        data-state={problem.state}
+        data-testid="trash-safety"
+        role="status"
+      >
+        <span className="trash-safety__dot" aria-hidden="true" />
+        <span>{problem.text}</span>
+      </div>
+    );
+  }
   let state: 'loading' | 'safe' | 'warn' | 'down';
   let body: ReactNode;
   if (loading) {

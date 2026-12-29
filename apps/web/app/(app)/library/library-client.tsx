@@ -451,6 +451,10 @@ function MediaBrowser({
 
   // ── URL → state (the URL is the single source of truth) ──
   const qParam = searchParams.get('q') ?? '';
+  // Anything in the URL that narrows the wall, for an empty message that names the real reason.
+  const hasFilters = [...searchParams.keys()].some(
+    (k) => !['tab', 'q', 'view', 'by', 'group', 'sort'].includes(k),
+  );
   const diskRaw = searchParams.get('disk');
   const onDisk: OnDiskFilter = ON_DISK_FILTERS.some((f) => f.value === diskRaw)
     ? (diskRaw as OnDiskFilter)
@@ -1080,7 +1084,7 @@ function MediaBrowser({
             <p className="muted">
               {groupQ !== '' || ctype !== undefined
                 ? 'Nothing matches your filters.'
-                : 'No collections yet. They fill in as the Plex mirror syncs.'}
+                : 'No collections yet. New ones from Plex show up here on their own.'}
             </p>
           </section>
         ) : (
@@ -1135,7 +1139,13 @@ function MediaBrowser({
         </p>
       ) : items.length === 0 ? (
         <section className="card empty-state">
-          <p>Nothing matches — the ledger fills in as sync runs.</p>
+          <p>
+            {qParam.trim() !== ''
+              ? `Nothing in ${label} matches “${qParam.trim()}”.`
+              : hasFilters
+                ? 'Nothing matches your filters.'
+                : `Nothing in ${label} yet.`}
+          </p>
         </section>
       ) : (
         <PosterGrid refreshing={refreshing}>

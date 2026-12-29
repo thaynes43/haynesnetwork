@@ -6,6 +6,8 @@
 
 export const REQUIRED_TOKENS = [
   '--color-accent',
+  // Green used as text: the brand green is too faint for text on a light surface (DESIGN-006 D-04).
+  '--color-accent-text',
   '--color-accent-contrast',
   '--color-bg',
   '--color-surface',

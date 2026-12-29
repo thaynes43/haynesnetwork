@@ -361,10 +361,9 @@ function MediaSection({
   if (!data.available) {
     return (
       <section className="card empty-state" data-testid="collections-placeholder">
-        <p>{label} collections arrive in a later step.</p>
+        <p>You can’t add {label} collections here yet.</p>
         <p className="muted">
-          {label} collections are built through the estate&rsquo;s Kometa setup, and that write path is
-          on the way. Books and Audiobooks collections are ready to add now.
+          The ones we have still show in the Library. You can add collections for Books and Audiobooks now.
         </p>
       </section>
     );
