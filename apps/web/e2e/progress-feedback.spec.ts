@@ -20,6 +20,7 @@ import { readRuntimeEnv } from './support/env';
 import { STUB_MOVIE_ID, STUB_SERIES_ID, type RecordedArrWrite } from './support/stub-arr';
 
 const FIX_EPISODE_ID = 50105; // S01E05 · Chapter 5 (on disk) — untouched by other specs.
+const REPLACEMENT_DOWNLOAD_ID = 'e2e-replacement-50105';
 const SEASON2_MISSING_EPISODE_ID = 50302; // S02E02 · Reckoning — the roll-up's mover.
 
 // ---------------------------------------------------------------------------
@@ -50,6 +51,17 @@ async function stageQueue(records: Record<string, unknown>[]): Promise<void> {
   if (!res.ok) throw new Error(`stub-arr queue staging failed: ${res.status}`);
 }
 
+/** What the stub's EpisodeSearch answers: still running, or done with one grab (and its file landed). */
+async function stageEpisodeSearch(state: { downloadId?: string; landed?: boolean; result?: 'none' | 'silent' }): Promise<void> {
+  const env = readRuntimeEnv();
+  const res = await fetch(`${env.STUB_ARR_URL}/_stub/episode-search`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(state),
+  });
+  if (!res.ok) throw new Error(`stub-arr search staging failed: ${res.status}`);
+}
+
 /** A sonarr queue record for the fix episode (defaults: actively downloading). */
 function episodeQueueRecord(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -64,6 +76,7 @@ function episodeQueueRecord(overrides: Record<string, unknown> = {}): Record<str
     sizeleft: 380_000_000, // 62% done
     estimatedCompletionTime: new Date(Date.now() + 4 * 60_000).toISOString(),
     title: 'Breaking.Prod.S01E05.REPACK.1080p.WEB-DL',
+    downloadId: REPLACEMENT_DOWNLOAD_ID,
     ...overrides,
   };
 }
@@ -72,16 +85,29 @@ function episodeQueueRecord(overrides: Record<string, unknown> = {}): Record<str
  * Land the `imported` milestone + run the real completeFixRequests matcher (the
  * production closure the sync cron performs) via the domain single-writers.
  */
-function ingestImport(mediaItemId: string, source: 'sonarr' | 'radarr' | 'lidarr', childId?: number) {
+function ingestImport(mediaItemId: string, source: 'sonarr' | 'radarr' | 'lidarr', childId?: number, downloadId?: string) {
   const env = readRuntimeEnv();
   const args = [
     join(process.cwd(), 'e2e', 'support', 'ingest-import.ts'),
     mediaItemId,
     source,
     ...(childId !== undefined ? [String(childId)] : []),
+    ...(downloadId !== undefined ? [downloadId] : []),
   ];
   const run = spawnSync(join(process.cwd(), 'node_modules', '.bin', 'tsx'), args, {
-    env: { ...process.env, DATABASE_URL: env.DATABASE_URL },
+    env: {
+      ...process.env,
+      DATABASE_URL: env.DATABASE_URL,
+      E2E_SERIES_ID: String(STUB_SERIES_ID),
+      SONARR_URL: env.SONARR_URL,
+      SONARR_API_KEY: env.SONARR_API_KEY,
+      RADARR_URL: env.RADARR_URL,
+      RADARR_API_KEY: env.RADARR_API_KEY,
+      LIDARR_URL: env.LIDARR_URL,
+      LIDARR_API_KEY: env.LIDARR_API_KEY,
+      BAZARR_URL: env.BAZARR_URL,
+      BAZARR_API_KEY: env.BAZARR_API_KEY,
+    },
     stdio: 'inherit',
     cwd: process.cwd(),
   });
@@ -122,6 +148,7 @@ test.describe('live *arr action feedback (ADR-028 / PLAN-015)', () => {
   }) => {
     test.setTimeout(120_000);
     await resetStubArr();
+    await stageEpisodeSearch({});
     await signIn(page, 'admin');
     const mediaItemId = await openSeries(page);
     await expandSeason(page, 'Season 1');
@@ -139,7 +166,8 @@ test.describe('live *arr action feedback (ADR-028 / PLAN-015)', () => {
     await expect(live).toContainText('Searching for a release…');
     await expect(live.locator('.phase-chip')).toHaveAttribute('data-phase', 'searching');
 
-    // Stage: queued in Sonarr (a queue record exists but the client is waiting).
+    // Stage: the search ends with one grab, queued in Sonarr (a queue record exists but the client is waiting).
+    await stageEpisodeSearch({ downloadId: REPLACEMENT_DOWNLOAD_ID });
     await stageQueue([
       episodeQueueRecord({ status: 'queued', sizeleft: 1_000_000_000, estimatedCompletionTime: null }),
     ]);
@@ -180,7 +208,8 @@ test.describe('live *arr action feedback (ADR-028 / PLAN-015)', () => {
     // The real closure: the imported milestone lands (as the sync cron would ingest
     // it) and completeFixRequests flips the row — the action buttons re-arm.
     await stageQueue([]);
-    ingestImport(mediaItemId, 'sonarr', FIX_EPISODE_ID);
+    await stageEpisodeSearch({ downloadId: REPLACEMENT_DOWNLOAD_ID, landed: true });
+    ingestImport(mediaItemId, 'sonarr', FIX_EPISODE_ID, REPLACEMENT_DOWNLOAD_ID);
     await expect(row.getByRole('button', { name: 'Fix' })).toBeVisible({ timeout: 20_000 });
     await expect(row.getByRole('button', { name: 'Force Search' })).toBeVisible();
 
@@ -193,6 +222,73 @@ test.describe('live *arr action feedback (ADR-028 / PLAN-015)', () => {
     expect(calls.filter((c) => c.path.startsWith('/history/failed/'))).toHaveLength(1);
     expect(calls).toHaveLength(2);
   });
+
+  // OP1559 (Ghosts S06E03) — a search that brought nothing says so and lets the viewer try again; one whose result is
+  // not known says that instead, and neither the page nor the server starts a second search for the episode.
+  for (const search of [
+    { result: 'none', proved: true, episodeId: 50108, episode: 'S01E08 · Chapter 8', chip: 'No download' },
+    { result: 'silent', proved: false, episodeId: 50109, episode: 'S01E09 · Chapter 9', chip: 'Not confirmed' },
+  ] as const) {
+    test(`a viewer's episode fix whose search ${search.proved ? 'brought nothing says it was not fixed and can be retried' : 'result is unknown says to check back and starts nothing twice'}`, async ({
+      page,
+    }) => {
+      test.setTimeout(120_000);
+      await resetStubArr();
+      await stageEpisodeSearch({});
+      await signIn(page, 'member');
+      const mediaItemId = await openSeries(page);
+      await expandSeason(page, 'Season 1');
+      const row = page.locator('.child-row').filter({ hasText: search.episode });
+      await row.getByRole('button', { name: 'Fix' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Fix Breaking Prod' });
+      await dialog.getByRole('radio', { name: 'Wrong version or quality' }).check();
+      const created = page.waitForResponse((res) => res.url().includes('/fix.create'));
+      await dialog.getByRole('button', { name: 'Submit fix' }).click();
+      const live = dialog.locator('.action-progress');
+      await expect(live).toContainText('Searching for a release…', { timeout: 15_000 });
+      await expect(live.getByRole('button', { name: 'Search again' })).toHaveCount(0);
+      const fixRequestId = /"id":"([0-9a-f-]{36})"/.exec(await (await created).text())![1]!;
+
+      await stageEpisodeSearch({ result: search.result });
+      await expect(live.locator('.phase-chip')).toHaveText(search.chip, { timeout: 40_000 });
+      if (search.proved) {
+        await expect(live).toContainText('This episode was not fixed.');
+        await expect(live).toContainText('Your current file was not changed.');
+        await expect(live.getByRole('button', { name: 'Search again' })).toBeVisible();
+      } else {
+        await expect(live).toContainText('A new copy may still arrive, so check back later.');
+        await expect(live).not.toContainText('not fixed');
+        await expect(live).not.toContainText(/no release|nothing/i);
+        await expect(live.getByRole('button', { name: 'Search again' })).toHaveCount(0);
+      }
+
+      // The episode's row after a fresh load: free to report again, or held with no action to press.
+      await dialog.getByRole('button', { name: 'Done' }).click();
+      await page.reload();
+      await expandSeason(page, 'Season 1');
+      await expect(row).toContainText('On disk');
+      if (search.proved) {
+        await expect(row.getByRole('button', { name: 'Fix' })).toBeVisible({ timeout: 20_000 });
+      } else {
+        await expect(row.locator('.phase-chip')).toHaveText(search.chip, { timeout: 20_000 });
+        await expect(row.getByRole('button')).toHaveCount(0);
+        const second = await page.request.post('/api/trpc/fix.create', {
+          data: { mediaItemId, targetChildId: search.episodeId, reason: 'wont_play_corrupt' },
+        });
+        expect(second.status()).toBe(409);
+        expect(await second.text()).toContain('FIX_ALREADY_OPEN');
+        // Leave no open row behind for later specs.
+        expect((await page.request.post('/api/trpc/fix.close', { data: { fixRequestId } })).ok()).toBe(true);
+      }
+
+      // One search, and the file on disk was never touched.
+      const calls = await stubArrCalls();
+      expect(calls.map((c) => `${c.method} ${c.path.replace(/\d+$/, 'N')}`)).toEqual([
+        'POST /history/failed/N',
+        'POST /command',
+      ]);
+    });
+  }
 
   test('the fix dialog rides to the completed terminal, the re-armed button allows a REAL second fix, and My Fixes rows are live', async ({
     page,

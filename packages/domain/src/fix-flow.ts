@@ -442,7 +442,7 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
         stepOk('trigger_search', commandEndpoint, {
           commandId: command.id,
           commandName: command.name,
-          ...(kind === 'sonarr' && input.reason === 'other' ? { requestedAt } : {}),
+          ...(kind === 'sonarr' ? { requestedAt } : {}),
         }),
       ],
     });
@@ -904,7 +904,7 @@ async function runGuardedFix(
         actions: [stepOk('trigger_search', endpoint, {
           commandId: command.id,
           commandName: command.name,
-          ...(kind === 'sonarr' && resolved.scope === 'episode' && input.reason === 'other' ? { requestedAt } : {}),
+          ...(kind === 'sonarr' && resolved.scope === 'episode' ? { requestedAt } : {}),
         })],
       });
     } catch (err) {

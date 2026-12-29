@@ -5,7 +5,10 @@
 // no forever-open rows behind for later specs. Run as a tsx SUBPROCESS from the spec
 // (same CJS-transform reason as seed-ledger.ts):
 //
-//   DATABASE_URL=… tsx e2e/support/ingest-import.ts <mediaItemId> <sonarr|radarr|lidarr> [childId]
+//   DATABASE_URL=… tsx e2e/support/ingest-import.ts <mediaItemId> <sonarr|radarr|lidarr> [childId] [downloadId]
+//
+// With a downloadId (Sonarr episodes), the event names the download and the file now on the episode, and the matcher
+// reads the stub Sonarr as the sync does: an episode Fix closes only on its own search's import (DESIGN-055 D-15).
 //
 // The first argument may also be `tvdb:<id>` / `tmdb:<id>` (resolved with a read): DESIGN-052 D-26 / Q-14 — the Trash
 // spec lands a fresh download import on a title so the Age Guard keeps it, whatever ran before it.
@@ -14,7 +17,7 @@
 // completeFixRequests) — never a direct table write (the no-direct-state-writes guard
 // scans this file too).
 import { getPool } from '@hnet/db';
-import { completeFixRequests, ingestLedgerEvents } from '@hnet/domain';
+import { arrClientBundleFromEnv, completeFixRequests, ingestLedgerEvents } from '@hnet/domain';
 
 async function resolveMediaItemId(arg: string | undefined, source: string | undefined): Promise<string | undefined> {
   const m = arg === undefined ? null : /^(tvdb|tmdb):(\d+)$/.exec(arg);
@@ -41,6 +44,24 @@ async function main(): Promise<void> {
     throw new Error(`childId must be an integer (got '${process.argv[4]}')`);
   }
 
+  const downloadId = process.argv[5];
+  const sonarr = downloadId === undefined ? undefined : arrClientBundleFromEnv().read.sonarr;
+  let evidence = {};
+  if (sonarr) {
+    const seriesId = Number(process.env.E2E_SERIES_ID);
+    const episode = (await sonarr.listEpisodes(seriesId)).find((e) => e.id === childId);
+    const file = (await sonarr.listEpisodeFileReleases(seriesId)).find((f) => f.id === episode?.episodeFileId);
+    if (!file) throw new Error(`no file on episode ${childId}`);
+    evidence = {
+      arrInstanceId: 'main',
+      seriesId,
+      downloadId,
+      downloadClient: 'SABnzbd',
+      episodeFileId: file.id,
+      size: file.size,
+    };
+  }
+
   const now = new Date();
   const childPayload =
     childId === undefined
@@ -61,11 +82,12 @@ async function main(): Promise<void> {
           rawEventType: 'downloadFolderImported',
           sourceTitle: 'E2E.Replacement.1080p.WEB-DL',
           ...childPayload,
+          ...evidence,
         },
       },
     ],
   });
-  const { completed } = await completeFixRequests();
+  const { completed } = await completeFixRequests({ sonarr });
   console.log(
     `[ingest-import] imported milestone landed for ${mediaItemId} (${source}${
       childId !== undefined ? `, child ${childId}` : ''

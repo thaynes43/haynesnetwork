@@ -12,6 +12,10 @@
 // Control endpoints:
 //   GET  /_stub/calls  → { calls: [{method, path, query, body}] } (writes only)
 //   POST /_stub/reset  → 204 (clears recorded calls + the staged queue)
+//   POST /_stub/episode-search → 204 (the evidence of the next EpisodeSearch: `{}` keeps it running, `{ downloadId }`
+//                        ends it with that one grab, `{ downloadId, landed: true }` puts the new file on the episode,
+//                        `{ result: 'none' }` ends it with 0 downloads, `{ result: 'silent' }` without saying a count;
+//                        until it is called, a command only answers `completed`)
 //   POST /_stub/queue  → 204 (stage the scriptable download queue: { records: [...] })
 //                        PLAN-015 / D-20 — drives the Action Feedback progress derivation
 //                        deterministically (queued → downloading with a shrinking sizeleft →
@@ -1344,7 +1348,22 @@ export async function startStubArr(): Promise<StubArrServer> {
   let releaseGrabs: unknown[] = [];
   let releaseGrabQueue: Record<string, unknown>[] = [];
   // Every command this stub accepted (`GET /command` lists them; each is completed at once).
-  let commandLog: Array<{ id: number; name: string; status: string }> = [];
+  let commandLog: Array<{ id: number; name: string; status: string; episodeIds?: number[]; at?: string }> = [];
+  // DESIGN-055 D-15 — what an EpisodeSearch answers (POST /_stub/episode-search); null: only `completed`, no evidence.
+  let episodeSearch: { downloadId?: string; endedAt?: string; landedAt?: string; message?: string | null } | null = null;
+  const commandView = ({ episodeIds, at, ...command }: (typeof commandLog)[number]) =>
+    episodeSearch === null || command.name !== 'EpisodeSearch'
+      ? command
+      : {
+          ...command,
+          trigger: 'manual',
+          body: { episodeIds },
+          queued: at,
+          started: at,
+          ...(episodeSearch.endedAt
+            ? { ended: episodeSearch.endedAt, message: episodeSearch.message }
+            : { status: 'started' }),
+        };
   let nextCommandId = 4242;
   const importedEpisodeIds = new Set<number>();
   const importedMovieIds = new Set<number>();
@@ -1385,6 +1404,7 @@ export async function startStubArr(): Promise<StubArrServer> {
         nextSeerrCommentId = 9500;
         remapState = null;
         commandLog = [];
+        episodeSearch = null;
         nextCommandId = 4242;
         importedEpisodeIds.clear();
         importedMovieIds.clear();
@@ -1599,6 +1619,23 @@ export async function startStubArr(): Promise<StubArrServer> {
         res.writeHead(204);
         return res.end();
       }
+      if (url.pathname === '/_stub/episode-search' && method === 'POST') {
+        const raw = await readBody(req);
+        const parsed = raw === '' ? {} : (JSON.parse(raw) as { downloadId?: string; landed?: boolean; result?: 'none' | 'silent' });
+        const at = new Date().toISOString();
+        episodeSearch = parsed.downloadId
+          ? {
+              downloadId: parsed.downloadId,
+              endedAt: episodeSearch?.endedAt ?? at,
+              message: 'Episode search completed. 1 reports downloaded.',
+              ...(parsed.landed ? { landedAt: at } : {}),
+            }
+          : parsed.result
+            ? { endedAt: at, message: parsed.result === 'none' ? 'Episode search completed. 0 reports downloaded.' : null }
+            : {};
+        res.writeHead(204);
+        return res.end();
+      }
       if (url.pathname === '/_stub/queue' && method === 'POST') {
         const raw = await readBody(req);
         const parsed = raw === '' ? {} : (JSON.parse(raw) as { records?: Record<string, unknown>[] });
@@ -1685,7 +1722,8 @@ export async function startStubArr(): Promise<StubArrServer> {
             remapRename(remapState, ((body as { files?: unknown }).files ?? []) as number[]);
           }
           const id = nextCommandId++;
-          commandLog.push({ id, name, status: 'completed' });
+          const episodeIds = (body as { episodeIds?: number[] } | undefined)?.episodeIds;
+          commandLog.push({ id, name, status: 'completed', episodeIds, at: new Date().toISOString() });
           return json(res, 201, { id, name });
         }
         // DESIGN-055 D-08 rule 4 — the Language Replace's grab of the English release (the plain body).
@@ -1774,10 +1812,14 @@ export async function startStubArr(): Promise<StubArrServer> {
         const commandById = /^\/command\/(\d+)$/.exec(path);
         if (commandById) {
           const logged = commandLog.find((c) => c.id === Number(commandById[1]));
-          return json(res, 200, { id: Number(commandById[1]), name: logged?.name ?? lastCommandName, status: 'completed' });
+          return json(
+            res,
+            200,
+            logged ? commandView(logged) : { id: Number(commandById[1]), name: lastCommandName, status: 'completed' },
+          );
         }
         // DESIGN-055 D-04 rule 11 — the *arr's commands (the re-map refuses while a move or rename is still running).
-        if (path === '/command') return json(res, 200, commandLog);
+        if (path === '/command') return json(res, 200, commandLog.map(commandView));
         // DESIGN-055 D-07 — the *arr's manual-import view of one download (Sonarr and Radarr share the path); D-04 — or
         // of a season's library files.
         if (path === '/manualimport') {
@@ -1926,6 +1968,9 @@ export async function startStubArr(): Promise<StubArrServer> {
               sceneName: `Breaking.Prod.S0${e.seasonNumber}E${String(e.episodeNumber).padStart(2, '0')}.1080p.WEB-DL.DDP5.1.H.264-STUB`,
               releaseGroup: 'STUB',
               size: 1_073_741_824,
+              ...(episodeSearch?.landedAt && commandLog.some((c) => c.episodeIds?.includes(e.id))
+                ? { dateAdded: episodeSearch.landedAt }
+                : {}),
               // DESIGN-055 D-08 (PLAN-077 P6) — the audio Wrong language reads, while the language fixtures are on.
               ...(languageFixtures ? { mediaInfo: { audioLanguages: languageAudioFor(e.id), subtitles: 'eng' } } : {}),
             }));
@@ -2013,7 +2058,21 @@ export async function startStubArr(): Promise<StubArrServer> {
           const episodeId = Number(query.episodeId ?? Number.NaN);
           const records =
             Number(query.eventType) === GRABBED_EVENT_TYPE && Number.isFinite(episodeId)
-              ? [grabRecord(episodeId)]
+              ? [
+                  // Newest first: the replacement the last EpisodeSearch grabbed for this episode.
+                  ...(episodeSearch?.endedAt && episodeSearch.downloadId && commandLog.some((c) => c.episodeIds?.includes(episodeId))
+                    ? [
+                        {
+                          ...grabRecord(episodeId),
+                          id: 990_000 + episodeId,
+                          date: episodeSearch.endedAt,
+                          downloadId: episodeSearch.downloadId,
+                          data: { releaseSource: 'UserInvokedSearch' },
+                        },
+                      ]
+                    : []),
+                  grabRecord(episodeId),
+                ]
               : [];
           return json(res, 200, {
             page: 1,

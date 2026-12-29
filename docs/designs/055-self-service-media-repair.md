@@ -1621,6 +1621,25 @@ a verified way to retain or recover the current bytes if import fails, and compl
 grab and the current on-disk file. A failed attempt must settle with the evidence that stopped it. No
 library-file or downloader write, protocol change, extra retry, or janitor change is authorized by D-15.
 
+**Amendment, 2026-12-29 (OpenProject #1559).** The observed search outcome of OP993 (DESIGN-005 D-09) covered only
+"Something else". Ghosts (US) S06E03 was reported as the wrong version and then as not playing: Sonarr finished each
+search without a download, the page kept saying "Searching", and the first Fix held the episode for 48 hours. The
+same observation now covers every episode Fix that runs one EpisodeSearch: won't play, wrong version or quality,
+wrong language and something else.
+
+| How the search ended | What the viewer reads | Search again | The episode |
+|---|---|---|---|
+| Sonarr reported 0 downloads, or the search failed | The episode was not fixed, and what happened to the current file | Offered | Free to report again at once |
+| Sonarr did not confirm an outcome (no count and no grab found, no answer for 15 minutes, or a search left to Redownload Failed) | It is not confirmed; a new copy may still arrive, check back later | Not offered | Held until the 48-hour sweep; staff or the requester can close it (`fix.close`) |
+| The search's own download failed | The replacement download failed | Not offered | Free to report again; the janitor may retry it once (DESIGN-046 D-24) |
+| A download started, and no verified import in 48 hours | The new file could not be confirmed; check the episode first | Not offered | Free to report again (the sweep closed the Fix) |
+
+Two paths keep their own completion rules, because they do not end in the Fix's own search: a
+Language Replace whose grab Sonarr accepted (D-08), and a wrong-content Fix (staff's Second-Copy Fix and Wrong-Content
+Replace). A Fix is observed only when it recorded its search. As with "Something else", it completes only on its own
+search's verified import; a copy a person grabs by hand does not complete it. Season, movie and music Fixes are
+unchanged. Nothing new is searched, downloaded or deleted, and Q-13 stays open.
+
 ## Alternatives considered
 
 - ADR-109, ADR-110 and ADR-111 record the option-level alternatives.

@@ -41,6 +41,7 @@ import {
   readSeasonChoices,
   runFixRequest,
   runForceSearch,
+  OBSERVED_EPISODE_FIX_REASONS,
   savedEpisodeFixSearchEnd,
   setAudioPreference,
   setKnownIssueServers,
@@ -522,7 +523,12 @@ export const fixRouter = router({
           planDigest: input.planDigest,
           seerrIssueId: input.seerrIssueId ?? null,
         });
-        if (ctx.afterResponse && input.reason === 'other' && input.targetChildId !== undefined && input.scope !== 'album') {
+        if (
+          ctx.afterResponse &&
+          OBSERVED_EPISODE_FIX_REASONS.includes(input.reason) &&
+          input.targetChildId !== undefined &&
+          input.scope !== 'album'
+        ) {
           const onReadError = (operation: string, error: unknown) => {
             console.warn('[fix] Sonarr search observation failed', {
               fixRequestId: result.id,
