@@ -1837,7 +1837,7 @@ Evidence is read once per run, in this order. The first match picks the remedy.
 
 | # | Evidence | What it proves | Remedy |
 |---|---|---|---|
-| 1 | Queue and import state | Something is already coming, or has finished and is stuck | Downloading: wait for it, start nothing, then diagnose again. Finished and stuck on a missing episode: the Import Check (D-07). Finished and stuck behind a file: remove it from the queue without blocking; it may be chosen again under the hold |
+| 1 | Queue and import state, pending releases included | Something is already coming, or has finished and is stuck | Downloading, or accepted and held by Sonarr (`delay`, `downloadClientUnavailable`): wait for it, start nothing, then diagnose again. Finished and stuck on a missing episode: the Import Check (D-07). Finished and stuck behind a file: remove it from the queue without blocking; it may be chosen again under the hold |
 | 2 | A running season, show or episode search | Sonarr may grab this episode any moment | Wait until it finishes, then row 1 again |
 | 3 | Fixes in the last 30 days | What was tried, and that it did not satisfy | Exclude those releases. A repeat press skips rows 7 and 8 and replaces the file |
 | 4 | No file | Missing | Get one |
@@ -1847,6 +1847,16 @@ Evidence is read once per run, in this order. The first match picks the remedy.
 | 8 | Subtitles | Foreign audio and no English subtitles, inside or beside the file | One Bazarr search, checked again after 15 minutes. Nothing found: replace |
 | 9 | Playback errors | Someone's play failed. The stored events name the show, not the episode, and a failed play can be the device or the server | Never decides alone. Recorded, and shown to staff |
 | 10 | Nothing found | Only that a person says it is wrong | Replace with a different release |
+
+**Zero downloaded does not mean nothing is coming.** When the download client cannot be reached, Sonarr keeps an accepted
+release as pending, reports 0 downloaded, and grabs it by itself later. It would then import it onto E without our check.
+Pending releases are in the same `/queue` read, with that status and no tracked download. So the plan and the engine
+read the queue before they start, and again before they call any search or grab empty.
+
+**The cutoff is not a condition here.** Only 894 of 66,728 episode files (1.3%) meet both of Sonarr's cutoffs (live count,
+2026-12-29), so "already as good as the library wants" explains almost nothing. A search over a file fails mainly because an
+equal copy is not an upgrade, and "Propers and Repacks" is set to "Do not Prefer", so a repack is not one either. That
+is why the release list is judged as if the current file were gone.
 
 Row 10 is the coordinator's default, kept. A viewer who presses Fix knows something the server cannot read, such as wrong
 pictures, bad sound or a cut ending. A different release is the only remedy that covers all of them, and the current
@@ -1890,7 +1900,7 @@ Row "On disk" is about the episode being fixed. Copy is the exact viewer text.
 | `diagnosing` | Current file | "Finding out what's wrong" | Reads again |
 | `remedy` (audio, subtitles, stuck import) | Current file | "Fixing the sound", "Looking for subtitles" or "Adding the copy we already have" | Reads the setting, file or command back; repeats only when it is not there |
 | `choosing` | Current file | "Looking for a better copy" | Reads again |
-| `grabbing` | Current file | "Looking for a better copy" | The intent row is saved first. Looks for the grab on P in Sonarr's history. Found: continue. Not found after 10 minutes: next release |
+| `grabbing` | Current file | "Looking for a better copy" | The intent row is saved first. Looks for the grab on P in Sonarr's history. Found: continue. Not found: reads the queue, pending releases included. Still nothing after 10 minutes: next release |
 | `downloading` | Current file | "Downloading a new copy", with a percentage | Reads the queue by download id |
 | `staging` | Current file. The new file is being copied to P | "Checking the new copy" | Finds the command by id, then reads P. A file there: continue. None and no command: runs it again |
 | `checking` | Current file. New file on P | "Checking the new copy" | Reads P and checks again |
@@ -1958,7 +1968,8 @@ episode, unchecked, deleting the current one. The rule, applied in the domain wr
 | Staff's in-cluster tools | The run's episode or P | Refused until the run ends or staff stop it |
 
 A season or show search is never refused. Two costs are accepted. A search by episode cannot take a season pack. It also makes
-one indexer search per episode instead of one per season. In the other direction, a Fix pressed during a running search
+one indexer search per episode instead of one per season, and nearly every episode counts: only 1.3% of files meet both
+cutoffs. In the other direction, a Fix pressed during a running search
 waits for it (diagnosis row 2).
 
 Sonarr's own RSS grabs are not under this rule. They are mostly stopped already, because Sonarr maps the held download
@@ -1975,17 +1986,22 @@ there, so the names can change later in one place. None starts from Fix.
 |---|---|---|
 | Won't play: triage and Watch-here links (D-09) | **Playback help** | Same content |
 | Won't play, wrong version, something else: replace | **Fix** | The server decides |
-| Wrong language: pick a language (D-08) | **Audio language** | Same rules and limits |
+| Wrong language: pick a language (D-08) | **Audio language**, on the episode, movie or season | Same rules and limits. It keeps the list of tracks in the file, how to pick one in Plex, setting the show's language for everyone, the season's list of episodes without it, and getting a release that has it (Language Replace) |
 | Missing subtitles (ADR-016) | **Find subtitles** | Same Bazarr request |
 | Different episode: move it (D-04) | **Move to another episode**. The Title Check flag keeps its "Move it" button | Same preview and confirm |
-| Different episode: replace it (D-15) | **Fix** | Now possible |
-| See every release (D-06) | **Choose a copy** | Missing episodes only, as today. The same button stays in the row |
+| Different episode, or a different show: replace it (D-15) | **Fix** | Now possible |
+| Replace just this episode of a pack, or block the pack (D-09) | **Fix** for one episode | No question: only this episode is replaced, and the pack is never blocked |
+| What would replace it, shown before confirming (D-09) | None for the viewer, by the ruling | Staff read it with `fix-plan` |
+| "Ask staff", a prefilled ticket | **Fix** files its own ticket when it fails. **Report a problem** for the rest | The app files it, so the viewer's role needs no `post` grant (see Records) |
+| See every release (D-06) | **Choose a copy** | Missing episodes only, as today, and an episode a move emptied. The same button stays in the row |
 | Something else: describe it | **Report a problem** | Free text to a staff ticket, not to a search |
-| "They're all shifted by one" (D-04) | **Shift episodes**, on the season | Same |
-| Import this download onto (D-07) | Force Search | Same |
-| Block a pack that also holds other episodes (D-09) | Season Fix | Same |
+| "They're all shifted by one" (D-04) | **Shift episodes**, on the season | Same, with the offer to block the release group's mislabelled names afterwards (D-05) |
+| Import a stuck download, import it onto another episode, or remove a failed one and search (D-07) | **Force Search** | Same |
+| Only the episodes that are wrong; block a pack that also holds others (D-09) | Season Fix | Same |
 
-A Seerr issue link (D-11) about one episode lands on the episode with Fix beside it, and nothing is preselected.
+A Seerr issue link (D-11) about one episode lands on the episode with Fix beside it, and nothing is preselected. The issue id travels with
+whichever action the person takes there (Fix, Move to another episode, Audio language, Find subtitles), so the bridge can
+still resolve the issue.
 
 #### Records
 
@@ -2002,7 +2018,8 @@ A Seerr issue link (D-11) about one episode lands on the episode with Fix beside
   retry, which would search for P), Activity and its alerts, and the ledger's import events, which must not announce P in
   the Feed or complete a request on P. The pattern is `deferredWrongContentFailures` (P4 decision 39). **The engine must
   not ship before these exclusions.**
-- **Staff** get one Helpdesk ticket per episode (`createTicket`), written for the requester, with the evidence, each copy
+- **Staff** get one Helpdesk ticket per episode (`createTicket`), written by the app for the requester, whose role may lack the
+  `post` grant, with the evidence, each copy
   tried and why it failed, and what is on E and P. The ticket is saved before the run ends, so "We've told the staff" is
   never shown without one. A second failure adds to the open ticket. `/admin/fixes` shows the run.
 
@@ -2037,7 +2054,8 @@ Sonarr `v4.0.20.3012`, under `src/NzbDrone.Core/` unless noted. Read, not run.
 | Delete goes through the recycle bin when one is set | `MediaFiles/MediaFileDeletionService.cs`; `MediaFiles/RecycleBinProvider.cs` 69-136 |
 | The queue maps a download by its name and refuses equal or lower | `Download/TrackedDownloads/TrackedDownloadService.cs` 118-157; `DecisionEngine/Specifications/QueueSpecification.cs` 39-111 |
 | A search by episode refuses a season pack; one search per id | `DecisionEngine/Specifications/Search/SingleEpisodeSearchMatchSpecification.cs`; `IndexerSearch/EpisodeSearchService.cs` 110-119 |
-
+| An accepted release is held as pending when the client is unreachable, and is listed in the queue | `Download/ProcessDownloadDecisions.cs` 67-71, 96-150; `Download/Pending/PendingReleaseService.cs` 349-397; `src/Sonarr.Api.V3/Queue/QueueController.cs` 178-185 |
+| A grab by hand does not go to pending: it fails with an error | `src/Sonarr.Api.V3/Indexers/ReleaseController.cs` 160-165; `Download/DownloadService.cs` 53-77 |
 | Connect events and what they name | `Notifications/NotificationService.cs` 138-254, 392-426; the Plex scan `Notifications/Plex/Server/PlexServerService.cs` 98-149 |
 | The guest path: a file outside the target show's folder is a new download, and copy mode keeps the source | `ManualImportService.cs` 495, 548; `ImportApprovedEpisodes.cs` 139-159; `MediaFiles/EpisodeFileMovingService.cs` 94-108 |
 | A failed copy or move leaves the source | `src/NzbDrone.Common/Disk/DiskTransferService.cs` 409-503 |
@@ -2057,7 +2075,7 @@ the rest need step 2's live run.
 | A5 | The hold also works when the grab names an episode of another show | No guest path |
 | A6 | `importMode: copy` onto a Guest Episode leaves E's file and record alone, as a hard link on both file servers | Full copies, or no guest path on that server |
 | A7 | Bazarr's subtitle files are tracked by Sonarr, so a re-link deletes them | Fewer lost subtitles |
-| A8 | Ghosts' search took none of 99 releases because none counted as an upgrade | Another cause to find. The Checked Swap does not depend on it |
+| A8 | Ghosts' search took none of 99 releases because none counted as an upgrade. Read live on 2026-12-29: none of its four season 6 files (WEBDL-2160p, score 1775) meets the quality cutoff, so the cutoff was not the reason. The 99 rejection texts were not read | Another cause to find. The Checked Swap does not depend on it |
 | A9 | Which Sonarr connections are on, and which of them message people | Notifications, point 5 |
 
 #### What this overrides

@@ -15,7 +15,8 @@
 
 A viewer pressed Fix twice on Ghosts (US) S06E03. The file really held S06E01. Fix asked what was wrong, and each answer
 led nowhere: "it's a different episode" is held by Q-13, and the other reasons search while the file is in place, where
-Sonarr processed 99 releases and took none. Staff fixed it with the Wrong-Content Replace, which deletes the file before
+Sonarr processed 99 releases and took none, most likely because a copy only as good as the file is not an upgrade. Staff
+fixed it with the Wrong-Content Replace, which deletes the file before
 the new one is downloaded, so a failed download would have left nothing.
 
 The owner's ruling, direct to the coordinator, 2026-12-28 ET:
