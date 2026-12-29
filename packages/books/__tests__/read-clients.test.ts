@@ -60,10 +60,10 @@ function stubFetch(routes: Route[]): { fetchImpl: typeof fetch; calls: RecordedC
   return { fetchImpl, calls };
 }
 
+/** The password path (pre-0.9.2 Kavita). The key path's options live in the OP1539 block below. */
 const KAVITA_OPTS = {
   baseUrl: 'http://kavita.test:5000',
-  username: 'hnetadmin',
-  password: 'secret',
+  auth: { kind: 'password' as const, username: 'hnetadmin', password: 'secret' },
 };
 const ABS_OPTS = {
   baseUrl: 'http://abs.test:13378',
@@ -187,16 +187,22 @@ describe('KavitaClient', () => {
     expect(calls.filter((c) => c.url.pathname === '/api/Library/libraries')).toHaveLength(2);
   });
 
-  it('exposes the stable apiKey for the cover proxy', async () => {
-    const { fetchImpl } = stubFetch([
+  it('password path: the cover carries the login answer\'s apiKey in the query (pre-0.9.2 Kavita)', async () => {
+    const { fetchImpl, calls } = stubFetch([
       {
         method: 'POST',
         match: (u) => u.pathname === '/api/Account/login',
         body: { token: 'jwt', apiKey: 'key-abc' },
       },
+      { match: (u) => u.pathname === '/api/Image/series-cover', body: {} },
     ]);
     const client = new KavitaClient({ ...KAVITA_OPTS, fetchImpl });
-    expect(await client.apiKey()).toBe('key-abc');
+    const response = await client.fetchSeriesCover('42');
+    expect(response.status).toBe(200);
+    const cover = calls.find((c) => c.url.pathname === '/api/Image/series-cover');
+    expect(cover?.url.searchParams.get('seriesId')).toBe('42');
+    expect(cover?.url.searchParams.get('apiKey')).toBe('key-abc');
+    expect(client.authKind).toBe('password');
   });
 });
 

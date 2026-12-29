@@ -148,8 +148,9 @@ const USAGE = `Usage: sync.ts --mode=${SYNC_RUN_KINDS.join('|')} [--source=${SYN
   --mode=books-sync        mirror the BOOK servers' libraries READ-ONLY (ADR-046): page Kavita series + the
                            Audiobookshelf items into the books_items mirror (reconcile scoped to the
                            fully-read servers), then read each linked user's ABS listening progress.
-                           Needs KAVITA_PASSWORD + AUDIOBOOKSHELF_PASSWORD (URLs default in-cluster). No
-                           --source. Writes no sync_runs row.
+                           Needs KAVITA_API_KEY (or, for a Kavita that still allows it, KAVITA_PASSWORD) +
+                           AUDIOBOOKSHELF_PASSWORD (URLs default in-cluster). No --source. Writes no
+                           sync_runs row.
   --mode=plex-match        resolve each *arr ledger media_item to its exact Plex {library, ratingKey} by
                            shared-GUID match inside the fitting library type (radarr→movie, sonarr→show,
                            lidarr→artist; tmdb/imdb/tvdb/musicbrainz) and UPSERT the media_plex_matches
@@ -171,8 +172,8 @@ const USAGE = `Usage: sync.ts --mode=${SYNC_RUN_KINDS.join('|')} [--source=${SYN
                            collections) + ABS collections READ-ONLY and UPSERT the
                            books_collections/books_collection_members mirror (reconcile scoped to
                            fully-read (source, kind) families; member refs resolve against the fresh
-                           books_items mirror — run it AFTER books-sync). Needs KAVITA_PASSWORD +
-                           AUDIOBOOKSHELF_PASSWORD (the books-sync env, URLs default in-cluster). No
+                           books_items mirror — run it AFTER books-sync). Needs KAVITA_API_KEY (or
+                           KAVITA_PASSWORD) + AUDIOBOOKSHELF_PASSWORD (the books-sync env). No
                            --source. Writes no sync_runs row.
   --mode=mam-governor      the MAM COMPLIANCE GOVERNOR (ADR-054 — cap-aware torrent-fallback pacing): count
                            UNSATISFIED torrents locally in qBittorrent (category books-mam, seeding_time
@@ -645,7 +646,8 @@ async function main(): Promise<number> {
       : undefined;
   // ADR-046 / DESIGN-024 — the read-only Kavita + Audiobookshelf clients the `books-sync` mode pages
   // (KAVITA_URL/AUDIOBOOKSHELF_URL default to the in-cluster Service DNS; throws BooksConfigError if a
-  // password is absent). Read-only — never a write to the book servers.
+  // credential is absent: KAVITA_API_KEY or KAVITA_PASSWORD, and AUDIOBOOKSHELF_PASSWORD). Read-only — never
+  // a write to the book servers.
   // ADR-066 / DESIGN-038 — `books-collections-sync` rides the SAME read-only bundle (no new env).
   const books: BooksSyncBundle | undefined =
     args.mode === 'books-sync' || args.mode === 'books-collections-sync'

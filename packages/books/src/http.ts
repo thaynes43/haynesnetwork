@@ -4,7 +4,7 @@
 // (Kavita returns totals in the `Pagination` header) or re-auth on 401. `fetchImpl` is injectable
 // so the unit tests run offline (no live-API tests in CI — ADR-010).
 import type { z } from 'zod';
-import { BooksHttpError, BooksParseError, BooksTimeoutError } from './errors';
+import { BooksHttpError, BooksParseError, BooksTimeoutError, redactSecrets } from './errors';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_RETRIES = 2;
@@ -18,6 +18,11 @@ export interface RawFetchOptions {
   /** Only idempotent GETs retry; a caller doing a POST login passes retries: 0. */
   retries?: number;
   fetchImpl?: typeof fetch;
+  /**
+   * OP1539 — credential values to scrub from the error's body snippet (the URL is already redacted by
+   * query-parameter name in the error class). The Kavita key client passes its key here.
+   */
+  redact?: readonly string[];
 }
 
 /**
@@ -59,7 +64,8 @@ export async function rawFetch(url: string, options: RawFetchOptions = {}): Prom
         attempt += 1;
         continue;
       }
-      const snippet = (await response.text().catch(() => '')).slice(0, 300);
+      const text = await response.text().catch(() => '');
+      const snippet = redactSecrets(text, options.redact ?? []).slice(0, 300);
       throw new BooksHttpError(response.status, method, url, snippet || undefined);
     }
     return response;

@@ -599,6 +599,8 @@ async function loadExistingKavitaEnrichment(
       publisher: booksItems.publisher,
       year: booksItems.year,
       attrs: booksItems.attrs,
+      coverRef: booksItems.coverRef,
+      libraryId: booksItems.libraryId,
     })
     .from(booksItems)
     .where(and(eq(booksItems.source, 'kavita'), isNull(booksItems.deletedAt)));
@@ -635,6 +637,10 @@ async function loadExistingKavitaEnrichment(
         typeof (r.attrs as Record<string, unknown> | null)?.heldBooksSyncedAt === 'string'
           ? new Date((r.attrs as Record<string, unknown>).heldBooksSyncedAt as string)
           : r.metadataSyncedAt,
+      // OP1539 — Kavita 0.9.2 lists no cover file name; the stored ref is kept (kavitaCoverRef).
+      coverRef: r.coverRef,
+      // OP1539 — a held library missing from the listing keeps Kavita from tombstoning (fetchBooksSnapshot).
+      libraryId: r.libraryId,
     });
   }
   return map;
