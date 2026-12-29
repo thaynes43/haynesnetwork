@@ -63,6 +63,7 @@ interface Job {
   client?: number;
   /** When it was added; none: the client does not say. */
   addedAt?: Date;
+  doneAt?: Date;
 }
 interface Command {
   id: number;
@@ -177,10 +178,13 @@ export class StubSonarr {
     return [...this.disk].filter(([, c]) => c.what === what && (c.partOf ?? c.size) === c.size).map(([p]) => p);
   }
   finish(title?: string): void {
-    for (const j of this.jobs) if (!title || j.title === title) Object.assign(j, { state: 'done', sizeLeft: 0 });
+    for (const j of this.jobs) if (!title || j.title === title) Object.assign(j, { state: 'done', sizeLeft: 0, doneAt: j.doneAt ?? this.clientTime() });
   }
+  /** The client's clock, in the whole seconds it reports. */
+  clientBehindMs = 0;
+  private clientTime = () => new Date(Math.floor((this.now().getTime() - this.clientBehindMs) / 1000) * 1000);
   grab(title: string, content: Content, episodeIds: number[], downloadId: string, inner?: string, client = 1): void {
-    this.jobs.push({ queueId: this.ids++, downloadId, title, file: { path: `/dl/${downloadId}/${inner ?? title}.mkv`, content }, sizeLeft: content.size, state: 'downloading', client, addedAt: this.now() });
+    this.jobs.push({ queueId: this.ids++, downloadId, title, file: { path: `/dl/${downloadId}/${inner ?? title}.mkv`, content }, sizeLeft: content.size, state: 'downloading', client, addedAt: this.clientTime() });
     for (const id of episodeIds) this.event('grabbed', title, downloadId, id, { downloadClient: 'SABnzbd', downloadClientName: this.clientOf(client).name });
   }
   private clientOf(id = 1) {
@@ -192,7 +196,7 @@ export class StubSonarr {
   /** What the download client itself lists. Sonarr's queue is a view of it that can be late. */
   client = {
     address: { host: 'sab.downloads.svc.cluster.local', port: 8080 },
-    jobs: async () => this.jobs.filter((j) => (j.client ?? 1) === 1).map((j) => ({ id: j.downloadId, name: j.title, finishedAt: j.state === 'done' ? this.now() : null, ...(j.addedAt ? { addedAt: j.addedAt } : {}) })),
+    jobs: async () => this.jobs.filter((j) => (j.client ?? 1) === 1).map((j) => ({ id: j.downloadId, name: j.title, finishedAt: j.state === 'done' ? (j.doneAt ?? this.clientTime()) : null, ...(j.addedAt ? { addedAt: j.addedAt } : {}) })),
     remove: async (id: string) => {
       if (this.refuse.has('job')) return; // It answers the same for a job it keeps.
       this.removed.push(id);

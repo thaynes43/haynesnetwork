@@ -1818,6 +1818,25 @@ describe('a download that nothing holds (N3)', () => {
   });
 
   it.each([
+    ['in the same second', 0],
+    ['by a clock that is 40 seconds behind', 40_000],
+  ])('takes a download back that is finished %s as the grab, because the client counts whole seconds', async (_, behind) => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    clock += 394 - (clock % 1000);
+    s.crash = 'unwritten';
+    s.clientBehindMs = behind;
+    await pass({ sleep: async (ms) => {
+      s.finish();
+      clock += ms;
+    } });
+    expect(s.removed).toEqual(['nzo-g1']);
+    s.restart();
+    s.round();
+    untouched();
+  });
+
+  it.each([
     ['was added an hour later', () => void (s.jobs[0]!.addedAt = new Date(clock + 60 * MIN))],
     ['was there an hour before', () => void (s.jobs[0]!.addedAt = new Date(clock - 60 * MIN))],
   ])('leaves a job alone that has the name of the release and %s', async (_, change) => {

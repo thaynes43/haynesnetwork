@@ -909,7 +909,10 @@ class Pass {
     if (grab.result?.ok === false) return { at: 'nowhere' };
     return (await this.absent(a, FIX_GRAB_LOOKUP_MS)) ? { at: 'nowhere' } : { at: 'looking' };
   }
-  /** Jobs that can only be this grab's: the name of the release, not there right before the grab, and added at its time. */
+  /**
+   * Jobs that can only be this grab's: the name of the release, not there right before the grab, and added at its time. The
+   * client counts whole seconds by its own clock, so what it added or finished can seem to be a moment older than the grab.
+   */
   private jobsOf(a: EpisodeFixAttemptRow, grab: EpisodeFixCall, jobs: readonly FixJob[]): FixJob[] {
     const at = new Date(grab.at).getTime();
     const before = (grab.intent.queued as string[] | undefined) ?? [];
@@ -917,7 +920,7 @@ class Pass {
       (j) =>
         normalizeReleaseName(j.name) === a.normalizedTitle &&
         !before.includes(j.id) &&
-        (j.finishedAt === null || j.finishedAt.getTime() >= at) &&
+        (j.finishedAt === null || j.finishedAt.getTime() >= at - MINUTE) &&
         (j.addedAt === undefined || (j.addedAt.getTime() >= at - MINUTE && j.addedAt.getTime() <= at + FIX_GRAB_ADDED_MS)),
     );
   }
