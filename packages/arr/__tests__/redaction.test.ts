@@ -87,6 +87,14 @@ describe('redactUrl / redactSecrets', () => {
     expect(out.endsWith(`"api_key":"${REDACTED}`)).toBe(true);
   });
 
+  it('catches a pair behind an escaped ampersand: Sonarr quotes the URL of its download client in a JSON error', () => {
+    // Sonarr 4.0.20.3012, HTTP 500 for a grab while SABnzbd is away (rig run 036).
+    const body = String.raw`{ "message": "Unable to connect to SABnzbd, HTTP request failed: [502:BadGateway] [POST] at [http://sab:8080/api?mode=addfile\u0026cat=tv\u0026apikey=${TAUTULLI_KEY}\u0026output=json]" }`;
+    const out = redactSecrets(body);
+    expect(out).not.toContain(TAUTULLI_KEY);
+    expect(out).toContain(String.raw`mode=addfile\u0026cat=tv\u0026apikey=${REDACTED}`);
+  });
+
   it('redactSecrets scrubs name=value pairs and JSON fields in free text (echoed error bodies)', () => {
     const text =
       `The path '/api/v2?apikey=${TAUTULLI_KEY}&cmd=x' was not found. ` +
