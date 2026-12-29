@@ -90,7 +90,10 @@ export const episodeFixRuns = pgTable(
     deadlineAt: timestamp('deadline_at', { withTimezone: true }).notNull(),
     /** Why the run ended, for staff. */
     outcomeReason: text('outcome_reason'),
-    /** What was tried and what is where, for staff. A viewer's run also files it as a ticket; a staff run files none. */
+    /**
+     * What was tried and what is where, for staff. A viewer's run also files it as a ticket; a staff run files none. An open
+     * run has one only when it is past its end and cannot end: staff are told of that once.
+     */
     report: text('report'),
     ticketId: uuid('ticket_id').references(() => tickets.id, { onDelete: 'set null' }),
     leaseOwner: text('lease_owner'),
@@ -146,8 +149,10 @@ export const episodeFixAttempts = pgTable(
     /** The last time the download moved, and how much was left then. */
     progressAt: timestamp('progress_at', { withTimezone: true }),
     progressLeft: bigint('progress_left', { mode: 'number' }),
-    /** Since when Sonarr has not listed the download; its list is empty for a while after a restart. */
+    /** Since when neither Sonarr nor the download client has listed the download. */
     missingSince: timestamp('missing_since', { withTimezone: true }),
+    /** Since when only the download client has listed it. Sonarr's list is empty for a while after a restart. */
+    unlistedSince: timestamp('unlisted_since', { withTimezone: true }),
     /** The download's exact size from Sonarr's manual-import view. */
     downloadSize: bigint('download_size', { mode: 'number' }),
     stagedFileId: integer('staged_file_id'),

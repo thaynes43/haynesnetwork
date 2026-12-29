@@ -6,7 +6,10 @@
 // - ManualImport commands with the same paths are joined; a queued one survives a restart, a running one does not;
 // - re-linking a file in the series folder gives it a new id and moves no bytes; with a download id it deletes the old file;
 // - a finished download whose grab names another episode is held, and imported the moment that no longer applies;
-// - a scan links a stray file to the episode its name says, and is the only thing that sees a change made by hand.
+// - a scan links a stray file to the episode its name says, and is the only thing that sees a change made by hand;
+// - it has two SABnzbd clients: a show with the second one's tag goes there unless the grab names a client by id
+//   (DownloadService.DownloadReport), and a client that is down is missing from the queue without an error;
+// - a scan while the show's folder is not there drops every file record of the show (DiskScanService.Scan).
 export interface Content {
   /** What the bytes are: the test's own label. */
   what: string;
@@ -54,12 +57,19 @@ interface Job {
   state: 'downloading' | 'paused' | 'done' | 'failed';
   /** Sonarr has not looked at its client since it sent this one: 2 seconds on the disposable one (probe of run 013). */
   unlisted?: boolean;
+  /** Outside the 60 newest jobs Sonarr reads from its client: never listed. */
+  agedOut?: boolean;
+  /** The client it is in; none: the first. */
+  client?: number;
+  /** When it was added; none: the client does not say. */
+  addedAt?: Date;
 }
 interface Command {
   id: number;
   name: string;
   status: 'queued' | 'started' | 'completed';
   body: { [k: string]: unknown; files?: Entry[]; seriesId?: number };
+  ended?: string;
 }
 interface Entry {
   path: string;
@@ -112,10 +122,22 @@ export class StubSonarr {
   /** Called between the two entries of an exchange. */
   between: (() => void) | null = null;
   /** Deletes of episode files and renames that do nothing. */
-  refuse = new Set<'delete' | 'rename' | 'remove' | 'grab' | 'copy' | 'first_entry' | 'scan'>();
+  refuse = new Set<'job' | 'delete' | 'rename' | 'remove' | 'grab' | 'copy' | 'first_entry' | 'scan'>();
   /** Every write that reached Sonarr, in order. */
   sent: Array<{ what: string; body: unknown }> = [];
   bazarr = 0;
+  /** Sonarr's download clients. The show has the second one's tag. This app reads the first. */
+  clients = [
+    { id: 1, name: 'SABnzbd', implementation: 'Sabnzbd', enable: true, host: 'sab.downloads', port: 8080, tags: [] as number[] },
+    { id: 2, name: 'SABnzbd-Fast', implementation: 'Sabnzbd', enable: true, host: 'sab-fast.downloads', port: 8080, tags: [5] },
+  ];
+  clientsDown = new Set<number>();
+  /** Sonarr sends the grab where the tags say, whatever id it is given. */
+  ignoresClient = false;
+  /** The show's folder is not there: a share that is not mounted. */
+  folderGone = false;
+  /** Jobs this app removed in its client by itself. */
+  removed: string[] = [];
   now: () => Date = () => new Date();
   private ids = 1000;
   private killAt: { match: (method: string, path: string, body: Record<string, unknown>) => boolean; after: boolean; hit: () => void } | null = null;
@@ -157,15 +179,26 @@ export class StubSonarr {
   finish(title?: string): void {
     for (const j of this.jobs) if (!title || j.title === title) Object.assign(j, { state: 'done', sizeLeft: 0 });
   }
-  grab(title: string, content: Content, episodeIds: number[], downloadId: string, inner?: string): void {
-    this.jobs.push({ queueId: this.ids++, downloadId, title, file: { path: `/dl/${downloadId}/${inner ?? title}.mkv`, content }, sizeLeft: content.size, state: 'downloading' });
-    for (const id of episodeIds) this.event('grabbed', title, downloadId, id);
+  grab(title: string, content: Content, episodeIds: number[], downloadId: string, inner?: string, client = 1): void {
+    this.jobs.push({ queueId: this.ids++, downloadId, title, file: { path: `/dl/${downloadId}/${inner ?? title}.mkv`, content }, sizeLeft: content.size, state: 'downloading', client, addedAt: this.now() });
+    for (const id of episodeIds) this.event('grabbed', title, downloadId, id, { downloadClient: 'SABnzbd', downloadClientName: this.clientOf(client).name });
+  }
+  private clientOf(id = 1) {
+    return this.clients.find((c) => c.id === id)!;
   }
   event(eventType: string, sourceTitle: string, downloadId: string | null, episodeId: number, data: Record<string, string> = {}): void {
     this.history.push({ id: this.ids++, eventType, date: this.now().toISOString(), sourceTitle, downloadId, episodeId, data });
   }
   /** What the download client itself lists. Sonarr's queue is a view of it that can be late. */
-  client = { jobs: async () => this.jobs.map((j) => ({ id: j.downloadId, name: j.title, finishedAt: j.state === 'done' ? this.now() : null })) };
+  client = {
+    address: { host: 'sab.downloads.svc.cluster.local', port: 8080 },
+    jobs: async () => this.jobs.filter((j) => (j.client ?? 1) === 1).map((j) => ({ id: j.downloadId, name: j.title, finishedAt: j.state === 'done' ? this.now() : null, ...(j.addedAt ? { addedAt: j.addedAt } : {}) })),
+    remove: async (id: string) => {
+      if (this.refuse.has('job')) return; // It answers the same for a job it keeps.
+      this.removed.push(id);
+      this.jobs = this.jobs.filter((j) => j.downloadId !== id || (j.client ?? 1) !== 1);
+    },
+  };
   /** Stop the worker at its next matching request: it never hears back. Resolves when that happens. */
   kill(what: string, after: boolean): Promise<void> {
     return new Promise((resolve) => {
@@ -184,13 +217,16 @@ export class StubSonarr {
     this.forgets = false;
     for (const j of this.jobs) j.unlisted = false;
     for (const j of [...this.jobs]) {
-      if (j.state !== 'done') continue;
+      if (j.state !== 'done' || !this.lists(j)) continue;
       const named = this.namedBy(j.file.path) ?? this.namedBy(j.title);
       const grabbed = this.history.filter((h) => h.eventType === 'grabbed' && h.downloadId === j.downloadId).map((h) => h.episodeId);
       const onto = named ?? (grabbed.length > 0 ? grabbed : null);
       if (!onto || (grabbed.length > 0 && onto.some((id) => !grabbed.includes(id)))) continue;
       this.importDownload(j, onto);
     }
+  }
+  private lists(j: Job): boolean {
+    return !this.forgets && !j.unlisted && !j.agedOut && !this.clientsDown.has(j.client ?? 1);
   }
   /** Run what is queued. Everything it does looks like a success from outside. */
   work(): void {
@@ -202,7 +238,7 @@ export class StubSonarr {
       else if (c.name === 'RescanSeries') this.rescan();
       else if (c.name === 'RenameFiles') this.rename(c.body.files as unknown as number[]);
       if (this.down) return; // It died in the middle; `restart` forgets the running command and keeps the queued ones.
-      c.status = 'completed';
+      Object.assign(c, { status: 'completed', ended: this.now().toISOString() });
     }
   }
   /** Right after a start Sonarr lists no download and offers none to import, until its first round (rig run 011). */
@@ -295,6 +331,10 @@ export class StubSonarr {
   }
   rescan(): void {
     if (this.refuse.has('scan')) return; // The root folder is not there: Sonarr skips the scan and reports success.
+    if (this.folderGone) {
+      for (const r of [...this.records]) this.unlink(r.id);
+      return;
+    }
     for (const r of [...this.records]) {
       const c = this.disk.get(r.path);
       if (!c) this.unlink(r.id);
@@ -358,14 +398,24 @@ export class StubSonarr {
         return c ? json({ ...c, result: c.status === 'completed' ? 'successful' : 'unknown' }) : json({}, 404);
       }
       if (path === '/config/mediamanagement') return json({ recycleBin: '', enableMediaInfo: this.mediaInfoOn, autoUnmonitorPreviouslyDownloadedEpisodes: false, copyUsingHardlinks: true });
+      if (path === '/downloadclient') {
+        return json(this.clients.map(({ host, port, ...c }) => ({ ...c, protocol: 'usenet', priority: 1, fields: [{ name: 'host', value: host }, { name: 'port', value: port }, { name: 'apiKey', value: 'a secret' }] })));
+      }
+      if (path === '/filesystem') {
+        const at = q.get('path')!;
+        const below = this.folderGone && at.startsWith(ROOT) ? [] : [...this.disk].filter(([p]) => p.startsWith(at));
+        const here = below.filter(([p]) => !p.slice(at.length).includes('/'));
+        const folders = new Set(below.filter((f) => !here.includes(f)).map(([p]) => `${at}${p.slice(at.length).split('/')[0]}/`));
+        return json({ parent: '/', directories: [...folders].map((p) => ({ type: 'folder', path: p })), files: here.map(([p, c]) => ({ type: 'file', path: p, size: c.size })) });
+      }
       if (path === '/config/downloadclient') return json({ autoRedownloadFailed: this.redownloadFailed });
-      if (path === '/queue') return page(this.forgets ? [] : this.jobs.filter((j) => !j.unlisted).flatMap((j) => this.queueRecords(j)).filter((r) => !q.get('seriesIds') || r.seriesId === Number(q.get('seriesIds'))));
+      if (path === '/queue') return page(this.jobs.filter((j) => this.lists(j)).flatMap((j) => this.queueRecords(j)).filter((r) => !q.get('seriesIds') || r.seriesId === Number(q.get('seriesIds'))));
       if (path === '/release') return json(this.releases.map((r) => this.release(r)));
       if (path === '/rename') {
         return json(this.records.filter((r) => r.seasonNumber === Number(q.get('seasonNumber')) && this.proper(r) !== r.path).map((r) => ({ seriesId: 77, seasonNumber: r.seasonNumber, episodeNumbers: [], episodeFileId: r.id, existingPath: r.path, newPath: this.proper(r) })));
       }
       if (path === '/manualimport' && q.get('downloadId')) {
-        const j = this.forgets ? undefined : this.jobs.find((x) => x.downloadId === q.get('downloadId') && x.state === 'done' && !x.unlisted);
+        const j = this.jobs.find((x) => x.downloadId === q.get('downloadId') && x.state === 'done' && this.lists(x));
         return json(j ? [{ id: 1, path: j.file.path, name: j.title, folderName: j.title, size: j.file.content.size, quality: Q('WEBDL-1080p'), languages: EN, releaseGroup: 'NEW', downloadId: j.downloadId, rejections: [{ reason: 'Episode was not found in the grabbed release', type: 'permanent' }] }] : []);
       }
       if (path === '/manualimport') {
@@ -381,7 +431,7 @@ export class StubSonarr {
     if (method === 'POST' && path === '/release') {
       if (this.refuse.has('grab')) return json({ message: 'refused' }, 409);
       const r = this.releases.find((x) => x.guid === body.guid)!;
-      this.grab(r.title, r.content, this.recordGrabOn ?? (body.episodeIds as number[]), `nzo-${r.guid}`, r.inner);
+      this.grab(r.title, r.content, this.recordGrabOn ?? (body.episodeIds as number[]), `nzo-${r.guid}`, r.inner, this.ignoresClient || body.downloadClientId == null ? 2 : (body.downloadClientId as number));
       this.jobs.at(-1)!.unlisted = true;
       if (this.crash === 'unwritten') {
         // Stopped after the client took it and before the grab was written down: nothing holds this download.
@@ -416,7 +466,7 @@ export class StubSonarr {
       return json({});
     }
     if (method === 'DELETE' && path.startsWith('/queue/')) {
-      const j = this.jobs.find((x) => x.queueId === Number(path.split('/')[2]));
+      const j = this.jobs.find((x) => x.queueId === Number(path.split('/')[2]) && this.lists(x));
       if (!j) return json({}, 404);
       if (!this.refuse.has('remove')) this.jobs = this.jobs.filter((x) => x !== j);
       if (q.get('blocklist') === 'true') this.blocked.push(j.title);
@@ -450,6 +500,7 @@ export class StubSonarr {
       ...r,
       id: i === 0 ? j.queueId : 900_000 + j.queueId * 10 + i,
       downloadId: j.downloadId,
+      downloadClient: this.clientOf(j.client).name,
       title: j.title,
       size: j.file.content.size,
       sizeleft: j.sizeLeft,

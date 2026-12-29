@@ -53,6 +53,7 @@ CREATE TABLE "episode_fix_attempts" (
 	"progress_at" timestamp with time zone,
 	"progress_left" bigint,
 	"missing_since" timestamp with time zone,
+	"unlisted_since" timestamp with time zone,
 	"download_size" bigint,
 	"staged_file_id" integer,
 	"staged_path" text,

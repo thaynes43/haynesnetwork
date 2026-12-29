@@ -25,7 +25,7 @@ const run = (logger?: { info: () => void; warn: (...a: unknown[]) => void; error
   };
   const at = (name: string) => ({ ...o, baseUrl: `http://${name}` });
   const arr = buildArrClientBundle({ sonarr: at('sonarr'), radarr: at('radarr'), lidarr: at('lidarr'), bazarr: at('bazarr') });
-  return runSync({ mode: 'episode-fix', clients: {}, db: t.db, ...(logger ? { logger } : {}), episodeFix: { arr, seerr: null, downloadClient: { jobs: async () => [] }, owner: 'worker' } });
+  return runSync({ mode: 'episode-fix', clients: {}, db: t.db, ...(logger ? { logger } : {}), episodeFix: { arr, seerr: null, downloadClient: { address: { host: 'sab', port: 80 }, jobs: async () => [], remove: async () => {} }, owner: 'worker' } });
 };
 
 beforeAll(async () => {
