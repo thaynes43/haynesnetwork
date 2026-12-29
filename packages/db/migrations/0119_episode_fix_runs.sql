@@ -24,6 +24,7 @@ CREATE TABLE "episode_fix_runs" (
 	"ending" jsonb,
 	"deadline_at" timestamp with time zone NOT NULL,
 	"outcome_reason" text,
+	"report" text,
 	"ticket_id" uuid,
 	"lease_owner" text,
 	"lease_until" timestamp with time zone,

@@ -1922,6 +1922,8 @@ What the run does about it:
 3. **No waiting while P is filled.** Staging, check, exchange, delete and rename run in one pass of the worker. The time P
    is filled is then the copy itself plus seconds, not several worker intervals.
 4. **The app's Feed drops** a Tautulli "recently added" event for an episode that is, or in the last hour was, a run's P.
+   Tautulli's webhook has no season or episode numbers, only text, so this needs a change there or a rule on the text. It is part of step 3
+   and **required before a viewer gets the button**.
 5. Any other Sonarr connection that messages people directly cannot be filtered per episode from here. `fix-census` lists
    the connections and which events each one takes, without their settings. If one of them messages people, the
    coordinator decides before step 3 of the split.
@@ -2005,6 +2007,7 @@ Row "On disk" is about the episode being fixed. Copy is the exact viewer text.
 | `rejecting` | Current file | "That copy wasn't right. Trying another" | Deletes only our own file, by id, path and size, and only while it is on P and not on E |
 | `exchanging` | Current file, then the new file | "Swapping it in" | Waits until no `ManualImport` is queued or running, then reads E and P. Not exchanged: decision 6's checks, then the exchange. Exchanged: continue, never repeat. Mixed: see the failure table |
 | `cleaning` | New file. The old file is on P, then deleted | "Swapping it in" | Decision 2's wait, rescan and read, then delete, then rename |
+| Any open state, when Sonarr has not answered for 10 minutes, or the end is decided and our own copy cannot be removed yet | Current file | "The library isn't answering right now. Your current copy is still there. We'll finish this when it's back." Never "Fixing" or a percentage | Reads again on every pass |
 | `completed` | New file | "Replaced. Play it to make sure. If it still isn't right, press Fix again and we'll try a different copy." | Final |
 | `completed` (audio or subtitles) | Current file | "We changed the sound for this show. Play it to make sure." or "We added subtitles. Play it to make sure." | Final |
 | `not_fixed` | Current file | "We couldn't fix this one. Your current copy is still there. We've told the staff." | Final. Fix can be pressed again |
@@ -2019,7 +2022,7 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 
 | What happens | Result |
 |---|---|
-| Sonarr, the download client or an indexer is down | The run waits and retries reads until its 24 hours end, then `not_fixed`. The current file is untouched |
+| Sonarr, the download client or an indexer is down | The run waits and retries reads until its 24 hours end, then `not_fixed`. The current file is untouched. **A run with a download or a staged copy still in Sonarr does not end before that is removed**, however long Sonarr is down: once it ends, the janitor and Sonarr itself may import the download onto E, unchecked. Meanwhile the viewer sees the waiting text of the state table |
 | The app restarts, or two workers run | A lease on the run row lets one worker act. Every write has an intent row first. An unknown result is read back, never repeated blind |
 | Double press, or two people press | A unique open-run index per episode file. The second press joins the first |
 | The grab is recorded on the wrong episode, or on none | The download is removed at once. Next release |
@@ -2153,6 +2156,9 @@ still resolve the issue.
   `post` grant, with the evidence, each copy
   tried and why it failed, and what is on E and P. The ticket is saved before the run ends, so "We've told the staff" is
   never shown without one. A second failure adds to the open ticket. `/admin/fixes` shows the run.
+- **A run started from the staff tool files no ticket** (coordinator, 2026-12-29). A ticket is never written under the account
+  of a person who did not ask for it. The same report is saved on the run (`episode_fix_runs.report`), and the tool and
+  `/admin/fixes` show it.
 
 #### Side effects
 
@@ -2233,7 +2239,7 @@ Sonarr or storage setting. It does not cover a new series or root folder in Sona
 |---|---|---|
 | 1. Read-only | `fix-plan` in the in-cluster tool: diagnosis, chosen release and P for one episode, plus `fix-census`: spare episodes, equal runtimes, size twins and Sonarr's connections. New fields on the file and config readers | The recorded facts of Ghosts S06E01 and S06E03 (repaired since) give the right plan as a fixture, and the plans for five live episodes read right. The bounds and the Twin File limit are set from the census (done for the limit) |
 | 2. The engine, staff only | Tables, writer, worker, CronJob, the exclusions for janitor, Activity and ledger. Started from the tool only. A show with no usable spare episode goes to staff | Every fixture test named in the failure table, then one owner-approved live episode, with a planned stop after each state |
-| 3. One-press Fix, on disk | The press, progress, ticket, named actions and the Force Search rule, in one release behind the `one_press_fix` switch. Replacement only | A viewer account repairs one real episode |
+| 3. One-press Fix, on disk | The press, progress, ticket, named actions and the Force Search rule, in one release behind the `one_press_fix` switch, with the Feed rule for P (Notifications, point 4). Replacement only | A viewer account repairs one real episode |
 | 4. Missing episodes, audio and subtitles | Diagnosis rows 4, 7 and 8 | One live case of each |
 | 5. Wrong-content extras | Watch Carry, and keeping the old file on the episode it belongs to | One live case |
 | 6. Season and movie Fixes read the queue first | Today both still mark the newest grab as failed, which blocks it, without reading the queue. So they can block a good copy that is on its way. They get the same first look as an episode (D-07, D-15), and wait for what is coming | One season and one movie with a download on its way: nothing is blocked |

@@ -43,8 +43,8 @@ export interface EpisodeFixEnding {
   state: EpisodeFixFinalState;
   /** For staff. */
   reason: string;
-  /** Staff get a ticket. */
-  ticket: boolean;
+  /** Staff should read about it: a ticket when a viewer pressed Fix, the run's own report either way. */
+  tellStaff: boolean;
   at: string;
 }
 
@@ -88,6 +88,8 @@ export const episodeFixRuns = pgTable(
     deadlineAt: timestamp('deadline_at', { withTimezone: true }).notNull(),
     /** Why the run ended, for staff. */
     outcomeReason: text('outcome_reason'),
+    /** What was tried and what is where, for staff. A viewer's run also files it as a ticket; a staff run files none. */
+    report: text('report'),
     ticketId: uuid('ticket_id').references(() => tickets.id, { onDelete: 'set null' }),
     leaseOwner: text('lease_owner'),
     leaseUntil: timestamp('lease_until', { withTimezone: true }),

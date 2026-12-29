@@ -185,6 +185,9 @@ describe('the queue janitor', () => {
   it('acts on the download again once the run has ended', async () => {
     await run('not_fixed');
     expect((await janitor([queueItem()])).did).toEqual([`check ${OURS}`, `import ${OURS}`]);
+    // So is a later download that is stuck on what was the Staging Episode.
+    const onP = queueItem({ downloadId: 'later', title: 'Some.Show.S01E05.1080p.WEB-DL.H.264-GRP', targetId: P });
+    expect((await janitor([onP])).did).toEqual(['check later', 'import later']);
   });
 
   it('holds by release name while the grab has no download id yet', async () => {
@@ -248,6 +251,9 @@ describe('Activity', () => {
   it('still hides the staging import after the run has ended', async () => {
     await run('completed');
     expect(await list([], [staged])).toEqual([]);
+    // Only that download: a later one of the same episode shows.
+    expect(await list([], [{ ...staged, downloadId: 'later' }])).toEqual([`arr:sonarr:${SERIES}:${P} completed`]);
+    expect(await list([{ ...record, episodeId: P, downloadId: 'later' }], [])).toEqual([`arr:sonarr:${SERIES}:${P} failed`]);
   });
 });
 
@@ -278,6 +284,12 @@ describe('the Title Check', () => {
     await t.db.delete(titleChecks);
     await run();
     expect(await runTitleCheck({ db: t.db, sonarr, now: NOW })).toMatchObject({ files: 0, flagsOpened: 0 });
+  });
+
+  it('flags a later mislabelled import on the same episode, after the run has ended', async () => {
+    await run('completed');
+    const later = { ...sonarr, getImportHistorySince: async () => [{ ...imported, downloadId: 'later' }] };
+    expect(await runTitleCheck({ db: t.db, sonarr: later, now: NOW })).toMatchObject({ files: 1, flagsOpened: 1 });
   });
 });
 

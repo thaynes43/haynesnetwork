@@ -13,9 +13,7 @@ import {
   episodeFixRuns,
   fixRequests,
   ledgerEvents,
-  roles,
   tickets,
-  users,
   type DbClient,
   type EpisodeFixAttemptOutcome,
   type EpisodeFixAttemptRow,
@@ -169,7 +167,6 @@ export async function startEpisodeFixRun(input: StartEpisodeFixRunInput): Promis
       )
       .limit(1);
     if (other) throw new FixAlreadyOpenError('A fix for this episode is already open.');
-    if (input.requesterId === null) await ticketAuthor(tx, null); // A run that fails must be able to file its ticket.
     const fix = await createFixRequest({
       db: tx,
       mediaItemId: input.mediaItemId,
@@ -484,23 +481,6 @@ export async function setEpisodeFixEnding(input: Owned & { ending: Omit<EpisodeF
   });
 }
 
-/**
- * Who a run's ticket is from: the person who pressed Fix, else (a run staff started from the tool) the longest-standing
- * admin. Tickets need an author, and the tool acts for the admins.
- */
-async function ticketAuthor(tx: Transaction, requesterId: string | null): Promise<string> {
-  if (requesterId !== null) return requesterId;
-  const [admin] = await tx
-    .select({ id: users.id })
-    .from(users)
-    .innerJoin(roles, eq(roles.id, users.roleId))
-    .where(eq(roles.isAdmin, true))
-    .orderBy(asc(users.createdAt), asc(users.id))
-    .limit(1);
-  if (!admin) throw new NotFoundError('No admin account to file a Fix ticket under');
-  return admin.id;
-}
-
 const FIX_STATUS: Record<EpisodeFixFinalState, FixStatus> = {
   completed: 'completed',
   not_fixed: 'failed',
@@ -510,15 +490,18 @@ const FIX_STATUS: Record<EpisodeFixFinalState, FixStatus> = {
 };
 
 /**
- * End the run: its ticket, the run, its attempt and its Fix Request in one transaction, so "we've told the staff" is
- * never shown without a ticket. The episode's open ticket gets a reply; else a new one is filed. A Fix Request someone
- * closed meanwhile keeps the state they gave it.
+ * End the run: its report, its ticket, its attempt and its Fix Request in one transaction, so "we've told the staff" is
+ * never shown without a ticket. The episode's open ticket gets a reply; else a new one is filed, both in the name of the
+ * person who pressed Fix. A run staff started from the tool has no such person and files no ticket, because a ticket is
+ * never written under an account whose owner did not ask for it: staff read the report on the run instead. A Fix Request
+ * someone closed meanwhile keeps the state they gave it.
  */
 export async function finishEpisodeFixRun(
   input: Owned & {
     state: EpisodeFixFinalState;
     reason: string;
-    ticket: { title: string; body: string; season: number; episode: number } | null;
+    /** What staff should read about this run, when they should read about it. */
+    report: { title: string; body: string; season: number; episode: number } | null;
     adminEmail?: string;
   },
 ): Promise<{ ticketId: string | null }> {
@@ -532,8 +515,8 @@ export async function finishEpisodeFixRun(
     if (!fix) throw new NotFoundError(`Fix request ${run.fixRequestId} not found`);
 
     let ticketId: string | null = null;
-    if (input.ticket) {
-      const authorId = await ticketAuthor(tx, fix.requesterId);
+    if (input.report && fix.requesterId !== null) {
+      const authorId = fix.requesterId;
       const [open] = await tx
         .select({ id: tickets.id })
         .from(tickets)
@@ -548,21 +531,21 @@ export async function finishEpisodeFixRun(
         .orderBy(asc(tickets.createdAt))
         .limit(1);
       if (open) {
-        await addTicketReply({ db: tx, ticketId: open.id, authorId, body: input.ticket.body, now });
+        await addTicketReply({ db: tx, ticketId: open.id, authorId, body: input.report.body, now });
         ticketId = open.id;
       } else {
         const ticket = await createTicket({
           db: tx,
           authorId,
-          title: input.ticket.title,
-          body: input.ticket.body,
+          title: input.report.title,
+          body: input.report.body,
           category: 'other',
           mediaItemId: run.mediaItemId,
           target: {
             kind: 'episode',
             childId: fix.targetArrChildId ?? run.leadEpisodeId,
-            season: input.ticket.season,
-            episode: input.ticket.episode,
+            season: input.report.season,
+            episode: input.report.episode,
             label: fix.targetLabel ?? '',
           },
           now,
@@ -578,7 +561,7 @@ export async function finishEpisodeFixRun(
       .where(and(eq(episodeFixAttempts.runId, run.id), isNull(episodeFixAttempts.outcome)));
     await tx
       .update(episodeFixRuns)
-      .set({ state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, ticketId, leaseOwner: null, leaseUntil: null })
+      .set({ state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseUntil: null })
       .where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'ended', now, { from: run.state, to: input.state, reason: input.reason, ticketId });
     if ((OPEN_FIX_STATUSES as readonly string[]).includes(fix.status)) {

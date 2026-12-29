@@ -235,7 +235,7 @@ describe('incremental sync (DESIGN-005 D-14)', () => {
     await moveEpisodeFixRun({ ...own, runId, to: 'choosing' });
     await openEpisodeFixAttempt({ ...own, runId, stagingEpisodeIds: [4205], release: { guid: 'g', indexerId: 1, title: 'x', body: {} } });
     await patchEpisodeFixAttempt({ ...own, runId, set: { downloadId: 'nzo-run' } });
-    await finishEpisodeFixRun({ ...own, runId, state: 'stopped', reason: 'test', ticket: null });
+    await finishEpisodeFixRun({ ...own, runId, state: 'stopped', reason: 'test', report: null });
     expect(await poll(410)).toMatchObject({ eventsIngested: 1, eventsDropped: 1 });
     const kept = (await sonarrEvents(t)).map((e) => e.sourceEventId);
     expect(kept).toContain('411');
