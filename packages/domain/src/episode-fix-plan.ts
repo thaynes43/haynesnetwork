@@ -12,7 +12,7 @@ import {
   sameReleaseBasis,
   type CurrentFileIdentity,
 } from './fix-guards';
-import { classifyReleases, releaseKey, type ReleasePickRow, type ReleasePickTarget } from './release-pick';
+import { classifyReleases, releaseKey, type ReleasePickOffer, type ReleasePickRow, type ReleasePickTarget } from './release-pick';
 import { episodeTitleEvidence, parseReleaseName, type TitleVerdict } from './title-evidence';
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -33,7 +33,7 @@ export const RUNTIME_NEAR_SECONDS = 1;
 export const RUNTIME_VOID_NEIGHBOURS = 2;
 /** Below this share of the season's middle length a file is cut short. */
 export const SHORT_RUNTIME_RATIO = 0.4;
-const SHORT_RUNTIME_MIN_FILES = 3;
+export const SHORT_RUNTIME_MIN_FILES = 3;
 
 const DAY_MS = 86_400_000;
 export const SPARE_AIRED_WITHIN_MS = DAY_MS;
@@ -126,7 +126,7 @@ export function runtimeNeighbours(file: Measured, others: readonly Measured[]): 
   ).length;
 }
 
-function median(values: readonly number[]): number | null {
+export function median(values: readonly number[]): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.floor(sorted.length / 2)]!;
@@ -280,6 +280,8 @@ export interface FixDiagnosis {
   wrongContent: boolean;
   /** A language the new copy must carry (one of them), when the current file lacks them. */
   needsLanguages: string[];
+  /** A Fix finished here in the last 30 days and did not settle it. */
+  repeat: boolean;
   /** Done first, before the remedy. */
   before: string[];
   evidence: FixEvidence[];
@@ -328,6 +330,7 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
     remedy,
     wrongContent: false,
     needsLanguages: [],
+    repeat: input.recentFixes.some((f) => f.status === 'completed'),
     before,
     evidence,
     twins,
@@ -519,6 +522,8 @@ export interface PlannedRelease {
   indexer: string | null;
   titleVerdict: TitleVerdict | 'none' | null;
   override: boolean;
+  /** What the grab sends. */
+  offer: ReleasePickOffer;
 }
 
 export interface ReleaseChoice {
@@ -536,6 +541,7 @@ export interface ReleaseChoiceInput {
   current: CurrentFileIdentity | null;
   /** Release names grabbed for the slot in the last 30 days. */
   tried: readonly string[];
+  triedGuids?: readonly string[];
   wrongContent: boolean;
   needsLanguages: readonly string[];
 }
@@ -569,7 +575,7 @@ export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
     if (input.current && same(input.current.releaseGroup, release.releaseGroup) && same(input.current.qualityName, release.qualityName)) {
       return 'same_group_and_quality';
     }
-    if (tried.has(normalizeReleaseName(release.title))) return 'tried_before';
+    if (tried.has(normalizeReleaseName(release.title)) || input.triedGuids?.includes(release.guid)) return 'tried_before';
     const verdict = row.evidence?.verdict ?? 'silent';
     if (verdict === 'ambiguous' || verdict === 'disagrees') return 'named_for_another_episode';
     if (input.wrongContent && verdict !== 'agrees') return 'name_does_not_confirm';
@@ -583,7 +589,9 @@ export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
     const release = byKey.get(row.key);
     if (!release) return;
     const drop = why(row, release);
-    if (drop === null) kept.push({ row, at });
+    // Every row that may be taken has its offer; without one there is nothing to send.
+    if (drop === null && offerByKey.has(row.key)) kept.push({ row, at });
+    else if (drop === null) dropped.push({ title: row.title, indexer: row.indexer, why: 'not_allowed', detail: null });
     else dropped.push({ title: row.title, indexer: row.indexer, why: drop, detail: drop === 'not_allowed' || drop === 'needs_override' ? row.reasons.map((r) => r.text).join('; ') || null : null });
   });
   const agrees = (r: ReleasePickRow) => (r.evidence?.verdict === 'agrees' ? 0 : 1);
@@ -600,6 +608,7 @@ export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
       indexer: row.indexer,
       titleVerdict: row.evidence?.verdict ?? null,
       override: row.state === 'override',
+      offer: offerByKey.get(row.key)!,
     })),
     dropped,
     otherEpisodes: counts.dropped,

@@ -332,6 +332,8 @@ export * from './second-copy-fix';
 // census behind its starting values. Nothing here writes, and no engine runs it yet.
 export * from './episode-fix-holds';
 export * from './episode-fix-run';
+export * from './episode-fix-checks';
+export * from './episode-fix-engine';
 export * from './episode-fix-plan';
 export * from './episode-fix-plan-read';
 // ADR-114 / DESIGN-055 P4 decisions 26-34 (issue #928, owner ruling 2026-10-13) — the Watch Carry: every account's Plex

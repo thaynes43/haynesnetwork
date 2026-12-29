@@ -1,0 +1,845 @@
+// DESIGN-055 D-16 (OpenProject #1562) — the Checked Swap against a stand-in Sonarr that behaves as the disposable one did
+// (stub-sonarr.ts). The tests named in D-16's failure table are here under those names. Two promises are checked in
+// every test: the old file's bytes exist until the new file is in place, and nothing is deleted that the run did not record.
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { episodeFixAttempts, episodeFixRuns, fixRequests, ledgerEvents, notificationOutbox, ticketReplies, tickets } from '@hnet/db';
+import {
+  advanceEpisodeFixRuns,
+  buildArrClientBundle,
+  EPISODE_FIX_LEASE_MS,
+  FIX_CLEANING_MS,
+  FIX_HOLD_MS,
+  FIX_NO_PROGRESS_MS,
+  readEpisodeFixRun,
+  requestEpisodeFixStop,
+  startEpisodeFix,
+  upsertMediaItemsBatch,
+  type EpisodeFixEngineDeps,
+  type FixDownloadClient,
+} from '../src/index';
+import { bootMigratedDb, createUser, type TestDb } from './helpers';
+import { StubSonarr, type Content, type Release } from './stub-sonarr';
+
+const E = 103;
+const P = 105;
+const OLD_PATH = '/tv/Some Show/Season 01/Some Show - S01E03.mkv';
+const P_PATH = '/tv/Some Show/Season 01/Some Show - S01E05.mkv';
+const MIN = 60_000;
+
+let t: TestDb;
+let mediaItemId: string;
+let viewer: string;
+let s: StubSonarr;
+let clock: number;
+
+const content = (what: string, size: number, runTime: string | null, o: Partial<Content> = {}): Content => ({ what, size, runTime, ...o });
+const release = (n: number, o: Partial<Release> = {}): Release => ({
+  guid: `g${n}`,
+  title: `Some.Show.S01E03.The.Third.Story.1080p.WEB-DL-NEW${n}`,
+  group: `NEW${n}`,
+  content: content(`NEW${n}`, 2_000_000 + n, '25:00'),
+  ...o,
+});
+
+beforeAll(async () => {
+  t = await bootMigratedDb();
+  await upsertMediaItemsBatch({
+    db: t.db,
+    arrKind: 'sonarr',
+    items: [{ arrItemId: 77, tvdbId: 1, title: 'Some Show', sortTitle: 'some show', monitored: true, qualityProfileId: 1, qualityProfileName: 'Any', rootFolder: '/tv' }],
+  });
+  mediaItemId = (await t.db.query.mediaItems.findMany())[0]!.id;
+  viewer = (await createUser(t.db)).id;
+}, 240_000);
+afterAll(async () => {
+  await t?.stop();
+});
+
+beforeEach(async () => {
+  for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets]) await t.db.delete(table);
+  clock = Date.parse('2026-12-29T12:00:00Z');
+  s = new StubSonarr({
+    1: [
+      { n: 1, title: 'The First Story', content: content('ONE', 1_100_000, '21:01') },
+      { n: 2, title: 'The Second Story', content: content('TWO', 1_200_000, '22:02') },
+      { n: 3, title: 'The Third Story', content: content('OLD', 1_300_000, '23:03') },
+      { n: 4, title: 'The Fourth Story', content: content('FOUR', 1_400_000, '24:04') },
+      { n: 5, title: 'The Fifth Story' },
+      { n: 6, title: 'The Sixth Story' },
+    ],
+  });
+  s.now = () => new Date(clock);
+  s.releases = [release(1), release(2), release(3)];
+  promise = true;
+});
+
+afterEach(async () => {
+  // Every delete that reached Sonarr names a file the run had recorded, by id.
+  const recorded = new Set(
+    (await t.db.select().from(episodeFixAttempts)).flatMap((a) => a.calls.filter((c) => c.kind.startsWith('delete_')).map((c) => `DELETE /episodefile/${String(c.intent.fileId)}`)),
+  );
+  const unrecorded = s.sent.filter((x) => x.what.startsWith('DELETE /episodefile/') && !recorded.has(x.what)).map((x) => x.what);
+  expect(unrecorded).toEqual([]);
+});
+
+function deps(o: Partial<EpisodeFixEngineDeps> = {}): EpisodeFixEngineDeps {
+  const opts = { apiKey: 'test', retryDelayMs: 0, getRetries: 0, fetchImpl: s.fetch } as const;
+  return {
+    db: t.db,
+    arr: buildArrClientBundle({
+      sonarr: { ...opts, baseUrl: 'http://sonarr' },
+      radarr: { ...opts, baseUrl: 'http://radarr' },
+      lidarr: { ...opts, baseUrl: 'http://lidarr' },
+      bazarr: { ...opts, baseUrl: 'http://bazarr' },
+    }),
+    owner: 'worker',
+    now: () => new Date(clock),
+    sleep: async (ms) => {
+      clock += ms;
+      s.work();
+    },
+    ...o,
+  };
+}
+const press = async (o: { requesterId?: string | null; episodeId?: number } = {}) =>
+  (await startEpisodeFix({ db: t.db, arr: deps().arr, mediaItemId, episodeId: E, requesterId: null, now: new Date(clock), ...o })).runId;
+/** One pass of the worker, then two minutes in which Sonarr does its own work. */
+async function pass(o: Partial<EpisodeFixEngineDeps> = {}) {
+  const { passes } = await advanceEpisodeFixRuns(deps(o));
+  clock += 2 * MIN;
+  if (promise) expect(safe()).toBe(true);
+  s.work();
+  s.round();
+  return passes[0] ?? null;
+}
+const read = (runId: string) => readEpisodeFixRun({ db: t.db, runId });
+async function until(runId: string, state: string, each: () => void = () => {}, max = 400) {
+  for (let i = 0; i < max; i += 1) {
+    each();
+    await pass();
+    const { run } = await read(runId);
+    if (run.state === state) return run;
+    if (run.finishedAt) throw new Error(`ended ${run.state}: ${run.outcomeReason}`);
+  }
+  throw new Error(`still ${(await read(runId)).run.state}`);
+}
+/** To the end, with every download finishing at once. */
+async function toEnd(runId: string, max = 1_500) {
+  for (let i = 0; i < max; i += 1) {
+    s.finish();
+    await pass();
+    const rec = await read(runId);
+    if (rec.run.finishedAt) return rec;
+  }
+  throw new Error(`still ${(await read(runId)).run.state}`);
+}
+/** The old file's bytes, or a whole copy of a new one on E. Checked after every pass; a test that breaks E itself opts out. */
+let promise = true;
+const safe = () => s.onDisk('OLD').length > 0 || (/^NEW/.test(s.holds(E) ?? '') && s.onDisk(s.holds(E)!).length > 0);
+const sent = (what: string) => s.sent.filter((x) => x.what.includes(what));
+const swaps = () => sent('ManualImport').map((x) => (x.body as { files: Array<{ path: string; episodeIds: number[]; downloadId?: string }> }).files).filter((f) => f.length > 1);
+/** Run until the download is held: finished, with P recorded, and nothing staged yet. */
+async function held(o?: Parameters<typeof press>[0]) {
+  const runId = await press(o);
+  await until(runId, 'downloading');
+  s.finish();
+  s.round();
+  expect(s.holds(E)).toBe('OLD');
+  return runId;
+}
+/** One step at a time until the run is about to do what `state` does. */
+async function before(runId: string, state: string) {
+  for (let i = 0; i < 100; i += 1) {
+    if ((await read(runId)).run.state === state) return;
+    s.finish();
+    await pass({ maxSteps: 1 });
+  }
+  throw new Error(`never reached ${state}`);
+}
+/** Nothing of the run is left: no download, no copy on P, and E as it was. */
+function untouched() {
+  expect(s.holds(E)).toBe('OLD');
+  expect(s.disk.get(OLD_PATH)?.what).toBe('OLD');
+  expect(s.holds(P)).toBeNull();
+}
+
+describe('the normal path', () => {
+  it('replaces the file, deletes the old one last, and leaves nothing behind', async () => {
+    const runId = await press();
+    const { run, attempts, fix } = await toEnd(runId);
+    expect(run).toMatchObject({ state: 'completed', ticketId: null, report: null });
+    expect(fix.status).toBe('completed');
+    expect(s.holds(E)).toBe('NEW1');
+    expect(s.onDisk('NEW1')).toEqual([OLD_PATH]);
+    expect(s.onDisk('OLD')).toEqual([]);
+    expect(s.holds(P)).toBeNull();
+    expect(s.jobs).toEqual([]);
+    expect(s.bazarr).toBe(1);
+    expect(attempts.map((a) => [a.outcome, a.calls.map((c) => c.kind)])).toEqual([
+      ['used', ['grab', 'stage', 'exchange', 'rescan', 'delete_old', 'rename', 'title_check', 'subtitles']],
+    ]);
+    expect(attempts[0]!.calls.every((c) => c.result !== undefined)).toBe(true);
+    // The grab names the spare episode, and never the one being fixed.
+    expect(sent('POST /release')[0]!.body).toMatchObject({ episodeIds: [P], shouldOverride: true });
+  });
+
+  it('stages, checks, exchanges, deletes and renames in one pass, so the spare episode is filled only for that long', async () => {
+    const runId = await held();
+    const result = await pass();
+    expect(result).toMatchObject({ state: 'completed', ended: true });
+    expect((await read(runId)).run.state).toBe('completed');
+  });
+
+  it('blocks the old release when its grab was for this one episode, and never a pack', async () => {
+    const old = s.records.find((r) => r.path === OLD_PATH)!;
+    s.event('grabbed', 'Some.Show.S01E03.720p-OLD', 'dl-old', E);
+    s.event('downloadFolderImported', 'Some.Show.S01E03.720p-OLD', 'dl-old', E, { fileId: String(old.id) });
+    await toEnd(await press());
+    expect(s.blocked).toEqual(['Some.Show.S01E03.720p-OLD']);
+  });
+
+  it('does not block anything while Sonarr searches after a failure by itself', async () => {
+    s.redownloadFailed = true;
+    s.event('grabbed', 'Some.Show.S01E03.720p-OLD', 'dl-old', E);
+    s.event('downloadFolderImported', 'Some.Show.S01E03.720p-OLD', 'dl-old', E, { fileId: String(s.records.find((r) => r.path === OLD_PATH)!.id) });
+    await toEnd(await press());
+    expect(s.blocked).toEqual([]);
+  });
+});
+
+describe('found on the disposable Sonarr', () => {
+  it('ends without touching E when the same release appears under another download id', async () => {
+    const runId = await held();
+    // A Retry in the download client: the job comes back under a new id, which Sonarr never grabbed.
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: 'nzo-retry', state: 'downloading', sizeLeft: 9 });
+    await pass();
+    const { run } = await read(runId);
+    expect(run).toMatchObject({ state: 'not_fixed' });
+    expect(run.report).toContain('nzo-retry');
+    expect(s.jobs.map((j) => j.downloadId)).toEqual(['nzo-retry']); // Only ours was removed.
+    untouched();
+  });
+
+  it('sees that second copy in the download client before Sonarr lists it', async () => {
+    const runId = await held();
+    const jobs: FixDownloadClient = { jobs: async () => [{ id: 'nzo-g1', name: s.jobs[0]!.title, finishedAt: null }, { id: 'nzo-retry', name: s.jobs[0]!.title, finishedAt: null }] };
+    await pass({ downloadClient: jobs });
+    expect((await read(runId)).run).toMatchObject({ state: 'not_fixed' });
+    untouched();
+  });
+
+  it('ends without touching E when anything is grabbed for E while a download is held', async () => {
+    const runId = await held();
+    s.grab('Some.Show.S01E03.720p-OTHER', content('OTHER', 9, '1:00'), [E], 'nzo-other');
+    s.jobs.at(-1)!.state = 'failed'; // It may already have left the queue; the history still says so.
+    s.jobs.pop();
+    await pass();
+    expect((await read(runId)).run).toMatchObject({ state: 'not_fixed' });
+    expect(s.jobs).toEqual([]);
+    untouched();
+  });
+
+  it('removes the held download when P is no longer in the series', async () => {
+    const runId = await held();
+    s.episodes = s.episodes.filter((e) => e.id !== P);
+    await pass();
+    expect((await read(runId)).run).toMatchObject({ state: 'not_fixed' });
+    expect(s.jobs).toEqual([]);
+    // Sonarr's clean-up then forgets P's history. With the download gone there is nothing left to import onto E.
+    s.history = s.history.filter((h) => h.episodeId !== P);
+    s.round();
+    expect(s.holds(E)).toBe('OLD');
+  });
+
+  it('ends superseded, with a ticket, when E changed while a download was held', async () => {
+    const runId = await held({ requesterId: viewer });
+    promise = false;
+    s.disk.delete(OLD_PATH);
+    s.put([E], content('STRANGER', 5, '1:00'));
+    await pass();
+    const { run } = await read(runId);
+    expect(run.state).toBe('superseded');
+    expect((await t.db.select().from(tickets)).map((x) => [x.id, x.authorUserId])).toEqual([[run.ticketId, viewer]]);
+    expect(s.holds(E)).toBe('STRANGER');
+    expect(s.jobs).toEqual([]);
+  });
+
+  it('deletes a staged file that is smaller than the download and stages again', async () => {
+    const runId = await held();
+    s.crash = 'cut';
+    await pass();
+    s.restart();
+    s.rescan(); // Sonarr finds the partial file at P's name, and reports the full length and sound.
+    expect(s.records.find((r) => r.path === P_PATH)!.what.runTime).toBe('25:00');
+    const { run, attempts } = await toEnd(runId);
+    expect(run.state).toBe('completed');
+    expect(attempts[0]!.calls.map((c) => c.kind).slice(0, 4)).toEqual(['grab', 'stage', 'delete_staged', 'stage']);
+    expect(s.onDisk('NEW1')).toEqual([OLD_PATH]);
+  });
+
+  it('does not trust a completed import: a partial file already at the target name is caught', async () => {
+    const runId = await held();
+    s.disk.set(P_PATH, content('NEW1', 7, '25:00', { partOf: 2_000_001 }));
+    await pass();
+    const { run, attempts } = await toEnd(runId);
+    // The import reported success and linked the partial file; it was deleted, never exchanged.
+    expect(attempts[0]!.calls.find((c) => c.kind === 'delete_staged')!.intent.size).toBe(7);
+    expect(run.state).toBe('completed');
+    expect(s.holds(E)).not.toBe(null);
+    expect(s.disk.get(OLD_PATH)!.size).toBeGreaterThan(7);
+  });
+
+  it('never stages onto an episode that has gained a file', async () => {
+    const runId = await held();
+    s.put([P], content('REAL FIVE', 6, '1:00'));
+    await pass();
+    expect((await read(runId)).run.state).toBe('not_fixed');
+    expect(sent('ManualImport')).toEqual([]);
+    expect(s.holds(P)).toBe('REAL FIVE');
+    expect(s.holds(E)).toBe('OLD');
+    expect(s.jobs).toEqual([]);
+  });
+
+  it('does not exchange when P holds another file than the staged one', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    expect(s.holds(P)).toBe('NEW1');
+    s.disk.delete(P_PATH);
+    s.put([P], content('REAL FIVE', 2_000_001, '24:00'), '/tv/Some Show/Season 01/Five.mkv');
+    await pass();
+    expect((await read(runId)).run.state).toBe('not_fixed');
+    expect(swaps()).toEqual([]);
+    expect(s.holds(P)).toBe('REAL FIVE');
+    expect(s.holds(E)).toBe('OLD');
+  });
+
+  it("does not delete when E's new file has another size than the staged one", async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    s.disk.set(P_PATH, content('STRANGER', 11, '1:00')); // The new file still has P's name.
+    await pass();
+    const { run } = await read(runId);
+    expect(run.state).toBe('needs_staff');
+    expect(s.onDisk('OLD')).toEqual([OLD_PATH]);
+    expect(sent('DELETE')).toEqual([]);
+  });
+
+  it('never sends a download id in the exchange', async () => {
+    await toEnd(await press());
+    expect(swaps()).toHaveLength(1);
+    expect(swaps()[0]!.map((f) => [f.episodeIds, 'downloadId' in f])).toEqual([[[E], false], [[P], false]]);
+  });
+
+  it.each([
+    ['a scan of this show', { name: 'RescanSeries', body: { seriesId: 77 } }],
+    ['a refresh of every show', { name: 'RefreshSeries', body: {} }],
+    ['an import', { name: 'ManualImport', body: { files: [] } }],
+  ])('waits while a scan, refresh or import of the series is queued or running: %s', async (_what, command) => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    s.frozen = true;
+    s.commands.push({ id: 1, status: 'started', ...command });
+    await pass({ passMs: 10_000 });
+    expect((await read(runId)).run.state).toBe('exchanging');
+    expect(swaps()).toEqual([]);
+    s.frozen = false;
+    s.commands = [];
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it("does not wait for another show's scan", async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    s.commands.push({ id: 1, status: 'started', name: 'RescanSeries', body: { seriesId: 78 } });
+    await pass();
+    expect((await read(runId)).run.state).toBe('completed');
+  });
+
+  it.each([
+    ['put the old file back', () => s.rescan(), 'OLD'],
+    ['left E empty', () => (s.ep(E).episodeFileId = 0), null],
+  ] as const)('sends the exchange once more when a scan put the old file back or left E empty: %s', async (_what, interfere, found) => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    s.crash = 'between'; // The second entry never ran.
+    await pass();
+    s.restart();
+    expect(s.holds(E)).toBe('NEW1');
+    interfere();
+    if (found) expect(s.holds(E)).toBe(found);
+    const { run } = await toEnd(runId);
+    expect(run.state).toBe('completed');
+    expect(swaps()).toHaveLength(2);
+    expect(s.onDisk('NEW1')).toEqual([OLD_PATH]);
+    expect(s.onDisk('OLD')).toEqual([]);
+  });
+
+  it('judges the exchange again when a scan after it put the old file back', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    // The scan before the delete finds the old file under E's name, because P lost its link.
+    s.ep(P).episodeFileId = 0;
+    expect((await toEnd(runId)).run.state).toBe('completed');
+    expect(swaps()).toHaveLength(2);
+    expect(s.holds(E)).toBe('NEW1');
+  });
+
+  it('rescans before the delete and keeps an old file whose size changed', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    s.disk.set(OLD_PATH, content('BY HAND', 4_321, '20:00')); // Sonarr still reports the old size.
+    expect(s.records.find((r) => r.path === OLD_PATH)!.size).toBe(1_300_000);
+    await pass();
+    expect((await read(runId)).run.state).toBe('needs_staff');
+    expect(s.onDisk('BY HAND')).toEqual([OLD_PATH]);
+    expect(sent('DELETE')).toEqual([]);
+  });
+
+  it('sends no repeat or undo while an import is queued or running', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    s.frozen = true;
+    await pass({ passMs: 10_000 }); // Sent, and still queued when the pass runs out of time.
+    await pass({ passMs: 10_000 });
+    await pass({ passMs: 10_000 });
+    expect(swaps()).toHaveLength(1);
+    expect((await read(runId)).run.state).toBe('exchanging');
+    s.frozen = false;
+    expect((await toEnd(runId)).run.state).toBe('completed');
+    expect(swaps()).toHaveLength(1);
+  });
+
+  it('waits for an import left over from before a restart', async () => {
+    const runId = await held();
+    s.frozen = true;
+    await pass({ passMs: 10_000 });
+    s.restart(); // The queued staging import survives.
+    await pass({ passMs: 10_000, owner: 'another' });
+    expect(sent('ManualImport')).toHaveLength(1);
+    s.frozen = false;
+    const { run, attempts } = await toEnd(runId);
+    expect(run.state).toBe('completed');
+    expect(attempts[0]!.calls.filter((c) => c.kind === 'stage')).toHaveLength(1);
+  });
+
+  it('names every episode of a two-episode file in the exchange', async () => {
+    s = new StubSonarr({
+      1: [
+        { n: 1, title: 'The First Story', content: content('ONE', 1_100_000, '21:01') },
+        { n: 3, title: 'The Third Story' },
+        { n: 4, title: 'The Fourth Story' },
+        { n: 5, title: 'The Fifth Story' },
+        { n: 6, title: 'The Sixth Story' },
+        { n: 7, title: 'The Seventh Story' },
+      ],
+    });
+    s.now = () => new Date(clock);
+    s.put([103, 104], content('OLD', 1_300_000, '46:00'));
+    s.releases = [release(1), release(2, { title: 'Some.Show.S01E03E04.1080p.WEB-DL-PAIR' })];
+    const { run } = await toEnd(await press({ episodeId: 104 }));
+    expect(run).toMatchObject({ state: 'completed', episodeIds: [103, 104], stagingEpisodeIds: [105, 106] });
+    expect(swaps()[0]!.map((f) => f.episodeIds)).toEqual([[103, 104], [105, 106]]);
+    expect([103, 104, 105, 106].map((id) => s.holds(id))).toEqual(['NEW2', 'NEW2', null, null]);
+  });
+
+  it('downloads nothing when the show has no usable spare episode', async () => {
+    s.put([105], content('FIVE', 1, '20:00'));
+    s.put([106], content('SIX', 2, '20:01'));
+    const runId = await press();
+    await pass();
+    const { run, attempts } = await read(runId);
+    expect(run.state).toBe('not_fixed');
+    expect(run.outcomeReason).toContain('no spare episode');
+    expect(attempts).toEqual([]);
+    expect(s.sent).toEqual([]);
+  });
+});
+
+describe('the general failure table', () => {
+  it('waits while Sonarr is down, and ends not_fixed after 24 hours', async () => {
+    const runId = await press();
+    s.down = true;
+    const waiting = await pass();
+    expect(waiting).toMatchObject({ state: 'diagnosing', ended: false });
+    clock += 24 * 60 * MIN;
+    await pass();
+    expect((await read(runId)).run.state).toBe('not_fixed');
+  });
+
+  it('does not end while its own download cannot be removed, however long that takes', async () => {
+    const runId = await held();
+    s.down = true;
+    clock += 25 * 60 * MIN;
+    for (let i = 0; i < 5; i += 1) await pass();
+    expect((await read(runId)).run).toMatchObject({ finishedAt: null, ending: { state: 'not_fixed' } });
+    s.down = false;
+    await pass();
+    expect((await read(runId)).run.state).toBe('not_fixed');
+    expect(s.jobs).toEqual([]);
+    untouched();
+  });
+
+  it('lets only one of two workers act', async () => {
+    const runId = await press();
+    await Promise.all([advanceEpisodeFixRuns(deps({ owner: 'a' })), advanceEpisodeFixRuns(deps({ owner: 'b' }))]);
+    expect(sent('POST /release')).toHaveLength(1);
+    expect((await read(runId)).attempts).toHaveLength(1);
+  });
+
+  it('joins a second press to the open run', async () => {
+    expect(await press()).toBe(await press());
+  });
+
+  it('removes a download that Sonarr recorded on the wrong episode, and takes the next release', async () => {
+    const runId = await press();
+    s.recordGrabOn = [106];
+    await pass({ maxSteps: 3 });
+    expect(s.jobs).toEqual([]);
+    s.recordGrabOn = null;
+    const { attempts, run } = await toEnd(runId);
+    expect(attempts.map((a) => a.outcome)).toEqual(['failed', 'used']);
+    expect(run.state).toBe('completed');
+  });
+
+  it('takes the next release when Sonarr refuses one, without a wait', async () => {
+    const runId = await press();
+    s.refuse.add('grab');
+    await pass({ maxSteps: 3 });
+    s.refuse.clear();
+    expect((await toEnd(runId)).attempts.map((a) => a.outcome)).toEqual(['failed', 'used']);
+  });
+
+  it('tries the staging import once more, then the next release', async () => {
+    const runId = await held();
+    s.refuse.add('copy'); // Sonarr says completed, successful; nothing is on P.
+    await pass();
+    const { attempts } = await read(runId);
+    expect(attempts[0]!.calls.filter((c) => c.kind === 'stage')).toHaveLength(2);
+    expect(attempts[0]).toMatchObject({ outcome: 'failed' });
+    expect(s.jobs.map((j) => j.downloadId)).toEqual(['nzo-g2']);
+    expect(s.blocked).toEqual([]);
+    s.refuse.clear();
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it('ends superseded when someone repaired E by hand before the exchange, and removes only its own copy', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    promise = false;
+    s.disk.delete(OLD_PATH);
+    s.put([E], content('BY HAND', 3_333, '23:00'));
+    await pass();
+    expect((await read(runId)).run.state).toBe('superseded');
+    expect(s.holds(E)).toBe('BY HAND');
+    expect(s.holds(P)).toBeNull();
+    expect(swaps()).toEqual([]);
+  });
+
+  it('ends needs_staff, with nothing deleted, when a third file appears during the exchange', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    s.between = () => {
+      s.put([E], content('THIRD', 3_333, '23:00'), '/tv/Some Show/Season 01/Third.mkv');
+    };
+    await pass();
+    const { run } = await read(runId);
+    expect(run.state).toBe('needs_staff');
+    expect(['OLD', 'NEW1', 'THIRD'].map((w) => s.onDisk(w).length)).toEqual([1, 1, 1]);
+    expect(run.report).toContain('needs a person');
+  });
+
+  it('ends needs_staff when the second half of the exchange never works, and keeps both files', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    for (let i = 0; i < 6 && !(await read(runId)).run.finishedAt; i += 1) {
+      s.crash = 'between';
+      await pass();
+      s.restart();
+    }
+    expect((await read(runId)).run.state).toBe('needs_staff');
+    expect(s.holds(E)).toBe('NEW1');
+    expect(s.onDisk('OLD')).toEqual([OLD_PATH]);
+  });
+
+  it('puts the old file back when the new one never lands on E, and does not block the release', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    // The new file's bytes are gone from the disk; Sonarr's record of it is not.
+    s.disk.delete(P_PATH);
+    await pass();
+    expect(s.holds(E)).toBe('OLD');
+    expect(s.onDisk('OLD')).toEqual([OLD_PATH]);
+    const { attempts } = await read(runId);
+    expect(attempts[0]!.calls.map((c) => c.kind).filter((k) => k === 'exchange' || k === 'undo')).toEqual(['exchange', 'exchange', 'undo']);
+    expect(attempts[0]!.outcome).toBe('failed');
+    expect(s.blocked).toEqual([]);
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it('retries the delete of the old file after a fresh read, and tells staff after 24 hours', async () => {
+    const runId = await press();
+    s.refuse.add('delete');
+    const { run, attempts } = await toEnd(runId);
+    expect(run.state).toBe('needs_staff');
+    expect(s.holds(E)).toBe('NEW1');
+    expect(s.onDisk('OLD')).toEqual([OLD_PATH]);
+    const kinds = attempts[0]!.calls.map((c) => c.kind);
+    expect(kinds.filter((k) => k === 'delete_old').length).toBeGreaterThan(5);
+    expect(kinds.filter((k) => k === 'rescan')).toHaveLength(kinds.filter((k) => k === 'delete_old').length);
+    expect(clock - run.createdAt.getTime()).toBeGreaterThan(FIX_CLEANING_MS);
+  });
+
+  it('retries the rename hourly, and completes with a word to staff after 24 hours', async () => {
+    const runId = await press();
+    s.refuse.add('rename');
+    const { run, attempts } = await toEnd(runId);
+    expect(run.state).toBe('completed');
+    expect(run.report).toContain('could not be renamed');
+    const renames = attempts[0]!.calls.filter((c) => c.kind === 'rename').length;
+    expect(renames).toBeGreaterThan(20);
+    expect(renames).toBeLessThan(27);
+    expect(s.holds(E)).toBe('NEW1');
+  });
+
+  it('excludes the first replacement and compares lengths when Fix is pressed again', async () => {
+    s.releases = [release(1)];
+    await toEnd(await press());
+    s.releases = [release(1), release(2), release(3, { content: content('NEW3', 5_000_000, '31:00') })]; // 2 is as long as 1.
+    const { run, attempts } = await toEnd(await press());
+    expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([['NEW2', 'rejected'], ['NEW3', 'used']]);
+    expect(attempts[0]!.checks).toMatchObject({ failed: [{ check: 'runtime' }] });
+    expect(run.state).toBe('completed');
+  });
+
+  it('says that the episode may be right already when every copy is the current file again', async () => {
+    s.releases = [1, 2, 3, 4].map((n) => release(n, { content: content('OLD', 1_300_000, '23:03') }));
+    const { run, attempts } = await toEnd(await press());
+    expect(run.state).toBe('not_fixed');
+    expect(attempts).toHaveLength(3); // Three downloads per press.
+    expect(run.outcomeReason).toContain('may be right already');
+    expect(s.blocked).toHaveLength(3);
+    untouched();
+  });
+
+  it('says that watch marks were left as they are when the old file was another episode', async () => {
+    s.event('grabbed', 'Some.Show.S01E03.The.First.Story.720p-BAD', 'dl-old', E);
+    s.event('downloadFolderImported', 'Some.Show.S01E03.The.First.Story.720p-BAD', 'dl-old', E, { fileId: String(s.records.find((r) => r.path === OLD_PATH)!.id) });
+    const { run } = await toEnd(await press());
+    expect(run).toMatchObject({ state: 'completed', diagnosis: { wrongContent: true } });
+    expect(run.outcomeReason).toContain('Watch marks were left as they are');
+  });
+});
+
+describe('downloads', () => {
+  it('removes a failed download without blocking it, and takes the next release', async () => {
+    const runId = await press();
+    await until(runId, 'downloading');
+    s.jobs[0]!.state = 'failed';
+    await pass();
+    const { run, attempts } = await toEnd(runId);
+    expect(attempts.map((a) => a.outcome)).toEqual(['failed', 'used']);
+    expect(run.state).toBe('completed');
+    expect(s.blocked).toEqual([]);
+  });
+
+  it('gives up on a download that does not move for 6 hours, and not on one that does', async () => {
+    const runId = await press();
+    await until(runId, 'downloading');
+    for (let i = 0; i < 2; i += 1) {
+      s.jobs[0]!.sizeLeft -= 1;
+      clock += FIX_NO_PROGRESS_MS - 10 * MIN;
+      await pass();
+    }
+    expect((await read(runId)).attempts).toHaveLength(1);
+    clock += FIX_NO_PROGRESS_MS;
+    await pass();
+    expect((await read(runId)).attempts[0]).toMatchObject({ outcome: 'failed' });
+  });
+
+  it('does not take an empty queue right after a restart for a lost download', async () => {
+    const runId = await held();
+    const jobs = s.jobs;
+    s.jobs = [];
+    await pass();
+    await pass();
+    s.jobs = jobs;
+    expect((await toEnd(runId)).attempts.map((a) => a.outcome)).toEqual(['used']);
+  });
+
+  it('takes the next release when the download is really gone', async () => {
+    const runId = await held();
+    s.jobs = [];
+    expect((await toEnd(runId)).attempts.map((a) => a.outcome)).toEqual(['failed', 'used']);
+  });
+
+  it('removes a finished download it could not stage within 30 minutes', async () => {
+    const runId = await press();
+    await until(runId, 'downloading');
+    await before(runId, 'staging');
+    s.frozen = true;
+    s.commands.push({ id: 1, status: 'started', name: 'ManualImport', body: { files: [] } });
+    for (let i = 0; i < 3; i += 1) await pass({ passMs: 1_000 });
+    clock += FIX_HOLD_MS;
+    s.frozen = false;
+    s.commands = [];
+    await pass();
+    expect((await read(runId)).run.state).toBe('not_fixed');
+    expect(s.jobs).toEqual([]);
+    untouched();
+  });
+
+  it('removes a stuck earlier download of the episode first, without blocking it', async () => {
+    s.grab('Some.Show.S01E03.480p-STUCK', content('STUCK', 9, '1:00'), [104], 'nzo-stuck'); // Held for another reason.
+    s.finish();
+    const { run } = await toEnd(await press());
+    expect(run.state).toBe('completed');
+    expect(sent('DELETE /queue')[0]!.body).toEqual({ removeFromClient: 'true', blocklist: 'false', skipRedownload: 'true' });
+    expect(s.blocked).toEqual([]);
+  });
+
+  it('starts nothing while a copy is already coming', async () => {
+    s.grab('Some.Show.S01E03.480p-COMING', content('COMING', 9, '1:00'), [E], 'nzo-coming');
+    const runId = await press();
+    for (let i = 0; i < 5; i += 1) await pass();
+    expect((await read(runId)).run.state).toBe('diagnosing');
+    expect(s.sent).toEqual([]);
+  });
+
+  it('deletes a copy that Sonarr put on P by itself, because nothing says that it is whole', async () => {
+    s.releases = [release(1, { title: 'Some.Show.S01E03.The.Third.Story.1080p.WEB-DL-NEW1', inner: 'abc123' }), release(2)];
+    const runId = await press();
+    await until(runId, 'downloading');
+    const job = s.jobs[0]!;
+    job.title = 'abc123'; // The client shows another name, so Sonarr falls back to the episode of the grab.
+    s.finish();
+    s.round();
+    expect(s.holds(P)).toBe('NEW1');
+    const { attempts, run } = await toEnd(runId);
+    expect(attempts.map((a) => a.outcome)).toEqual(['failed', 'used']);
+    expect(run.state).toBe('completed');
+  });
+});
+
+describe('refusals', () => {
+  it('refuses an episode with no file at the start', async () => {
+    await expect(press({ episodeId: P })).rejects.toThrow('This episode has no file');
+    expect(await t.db.select().from(fixRequests)).toEqual([]);
+  });
+
+  it.each([
+    ['audio', { audio: 'fre/eng' }, 'starts in another language'],
+    ['subtitles', { audio: 'jpn' }, 'subtitles'],
+  ])('sends a file whose problem is %s to staff, before anything is downloaded', async (what, media, says) => {
+    if (what === 'subtitles') s.originalLanguage = 'Japanese';
+    Object.assign(s.disk.get(OLD_PATH)!, media);
+    const runId = await press();
+    await pass();
+    const { run } = await read(runId);
+    expect(run.state).toBe('not_fixed');
+    expect(run.outcomeReason).toContain(says);
+    expect(s.sent).toEqual([]);
+  });
+
+  it('refuses when Sonarr reads no media info', async () => {
+    s.mediaInfoOn = false;
+    const runId = await press();
+    await pass();
+    expect((await read(runId)).run.outcomeReason).toContain('media info');
+  });
+});
+
+describe('a stop after each state', () => {
+  const states = ['diagnosing', 'choosing', 'grabbing', 'downloading', 'staging', 'checking', 'exchanging', 'cleaning'];
+
+  it('reaches the same end when every step is its own pass', async () => {
+    const runId = await press();
+    const seen: string[] = [];
+    for (let i = 0; i < 60; i += 1) {
+      const { run } = await read(runId);
+      if (run.finishedAt) break;
+      if (seen.at(-1) !== run.state) seen.push(run.state);
+      s.finish();
+      await pass({ maxSteps: 1, owner: `worker-${i}` });
+    }
+    expect(seen).toEqual(states);
+    expect((await read(runId)).run.state).toBe('completed');
+    expect(s.holds(E)).toBe('NEW1');
+  });
+
+  it.each(states.slice(0, -1))('stops from %s with the current file in place and nothing left behind', async (state) => {
+    const runId = await press();
+    await before(runId, state);
+    await requestEpisodeFixStop({ db: t.db, runId, actorId: null, now: new Date(clock) });
+    await pass();
+    const { run, fix } = await read(runId);
+    expect(run).toMatchObject({ state: 'stopped', report: null });
+    expect(fix.status).toBe('closed_manually');
+    expect(s.jobs).toEqual([]);
+    expect(s.blocked).toEqual([]);
+    untouched();
+  });
+
+  it('finishes instead of stopping once the exchange was sent', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    await requestEpisodeFixStop({ db: t.db, runId, actorId: null });
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  // The worker dies right before or right after each write. The next one knows only the database and Sonarr.
+  const writes = ['POST /release', 'POST /command ManualImport', 'POST /command RescanSeries', 'DELETE /episodefile', 'POST /command RenameFiles', 'PATCH'];
+  it.each(writes.flatMap((w) => [[w, false], [w, true]] as const))('recovers from a worker killed at %s (after it: %s)', async (write, after) => {
+    const runId = await press();
+    if (!write.startsWith('POST /release')) await until(runId, 'downloading');
+    s.finish();
+    const killed = s.kill(write, after);
+    await Promise.race([pass(), killed]);
+    clock += EPISODE_FIX_LEASE_MS;
+    s.work();
+    s.round();
+    const { run } = await toEnd(runId);
+    expect(run.state).toBe('completed');
+    expect(s.onDisk('OLD')).toEqual([]);
+    expect(s.holds(E)).toMatch(/^NEW/);
+    expect([...s.disk.values()].filter((c) => c.what.startsWith('NEW'))).toHaveLength(1);
+    expect(s.holds(P)).toBeNull();
+    expect(s.jobs).toEqual([]);
+  });
+
+  it('recovers from a worker killed at the exchange itself', async () => {
+    for (const after of [false, true]) {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      const killed = s.kill('ManualImport', after);
+      await Promise.race([pass(), killed]);
+      clock += EPISODE_FIX_LEASE_MS;
+      s.work();
+      const { run } = await toEnd(runId);
+      expect(run.state).toBe('completed');
+      s.releases = [release(5, { content: content('NEW5', 7_000_000, '33:00') }), release(6, { content: content('NEW6', 8_000_000, '44:00') })];
+    }
+    expect(s.onDisk('OLD')).toEqual([]);
+  });
+
+  it('recovers from a Sonarr killed in the staging copy, with the job still in the client', async () => {
+    const runId = await held();
+    s.crash = 'cut';
+    await pass();
+    expect(s.down).toBe(true);
+    s.restart();
+    const { run, attempts } = await toEnd(runId);
+    expect(run.state).toBe('completed');
+    // The second import linked the partial file, and Sonarr removed the job as done: the run deleted it and took the next release.
+    expect(attempts.map((a) => a.outcome)).toEqual(['failed', 'used']);
+    expect(attempts[0]!.calls.map((c) => c.kind)).toContain('delete_staged');
+    expect(s.onDisk('NEW2')).toEqual([OLD_PATH]);
+  });
+});
+
+it('adds a second failure to the ticket that is still open', async () => {
+  s.releases = [];
+  await toEnd(await press({ requesterId: viewer }));
+  await toEnd(await press({ requesterId: viewer }));
+  expect(await t.db.select().from(tickets)).toHaveLength(1);
+  expect(await t.db.select().from(ticketReplies)).toHaveLength(1);
+});

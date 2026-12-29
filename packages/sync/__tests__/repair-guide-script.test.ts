@@ -510,6 +510,7 @@ describe('repair-guide.ts arguments', () => {
 
 describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
   const settings = { recycleBinSet: false, mediaInfoOn: true, unmonitorsDeleted: false, hardlinksOn: true };
+  const SPARE = { episodeId: 620, seasonNumber: 6, label: 'S06E20', monitored: true, aired: true };
   const plan: EpisodeFixPlan = {
     seriesId: 700,
     title: 'Ghosts (US)',
@@ -520,12 +521,13 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
       remedy: 'replace',
       wrongContent: true,
       needsLanguages: [],
+      repeat: false,
       before: [],
       evidence: [{ source: 'twin', finding: "same length and 2,408 bytes apart from S06E01's file", proves: 'the two are likely the same' }],
       twins: [{ fileId: 9001, episodes: 'S06E01', sizeDifference: 2408, runtimeSeconds: 1272 }],
     },
     releases: null,
-    place: { kind: 'spare', episode: { episodeId: 620, label: 'S06E20', monitored: true, aired: true }, alternatives: 1 },
+    place: { kind: 'spare', episode: SPARE, alternatives: 1, usable: [SPARE] },
     sparesLeftOut: { would_complete_season: 2 },
     settings,
     couldNotTell: ['Which release it would take: no search was run.'],
@@ -550,7 +552,7 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
         searched: 5,
         otherEpisodes: 0,
         dropped,
-        ranked: [{ key: 'k', title: 'New.S06E03', group: 'NEW', quality: 'WEBDL-1080p', sizeBytes: 1_048_576, indexer: 'I', titleVerdict: 'agrees', override: false }],
+        ranked: [{ key: 'k', title: 'New.S06E03', group: 'NEW', quality: 'WEBDL-1080p', sizeBytes: 1_048_576, indexer: 'I', titleVerdict: 'agrees', override: false, offer: {} as never }],
       },
       place: { kind: 'none', why: 'this show has no spare episode a run may use' },
     });

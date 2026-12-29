@@ -51,7 +51,8 @@ const planEpisode = (e: SonarrEpisode): FixPlanEpisode => ({
   episodeFileId: e.hasFile && e.episodeFileId ? e.episodeFileId : null,
 });
 
-function planFileFacts(
+/** One file as the plan and the Copy Check read it. */
+export function planFileFacts(
   f: SonarrEpisodeFileRelease,
   history: readonly ArrReleaseHistoryRecord[],
   judgedName: string | null,
@@ -79,6 +80,7 @@ function planFileFacts(
 
 export interface PlannedPlace {
   episodeId: number;
+  seasonNumber: number;
   label: string;
   monitored: boolean;
   aired: boolean;
@@ -86,7 +88,7 @@ export interface PlannedPlace {
 
 export type FixPlace =
   /** A spare episode of the same show. */
-  | { kind: 'spare'; episode: PlannedPlace; alternatives: number }
+  | { kind: 'spare'; episode: PlannedPlace; alternatives: number; usable: PlannedPlace[] }
   /** The show has no usable spare episode: staff, before anything is downloaded. Another real show is never borrowed. */
   | { kind: 'none'; why: string }
   /** The remedy needs no new file. */
@@ -118,6 +120,8 @@ export interface PlanEpisodeFixInput {
   episodeId: number;
   /** Run the live release search (every indexer is asked). Off: the plan says it did not. */
   search?: boolean;
+  /** Releases earlier Fix Runs tried: their grabs name the spare episode, so this episode's history does not show them. */
+  tried?: { titles: readonly string[]; guids: readonly string[] };
   now?: Date;
 }
 
@@ -311,7 +315,8 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
           },
           slot,
           current: file?.identity ?? null,
-          tried: triedNames(history, slotIds, since),
+          tried: [...triedNames(history, slotIds, since), ...(input.tried?.titles ?? [])],
+          triedGuids: input.tried?.guids,
           wrongContent: diagnosis.wrongContent,
           needsLanguages: diagnosis.needsLanguages,
         }),
@@ -343,7 +348,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
     for (const x of excluded) sparesLeftOut[x.why] = (sparesLeftOut[x.why] ?? 0) + 1;
     place =
       usable.length > 0
-        ? { kind: 'spare', episode: placeOf(usable[0]!, now), alternatives: usable.length - 1 }
+        ? { kind: 'spare', episode: placeOf(usable[0]!, now), alternatives: usable.length - 1, usable: usable.map((e) => placeOf(e, now)) }
         : { kind: 'none', why: 'this show has no spare episode a run may use' };
   }
 
@@ -370,6 +375,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
 
 const placeOf = (e: FixPlanEpisode, now: Date): PlannedPlace => ({
   episodeId: e.id,
+  seasonNumber: e.seasonNumber,
   label: episodeLabel(e.seasonNumber, e.episodeNumber, e.title ?? ''),
   monitored: e.monitored,
   aired: e.airDateUtc !== null && Date.parse(e.airDateUtc) < now.getTime(),

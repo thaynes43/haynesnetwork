@@ -1500,7 +1500,8 @@ async function main(): Promise<number> {
 
   if (args.command === 'fix-plan') {
     const plan = await planEpisodeFix({ db, arr, seerr: seerrIssueReaderFromEnv(), mediaItemId: item.id, episodeId: scope.targetChildId!, search: args.search });
-    console.log(args.json ? JSON.stringify(plan, null, 2) : formatFixPlan(plan));
+    // The offer is what a grab would send; its guid can carry an indexer's own link.
+    console.log(args.json ? JSON.stringify(plan, (key, value) => (key === 'offer' ? undefined : value), 2) : formatFixPlan(plan));
     return 0;
   }
 

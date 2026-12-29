@@ -270,6 +270,15 @@ export class SonarrWriteClient extends ReleaseProfileWriteClient {
   }
 
   /**
+   * ADR-130 / DESIGN-055 D-16 decision 2 — `POST /command {name: 'RescanSeries', seriesId}`: have Sonarr look at the
+   * series folder again. A Checked Swap does this before it deletes the old file: without it Sonarr answers from its
+   * records and does not see a file someone replaced by hand.
+   */
+  rescanSeries(seriesId: number): Promise<ArrCommandResponse> {
+    return this.runCommand({ name: 'RescanSeries', seriesId });
+  }
+
+  /**
    * ADR-109 C-02, C-06 / DESIGN-055 D-06 (PLAN-077 P5) — `POST /release`: grab one row of an interactive search, the
    * plain body (`{guid, indexerId}`) or the override body (the row grabbed for these episodes at its own quality), each
    * exactly as Sonarr 4.0.20.3012's UI sends it (pinned in write-clients.test.ts). The *arr fetches the file from the
