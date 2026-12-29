@@ -21,7 +21,7 @@ import {
   wireShape,
   type TestDb,
 } from './helpers';
-import { episodeJson, grabHistoryJson, historyPage, movieJson, stubArrBundle } from './arr-stubs';
+import { episodeJson, grabHistoryJson, historyPage, movieJson, seriesHistoryRoute, stubArrBundle } from './arr-stubs';
 
 let tdb: TestDb;
 
@@ -45,6 +45,7 @@ function sonarrHappyRoutes(grabId = 771) {
         grabHistoryJson(grabId, '2026-07-01T10:00:00Z', { episodeId: 50102, seriesId: 501 }),
       ]),
     },
+    seriesHistoryRoute([{ id: grabId, date: '2026-07-01T10:00:00Z', episodeId: 50102, seriesId: 501 }]),
     { method: 'POST', path: new RegExp(`^/api/v3/history/failed/\\d+$`), body: {} },
     {
       method: 'POST',
@@ -107,11 +108,9 @@ describe('fix.create — safe wrong-file refusal for one episode (DESIGN-055 D-1
         message: "Couldn't fix this episode. Replacing it could remove the current file before the new one is in place.",
       });
     }
-    expect(stub.calls.map((call) => [call.method, call.url.pathname])).toEqual([
-      ['GET', '/api/v3/episode'],
-      ['GET', '/api/v3/episode'],
-      ['GET', '/api/v3/episode'],
-    ]);
+    expect(stub.calls.map((call) => [call.method, call.url.pathname])).toEqual(
+      Array.from({ length: 3 }, () => [['GET', '/api/v3/queue'], ['GET', '/api/v3/episode']]).flat(),
+    );
     expect(await eventsFor(item.id)).toEqual([]);
 
     const { before } = await setRepairGuideRemedies({
@@ -177,6 +176,7 @@ describe('fix.create — primary path (AC-07)', () => {
     const stub = stubArrBundle([
       { path: '/api/v3/episode', body: [episodeJson(episodeId, 1, 2, { seriesId })] },
       { path: '/api/v3/history', body: historyPage([grabHistoryJson(65_003, '2026-07-01T10:00:00Z', { episodeId, seriesId })]) },
+      seriesHistoryRoute([{ id: 65_003, date: '2026-07-01T10:00:00Z', episodeId, seriesId }]),
       { method: 'POST', path: '/api/v3/history/failed/65003', body: {} },
       { method: 'POST', path: '/api/v3/command', status: 201, body: () => {
         queuedAt = new Date().toISOString();
@@ -211,7 +211,7 @@ describe('fix.create — primary path (AC-07)', () => {
     expect(stub.callsFor('POST', '/api/v3/command')).toHaveLength(1);
   }, 15_000);
 
-  it('blocklists the latest grab, triggers the search, and records everything', async () => {
+  it('blocklists the grab behind the current file, triggers the search, and records everything', async () => {
     const member = await createUser(tdb.db);
     const item = await seedMediaItem(tdb.db, 'sonarr', { title: 'Alpha Show', arrItemId: 501 });
     const stub = stubArrBundle(sonarrHappyRoutes());
@@ -230,11 +230,9 @@ describe('fix.create — primary path (AC-07)', () => {
     const failed = stub.callsFor('POST', '/api/v3/history/failed/');
     expect(failed).toHaveLength(1);
     expect(failed[0]!.url.pathname).toBe('/api/v3/history/failed/771');
+    // The series history: it holds the import that names the current file's download (D-15, OP1559).
     const grabLookups = stub.callsFor('GET', '/api/v3/history');
-    expect(grabLookups[0]!.url.searchParams.get('episodeId')).toBe('50102');
-    // Paged /history binds eventType to the INTEGER enum — grabbed === 1. The string
-    // form 400s upstream (fix/history-eventtype-enum) and the strict stub now 400s too.
-    expect(grabLookups[0]!.url.searchParams.get('eventType')).toBe('1');
+    expect(grabLookups.map((c) => [c.url.pathname, c.url.searchParams.get('seriesId')])).toEqual([['/api/v3/history/series', '501']]);
     const commands = stub.callsFor('POST', '/api/v3/command');
     expect(commands).toHaveLength(1);
     expect(commands[0]!.body).toEqual({ name: 'EpisodeSearch', episodeIds: [50102] });
@@ -619,7 +617,7 @@ describe('fix.create — fallback path (AC-08)', () => {
   });
 });
 
-describe('fix.create — failures land failed + ARR_UPSTREAM_UNAVAILABLE', () => {
+describe('fix.create — failures land failed + FIX_RECORDED_FAILED', () => {
   it('records the failed step and surfaces BAD_GATEWAY when the blocklist call 500s', async () => {
     const member = await createUser(tdb.db);
     const item = await seedMediaItem(tdb.db, 'sonarr', { title: 'Gamma Show', arrItemId: 503 });
@@ -631,6 +629,7 @@ describe('fix.create — failures land failed + ARR_UPSTREAM_UNAVAILABLE', () =>
           grabHistoryJson(881, '2026-07-01T10:00:00Z', { episodeId: 50301, seriesId: 503 }),
         ]),
       },
+      seriesHistoryRoute([{ id: 881, date: '2026-07-01T10:00:00Z', episodeId: 50301, seriesId: 503 }]),
       {
         method: 'POST',
         path: /^\/api\/v3\/history\/failed\/\d+$/,
@@ -647,7 +646,7 @@ describe('fix.create — failures land failed + ARR_UPSTREAM_UNAVAILABLE', () =>
       .catch((e: unknown) => e);
     const shape = wireShape(err, 'fix.create');
     expect(shape.data.code).toBe('BAD_GATEWAY');
-    expect(shape.data.appCode).toBe('ARR_UPSTREAM_UNAVAILABLE');
+    expect(shape.data.appCode).toBe('FIX_RECORDED_FAILED');
 
     // The row is terminal 'failed' with the response captured (R-46).
     const [row] = await tdb.db
@@ -687,6 +686,14 @@ describe('fix.create — rate limit (R-47)', () => {
             ),
           ]),
       },
+      seriesHistoryRoute(
+        Array.from({ length: MEDIA_ACTION_BUDGET_FALLBACK + 1 }, (_, i) => ({
+          id: 900 + 50400 + i + 1,
+          date: '2026-07-01T10:00:00Z',
+          episodeId: 50400 + i + 1,
+          seriesId: 504,
+        })),
+      ),
       { method: 'POST', path: /^\/api\/v3\/history\/failed\/\d+$/, body: {} },
       {
         method: 'POST',
@@ -741,6 +748,7 @@ describe('fix.create — rate limit (R-47)', () => {
           grabHistoryJson(991, '2026-07-01T10:00:00Z', { episodeId: 50501, seriesId: 505 }),
         ]),
       },
+      seriesHistoryRoute([{ id: 991, date: '2026-07-01T10:00:00Z', episodeId: 50501, seriesId: 505 }]),
       { method: 'POST', path: /^\/api\/v3\/history\/failed\/\d+$/, body: {} },
       {
         method: 'POST',
@@ -1020,6 +1028,7 @@ describe('fix.myFixes / fix.adminList (R-46)', () => {
             ),
           ]),
       },
+      seriesHistoryRoute([50601, 50602].map((episodeId) => ({ id: 1000 + episodeId, date: '2026-07-01T10:00:00Z', episodeId, seriesId: 506 }))),
       { method: 'POST', path: /^\/api\/v3\/history\/failed\/\d+$/, body: {} },
       {
         method: 'POST',
@@ -1125,6 +1134,7 @@ describe('fix.progress / fix.searchProgress (PLAN-015 action feedback)', () => {
           grabHistoryJson(7701, '2026-07-01T10:00:00Z', { episodeId: 90701, seriesId: 907 }),
         ]),
       },
+      seriesHistoryRoute([{ id: 7701, date: '2026-07-01T10:00:00Z', episodeId: 90701, seriesId: 907 }]),
       { method: 'POST', path: /^\/api\/v3\/history\/failed\/\d+$/, body: {} },
       { method: 'POST', path: '/api/v3/command', status: 201, body: () => {
         searchedAt = new Date().toISOString();
@@ -1132,7 +1142,7 @@ describe('fix.progress / fix.searchProgress (PLAN-015 action feedback)', () => {
       } },
       { path: '/api/v3/command/1', body: command },
       { path: '/api/v3/command', body: () => [command()] },
-      { path: '/api/v3/queue', body: queuePage([{ ...downloadingQueueRec(90701, 907), downloadId: 'dl-7702' }]) },
+      { path: '/api/v3/queue', body: () => queuePage(searchedAt ? [{ ...downloadingQueueRec(90701, 907), downloadId: 'dl-7702' }] : []) },
     ]);
 
     const memberApi = caller(makeCtx(tdb.db, sessionUser(member), stub.bundle));

@@ -27,23 +27,20 @@
 // body to the Release Pick step (release-pick.tsx) in place; Back returns to Force Search.
 import Link from 'next/link';
 import { Fragment, useState, type ReactNode } from 'react';
-import { MediaAction, ProgressMeter } from '@hnet/ui';
+import { MediaAction } from '@hnet/ui';
 import { trpc } from '@/lib/trpc-client';
-import { appCodeOf, describeMutationError } from '@/lib/app-error';
+import { appCodeOf, canTryAgain, describeGuideError } from '@/lib/app-error';
 import { targetToInput, type ActionTarget, type ArrKindName } from '@/lib/media';
 import {
   arrMessages,
   arrName,
   confirmText,
   defectText,
-  downloadStatusText,
   fileFacts,
   importTargetLabels,
   joinLabels,
   outcomeSearched,
   outcomeText,
-  progressDetail,
-  progressPercent,
   readsQueueFirst,
   removalGoneLine,
   replacedGoneLine,
@@ -54,6 +51,7 @@ import {
   type ForceSearchOutcome,
   type GuideArrKind,
   type SearchPlan,
+  type SearchPlanDownload,
 } from '@/lib/force-search-guide';
 import { ticketComposeHref } from '@/lib/ticket-compose-link';
 import { PICK_ENTRY_NOTE, offersReleasePick } from '@/lib/release-pick-guide';
@@ -63,6 +61,7 @@ import {
   useActionProgress,
   type SearchProgressInput,
 } from '@/components/action-progress';
+import { AskStaffAboutDownload, FoundInQueue, QueuedDownload } from './queued-download';
 import { ReleasePick } from './release-pick';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
@@ -120,6 +119,10 @@ interface DoneState {
   removeWhy: 'failed' | 'defect' | null;
   targetLabel: string;
   input: SearchProgressInput;
+  /** On its way or stopped: the download that is already there. */
+  download: SearchPlanDownload | null;
+  /** When the press answered (epoch ms). */
+  at: number;
 }
 
 function QueueAwareForceSearch({
@@ -181,7 +184,7 @@ function QueueAwareForceSearch({
         void plan.refetch();
         return;
       }
-      setError(describeMutationError(err));
+      setError(describeGuideError(err));
     },
     onSuccess: (result, variables) => {
       setError(null);
@@ -198,7 +201,7 @@ function QueueAwareForceSearch({
         targetChildId: variables.targetChildId,
         seasonNumber: variables.seasonNumber,
       };
-      setDone({ outcome: result.outcome, removeWhy: data?.removeWhy ?? null, targetLabel: label, input });
+      setDone({ outcome: result.outcome, removeWhy: data?.removeWhy ?? null, targetLabel: label, input, download: result.download ?? null, at: Date.now() });
       if (outcomeSearched(result.outcome)) {
         // A retry lands while the previous poll is STOPPED on its terminal — invalidate so the fresh anchor is fetched.
         void utils.fix.searchProgress.invalidate();
@@ -338,13 +341,20 @@ function QueueAwareForceSearch({
       return (
         <div className="fix-done repair-guide__step">
           {targetLine}
-          <p className="fix-done__lead" role="status">
-            {outcomeText({ outcome: done.outcome, removeWhy: done.removeWhy, targetLabel: done.targetLabel })}
-          </p>
+          {done.outcome === 'on_its_way' || done.outcome === 'stopped' ? (
+            <FoundInQueue
+              found={{ state: done.outcome, download: done.download, at: done.at }}
+              label={done.targetLabel}
+              input={done.input}
+              onLeft={refreshItem}
+            />
+          ) : (
+            <p className="fix-done__lead" role="status">
+              {outcomeText({ outcome: done.outcome, removeWhy: done.removeWhy, targetLabel: done.targetLabel })}
+            </p>
+          )}
           {done.outcome === 'searched' ? (
             <p className="muted">Nothing was blocked or deleted. This was a search only.</p>
-          ) : done.outcome === 'on_its_way' ? (
-            <p className="muted">Nothing was searched, so nothing is lost.</p>
           ) : null}
           {searched ? (
             <>
@@ -386,12 +396,18 @@ function QueueAwareForceSearch({
       return (
         <div className="repair-guide__step">
           {targetLine}
-          <p className="alert">Couldn&rsquo;t read the download queue: {plan.error?.message ?? 'no answer'}</p>
+          <p className="alert">Couldn&rsquo;t read the download queue. {describeGuideError(plan.error)}</p>
           <p className="muted">Nothing was changed.</p>
           <div className="form-actions">
-            <button type="button" className="btn" onClick={() => void plan.refetch()}>
-              Try again
-            </button>
+            {canTryAgain(plan.error) ? (
+              <button type="button" className="btn" onClick={() => void plan.refetch()}>
+                Try again
+              </button>
+            ) : (
+              <button type="button" className="btn primary" onClick={onClose}>
+                Done
+              </button>
+            )}
           </div>
         </div>
       );
@@ -424,7 +440,6 @@ function QueueAwareForceSearch({
 
       case 'on_its_way': {
         const d = data.download;
-        const pct = progressPercent(d?.progress);
         return (
           <div className="repair-guide__step">
             {targetLine}
@@ -436,23 +451,28 @@ function QueueAwareForceSearch({
               </p>
             ) : null}
             {d ? (
-              <div className="repair-guide__card">
-                <span className="repair-guide__card-label">In the download queue</span>
-                <span className="repair-guide__release">{d.title ?? label}</span>
-                <span>{downloadStatusText(d)}</span>
-                <ProgressMeter
-                  pct={pct ?? undefined}
-                  tone="progress"
-                  detail={progressDetail(d)}
-                  label={`How far along the download for ${label} is`}
-                />
-              </div>
+              <QueuedDownload download={d} label={label} />
             ) : null}
             <p>Nothing was searched, so nothing is lost.</p>
             {doneButton}
           </div>
         );
       }
+
+      case 'stopped':
+        return (
+          <div className="repair-guide__step">
+            {targetLine}
+            <h3 className="repair-guide__question">{heading}</h3>
+            {data.download ? <QueuedDownload download={data.download} label={label} /> : null}
+            <p>
+              Nothing was searched or changed.{' '}
+              <AskStaffAboutDownload input={{ mediaItemId: item.id, ...scopeInput }} label={label} download={data.download} />{' '}
+              to get it going again.
+            </p>
+            {doneButton}
+          </div>
+        );
 
       case 'import': {
         const targets = importTargetLabels(
@@ -622,6 +642,7 @@ function QueueAwareForceSearch({
           targetLabel: label,
           kind,
           activeRequest: data.activeRequest,
+          hasDownload: data.download !== null,
         });
         return (
           <div className="repair-guide__step">
@@ -681,7 +702,7 @@ function ClassicForceSearchDialog({
   const [done, setDone] = useState<{ input: SearchProgressInput } | null>(null);
 
   const search = trpc.fix.forceSearch.useMutation({
-    onError: (err) => setError(describeMutationError(err)),
+    onError: (err) => setError(describeGuideError(err)),
     onSuccess: (_result, variables) => {
       setError(null);
       const input: SearchProgressInput = {
@@ -723,8 +744,7 @@ function ClassicForceSearchDialog({
       {done ? (
         <div className="fix-done">
           <p className="fix-done__lead">
-            A fresh search is running, and the manager will grab {what} as soon as a release is
-            found.
+            {outcomeText({ outcome: 'searched', removeWhy: null, targetLabel: what })}
           </p>
           <p className="muted">Nothing was blocklisted or deleted. This was a search only.</p>
           <ActionProgressBlock

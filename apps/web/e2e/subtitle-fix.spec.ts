@@ -6,7 +6,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { signIn } from './support/helpers';
 import { readRuntimeEnv } from './support/env';
-import type { RecordedArrWrite } from './support/stub-arr';
+import { grabHistoryIdFor, type RecordedArrWrite } from './support/stub-arr';
 
 interface RecordedBazarrCall {
   method: string;
@@ -96,6 +96,26 @@ test.describe('subtitle Fix routes to Bazarr (ADR-016 / D-19)', () => {
     expect(arr.filter((c) => c.path.startsWith('/history/failed/'))).toHaveLength(0);
     expect(arr.filter((c) => c.path === '/command')).toHaveLength(0);
     expect(arr.filter((c) => c.method === 'DELETE')).toHaveLength(0);
+
+    // OP1559 (rank 5) — the open subtitle request does not hold up a repair of the file itself; a second subtitle
+    // request for the same episode is still refused.
+    const mediaItemId = page.url().split('/').pop()!;
+    const again = await page.request.post('/api/trpc/fix.create', {
+      data: { mediaItemId, targetChildId: 50104, reason: 'missing_subtitles' },
+    });
+    expect(again.status()).toBe(409);
+    expect(await again.text()).toContain('FIX_ALREADY_OPEN');
+    const created = page.waitForResponse((res) => res.url().includes('/fix.create'));
+    await row.getByRole('button', { name: 'Fix' }).click();
+    await dialog.getByRole('radio', { name: 'Wrong version or quality' }).check();
+    await dialog.getByRole('button', { name: 'Submit fix' }).click();
+    expect((await created).ok()).toBe(true);
+    await expect(dialog).toContainText('The bad release is blocked.', { timeout: 15_000 });
+    expect((await arrCalls()).map((c) => c.path)).toEqual([`/history/failed/${grabHistoryIdFor(50104)}`, '/command']);
+
+    // Leave no open repair behind for later specs.
+    const fixRequestId = /"id":"([0-9a-f-]{36})"/.exec(await (await created).text())![1]!;
+    expect((await page.request.post('/api/trpc/fix.close', { data: { fixRequestId } })).ok()).toBe(true);
   });
 
   test('radarr movie: Missing subtitles → Bazarr movie search, no *arr writes', async ({ page }) => {

@@ -17,6 +17,8 @@ export interface ActionTarget {
   childId?: number;
   /** Sonarr season number — for 'season'. */
   seasonNumber?: number;
+  /** One episode: it has a file on disk (never sent; "See every release" is for a missing episode). */
+  hasFile?: boolean;
 }
 
 /** The tRPC fix.create / fix.forceSearch scope fields for a chosen target (null ⇒ legacy default). */
@@ -137,6 +139,17 @@ export const FIX_STATUS_LABELS: Record<string, string> = {
 };
 
 export type BadgeTone = 'info' | 'ok' | 'warn' | 'danger' | 'muted';
+
+/**
+ * DESIGN-005 D-15 (OP1559) — what a Fix did before it searched, for staff. The stored path has no value of its own for a
+ * Fix that only searched, so a step recorded as skipped speaks for it.
+ */
+export function fixPathText(fix: { pathTaken: string; actionsTaken: ReadonlyArray<Record<string, unknown>> }): string {
+  if (fix.pathTaken === 'bazarr_subtitle') return 'bazarr subtitles';
+  const [step, text] = fix.pathTaken === 'blocklist_search' ? ['mark_failed', 'blocklist+search'] : ['delete_file', 'delete+search'];
+  const taken = fix.actionsTaken.filter((a) => a.step === step);
+  return taken.length > 0 && taken.every((a) => a.skipped === true) ? 'search only' : text;
+}
 
 /** Badge tone per fix status: terminal-good green, terminal-bad red, rest neutral. */
 export function fixStatusTone(status: string): BadgeTone {

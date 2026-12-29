@@ -66,6 +66,7 @@ import {
   titleFlagText,
 } from '@/lib/remap-guide';
 import { ForceSearchDialog } from './force-search-dialog';
+import { describeGuideError } from '@/lib/app-error';
 import { SeerrReportBanner } from './seerr-report-banner';
 import { guideIntroText, seerrGuideEntry, type SeerrGuideEntry } from '@/lib/seerr-issues';
 import { SeerrIssueLinkContext } from '@/lib/seerr-issue-link-context';
@@ -509,7 +510,7 @@ export function ItemDetail({
     <p className="muted">Loading {childNoun}s…</p>
   ) : children.error ? (
     <p className="alert" role="alert">
-      Could not load the {childNoun} list: {children.error.message}
+      Could not load the {childNoun} list. {describeGuideError(children.error)}
     </p>
   ) : (children.data ?? []).length === 0 ? (
     <p className="muted">No {childNoun}s found on the manager.</p>
@@ -561,7 +562,7 @@ export function ItemDetail({
               onFire={() =>
                 setAction({
                   mode: 'search',
-                  target: { scope, childId: child.arrChildId, label: child.label },
+                  target: { scope, childId: child.arrChildId, label: child.label, hasFile: child.hasFile },
                 })
               }
             />
