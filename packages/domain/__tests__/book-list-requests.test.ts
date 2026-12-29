@@ -731,9 +731,11 @@ it.each(['before', 'after'])(
     expect(f.add).toHaveBeenCalledTimes(when === 'after' ? 1 : 0);
     expect(f.queue).not.toHaveBeenCalled();
     expect(f.search).not.toHaveBeenCalled();
-    // Only the format that tried the add backs off.
+    // One lookup for the work. An unacknowledged add backs off, and the other format shares that backoff; a read that
+    // fails before the add backs off neither.
+    expect(f.gb.resolveVolume).toHaveBeenCalledTimes(1);
     const misses = (await getListRequests({ db: t.db, userId })).map((r) => r.mintBackoffCount);
-    expect(misses.sort()).toEqual([0, when === 'after' ? 1 : 0]);
+    expect(misses).toEqual(when === 'after' ? [1, 1] : [0, 0]);
   },
 );
 
@@ -1352,8 +1354,16 @@ describe('ADR-128: every list request looks for both formats', () => {
     await legacyRequest('ebook', userId, book, { llBookId: 'dune' });
     const f = fixture([llBook({ bookId: 'dune', title: 'Dune Messiah', author: 'Frank Herbert' })]);
     await runListBookRequests({ db: t.db, ...f, now });
-    expect(f.gb.resolveVolume).toHaveBeenCalled();
-    expect((await request('audiobook')).llBookId).not.toBe('dune');
+    // The wrong book is dropped and backs off; the other format shares that backoff rather than looking up at once.
+    expect((await request('audiobook')).llBookId).toBeNull();
+    expect((await request('ebook')).llBookId).toBeNull();
+    expect(f.gb.resolveVolume).not.toHaveBeenCalled();
+    // After it, one lookup finds the right work for both.
+    await runListBookRequests({ db: t.db, ...f, now: new Date(now.getTime() + 86_460_000) });
+    expect(f.gb.resolveVolume).toHaveBeenCalledTimes(1);
+    expect((await request('ebook')).llBookId).toBe(volume.volumeId);
+    expect((await request('audiobook')).llBookId).toBe(volume.volumeId);
+    expect(f.add).toHaveBeenCalledExactlyOnceWith(volume.volumeId);
   });
   it('a failure on one format does not lose the other', async () => {
     await addBookListItem({ db: t.db, userId, book });
@@ -1452,6 +1462,112 @@ describe('ADR-128: every list request looks for both formats', () => {
       expect(again).toEqual(againTwin);
       expect(again![0]).toBe(2);
       expect(f.queue).not.toHaveBeenCalled();
+    });
+    it('two different ids: one never listed does not hold the other back, over several cycles', async () => {
+      await legacyRequest('ebook', userId, book, {
+        llBookId: 'never-listed',
+        createdAt: new Date('2026-12-20T10:00:00Z'),
+      });
+      await legacyRequest('audiobook', userId, book, { llBookId: volume.volumeId });
+      const f = fixture([]);
+      f.add.mockImplementation(async (id) => {
+        if (id !== 'never-listed') f.snapshot.set(id, llBook({ bookId: id }));
+        return 'ok';
+      });
+      for (const at of [now, later(day + 60_000), later(4 * day + 120_000)])
+        await runListBookRequests({ db: t.db, ...f, now: at });
+      const added = f.add.mock.calls.map(([id]) => id);
+      expect(added.filter((id) => id === 'never-listed')).toHaveLength(3);
+      expect(added.filter((id) => id === volume.volumeId)).toHaveLength(1);
+      expect(await request('audiobook')).toMatchObject({
+        llBookId: volume.volumeId,
+        audioStatus: 'wanted',
+        mintBackoffCount: 0,
+      });
+      expect(f.queue).toHaveBeenCalledExactlyOnceWith(volume.volumeId, 'audiobook');
+    });
+    it('a book LazyLibrarian names as another work: one lookup per cycle, one shared backoff', async () => {
+      await pressBoth();
+      const f = fixture([llBook({ title: 'Some Other Book', author: 'Another Writer' })]);
+      await runListBookRequests({ db: t.db, ...f, now });
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(1);
+      const [first, second] = await backoffs();
+      expect(first).toEqual(second);
+      expect(first![0]).toBe(1);
+      expect(first![2]).not.toBeNull();
+      expect(await labels()).toEqual(['Not found yet', 'Not found yet']);
+      await runListBookRequests({ db: t.db, ...f, now: later(day / 2) });
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(1);
+      await runListBookRequests({ db: t.db, ...f, now: later(day + 60_000) });
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(2);
+      const [again, againTwin] = await backoffs();
+      expect(again).toEqual(againTwin);
+      expect(again![0]).toBe(2);
+      expect(f.add).not.toHaveBeenCalled();
+      expect(f.queue).not.toHaveBeenCalled();
+    });
+    it('an unreadable snapshot after a resolve: the other format makes no lookup, gets no backoff, and loses nothing', async () => {
+      await pressBoth();
+      const f = fixture([]);
+      f.get.mockResolvedValue(new Map());
+      await runListBookRequests({ db: t.db, ...f, now });
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(1);
+      expect(f.add).not.toHaveBeenCalled();
+      const rows = await getListRequests({ db: t.db, userId });
+      expect(rows.filter((r) => r.llBookId === volume.volumeId)).toHaveLength(1);
+      expect(rows.map((r) => r.mintBackoffCount)).toEqual([0, 0]);
+      expect(await labels()).toEqual(['Looking for it', 'Looking for it']);
+      // Readable again: both formats go on, with one add and one search.
+      f.get.mockImplementation(async () => new Map(f.snapshot));
+      await runListBookRequests({ db: t.db, ...f, now: later(3_600_000) });
+      expect(f.add).toHaveBeenCalledTimes(1);
+      expect(f.queue.mock.calls.map(([, queued]) => queued).sort()).toEqual(['audiobook', 'ebook']);
+      expect(f.search).toHaveBeenCalledTimes(1);
+    });
+    it('a read that fails after the add: the other format makes no lookup and shares the first one’s backoff only', async () => {
+      await pressBoth();
+      const f = fixture([]);
+      let reads = 0;
+      f.get.mockImplementation(async () => {
+        reads += 1;
+        if (reads === 3) throw new Error('fixture read failure');
+        return new Map(f.snapshot);
+      });
+      await runListBookRequests({ db: t.db, ...f, now });
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(1);
+      expect(f.add).toHaveBeenCalledTimes(1);
+      const [first, second] = await backoffs();
+      expect(first).toEqual(second);
+      expect(first![0]).toBe(1);
+    });
+    it('a book that changes work before its search: the format with no book waits with it next run', async () => {
+      await pressBoth();
+      const f = fixture([]);
+      // The first format's lookup hits a network failure (no book, no backoff); the second adds the book.
+      f.gb.resolveVolume.mockRejectedValueOnce(new Error('fixture failure'));
+      let readsSinceAdd = 0;
+      f.get.mockImplementation(async () => {
+        const read = new Map(f.snapshot);
+        if (f.add.mock.calls.length > 0 && ++readsSinceAdd >= 2)
+          read.set(
+            volume.volumeId,
+            llBook({ bookId: volume.volumeId, title: 'Some Other Book', author: 'Another Writer' }),
+          );
+        return read;
+      });
+      await runListBookRequests({ db: t.db, ...f, now });
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(2);
+      expect(f.search).not.toHaveBeenCalled();
+      expect((await getListRequests({ db: t.db, userId })).map((r) => r.llBookId)).toEqual([
+        null,
+        null,
+      ]);
+      await runListBookRequests({ db: t.db, ...f, now: later(day / 2) });
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(2);
+      const [first, second] = await backoffs();
+      expect(first).toEqual(second);
+      expect(first![0]).toBe(1);
+      expect(await labels()).toEqual(['Not found yet', 'Not found yet']);
     });
     it.each(['budget', 'network'] as const)(
       'a %s outcome is not a miss: no backoff for either format, and the other format still tries as before',

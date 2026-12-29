@@ -652,22 +652,29 @@ export async function runListBookRequests(input: {
         row = resolved!;
         report.resolved++;
       }
-      // Still no usable book, and its other format already failed this lookup this run, or is backing off from it: no
-      // second lookup or add. It shares the other's Mint Backoff, so both read "Not found yet" and retry together.
+      // Still no usable book, and its other format (same lookup key, and no book of its own beside the other's) already
+      // failed this lookup this run, or is backing off from it: no second lookup or add. It shares the other's Mint
+      // Backoff, so both read "Not found yet" and retry together. On an unreadable snapshot nothing can be added this
+      // run, so a format with no id waits, with no backoff, while the other already holds one.
       const sibling = twinOf(row);
-      const bookless = (r: BookRequestRow) =>
-        !r.llBookId || (snapshotUsable && !snapshot.has(r.llBookId));
+      const listed = (r: BookRequestRow) =>
+        r.llBookId !== null && snapshotUsable && snapshot.has(r.llBookId);
       if (
-        bookless(row) &&
         sibling &&
-        bookless(sibling) &&
+        !listed(row) &&
+        (!row.llBookId || row.llBookId === sibling.llBookId) &&
         !sibling.unroutableReason &&
         keyOf(sibling) === keyOf(row)
       ) {
         const failed = failedThisRun.has(`${workOf(row)} ${keyOf(row)}`);
         const until = sibling.mintBackoffUntil;
-        const backingOff = until !== null && until > now && sibling.mintBackoffKey === keyOf(row);
-        if (failed || backingOff) {
+        const backingOff =
+          !listed(sibling) &&
+          until !== null &&
+          until > now &&
+          sibling.mintBackoffKey === keyOf(row);
+        const waiting = !snapshotUsable && !row.llBookId && sibling.llBookId !== null;
+        if (failed || backingOff || waiting) {
           if (backingOff && !(row.mintBackoffUntil && row.mintBackoffUntil >= until)) {
             const [shared] = await changeRequest(input.db, row, 'list_lookup_missed', {
               mintBackoffCount: sibling.mintBackoffCount,
@@ -863,15 +870,18 @@ export async function runListBookRequests(input: {
         snapshot.set(row.llBookId!, book);
       }
       if (!listBookIdentityMatches(identity, book)) {
-        await changeRequest(input.db, row, 'll_reconciled', {
+        const [mismatched] = await changeRequest(input.db, row, 'll_reconciled', {
           ...statusSet('missing'),
           llBookId: null,
           lastSearchedAt: null,
           lastReconciledAt: null,
           mintBackoffCount: previousMisses + 1,
           mintBackoffUntil: mintBackoffUntil(previousMisses + 1, now),
+          mintBackoffKey: keyOf(row),
           updatedAt: now,
         });
+        failedThisRun.add(`${workOf(row)} ${keyOf(row)}`);
+        row = mismatched ?? row;
         note(row, 'll_identity_mismatch');
         continue;
       }
@@ -1009,6 +1019,8 @@ export async function runListBookRequests(input: {
                   : { audioStatus: 'missing' }),
                 mintBackoffCount: current.mintBackoffCount + 1,
                 mintBackoffUntil: mintBackoffUntil(current.mintBackoffCount + 1, now),
+                // Keyed, so a format that ended this run with no book and no backoff waits with it next run.
+                mintBackoffKey: keyOf(current),
                 updatedAt: now,
               });
           }
