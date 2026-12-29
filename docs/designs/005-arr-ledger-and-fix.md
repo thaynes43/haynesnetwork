@@ -544,9 +544,11 @@ are blocked. The refusal says that a fix that covers this, or part of it, is ope
 - *Two people at once.* The requester lock does not order two people, so `createFixRequest` takes a second
   `pg_advisory_xact_lock` per title (`fix_titles`, media item id), always straight after the requester lock.
   `createRepairRequest` takes the same two (`lockForNewRequest`, OP1571), so a Fix and a Repair Request also take turns, and
-  each checks for the other's open rows after that: whichever comes second waits, then is refused. Nothing else takes the
-  title lock. Both writers take the locks first in their transaction, also where a staff tool passes its own (the
-  Wrong-Content Replace, the Seerr bridge smoke test), so a caller that waits holds no row. One of them takes another
+  each checks for the other's open rows after that: whichever comes second waits, then is refused. A one-press Fix takes
+  them too before it looks for an open run (`startEpisodeFixRun`), and takes the title lock alone, also first, when it takes
+  a Staging Episode (DESIGN-055 D-16). Nothing else takes the title lock. The writers take the locks first in their
+  transaction, also where a staff tool passes its own (the Wrong-Content Replace, the Seerr bridge smoke test), so a caller
+  that waits holds no row. One of them takes another
   advisory lock while it holds the title lock: the smoke test, when it saves its state (`seerr-bridge-smoke`). Whoever
   holds that lock reads and writes the smoke test's own app setting, ends, and never waits for a requester or title lock.
   So no two can wait for each other.

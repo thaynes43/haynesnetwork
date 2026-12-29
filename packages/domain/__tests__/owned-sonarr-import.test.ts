@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { fixRequests, ledgerEvents, mediaItems, repairRequests, watchCarries } from '@hnet/db';
+import { episodeFixRuns, fixRequests, ledgerEvents, mediaItems, repairRequests, watchCarries } from '@hnet/db';
 import {
   buildArrClientBundle,
   findOwnedSonarrImport,
@@ -280,6 +280,7 @@ describe('parent-owned Sonarr Import Check (bounded, single worker)', () => {
   });
   beforeEach(async () => {
     await t.db.delete(repairRequests);
+    await t.db.delete(episodeFixRuns);
     await t.db.delete(fixRequests);
     await t.db.delete(watchCarries);
     await t.db.delete(ledgerEvents);
@@ -836,6 +837,27 @@ describe('parent-owned Sonarr Import Check (bounded, single worker)', () => {
     expect((await runOwnedSonarrImport({ ...s.input, digest: plan.digest, evidence })).verified).toBe(true);
     const [after] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, fix!.id));
     expect(after!.status).toBe('search_triggered');
+  });
+  // A season Fix leaves an episode out, and a one-press Fix is at work on it: its request names the other episode of the file,
+  // or the episode is the spare one that holds the run's files (DESIGN-055 D-16).
+  it.each(['other episode of the file', 'spare episode'])('waits for an open Fix Run that has a target as the %s', async (as) => {
+    const s = await setup(stub(), 'release_pick');
+    const on = as === 'spare episode' ? { episodeIds: [1], stagingEpisodeIds: [49199] } : { episodeIds: [1, 49199], stagingEpisodeIds: [] };
+    const base = { mediaItemId: itemIds[549]!, requesterId: null, status: 'search_triggered' as const };
+    await t.db.insert(fixRequests).values({
+      ...base, reason: 'wont_play_corrupt', targetScope: 'season', targetSeason: 3, pathTaken: 'blocklist_search',
+      actionsTaken: [{ step: 'left_out', at: new Date().toISOString(), ok: true, episodes: s.targets.map((episodeId) => ({ episodeId, label: 'E', state: 'on_its_way' })) }],
+    });
+    const [fix] = await t.db.insert(fixRequests).values({ ...base, reason: 'auto', targetScope: 'episode', targetArrChildId: 1, status: 'actioned', pathTaken: 'checked_swap', actionsTaken: [] }).returning();
+    await t.db.insert(episodeFixRuns).values({ fixRequestId: fix!.id, mediaItemId: base.mediaItemId, seriesId: 549, seasonNumber: 3, leadEpisodeId: 1, ...on, deadlineAt: new Date(Date.now() + 3_600_000) });
+    const find = () => findOwnedSonarrImport({ ...s.input, mediaItemId: base.mediaItemId, targetEpisodeId: 49199 });
+    await expect(planOwnedSonarrImport(s.input)).rejects.toThrow(/Another Fix/);
+    expect(await find()).not.toHaveProperty('parent');
+    expect(s.state.writes).toEqual([]);
+    await t.db.update(episodeFixRuns).set({ state: 'stopped', finishedAt: new Date() });
+    await t.db.update(fixRequests).set({ status: 'closed_manually' }).where(eq(fixRequests.id, fix!.id));
+    expect(await find()).toMatchObject({ parent: s.input.parent });
+    await planOwnedSonarrImport(s.input);
   });
   it('keeps other open parents guarded and refuses a target with a new existing file', async () => {
     const s = await setup();

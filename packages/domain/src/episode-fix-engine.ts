@@ -50,7 +50,7 @@ import {
   type EpisodeFixAttemptPatch,
   type EpisodeFixRunRecord,
 } from './episode-fix-run';
-import { NotFoundError } from './errors';
+import { FixAlreadyOpenError, NotFoundError } from './errors';
 import { normalizeReleaseName } from './fix-guards';
 import { OPEN_FIX_STATUSES } from './fix-requests';
 import { episodeLabel, guardArrCall } from './media-children';
@@ -700,13 +700,19 @@ class Pass {
     }
     const spares = plan.place.kind === 'spare' ? plan.place.episodes : [];
     if (spares.length !== run.episodeIds.length) return this.decide('not_fixed', 'This show has no spare episode where a new copy could be checked first.');
-    await openEpisodeFixAttempt({
-      ...this.own(),
-      stagingEpisodeIds: spares.map((p) => p.episodeId),
-      stagingSeasonNumber: spares[0]!.seasonNumber,
-      release: { guid: best.offer.guid, indexerId: best.offer.indexerId, title: best.title, body: { quality: best.offer.quality, languages: best.offer.languages } },
-      note: { others: plan.releases!.ranked.length - 1, searched: plan.releases!.searched },
-    });
+    try {
+      await openEpisodeFixAttempt({
+        ...this.own(),
+        stagingEpisodeIds: spares.map((p) => p.episodeId),
+        stagingSeasonNumber: spares[0]!.seasonNumber,
+        release: { guid: best.offer.guid, indexerId: best.offer.indexerId, title: best.title, body: { quality: best.offer.quality, languages: best.offer.languages } },
+        note: { others: plan.releases!.ranked.length - 1, searched: plan.releases!.searched },
+      });
+    } catch (err) {
+      // Someone asked for the spare episode since the plan was made. The next pass plans again and takes another.
+      if (err instanceof FixAlreadyOpenError) return wait('another spare episode: someone has just asked for the one that was chosen');
+      throw err;
+    }
     return GO;
   }
 

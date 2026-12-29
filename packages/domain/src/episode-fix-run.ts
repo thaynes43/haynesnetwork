@@ -31,9 +31,9 @@ import {
 import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { getAppSetting } from './app-settings';
 import { inTransaction, resolveDb } from './db-client';
-import { FixAlreadyOpenError, InvalidFixTransitionError, NotFoundError } from './errors';
+import { InvalidFixTransitionError, NotFoundError } from './errors';
 import { normalizeReleaseName } from './fix-guards';
-import { createFixRequest, OPEN_FIX_STATUSES, recordFixAction } from './fix-requests';
+import { assertNothingOpen, createFixRequest, lockForNewRequest, lockTitleRequests, OPEN_FIX_STATUSES, recordFixAction } from './fix-requests';
 import { addTicketReply, createTicket } from './tickets';
 
 /** Time per press (D-16's bounds, starting values). */
@@ -143,14 +143,15 @@ export interface StartEpisodeFixRunInput {
 
 /**
  * A press of Fix: one Fix Request and its run, or the open run of the same file (a second press joins it). The Fix
- * Request's own guards apply: the hourly budget and one open request per episode.
+ * Request's own guards apply: the hourly budget and nothing else open on any episode of the file. The run is committed with
+ * its request, under the title's lock, so a Fix or a repair that waited for that lock sees both.
  */
 export async function startEpisodeFixRun(input: StartEpisodeFixRunInput): Promise<{ runId: string; fixRequestId: string; joined: boolean }> {
   const now = input.now ?? new Date();
   const leadEpisodeId = Math.min(...input.episodeIds);
   if (!input.episodeIds.includes(input.episodeId)) throw new Error('startEpisodeFixRun: the episode is not one of its file');
   return inTransaction(input.db, async (tx) => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('episode_fix_runs'), ${input.seriesId}::integer)`);
+    await lockForNewRequest(tx, input);
     const [open] = await tx
       .select({ id: episodeFixRuns.id, fixRequestId: episodeFixRuns.fixRequestId })
       .from(episodeFixRuns)
@@ -167,19 +168,6 @@ export async function startEpisodeFixRun(input: StartEpisodeFixRunInput): Promis
       await audit(tx, { id: open.id, fixRequestId: open.fixRequestId }, 'joined', now, { requesterId: input.requesterId });
       return { runId: open.id, fixRequestId: open.fixRequestId, joined: true };
     }
-    // createFixRequest looks at the pressed episode only; the file's other episodes count here too.
-    const [other] = await tx
-      .select({ id: fixRequests.id })
-      .from(fixRequests)
-      .where(
-        and(
-          eq(fixRequests.mediaItemId, input.mediaItemId),
-          inArray(fixRequests.targetArrChildId, [...input.episodeIds]),
-          inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
-        ),
-      )
-      .limit(1);
-    if (other) throw new FixAlreadyOpenError('A fix for this episode is already open.');
     const fix = await createFixRequest({
       db: tx,
       mediaItemId: input.mediaItemId,
@@ -188,7 +176,8 @@ export async function startEpisodeFixRun(input: StartEpisodeFixRunInput): Promis
       scope: 'episode',
       targetArrChildId: input.episodeId,
       // A file is of one season, so only a Fix of that season is in its way.
-      episodeSeasons: new Map([[input.episodeId, input.seasonNumber]]),
+      episodeSeasons: new Map(input.episodeIds.map((id) => [id, input.seasonNumber])),
+      fileEpisodeIds: input.episodeIds,
       targetLabel: input.label,
       reason: 'auto',
     });
@@ -354,7 +343,10 @@ export async function patchEpisodeFixRun(input: Owned & { set: EpisodeFixRunPatc
   });
 }
 
-/** Save the next release, before anything is sent for it. The run is then `grabbing`. */
+/**
+ * Save the next release, before anything is sent for it. The run is then `grabbing`, and holds its Staging Episodes: refused
+ * (`FixAlreadyOpenError`) when a Fix or a repair was opened on one since the plan was made.
+ */
 export async function openEpisodeFixAttempt(
   input: Owned & {
     stagingEpisodeIds: number[];
@@ -365,8 +357,16 @@ export async function openEpisodeFixAttempt(
 ): Promise<void> {
   const now = input.now ?? new Date();
   await inTransaction(input.db, async (tx) => {
+    // The title's lock comes before any row (`lockForNewRequest`), and a run never changes its title.
+    const [title] = await tx.select({ mediaItemId: episodeFixRuns.mediaItemId }).from(episodeFixRuns).where(eq(episodeFixRuns.id, input.runId));
+    if (!title) throw new NotFoundError(`Fix run ${input.runId} not found`);
+    await lockTitleRequests(tx, title.mediaItemId);
     const run = await owned(tx, input);
     if (run.state !== 'choosing') throw new InvalidFixTransitionError(`Fix run ${run.id} is not choosing`);
+    const episodeSeasons = new Map(input.stagingEpisodeIds.map((id) => [id, input.stagingSeasonNumber]));
+    for (const targetArrChildId of input.stagingEpisodeIds) {
+      await assertNothingOpen(tx, { mediaItemId: run.mediaItemId, scope: 'episode', targetArrChildId, seasonNumber: null, reason: 'auto', episodeSeasons, askingRunId: run.id });
+    }
     const [last] = await tx
       .select({ no: sql<number>`coalesce(max(${episodeFixAttempts.attemptNo}), 0)::int` })
       .from(episodeFixAttempts)

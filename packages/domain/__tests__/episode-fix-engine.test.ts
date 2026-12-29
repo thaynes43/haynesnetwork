@@ -3,10 +3,11 @@
 // every test: the old file's bytes exist until the new file is in place, and nothing is deleted that the run did not record.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sql } from 'drizzle-orm';
-import { appSettings, episodeFixAttempts, episodeFixRuns, fixRequests, ledgerEvents, notificationOutbox, ticketReplies, tickets } from '@hnet/db';
+import { appSettings, episodeFixAttempts, episodeFixRuns, fixRequests, ledgerEvents, notificationOutbox, repairRequests, ticketReplies, tickets } from '@hnet/db';
 import {
   advanceEpisodeFixRuns,
   buildArrClientBundle,
+  createRepairRequest,
   episodeFixErrorText,
   episodeFixNextStep,
   FIX_CLEANING_MS,
@@ -521,6 +522,26 @@ describe('found on the disposable Sonarr', () => {
     expect(run).toMatchObject({ state: 'completed', episodeIds: [103, 104], stagingEpisodeIds: [105, 106] });
     expect(swaps()[0]!.map((f) => f.episodeIds)).toEqual([[103, 104], [105, 106]]);
     expect([103, 104, 105, 106].map((id) => s.holds(id))).toEqual(['NEW2', 'NEW2', null, null]);
+  });
+
+  it('takes another spare episode when someone asks for the chosen one while the releases are looked up', async () => {
+    const runId = await press();
+    const real = s.fetch;
+    let asked = false;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const answer = await real(input as never, init);
+      if (!asked && (init.method ?? 'GET') === 'GET' && new URL(String(input)).pathname.endsWith('/release')) {
+        asked = true;
+        await createRepairRequest({ db: t.db, requesterId: viewer, mediaItemId, kind: 'release_pick', scope: 'episode', seasonNumber: 1, targetChildIds: [P], preview: {} });
+      }
+      return answer;
+    }) as typeof fetch;
+    expect((await pass())?.waiting).toContain('another spare episode');
+    expect([(await read(runId)).run.state, s.sent]).toEqual(['choosing', []]);
+    expect((await until(runId, 'downloading')).stagingEpisodeIds).toEqual([106]);
+    s.finish();
+    expect((await toEnd(runId)).run.state).toBe('completed');
+    await t.db.delete(repairRequests);
   });
 
   it('downloads nothing when the show has no usable spare episode', async () => {

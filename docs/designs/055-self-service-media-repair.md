@@ -2063,6 +2063,7 @@ this app: its report then names the error.
 **13. No scan without the show's folder.** When Sonarr does not see the folder, its scan drops the record of every file of the
 show. So the engine asks Sonarr what is in the folder right before every scan. Missing or empty: no scan, and the run waits.
 A scan that takes longer than a pass stays open, and the next pass picks it up.
+That pass knows the scan by Sonarr's end time against the worker's clock; when the two differ, the worst is one more scan.
 
 #### Measured live, 2026-12-29
 
@@ -2266,6 +2267,7 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | The app restarts, or two workers run | A lease on the run row lets one worker act. It lasts 5 minutes by the database's clock, whatever a worker's own clock says, and is renewed when a write's intent is saved; the longest call to Sonarr, a grab, gives up after 2 minutes. A lapsed lease refuses every write. Every write has an intent row first. An unknown result is read back, never repeated blind |
 | Another copy of the episode is in the queue, and its download has stopped (paused, or stalled in the client) | It is somebody's download. The run ends `not_fixed` for staff before anything is downloaded, also when it is seen only right before the grab. Nothing is started or removed. Our own download is different: the 6-hour rule below applies to it. Test: `downloads and removes nothing beside a copy whose download was paused` |
 | Double press, or two people press | A unique open-run index per episode file. The second press joins the first. Another Fix, repair or re-map on any episode of the file or on the Staging Episode, or on the season of either, is refused while the run is open, and a Force Search on any of them never offers the held download |
+| A Fix or a repair by someone else opens at the same moment | Each takes the title's lock before it looks (D-02, OP1571), and the run is saved with its request under that lock: whichever comes second is refused. That covers every episode of the file, and the import of a download too. A Staging Episode is taken under the same lock: when someone asked for it since the plan was made, nothing is sent and the next pass takes another |
 | The grab is recorded on the wrong episode, or on none, also after a timeout | The download is removed at once. Next release. Tests: `removes a grab at once that timed out and was recorded on E`; `removes a download at once that Sonarr took but never wrote down, and takes the next release` |
 | Stop, or the deadline, while the outcome of a grab is unknown | The run waits until the grab is found and removed, or until 10 minutes passed in which nothing showed it. Tests: `a stop during a grab waits until the grab is found, and removes it`; `does not end on an unknown grab before 10 minutes in which nothing showed it` |
 | Stop, or the deadline, right after Sonarr started again | The run waits until Sonarr lists the download, and removes it. Tests: `does not end while the download is only out of the queue of a Sonarr that has just started`; `nor when its deadline passed while Sonarr was down` |

@@ -5,7 +5,7 @@
 // like a stuck import, and the queue janitor's `importable` cell would import it onto E, unchecked. These reads let the
 // janitor, Activity and the ledger tell a run's own download apart. Read-only; the writer is episode-fix-run.ts.
 import { episodeFixAttempts, episodeFixRuns, type DbClient } from '@hnet/db';
-import { and, arrayOverlaps, desc, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, arrayOverlaps, desc, eq, inArray, isNull, ne, or } from 'drizzle-orm';
 import { resolveDb } from './db-client';
 import { normalizeReleaseName } from './fix-guards';
 
@@ -20,7 +20,7 @@ export const FIX_RUN_HOLD_REASON = 'Belongs to a one-press Fix, which decides wh
  */
 export async function hasOpenFixRunOn(
   db: DbClient,
-  target: { mediaItemId: string; episodeIds: readonly number[]; seasonNumber: number | null },
+  target: { mediaItemId: string; episodeIds: readonly number[]; seasonNumber: number | null; exceptRunId?: string },
 ): Promise<boolean> {
   const at = [
     ...(target.episodeIds.length > 0 ? [arrayOverlaps(episodeFixRuns.episodeIds, [...target.episodeIds]), arrayOverlaps(episodeFixRuns.stagingEpisodeIds, [...target.episodeIds])] : []),
@@ -29,7 +29,7 @@ export async function hasOpenFixRunOn(
   const [open] = await db
     .select({ id: episodeFixRuns.id })
     .from(episodeFixRuns)
-    .where(and(eq(episodeFixRuns.mediaItemId, target.mediaItemId), isNull(episodeFixRuns.finishedAt), or(...at)))
+    .where(and(eq(episodeFixRuns.mediaItemId, target.mediaItemId), isNull(episodeFixRuns.finishedAt), target.exceptRunId ? ne(episodeFixRuns.id, target.exceptRunId) : undefined, or(...at)))
     .limit(1);
   return open !== undefined;
 }

@@ -1,6 +1,6 @@
 // DESIGN-055 D-16 (OpenProject #1562) — the Fix Run's single writer: one open run per file, the lease, the state order, and
 // an audit entry in the Fix Request in the same transaction as every change.
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   episodeFixAttempts,
   episodeFixRuns,
@@ -15,6 +15,7 @@ import { eq, sql } from 'drizzle-orm';
 import {
   EPISODE_FIX_LEASE_MS,
   EpisodeFixLeaseLostError,
+  FixAlreadyOpenError,
   assertFixAllowed,
   beginEpisodeFixCall,
   claimEpisodeFixRun,
@@ -141,6 +142,102 @@ describe('starting and joining', () => {
     await season(1);
     await expect(start()).rejects.toThrow('already open');
     expect(await t.db.select().from(episodeFixRuns)).toEqual([]);
+  });
+});
+
+// The title's lock orders two people (`lockForNewRequest`): the run is committed with its request before the lock is given up.
+describe('a one-press Fix and another request by two people at once', () => {
+  type Db = { db?: typeof t.db };
+  const seasons = new Map([[3, 1], [4, 1], [5, 0]]);
+  const run = (o: Db) => start({ episodeIds: [3, 4], ...o });
+  const fix = (o: Partial<Parameters<typeof createFixRequest>[0]>) =>
+    createFixRequest({ db: t.db, requesterId: viewer, mediaItemId, scope: 'episode', targetArrChildId: 4, reason: 'wrong_language', episodeSeasons: seasons, ...o });
+  const repair = (targetChildIds: number[], o: Partial<Parameters<typeof createRepairRequest>[0]> = {}) =>
+    createRepairRequest({ db: t.db, requesterId: viewer, mediaItemId, kind: 'release_pick', scope: 'episode', seasonNumber: 1, targetChildIds, preview: {}, ...o });
+  const others = [
+    ['a repair of the pressed episode', (o: Db) => repair([3], o)],
+    ['a repair of the other episode of the file', (o: Db) => repair([4], o)],
+    ['a season re-map', (o: Db) => repair([6, 7], { kind: 'remap', scope: 'season', ...o })],
+    ['a Fix of the other episode of the file', (o: Db) => fix(o)],
+    ['a season Fix', (o: Db) => fix({ scope: 'season', targetArrChildId: null, seasonNumber: 1, ...o })],
+  ] as const;
+  const clear = async () => {
+    await t.db.delete(repairRequests);
+    await t.db.delete(episodeFixAttempts);
+    await t.db.delete(episodeFixRuns);
+    await t.db.delete(fixRequests);
+  };
+  afterEach(clear);
+
+  /** Keeps `first`'s transaction open until `second` waits for a lock; what became of `second`. */
+  const during = async (first: (o: Db) => Promise<unknown>, second: (o: Db) => Promise<unknown>) => {
+    const settled: string[] = [];
+    let other: Promise<unknown> = Promise.resolve();
+    await t.db.transaction(async (tx) => {
+      await first({ db: tx as unknown as typeof t.db });
+      other = second({}).then(
+        () => settled.push('created'),
+        (e: unknown) => settled.push(e instanceof FixAlreadyOpenError ? 'refused' : String(e)),
+      );
+      for (let i = 0; i < 100 && settled.length === 0; i += 1) {
+        const { rows } = await t.db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`);
+        if (rows[0]!.n > 0) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(settled).toEqual([]);
+    });
+    await other;
+    return settled;
+  };
+
+  it.each(others)('%s: whichever comes second waits, then is refused', async (_name, open) => {
+    expect(await during(run, open)).toEqual(['refused']);
+    await clear();
+    expect(await during(open, run)).toEqual(['refused']);
+    expect(await t.db.select().from(episodeFixRuns)).toEqual([]);
+  });
+
+  it('many at once: every call ends, with one thing open', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      await clear();
+      const results = await Promise.allSettled([run({}), repair([3, 4]), repair([3, 4], { requesterId: null }), fix({}), start({ requesterId: viewer, episodeId: 4, episodeIds: [3, 4] })]);
+      for (const r of results) if (r.status === 'rejected') expect(r.reason).toBeInstanceOf(FixAlreadyOpenError);
+      const open = (await t.db.select().from(fixRequests)).length + (await t.db.select().from(repairRequests)).length;
+      expect(open).toBe(1);
+    }
+  });
+
+  const take = async (runId: string, o: Db = {}) =>
+    openEpisodeFixAttempt({ ...own(runId), stagingEpisodeIds: [5], stagingSeasonNumber: 0, release: RELEASE, ...o });
+  const onSpare = [
+    ['a repair', (o: Db) => repair([5], { seasonNumber: 0, ...o })],
+    ['a Fix', (o: Db) => fix({ targetArrChildId: 5, ...o })],
+    ['a season Fix', (o: Db) => fix({ scope: 'season', targetArrChildId: null, seasonNumber: 0, ...o })],
+    ['a season re-map, which may park a file there', (o: Db) => repair([8, 9], { kind: 'remap', scope: 'season', seasonNumber: 0, ...o })],
+  ] as const;
+
+  it.each(onSpare)('the spare episode goes to the run or to %s, never to both', async (_name, open) => {
+    const { runId } = await run({});
+    await claim();
+    await moveEpisodeFixRun({ ...own(runId), to: 'choosing', set: { diagnosis: { cause: 'nothing_found' } } });
+    expect(await during(open, (o) => take(runId, o))).toEqual(['refused']);
+    const { run: row, attempts } = await readEpisodeFixRun({ db: t.db, runId });
+    expect([row.state, row.stagingEpisodeIds, attempts]).toEqual(['choosing', [], []]);
+    await t.db.delete(repairRequests);
+    await t.db.update(fixRequests).set({ status: 'closed_manually' }).where(eq(fixRequests.requesterId, viewer));
+    expect(await during((o) => take(runId, o), open)).toEqual(['refused']);
+    expect((await readEpisodeFixRun({ db: t.db, runId })).run.state).toBe('grabbing');
+  });
+
+  it('is not held up by the subtitles of the file, or by a season Fix that left the whole file out; half of it is not enough', async () => {
+    await fix({ reason: 'missing_subtitles' });
+    const { fixRequestId } = await fix({ scope: 'season', targetArrChildId: null, seasonNumber: 1, leftOutEpisodeIds: [3, 4] });
+    const leftOut = (ids: number[]) =>
+      t.db.update(fixRequests).set({ actionsTaken: [{ step: 'left_out', at: NOW.toISOString(), ok: true, episodes: ids.map((episodeId) => ({ episodeId, label: 'E', state: 'on_its_way' })) }] }).where(eq(fixRequests.id, fixRequestId));
+    await leftOut([3]);
+    await expect(run({})).rejects.toThrow('already open');
+    await leftOut([3, 4]);
+    expect((await run({})).joined).toBe(false);
   });
 });
 
