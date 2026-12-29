@@ -4,11 +4,14 @@
 // cross-user surface (ADR-052 C-04). The URL-precedence RESOLVER (resolveLibraryView) lives in
 // @hnet/domain so the wall-load path (server components / the UX agent) composes the stored default with
 // the URL override without a round-trip; this router just persists + reads the personal default.
+import { and, count } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   LIBRARY_WALLS,
   LIBRARY_VIEW_SHAPES,
   SORT_DIRECTIONS,
+  mediaItems,
+  type ArrKind,
   type LibraryWall,
 } from '@hnet/db';
 import {
@@ -20,7 +23,11 @@ import {
   viewerHasWatchData,
   type LibraryView,
 } from '@hnet/domain';
+import { buildLibraryWhere } from '../ledger-query';
+import { libraryAccessWhere, resolveLibraryAccessGate } from '../library-access';
+import { effectiveSectionLevel } from '../middleware/role';
 import { authedProcedure, router } from '../trpc';
+import { countBooksWallMatches } from './books';
 
 /** The wire shape a preference read returns: the effective (stored, else R2/R6 default) view + source. */
 export interface WallPreference extends LibraryView {
@@ -28,6 +35,18 @@ export interface WallPreference extends LibraryView {
   /** 'stored' = the user has a saved preference for this wall; 'default' = the R2/R6 fallback. */
   source: 'stored' | 'default';
 }
+
+/** The Library tabs a text search can be counted for here. Peloton and YouTube are read live from Plex, not stored. */
+export type SearchCountTab = 'movies' | 'tv' | 'music' | 'books' | 'comics';
+
+/** A tab the caller cannot open is ABSENT. It is never a zero, which would still say that the tab exists. */
+export type LibrarySearchCounts = Partial<Record<SearchCountTab, number>>;
+
+const ARR_TABS = [
+  { arrKind: 'radarr', tab: 'movies' },
+  { arrKind: 'sonarr', tab: 'tv' },
+  { arrKind: 'lidarr', tab: 'music' },
+] as const satisfies ReadonlyArray<{ arrKind: ArrKind; tab: SearchCountTab }>;
 
 /** The set input — the presentation choice a user is persisting (view + group-by + sort). */
 const setInputSchema = z.object({
@@ -54,6 +73,37 @@ export const libraryRouter = router({
     ]);
     return { watch, bookProgress };
   }),
+
+  /**
+   * DESIGN-026 D-12 — how many titles each of the caller's OWN tabs holds for a text search, for the empty state that
+   * points at the right tab. One grouped count over the ledger and one over the books, asked only after a search has
+   * already come up empty (the client waits for the typing to stop). The predicates are the walls' own, and so is the
+   * access rule (ADR-047 for Movies, TV and Music; the `books` section for Books and Comics).
+   */
+  searchCounts: authedProcedure
+    .input(z.object({ query: z.string().trim().min(2).max(200) }))
+    .query(async ({ ctx, input }): Promise<{ counts: LibrarySearchCounts }> => {
+      const gate = await resolveLibraryAccessGate(ctx.user.id, ctx.db);
+      const tabs = ARR_TABS.filter((t) => gate.unrestricted || gate.visibleArrKinds.has(t.arrKind));
+      const access = libraryAccessWhere(gate);
+      const [ledger, books] = await Promise.all([
+        tabs.length === 0
+          ? []
+          : ctx.db
+              .select({ arrKind: mediaItems.arrKind, n: count() })
+              .from(mediaItems)
+              .where(and(...buildLibraryWhere({ query: input.query }), ...(access ? [access] : [])))
+              .groupBy(mediaItems.arrKind),
+        effectiveSectionLevel(ctx.user.role, 'books') === 'disabled'
+          ? null
+          : countBooksWallMatches(ctx.db, input.query),
+      ]);
+      const counts: LibrarySearchCounts = {};
+      for (const { arrKind, tab } of tabs) {
+        counts[tab] = ledger.find((row) => row.arrKind === arrKind)?.n ?? 0;
+      }
+      return { counts: { ...counts, ...books } };
+    }),
 
   preferences: router({
     /** The caller's effective preference for ONE wall (their stored row, else the R2/R6 default). */

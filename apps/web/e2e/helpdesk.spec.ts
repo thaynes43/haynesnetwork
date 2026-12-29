@@ -44,6 +44,11 @@ test.describe('Helpdesk tickets (ADR-050 / DESIGN-012 D-10..D-13)', () => {
     await expect(memberPage.getByTestId('ticket-new')).toBeVisible();
     await memberPage.getByTestId('ticket-new').click();
     const compose = memberPage.getByTestId('ticket-compose');
+    // A problem with the site itself goes elsewhere, and the sentence that says so is the way there.
+    await expect(compose.getByRole('link', { name: 'Tell us on GitHub' })).toHaveAttribute(
+      'href',
+      'https://github.com/thaynes43/haynesnetwork/issues',
+    );
     await expect(compose).toBeVisible();
     // The intake copy routes SITE bugs to GitHub (requirement 3).
     await expect(compose).toContainText('GitHub');

@@ -2,7 +2,8 @@
 
 - **Status:** Draft (backend vertical shipped; **UX shipped 2026-07-06** — D-09 records the
   as-built; **pending tables → poster walls 2026-07-07**, see the D-09 amendment)
-- **Last updated:** 2026-11-13 (ADR-119: a pool member with no Plex match and no download import
+- **Last updated:** 2026-12-29 (D-09: a viewer sees the safety banner only when something is wrong).
+  Prior: 2026-11-13 (ADR-119: a pool member with no Plex match and no download import
   inside 180 days is `unknown`, which only ever keeps more; D-31 amends which Plex dates count when
   the library-fill setting is on and the ledger covers the window). Prior: 2026-11-13 (the Age Guard
   bullet no longer calls the guard the guarantee for a title with no Plex match; DESIGN-014 D-15
@@ -261,11 +262,20 @@ available" state, mirroring `/ledger`; the page resolves `{level, actions}` off 
 admin ⇒ all actions) over `trash-client.tsx`. Top-nav **Trash** entry renders only when the
 session's `sectionPermissions.trash ≠ disabled` (no-row default is _disabled_ — falls closed).
 
-- **Safety banner first** (`trash.status`, D-04): a reserved-height strip above the tabs —
+- **Safety banner first** _(amended 2026-12-29, below: on `/trash` only admins always see it)_ (`trash.status`, D-04): a
+  reserved-height strip above the tabs —
   `safe` (accent: "Maintainerr connected · vX · N rules armed · M active collections"), `warn`
   (integration(s) named; **every Expedite control disables**; the shield stays live — exclusion
   writes need only reachability), `down` (unreachable ⇒ read-only). The banner mirrors; the
   server re-audits on every destructive call regardless.
+  > **Amended 2026-12-29 (site usability, OP1559): a viewer sees the banner only when something is wrong.** An admin
+  > still sees it in every state on `/trash`, and so does everybody who can open `/settings/trash` (section **Edit**, admin
+  > or not): that page is where the things it reports are changed. On `/trash`, for anyone who is not an admin, the
+  > `safe` and `loading` states draw nothing, and the problem states use plain words with no app names: unreachable or a failed read, "Trash is paused
+  > right now. You can look around, but nothing can be saved or deleted until it's back."; unsafe, "Deletions are paused
+  > while a problem is fixed. You can still save titles."; a paused sweep, the DESIGN-052 D-10 sentence as before. The
+  > viewer's strip is not reserved: on a good day the page never moves, and it takes its row only when a read finds a
+  > problem. Nothing about who may do what changes. Enforced by `trash-safety-render.test.ts`.
 - **Tabs:** Movies · TV · Recently Deleted · Rules · Activity (`?tab=`, WAI-ARIA tablist, keyed
   remount, tab switch keeps only `?tab`). Movies/TV are NEVER combined; Music does not exist
   here (R-87).

@@ -147,23 +147,6 @@ export function IntegrationsClient() {
       <div className="hub-cards" data-testid="integrations-hub">
         <BookListsCard />
         <GoodreadsCard />
-        {/* The saga's future providers slot in here as sibling cards — an honest placeholder, not a
-            dead control (no button semantics). */}
-        <div className="hub-card hub-card--ghost" aria-hidden="true">
-          <span className="hub-card__head">
-            <span className="integrations-provider">
-              <span className="integrations-provider__glyph integrations-provider__glyph--ghost">
-                +
-              </span>
-              <span className="integrations-provider__name muted">More providers</span>
-            </span>
-          </span>
-          <span className="hub-card__stats">
-            <span className="hub-card__hint">
-              Hardcover, Trakt and friends arrive with the saga.
-            </span>
-          </span>
-        </div>
       </div>
     </div>
   );

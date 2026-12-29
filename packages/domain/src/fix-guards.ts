@@ -12,6 +12,7 @@
 //    not choose is never marked failed.
 // 4. The language check (D-08 rules 1-2): which audio languages the file carries.
 import type { ArrDownloadClientConfig, ArrRelease, ArrReleaseHistoryRecord } from '@hnet/arr';
+import type { FixActionEntry } from '@hnet/db';
 
 // ---------------------------------------------------------------------------------------------------------------
 // Replacement Preview
@@ -261,6 +262,37 @@ export function noMarkNote(state: FileGrab['state']): string | null {
     default:
       return 'the download the current file came from could not be identified, so nothing is marked failed and the file stays: search only';
   }
+}
+
+/** An episode a season Fix leaves out, because a copy of it is already in the download queue (DESIGN-005 D-15, OP1563). */
+export interface LeftOutEpisode {
+  episodeId: number;
+  label: string;
+  state: 'on_its_way' | 'stopped';
+}
+
+/** The episodes a season Fix's audit trail says it left out. */
+export function leftOutEpisodeIds(actions: readonly FixActionEntry[]): number[] {
+  return actions
+    .filter((a) => a.step === 'left_out')
+    .flatMap((a) => (Array.isArray(a.episodes) ? (a.episodes as LeftOutEpisode[]) : []))
+    .map((e) => e.episodeId);
+}
+
+/** The steps that name the episodes on disk a season Fix looked up, marked or deleted a file of. */
+const ACTED_ON_STEPS = new Set(['resolve_grab', 'mark_failed', 'delete_file']);
+
+/**
+ * The episodes a season Fix's audit trail says it is for (OP1563): what those steps name, and what its plan searches. A
+ * guarded Fix from before its plan recorded that has only the steps.
+ */
+export function actedOnEpisodeIds(actions: readonly FixActionEntry[]): number[] {
+  const list = (ids: unknown): unknown[] => (Array.isArray(ids) ? ids : []);
+  return actions
+    .flatMap((a) =>
+      a.step === 'guard_plan' ? list(a.searchEpisodeIds) : ACTED_ON_STEPS.has(a.step) ? [a.episodeId, ...list(a.episodeIds)] : [],
+    )
+    .filter((id): id is number => typeof id === 'number');
 }
 
 /** One download behind on-disk episodes: its first grab record (the one marked), and every on-disk episode it backs. */

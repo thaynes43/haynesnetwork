@@ -119,6 +119,8 @@ function ownedArr(mickey = false) {
     /** The episodes Sonarr's queue puts the download on. */
     queueEpisodeIds: rawIds,
     queueForgotten: false,
+    /** Other downloads in the queue, beside the owned one. */
+    otherQueue: [] as Array<Record<string, unknown>>,
     writes: [] as Array<{ path: string; body: unknown; query: Record<string, string> }>,
   };
   const json = (v: unknown, status = 200) =>
@@ -142,8 +144,8 @@ function ownedArr(mickey = false) {
         return json({
           page: 1,
           pageSize: 200,
-          totalRecords: state.queueForgotten ? 0 : state.queueEpisodeIds.length,
-          records: (state.queueForgotten ? [] : state.queueEpisodeIds).map((episodeId, i) => ({
+          totalRecords: (state.queueForgotten ? 0 : state.queueEpisodeIds.length) + state.otherQueue.length,
+          records: (state.queueForgotten ? [] : state.queueEpisodeIds).map<Record<string, unknown>>((episodeId, i) => ({
             id: 1000 + i,
             seriesId,
             episodeId,
@@ -153,7 +155,7 @@ function ownedArr(mickey = false) {
             trackedDownloadState: state.queueTrackedState,
             trackedDownloadStatus: state.queueTrackedStatus,
             statusMessages: [],
-          })),
+          })).concat(state.otherQueue),
         });
       if (url.pathname.endsWith('/command/77'))
         return json({
@@ -643,8 +645,83 @@ describe('authenticated parent-owned Force Search continuation', () => {
     const e = s.state.episodes.find((x) => x.id === 49199)!;
     e.hasFile = true;
     e.episodeFileId = 90001;
-    expect(await s.api.fix.searchPlan(s.target)).toMatchObject({ state: 'staff', activeRequest: true, download: null });
+    expect(await s.api.fix.searchPlan(s.target)).toMatchObject({ state: 'has_file' });
     await expect(s.api.fix.forceSearch(s.target)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(s.state.writes).toEqual([]);
+  });
+
+  describe.each([
+    { owner: 'a Release Pick', staffFix: false },
+    { owner: 'a staff replacement', staffFix: true },
+  ])('$owner whose own download failed while another copy is there (OP1559 P1)', ({ staffFix }) => {
+    const other = (s: Awaited<ReturnType<typeof setup>>, o: Record<string, unknown> = {}) => ({
+      id: 2000,
+      seriesId: s.seriesId,
+      episodeId: s.targetIds[0],
+      downloadId: 'another-copy',
+      title: 'Another.Copy.1080p.WEB-DL',
+      status: 'downloading',
+      trackedDownloadState: 'downloading',
+      trackedDownloadStatus: 'ok',
+      statusMessages: [],
+      ...o,
+    });
+    const fail = (s: Awaited<ReturnType<typeof setup>>, record: 'gone' | 'still queued') => {
+      if (record === 'gone') s.state.queueForgotten = true;
+      else Object.assign(s.state, { queueStatus: 'failed', queueTrackedState: 'failedPending' });
+    };
+
+    it.each([
+      { record: 'gone', copy: {}, state: 'on_its_way' },
+      { record: 'still queued', copy: {}, state: 'on_its_way' },
+      { record: 'gone', copy: { status: 'paused' }, state: 'stopped' },
+      { record: 'still queued', copy: { status: 'paused' }, state: 'stopped' },
+    ] as const)('its record $record, the other copy $copy: $state, and a press writes nothing', async ({ record, copy, state }) => {
+      const s = await setup(false, staffFix);
+      fail(s, record);
+      s.state.otherQueue = [other(s, copy)];
+      const plan = await s.api.fix.searchPlan(s.target);
+      expect(plan).toMatchObject({ state, activeRequest: true, download: { downloadId: 'another-copy' } });
+      expect(await s.api.fix.forceSearch({ ...s.target, planDigest: plan.digest })).toMatchObject({
+        outcome: state,
+        download: { downloadId: 'another-copy' },
+      });
+      expect(s.state.writes).toEqual([]);
+    });
+
+    it.each(['gone', 'still queued'] as const)(
+      'its record %s, the other copy finished but stuck: staff, never an import or a search',
+      async (record) => {
+        const s = await setup(false, staffFix);
+        fail(s, record);
+        s.state.otherQueue = [
+          other(s, { status: 'completed', trackedDownloadState: 'importBlocked', trackedDownloadStatus: 'warning' }),
+        ];
+        const plan = await s.api.fix.searchPlan(s.target);
+        expect(plan).toMatchObject({ state: 'staff', activeRequest: true, download: { downloadId: 'another-copy' } });
+        await expect(s.api.fix.forceSearch({ ...s.target, planDigest: plan.digest })).rejects.toMatchObject({
+          code: 'PRECONDITION_FAILED',
+        });
+        expect(s.state.writes).toEqual([]);
+      },
+    );
+
+    it('right after a normal import, says the episode has its file now (OP1559 P3)', async () => {
+      const s = await setup(false, staffFix);
+      s.state.queueEpisodeIds = [49199];
+      s.state.queueTrackedStatus = 'ok';
+      s.state.queueTrackedState = 'imported';
+      Object.assign(s.state.episodes.find((e) => e.id === 49199)!, { hasFile: true, episodeFileId: 90001 });
+      s.state.files.push({ id: 90001, seriesId: s.seriesId, relativePath: 'new.mkv', size: 1 });
+      for (const forgotten of [false, true]) {
+        s.state.queueForgotten = forgotten;
+        const plan = await s.api.fix.searchPlan(s.target);
+        expect(plan).toMatchObject({ state: 'has_file', check: null });
+        await expect(s.api.fix.forceSearch({ ...s.target, planDigest: plan.digest })).rejects.toMatchObject({
+          message: 'This episode has its file now, so nothing was searched or changed.',
+        });
+      }
+      expect(s.state.writes).toEqual([]);
+    });
   });
 });

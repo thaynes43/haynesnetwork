@@ -9,6 +9,9 @@ import {
   confirmFieldsFor,
   confirmLabelFor,
   fixDoneLead,
+  heldBackText,
+  leftOutLines,
+  packKeptText,
   episodeReplacementChoice,
   filesLacking,
   firstGuideStep,
@@ -101,6 +104,7 @@ const seasonPlan = (marks: number, actionable = marks > 0): GuidePlan => ({
     grabbedEpisodeIds: [i],
   })),
   heldBack: [],
+  leftOut: [],
   noRecord: [],
   deletes: [],
   refused: [],
@@ -352,6 +356,50 @@ describe('Wrong language, language-aware (DESIGN-055 D-08, PLAN-077 P6)', () => 
     const none = languagePlan('no_language_release');
     expect(refusalFor(none, P6)).toBe('no_language_release');
     expect(goneLinesFor(none)).toEqual([]);
+  });
+});
+
+describe('OP1563: what a season Fix leaves out', () => {
+  const ep = (n: number, state: 'on_its_way' | 'stopped') => ({ episodeId: n, label: `S01E0${n}`, state });
+
+  it('names the episodes with a copy on its way together, and each stopped one on its own line for staff', () => {
+    expect(leftOutLines(undefined)).toEqual([]);
+    expect(leftOutLines([ep(2, 'on_its_way')])).toEqual([
+      { text: 'S01E02 already has a new copy on its way, so nothing is changed for it.', stopped: null },
+    ]);
+    expect(leftOutLines([ep(1, 'stopped'), ep(2, 'on_its_way'), ep(3, 'on_its_way')])).toEqual([
+      { text: 'S01E02 and S01E03 already have new copies on their way, so nothing is changed for them.', stopped: null },
+      {
+        text: 'A new copy of S01E01 was found, but its download has stopped, so nothing is changed for it. Staff can get it going again.',
+        stopped: ep(1, 'stopped'),
+      },
+    ]);
+  });
+
+  it('says why a pack is left alone, and only says "marked fine" when that is so', () => {
+    const chosen = [{ label: 'S01E01' }];
+    expect(heldBackText({ chosen, others: [{ label: 'S01E02' }] })).toBe(
+      'S01E01 came in a pack that also holds S01E02, which you marked fine. Blocking it would cost those too, so fix that episode on its own from the episode list.',
+    );
+    const both = [...chosen, { label: 'S01E03' }];
+    expect(heldBackText({ chosen: both, others: [{ label: 'S01E02', state: 'on_its_way' }], copyFound: true })).toBe(
+      'S01E01, S01E03 came in a pack that also holds S01E02. S01E02 already has a new copy on its way. Blocking the pack could disturb that, so fix those episodes one at a time from the episode list.',
+    );
+    expect(heldBackText({ chosen, others: [{ label: 'S01E02', state: 'stopped' }], copyFound: true })).toBe(
+      'S01E01 came in a pack that also holds S01E02. A new copy of S01E02 was found, but its download has stopped, and staff can get it going again. Blocking the pack could disturb that, so fix that episode on its own from the episode list.',
+    );
+  });
+
+  it('names the button for a season where only missing episodes are left to search', () => {
+    expect(confirmLabelFor(seasonPlan(0, true))).toBe('Search for the missing episodes');
+    expect(refusalFor(seasonPlan(0, true), ON)).toBeNull();
+  });
+
+  it('says when a pack was searched past without being blocked', () => {
+    expect(packKeptText(undefined)).toBeNull();
+    expect(packKeptText(['S01E01', 'S01E03'])).toBe(
+      'S01E01 and S01E03 came in a pack that also holds an episode with a new copy already found. That pack is not blocked, so the search can pick it again.',
+    );
   });
 });
 

@@ -89,6 +89,8 @@ import { MyFixesPanel } from '@/components/my-fixes-panel';
 import { ActivityPanel } from './activity-panel';
 import { CHIP_LABELS, DateRangeChip, RatingChip, SelectChip } from '@/components/filter-chips';
 import { LetterJumpBar } from '@/components/letter-jump-bar';
+import { SearchElsewhere, type SearchScope } from '@/components/search-elsewhere';
+import { collectionsLabel, emptyWallText, inGroup } from '@/lib/search-elsewhere';
 import { YtdlsubBrowser } from './ytdlsub-browser';
 import { BooksBrowser } from './books-browser';
 
@@ -223,12 +225,14 @@ function LibraryContent({
   mediaVisible,
   ytdlsubLibraries,
   coldStart,
+  canRequestBooks,
 }: {
   ytdlsubVisible: boolean;
   booksVisible: boolean;
   mediaVisible: MediaVisible;
   ytdlsubLibraries: YtdlsubLibsVisible;
   coldStart: ColdStart;
+  canRequestBooks: boolean;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -248,6 +252,13 @@ function LibraryContent({
     ACTIVITY_TAB,
     MY_FIXES_TAB,
   ];
+  // DESIGN-026 D-12 — what an empty search may point at: this account's own library tabs, and nothing else.
+  const searchScope: SearchScope = {
+    tabs: tabs.flatMap((t) =>
+      t.key === 'activity' || t.key === 'my-fixes' ? [] : [{ key: t.key, label: t.label }],
+    ),
+    canRequestBooks,
+  };
   const rawTab = searchParams.get('tab');
   // ADR-075 C-07 (PLAN-060) — the retired Audiobooks tab REDIRECTS to the unified Books wall with
   // the Audiobook format preselected; the wall-level view/sort/facet params ride unchanged (the old
@@ -359,6 +370,7 @@ function LibraryContent({
             label={activeTab.label}
             stored={storedViewFor(prefs.data, ARR_WALLS[activeTab.arrKind])}
             gates={gates}
+            searchScope={searchScope}
           />
         ) : activeTab.key === 'peloton' || activeTab.key === 'youtube' ? (
           // ADR-038 — the ytdl-sub Library sub-tabs (read direct from k8plex Plex; poster grid).
@@ -368,6 +380,7 @@ function LibraryContent({
             library={activeTab.key as YtdlsubTabKey}
             label={activeTab.label}
             stored={storedViewFor(prefs.data, activeTab.key as LibraryWallId)}
+            searchScope={searchScope}
           />
         ) : activeTab.key === 'books' || activeTab.key === 'comics' ? (
           // ADR-046 / ADR-075 — the Books Library sub-tabs (read the app-owned books_items ledger;
@@ -380,6 +393,7 @@ function LibraryContent({
             label={activeTab.label}
             stored={storedViewFor(prefs.data, activeTab.key as LibraryWallId)}
             gates={gates}
+            searchScope={searchScope}
           />
         ) : activeTab.key === 'activity' ? (
           // ADR-059 / DESIGN-030 (PLAN-048) — the cross-library Activity sub-tab (live in-flight + failures).
@@ -401,12 +415,14 @@ function MediaBrowser({
   label,
   stored,
   gates,
+  searchScope,
 }: {
   arrKind: ArrKindName;
   label: string;
   /** The caller's stored wall preference (null = none; undefined = still loading). */
   stored: WallView | null | undefined;
   gates: FacetGates;
+  searchScope: SearchScope;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -451,6 +467,15 @@ function MediaBrowser({
 
   // ── URL → state (the URL is the single source of truth) ──
   const qParam = searchParams.get('q') ?? '';
+  const hrefWithoutChip = (() => {
+    const params = new URLSearchParams(searchParams);
+    params.delete('ctype');
+    return `${pathname}?${params.toString()}`;
+  })();
+  // Anything in the URL that narrows the wall, for an empty message that names the real reason.
+  const hasFilters = [...searchParams.keys()].some(
+    (k) => !['tab', 'q', 'view', 'by', 'group', 'sort'].includes(k),
+  );
   const diskRaw = searchParams.get('disk');
   const onDisk: OnDiskFilter = ON_DISK_FILTERS.some((f) => f.value === diskRaw)
     ? (diskRaw as OnDiskFilter)
@@ -721,6 +746,21 @@ function MediaBrowser({
         )
       : [...groupsFound].sort((a, b) => a.label.localeCompare(b.label) * groupDir);
   const groupsRefreshing = groupsQuery.isPlaceholderData && groupsQuery.isFetching;
+  // DESIGN-026 D-12 — a search that comes up empty under a category chip: does another category have it? This is the
+  // same read as the "All" chip's, so it is usually already here. Asked only in that one case.
+  const chipMayHide =
+    groupedCards &&
+    ctype !== undefined &&
+    groupQ !== '' &&
+    !groupsQuery.isPending &&
+    groups.length === 0;
+  const allGroups = trpc.ledger.collectionGroups.useQuery(
+    { arrKind: arrKind as 'radarr' | 'sonarr' },
+    { enabled: chipMayHide, refetchOnWindowFocus: false },
+  );
+  const hiddenByChip = chipMayHide
+    ? (allGroups.data?.groups ?? []).filter((g) => g.label.toLowerCase().includes(groupQ)).length
+    : 0;
   // The drill header names the collection (the ?group= key is a ratingKey, not a title).
   const drilledGroup = drilled ? groupList.find((g) => g.key === group) : undefined;
   const drilledLabel = drilledGroup?.label ?? '';
@@ -1075,12 +1115,25 @@ function MediaBrowser({
           <p className="alert" role="alert">
             Failed to load collections: {groupsQuery.error.message}
           </p>
+        ) : groups.length === 0 && groupQ !== '' ? (
+          <SearchElsewhere
+            open={wall}
+            where={`in ${collectionsLabel(grouping?.selectorLabel ?? label, ctype)}`}
+            query={qParam}
+            searching={groupsRefreshing || (chipMayHide && allGroups.isLoading)}
+            scope={searchScope}
+            hidden={
+              hiddenByChip > 0
+                ? { label: 'All collections', count: hiddenByChip, href: hrefWithoutChip }
+                : null
+            }
+          />
         ) : groups.length === 0 ? (
           <section className="card empty-state" data-testid="collections-empty">
             <p className="muted">
-              {groupQ !== '' || ctype !== undefined
+              {ctype !== undefined
                 ? 'Nothing matches your filters.'
-                : 'No collections yet. They fill in as the Plex mirror syncs.'}
+                : 'No collections yet. New ones from Plex show up here on their own.'}
             </p>
           </section>
         ) : (
@@ -1133,9 +1186,32 @@ function MediaBrowser({
         <p className="alert" role="alert">
           Failed to load the library: {search.error.message}
         </p>
+      ) : items.length === 0 && qParam.trim() !== '' ? (
+        <SearchElsewhere
+          open={wall}
+          where={drilled ? inGroup('collection') : `in ${label}`}
+          query={qParam}
+          searching={refreshing}
+          scope={searchScope}
+        />
       ) : items.length === 0 ? (
         <section className="card empty-state">
-          <p>Nothing matches — the ledger fills in as sync runs.</p>
+          <p>
+            {emptyWallText({
+              label,
+              // The group list names the open collection, so once it is read a missing name means a stale link.
+              group: drilled
+                ? {
+                    noun: 'collection',
+                    gone:
+                      groupsQuery.data !== undefined &&
+                      !groupsQuery.isPlaceholderData &&
+                      drilledGroup === undefined,
+                  }
+                : null,
+              hasFilters,
+            })}
+          </p>
         </section>
       ) : (
         <PosterGrid refreshing={refreshing}>
@@ -1240,12 +1316,14 @@ export function LibraryClient({
   mediaVisible,
   ytdlsubLibraries,
   coldStart,
+  canRequestBooks,
 }: {
   ytdlsubVisible: boolean;
   booksVisible: boolean;
   mediaVisible: MediaVisible;
   ytdlsubLibraries: YtdlsubLibsVisible;
   coldStart: ColdStart;
+  canRequestBooks: boolean;
 }) {
   return (
     <Suspense fallback={<p className="muted">Loading…</p>}>
@@ -1255,6 +1333,7 @@ export function LibraryClient({
         mediaVisible={mediaVisible}
         ytdlsubLibraries={ytdlsubLibraries}
         coldStart={coldStart}
+        canRequestBooks={canRequestBooks}
       />
     </Suspense>
   );

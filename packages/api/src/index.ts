@@ -140,7 +140,7 @@ export type { WantedState } from './ledger-query';
 export type { BooksGroup, BookLengthBucket, BookFormatKey } from './books-query';
 // ADR-052 / DESIGN-026 D-06 (PLAN-029) — the per-user Library preferences wire type (the /library route
 // + the UX agent's client import it TYPE-ONLY). Re-exported so the inferred caller type stays portable.
-export type { WallPreference } from './routers/library';
+export type { LibrarySearchCounts, SearchCountTab, WallPreference } from './routers/library';
 export type {
   YtdlsubShow,
   YtdlsubListResult,

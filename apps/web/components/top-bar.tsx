@@ -42,12 +42,14 @@
 // drill nav-out, so no top-row entry is needed to find it.
 
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTheme } from '@hnet/ui';
 import { BrandMark } from '@/components/brand-mark';
 import { EmailUpdatesToggle } from '@/components/email-updates-toggle';
 import { initialFor } from '@/lib/initials';
 import { HELPDESK_NAME } from '@/lib/bulletin';
+import { navCurrent } from '@/lib/nav-current';
 import { PORTAL_NAME } from '@/lib/portal';
 
 /** ADR-021 — the session-carried section levels (SessionRole.sectionPermissions) the nav
@@ -323,6 +325,7 @@ function UserMenu({ user }: { user: TopBarUser }) {
 }
 
 export function TopBar({ user }: { user: TopBarUser }) {
+  const pathname = usePathname();
   // ADR-023 / DESIGN-010 D-09 — the Trash entry: the no-row DEFAULT for trash is disabled
   // (ADR-021), so a missing map falls CLOSED; the /trash route is additionally server-gated.
   const showTrash = (user.role.sectionPermissions?.trash ?? 'disabled') !== 'disabled';
@@ -349,15 +352,27 @@ export function TopBar({ user }: { user: TopBarUser }) {
           Trash, the same candidate set for every role (a Disabled section still hides its entry).
           Metrics + Integrations + "Collection settings" all live in the user menu. Four labels fit
           320px without the rail scrolling; the app.css scroll-fade stays as an inert safety net.
-          Shown at all widths. */}
+          Shown at all widths. D-27: the entry for the page you are on carries aria-current, and CSS colors it. */}
       <nav className="topbar__nav" aria-label="Primary">
-        <Link href="/portal">{PORTAL_NAME}</Link>
-        <Link href="/library">Library</Link>
+        <Link href="/portal" aria-current={navCurrent(pathname, '/portal')}>
+          {PORTAL_NAME}
+        </Link>
+        <Link href="/library" aria-current={navCurrent(pathname, '/library')}>
+          Library
+        </Link>
         {/* PLAN-009 (DESIGN-012 D-08): the `bulletin` section under its ratified name (HELPDESK_NAME
             = "Tickets"); the route/section id stay `bulletin`. Level-gated (see showBulletin). */}
-        {showBulletin ? <Link href="/bulletin">{HELPDESK_NAME}</Link> : null}
+        {showBulletin ? (
+          <Link href="/bulletin" aria-current={navCurrent(pathname, '/bulletin')}>
+            {HELPDESK_NAME}
+          </Link>
+        ) : null}
         {/* PLAN-006 (DESIGN-010 D-09): the Trash section, level-gated (see showTrash). */}
-        {showTrash ? <Link href="/trash">Trash</Link> : null}
+        {showTrash ? (
+          <Link href="/trash" aria-current={navCurrent(pathname, '/trash')}>
+            Trash
+          </Link>
+        ) : null}
       </nav>
       <div className="topbar__spacer" />
       <div className="topbar__actions">

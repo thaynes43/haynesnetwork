@@ -9,6 +9,9 @@ export type ArrKindName = 'sonarr' | 'radarr' | 'lidarr';
 // detail view and both dialogs agree on the shape carried into the tRPC mutations.
 export type ActionScope = 'item' | 'show' | 'season' | 'episode' | 'artist' | 'album';
 
+/** Client mirror of @hnet/domain OPEN_FIX_STATUSES (this file never imports domain). */
+export const OPEN_FIX_STATUSES: ReadonlySet<string> = new Set(['pending', 'actioned', 'search_triggered']);
+
 export interface ActionTarget {
   scope: ActionScope;
   /** What the dialog names in its copy, e.g. 'S01E02 · Chapter 2' / 'Season 2' / a title. */
@@ -298,6 +301,10 @@ export function actionPhaseCopy(input: {
   progressPct?: number;
   etaSeconds?: number;
   message?: string;
+  /** A repair of this is still open, so nothing can be tried again from the app. */
+  held?: boolean;
+  /** The file it had is known to be there still, as this text is shown. */
+  fileKept?: boolean;
 }): string {
   const manager = ARR_MANAGER_NAMES[input.kind] ?? 'the manager';
   switch (input.phase) {
@@ -320,7 +327,9 @@ export function actionPhaseCopy(input: {
     case 'completed':
       return 'Done. The new copy is in.';
     case 'nothing_found':
-      return 'No release found yet. You can try again later.';
+      return input.held
+        ? `${input.fileKept ? 'No other copy was found. The current file is still there.' : 'No new copy was found.'} Staff can take it from here.`
+        : 'No release found yet. You can try again later.';
     case 'stalled':
       return input.message
         ? `This seems stuck: ${input.message}`
@@ -330,6 +339,17 @@ export function actionPhaseCopy(input: {
     default:
       return 'Checking status…';
   }
+}
+
+/** OP1559 — the ticket for a request that ended without a new copy and still holds its episode. */
+export function heldTicketText(input: { targetLabel: string; status: string | null }): { subject: string; note: string } {
+  return {
+    subject: `Repair still open: ${input.targetLabel}`,
+    note: [
+      `A repair of ${input.targetLabel} has not brought a new copy, and it is still open, so nothing else can be tried from the app.`,
+      ...(input.status ? ['', `Status: ${input.status}`] : []),
+    ].join('\n'),
+  };
 }
 
 /** Ledger event type labels for the item timeline (D-07 normalized set). */

@@ -14,6 +14,7 @@ import {
   FOUND_NOTHING_WINDOW_MS,
   NotFoundError,
   STALLED_THRESHOLD_MS,
+  allRemediesOff,
   buildArrClientBundle,
   captureEpisodeFixSearch,
   closeFixManually,
@@ -21,14 +22,17 @@ import {
   computeFixProgress,
   computeSearchProgress,
   createFixRequest,
+  createRepairRequest,
   derivePhaseForTarget,
   expireStaleFixRequests,
   ingestLedgerEvents,
   phaseFromQueueRecord,
   recordFixAction,
+  recordRepairTransition,
   recordSearchRequest,
   rollupHeadlinePhase,
   savedEpisodeFixSearchEnd,
+  setRepairGuideRemedies,
   upsertMediaItemsBatch,
   type ActionPhase,
   type ArrClientBundle,
@@ -399,7 +403,8 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     expect(row!.actionsTaken.filter((entry) => entry.step === 'observe_episode_search')).toMatchObject([
       { outcome: 'no_confirmed_download', commandId: 579794, note: outcome.message },
     ]);
-    expect(await progress(settledAt)).toEqual(outcome);
+    // Saved, and the episode stays held: staff are the way on (OP1559 P2).
+    expect(await progress(settledAt)).toEqual({ ...outcome, askStaff: true });
   });
 
   // OP1559 (Ghosts S06E03): the same search under any search-based reason settles the same way, and lets go of the target.
@@ -615,6 +620,72 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     await expireStaleFixRequests({ db: t.db, asOf: new Date(Date.now() + 49 * 60 * 60_000) });
   });
 
+  it('offers no retry an open request can only refuse, and points to staff instead (OP1559 P2)', async () => {
+    const late = new Date(Date.now() + 16 * 60_000);
+    const episodeOf = (id: number, seasonNumber: number) => ({ id, seriesId: 900, seasonNumber, episodeNumber: 1, title: 'E', hasFile: true, monitored: true, episodeFileId: 1 });
+    const empty = stubBundle([
+      { path: '/api/v3/queue', body: queuePage([]) },
+      { path: '/api/v3/history', body: queuePage([]) },
+      { path: '/api/v3/episode', body: [episodeOf(91151, 7), episodeOf(91152, 8)] },
+    ]);
+    // A Fix whose search is not observed: its row stays open after the found-nothing window.
+    const plain = await openFix(memberId, 91151);
+    const fixProgress = (fixRequestId: string, arr = empty) =>
+      computeFixProgress({ db: t.db, arr, fixRequestId, requesterId: memberId, asOf: late });
+    const oldSearch = (episodeId: number) =>
+      t.db.insert(ledgerEvents).values({
+        mediaItemId: sonarrItemId,
+        eventType: 'search_requested',
+        source: 'app',
+        occurredAt: new Date(Date.now() - FOUND_NOTHING_WINDOW_MS - 5 * 60_000),
+        requestedByUserId: memberId,
+        payload: { scope: 'episode', targetArrChildId: episodeId, seasonNumber: null, arrKind: 'sonarr' },
+      });
+    const searchProgress = (episodeId: number) =>
+      computeSearchProgress({ db: t.db, arr: empty, mediaItemId: sonarrItemId, scope: 'episode', targetChildId: episodeId, requesterId: memberId });
+    await oldSearch(91151);
+    await oldSearch(91152);
+
+    // Without the queue-aware Force Search nothing refuses the retry.
+    await setRepairGuideRemedies({ db: t.db, remedies: allRemediesOff(), actorId: null });
+    expect(await fixProgress(plain)).toEqual({ phase: 'nothing_found' });
+    expect(await searchProgress(91151)).toEqual({ phase: 'nothing_found' });
+
+    await setRepairGuideRemedies({ db: t.db, remedies: { ...allRemediesOff(), import_check: true }, actorId: null });
+    try {
+      expect(await fixProgress(plain)).toEqual({ phase: 'nothing_found', retryAllowed: false, askStaff: true });
+      expect(await searchProgress(91151)).toEqual({ phase: 'nothing_found', retryAllowed: false, askStaff: true });
+      // Nothing is open on the other episode, so its retry works.
+      expect(await searchProgress(91152)).toEqual({ phase: 'nothing_found' });
+      // A subtitle request holds up no search.
+      await createFixRequest({ db: t.db, requesterId: memberId, requesterIsAdmin: true, mediaItemId: sonarrItemId, targetArrChildId: 91152, reason: 'missing_subtitles' });
+      expect(await searchProgress(91152)).toEqual({ phase: 'nothing_found' });
+      // Once the Fix is closed the episode is free.
+      await closeFixManually({ db: t.db, fixRequestId: plain, actorId: memberId });
+      expect(await searchProgress(91151)).toEqual({ phase: 'nothing_found' });
+      // A season's own Fix holds every episode of that season, and no other.
+      const season = await createFixRequest({ db: t.db, requesterId: memberId, requesterIsAdmin: true, mediaItemId: sonarrItemId, scope: 'season', seasonNumber: 7, reason: 'wont_play_corrupt' });
+      expect(await searchProgress(91151)).toEqual({ phase: 'nothing_found', retryAllowed: false, askStaff: true });
+      expect(await searchProgress(91152)).toEqual({ phase: 'nothing_found' });
+      await closeFixManually({ db: t.db, fixRequestId: season.fixRequestId, actorId: memberId });
+
+      // A Release Pick and a staff replacement keep Force Search: it can still add their finished download.
+      const pick = await createRepairRequest({ db: t.db, requesterId: memberId, mediaItemId: sonarrItemId, kind: 'release_pick', scope: 'episode', seasonNumber: 7, targetChildIds: [91151], targetLabel: 'S07E01', preview: {} });
+      expect(await searchProgress(91151)).toEqual({ phase: 'nothing_found' });
+      await recordRepairTransition({ db: t.db, repairRequestId: pick.repairRequestId, transition: 'failed' });
+      const replace = await createFixRequest({ db: t.db, requesterId: memberId, requesterIsAdmin: true, mediaItemId: sonarrItemId, targetArrChildId: 91151, reason: 'wrong_content' });
+      expect(await searchProgress(91151)).toMatchObject({ askStaff: true });
+      await t.db
+        .update(fixRequests)
+        .set({ actionsTaken: [{ step: 'wrong_content_replace', ok: true, at: new Date().toISOString() }] })
+        .where(eq(fixRequests.id, replace.fixRequestId));
+      expect(await searchProgress(91151)).toEqual({ phase: 'nothing_found' });
+      await closeFixManually({ db: t.db, fixRequestId: replace.fixRequestId, actorId: memberId });
+    } finally {
+      await setRepairGuideRemedies({ db: t.db, remedies: allRemediesOff(), actorId: null });
+    }
+  });
+
   it('leaves a Language Replace grab and a wrong-content Fix on their own lifecycles', async () => {
     const language = await openOtherFix(91114, 579811, false, 'wrong_language', { step: 'language_grab', ok: true, at: new Date().toISOString(), title: 'A release' });
     const content = await openOtherFix(91115, 579812, false, 'wrong_content');
@@ -653,6 +724,13 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     expect(await progress()).toMatchObject({ phase: 'downloading', progressPct: 62 });
     downloads = [sonarrQueueRec({ episodeId: 91102, downloadId: 'replacement', trackedDownloadState: 'imported' })];
     expect((await progress()).phase).toBe('importing');
+    // Stuck: only staff can move it on. Failed: the next sync settles the Fix, so nobody is asked (OP1559 P2).
+    downloads = [sonarrQueueRec({ episodeId: 91102, downloadId: 'replacement', trackedDownloadState: 'importBlocked' })];
+    expect(await progress()).toMatchObject({ phase: 'stalled', retryAllowed: false, askStaff: true });
+    downloads = [sonarrQueueRec({ episodeId: 91102, downloadId: 'replacement', trackedDownloadState: 'failed' })];
+    expect(await progress()).toMatchObject({ phase: 'failed', retryAllowed: false });
+    expect(await progress()).not.toHaveProperty('askStaff');
+    downloads = [];
 
     await ingestLedgerEvents({ db: t.db, source: 'sonarr', events: [
       fix.importEvent('manual-import', { downloadClient: null }),
@@ -956,6 +1034,8 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
   });
 
   it('season roll-up: per-child episode phases + least-advanced headline', async () => {
+    // Episodes other tests here left with an open Fix are in season 1 (an unknown season would refuse this one, OP1563).
+    const open = await t.db.select({ id: fixRequests.targetArrChildId }).from(fixRequests).where(eq(fixRequests.mediaItemId, sonarrItemId));
     const { fixRequestId } = await createFixRequest({
       db: t.db,
       requesterId: memberId,
@@ -963,6 +1043,7 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
       mediaItemId: sonarrItemId,
       scope: 'season',
       seasonNumber: 5,
+      episodeSeasons: new Map(open.flatMap((f) => (f.id === null ? [] : [[f.id, 1] as const]))),
       targetLabel: 'Season 5',
       reason: 'wrong_version_quality',
     });

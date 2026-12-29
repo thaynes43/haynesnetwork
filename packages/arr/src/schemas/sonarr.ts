@@ -30,6 +30,12 @@ export const SONARR_HISTORY_EVENT_TYPES = [
  */
 export const SONARR_GRABBED_EVENT_TYPE: number = SONARR_HISTORY_EVENT_TYPES.indexOf('grabbed');
 
+/** Which seasons of a show Sonarr monitors (`GET /series/{id}`), which is what its own show search goes by. */
+export const sonarrSeriesSeasonsSchema = z.object({
+  seasons: z.array(z.object({ seasonNumber: z.number().int(), monitored: z.boolean() })),
+});
+export type SonarrSeasonMonitoring = z.infer<typeof sonarrSeriesSeasonsSchema>['seasons'][number];
+
 /** `GET /series` element — exactly the D-02 sync contract for the ledger row. */
 export const sonarrSeriesSchema = z.object({
   id: z.number().int(),

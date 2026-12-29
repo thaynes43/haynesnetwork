@@ -48,11 +48,13 @@ import {
   sonarrLookupSchema,
   sonarrQueueRecordSchema,
   sonarrSeriesSchema,
+  sonarrSeriesSeasonsSchema,
   type SonarrEpisode,
   type SonarrEpisodeFile,
   type SonarrHistoryRecord,
   type SonarrLookup,
   type SonarrQueueRecord,
+  type SonarrSeasonMonitoring,
   type SonarrSeries,
 } from './schemas/sonarr';
 import {
@@ -176,7 +178,7 @@ export interface WantedMissingParams {
  * queue), so this page never needs to span the whole instance queue. That is why `getQueue`
  * REQUIRES the parent id: an unfiltered single page silently drops everything past record 200
  * (the Activity scan did exactly that to Sonarr's 212-item queue — issue #556). The whole
- * instance queue is `getQueueAll`.
+ * instance queue is `getQueueAll`. Sonarr's `getQueue` follows the pages all the same (one record per episode).
  */
 const QUEUE_PAGE_SIZE = 200;
 
@@ -373,6 +375,11 @@ export class SonarrClient extends ArrReadClientBase {
     return this.http.requestJson('GET', `series/${id}`, sonarrSeriesSchema);
   }
 
+  /** DESIGN-005 D-15 (OP1563): the show's seasons and whether each is monitored. */
+  async getSeasonMonitoring(seriesId: number): Promise<SonarrSeasonMonitoring[]> {
+    return (await this.http.requestJson('GET', `series/${seriesId}`, sonarrSeriesSeasonsSchema)).seasons;
+  }
+
   /**
    * `GET /series/lookup?term=tvdb:{id}` — metadata for a tombstoned / never-listed series
    * WITHOUT adding it (DESIGN-008 D-05). Returns the *arr's lookup matches (metadata + poster).
@@ -470,13 +477,23 @@ export class SonarrClient extends ArrReadClientBase {
    * `GET /queue?seriesIds=` — the LIVE download queue for one series, read-only (PLAN-015 /
    * D-20). Filtered server-side by `seriesIds` (verified live 2026-07-07); the caller maps each
    * record back to its episode/season target via `episodeId`/`seasonNumber`. Returns just the
-   * records (percent = `(size - sizeleft) / size`). One page — the whole queue is `getQueueAll`.
+   * records (percent = `(size - sizeleft) / size`). Every page: a show with several packs queued has one record per
+   * episode, and a Fix must not miss one (DESIGN-005 D-15, OP1563).
+   *
+   * Sorted by title, because Sonarr's default is the time left, which changes between two pages. `title` is one of the
+   * sort keys `QueueController.GetQueue` allows (Sonarr 4.0.20.3012); `id` is not. The queue can still move between two
+   * pages, so a record is kept once. A page past the end is the last page again there, which adds nothing and ends it.
    */
   async getQueue(seriesId: number): Promise<SonarrQueueRecord[]> {
-    const page = await this.http.requestJson('GET', 'queue', pagedSchema(sonarrQueueRecordSchema), {
-      query: { page: 1, pageSize: QUEUE_PAGE_SIZE, seriesIds: seriesId },
-    });
-    return page.records;
+    const byId = new Map<number, SonarrQueueRecord>();
+    for (let page = 1; ; page += 1) {
+      const res = await this.http.requestJson('GET', 'queue', pagedSchema(sonarrQueueRecordSchema), {
+        query: { page, pageSize: QUEUE_PAGE_SIZE, seriesIds: seriesId, sortKey: 'title', sortDirection: 'ascending' },
+      });
+      const before = byId.size;
+      for (const record of res.records) if (!byId.has(record.id)) byId.set(record.id, record);
+      if (byId.size === before || byId.size >= res.totalRecords) return [...byId.values()];
+    }
   }
 
   /** DESIGN-046 D-02 (PLAN-065) — the WHOLE Sonarr queue, paged (the janitor reads every errored grab). */

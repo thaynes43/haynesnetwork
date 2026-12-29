@@ -8,15 +8,17 @@
 // nothing_found / stalled / failed terminal with a retry) instead of a static
 // "a search is running" line. Closing the dialog is safe — the same state lives on
 // the item's action slot (D-21).
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
+import Link from 'next/link';
 import { trpc } from '@/lib/trpc-client';
-import { describeGuideError, downloadStopped } from '@/lib/app-error';
-import type { FoundDownload } from '@/lib/force-search-guide';
+import { copyInQueue, describeGuideError } from '@/lib/app-error';
+import type { FoundDownload, SearchLeftOut } from '@/lib/force-search-guide';
 import {
   EPISODE_REPLACEMENT_FAILED,
   EPISODE_REPLACEMENT_REASON,
   episodeReplacementChoice,
   fixDoneLead,
+  type LeftOutEpisode,
 } from '@/lib/repair-guide';
 import {
   FIX_REASON_LABELS,
@@ -29,11 +31,12 @@ import {
 import { Modal } from '@/components/modal';
 import {
   ActionProgressBlock,
+  grainOf,
   useActionProgress,
   type ProgressSource,
   type SearchProgressInput,
 } from '@/components/action-progress';
-import { AskStaffAboutDownload, FoundInQueue } from './queued-download';
+import { AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue, SearchLeftOutEpisodes, SeasonLeftOut } from './queued-download';
 import { RepairGuide, type GuidePlayTarget, type GuideRemapStart } from './repair-guide';
 import { titleFlagText } from '@/lib/remap-guide';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
@@ -50,6 +53,8 @@ export interface FixDialogProps {
   target?: ActionTarget | null;
   /** Invalidate/refresh hooks after a successful submit. */
   onSubmitted: () => void;
+  /** "Search again" started a search: the title page follows it too, and refreshes. */
+  onSearched: (search: { input: SearchProgressInput }) => void;
   /** ADR-109 / DESIGN-055 D-09 — the title's "Watch on Plex" links, for the Repair Guide's Won't play triage. */
   play?: readonly GuidePlayTarget[];
   /**
@@ -90,6 +95,7 @@ export function FixDialog(props: FixDialogProps) {
         remedies={guide.data.remedies}
         knownIssueServers={guide.data.knownIssueServers}
         onSubmitted={props.onSubmitted}
+        onSearched={props.onSearched}
         initialReason={props.initialReason ?? null}
         intro={props.intro}
         remapOn={guide.data.remapOn}
@@ -106,14 +112,19 @@ interface DoneState {
   fixRequestId: string;
   pathTaken: string;
   targetLabel: string | null;
-  /** What was done before the search (absent on a season Fix). */
+  /** What was done before the search. */
   grabBlocked?: boolean;
   fileRemoved?: boolean;
+  /** DESIGN-005 D-15 (OP1563) — a season Fix's episodes with a new copy already found, and any pack left unblocked. */
+  leftOut?: LeftOutEpisode[];
+  packKept?: string[];
+  /** What "Search again" on a season left out (DESIGN-005 D-17, OP1563). */
+  searchedAgain?: SearchLeftOut;
   /** The grain submitted — the "Search again" retry re-issues a search on it. */
   searchInput: SearchProgressInput;
 }
 
-function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialReason, intro }: FixDialogProps) {
+function ClassicFixDialog({ open, onClose, item, target, onSubmitted, onSearched, initialReason, intro }: FixDialogProps) {
   const seerrLink = useSeerrIssueLink();
   const needsTarget = item.arrKind === 'sonarr' || item.arrKind === 'lidarr';
   const targetNoun = item.arrKind === 'sonarr' ? 'episode' : 'album';
@@ -155,9 +166,16 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
     { mediaItemId: item.id },
     { enabled: open && needsTarget && preselected === null },
   );
+  /** One per opening: an answer to something sent before the dialog was closed does not land in the next one. */
+  const visit = useRef(0);
   const create = trpc.fix.create.useMutation({
-    onError: (err) => setError(describeGuideError(err)),
-    onSuccess: (result, variables) => {
+    onMutate: () => visit.current,
+    onError: (err, _variables, sentIn) => {
+      if (sentIn === visit.current) setError(copyInQueue(err) ? null : describeGuideError(err));
+    },
+    onSuccess: (result, variables, sentIn) => {
+      onSubmitted();
+      if (sentIn !== visit.current) return;
       setError(null);
       setDone({
         fixRequestId: result.id,
@@ -165,32 +183,44 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
         targetLabel: result.targetLabel,
         grabBlocked: result.grabBlocked,
         fileRemoved: result.fileRemoved,
-        searchInput: {
-          mediaItemId: variables.mediaItemId,
-          scope: variables.scope,
-          targetChildId: variables.targetChildId,
-          seasonNumber: variables.seasonNumber,
-        },
+        leftOut: result.leftOut,
+        packKept: result.packKept,
+        searchInput: grainOf(variables),
       });
-      onSubmitted();
     },
   });
+  /** Named from what was sent, not from what the picker shows now. */
+  const sentLabel =
+    preselected?.label ??
+    children.data?.find((c) => c.arrChildId === create.variables?.targetChildId)?.label ??
+    item.title;
   const utils = trpc.useUtils();
   const retrySearch = trpc.fix.forceSearch.useMutation({
-    onError: (err) => setError(describeGuideError(err)),
-    onSuccess: (result) => {
-      setError(null);
+    onMutate: () => visit.current,
+    onError: (err, _variables, sentIn) => {
+      if (sentIn === visit.current) setError(describeGuideError(err));
+    },
+    onSuccess: (result, variables, sentIn) => {
+      // The dialog may have been closed meanwhile: the page is still told, but the next Fix starts clean.
+      const here = sentIn === visit.current;
+      if (here) setError(null);
       if (result.outcome === 'on_its_way' || result.outcome === 'stopped') {
         // Nothing was searched, so there is no new search to follow: follow what is already there.
-        setOnItsWay({ state: result.outcome, download: result.download ?? null, at: Date.now() });
+        if (here) {
+          const searched = result.leftOut ? result : undefined;
+          setOnItsWay({ state: result.outcome, download: result.download ?? null, at: Date.now(), searched });
+        }
         onSubmitted();
         return;
       }
-      setRetried(true);
+      if (here) {
+        setRetried(true);
+        setDone((d) => d && { ...d, searchedAgain: result });
+      }
       // The retry may reuse a search query that already stopped on a terminal —
       // invalidate so the fresh anchor is fetched and polling re-arms.
       void utils.fix.searchProgress.invalidate();
-      onSubmitted();
+      onSearched({ input: grainOf(variables) });
     },
   });
 
@@ -206,6 +236,9 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
   const live = useActionProgress(source, { onTerminal: () => onSubmitted() });
 
   function reset() {
+    visit.current += 1;
+    create.reset();
+    retrySearch.reset();
     setTargetChildId('');
     setReason(null);
     setReasonText('');
@@ -261,6 +294,8 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
     });
   }
 
+  const refusal = copyInQueue(create.error);
+
   return (
     <Modal
       open={open}
@@ -270,35 +305,30 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
       // squeezes the reason list into a cut-off scrollbox (owner UX nitpick).
       banner={
         error ? (
-          <p className="alert">
-            {error}
-            {create.variables && downloadStopped(create.error) && error === describeGuideError(create.error) ? (
-              // A copy was found but its download has stopped: the way on is staff (DESIGN-005 D-15).
-              <>
-                {' '}
-                <AskStaffAboutDownload
-                  input={create.variables}
-                  label={
-                    preselected?.label ??
-                    (children.data ?? []).find((c) => c.arrChildId === create.variables?.targetChildId)?.label ??
-                    item.title
-                  }
-                  download={null}
-                />
-                .
-              </>
-            ) : null}
-          </p>
+          <p className="alert">{error}</p>
         ) : null
       }
     >
-      {intro && !done ? intro : null}
-      {done ? (
+      {intro && !done && refusal === null ? intro : null}
+      <FixRefusedOutcome
+        refusal={refusal}
+        message={describeGuideError(create.error)}
+        askStaff={
+          <AskStaffAboutDownload
+            input={create.variables ?? { mediaItemId: item.id }}
+            label={sentLabel}
+            download={null}
+          />
+        }
+        onDone={close}
+      />
+      {refusal !== null ? null : done ? (
         <div className="fix-done">
           <p className="fix-done__lead">
             {fixDoneLead({ ...done, language: null, foundInQueue: onItsWay !== null })}
           </p>
           {done.targetLabel ? <p className="muted">Target: {done.targetLabel}</p> : null}
+          <SeasonLeftOut mediaItemId={item.id} leftOut={retried || onItsWay ? undefined : done.leftOut} packKept={done.packKept} />
           {isSubtitlePath ? (
             <p className="muted">
               Subtitle downloads finish on their own — nothing else to watch here.
@@ -314,6 +344,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
                 />
               ) : (
                 <>
+                  <SearchLeftOutEpisodes mediaItemId={item.id} found={done.searchedAgain ?? {}} label={done.targetLabel ?? item.title} />
                   <ActionProgressBlock
                     progress={live.progress}
                     pending={live.pending}
@@ -322,10 +353,15 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
                     onRetry={() => retrySearch.mutate({ ...done.searchInput })}
                     retryLabel="Search again"
                     retryPending={retrySearch.isPending}
+                    staffAbout={{
+                      mediaItemId: item.id,
+                      episodeId: item.arrKind === 'sonarr' ? (done.searchInput.targetChildId ?? null) : null,
+                      label: done.targetLabel ?? item.title,
+                    }}
                   />
                   <p className="muted">
-                    You can close this — the live status stays on the item and under Library → My
-                    Fixes.
+                    You can close this. The live status stays on the title and under{' '}
+                    <Link href="/my-fixes">My Fixes</Link>.
                   </p>
                 </>
               )}
@@ -363,6 +399,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
               ) : (
                 <select
                   required
+                  disabled={create.isPending}
                   value={targetChildId}
                   onChange={(e) => {
                     setTargetChildId(e.target.value === '' ? '' : Number(e.target.value));

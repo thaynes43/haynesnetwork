@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.132.0](https://github.com/thaynes43/haynesnetwork/compare/v0.131.0...v0.132.0) (2026-12-29)
+
+
+### Features
+
+* read-only plan for a one-press episode fix, with its design ([#1119](https://github.com/thaynes43/haynesnetwork/issues/1119)) ([b754578](https://github.com/thaynes43/haynesnetwork/commit/b754578ddfc6538e107bf92611ea5f3999c0c5c4))
+
+
+### Bug Fixes
+
+* a season fix leaves alone what is already downloading, and never overlaps an episode fix ([#1121](https://github.com/thaynes43/haynesnetwork/issues/1121)) ([0a9b464](https://github.com/thaynes43/haynesnetwork/commit/0a9b46414f6010dd1f36c8c513971ad16d612429))
+* force search on a season or show leaves out what is already downloading ([#1122](https://github.com/thaynes43/haynesnetwork/issues/1122)) ([c28b3cb](https://github.com/thaynes43/haynesnetwork/commit/c28b3cbc92f37da4b455b56abe4cba399447039d))
+
+## [0.131.0](https://github.com/thaynes43/haynesnetwork/compare/v0.130.1...v0.131.0) (2026-12-29)
+
+
+### Features
+
+* readable text, plain words, and a search that points to the right tab ([#1114](https://github.com/thaynes43/haynesnetwork/issues/1114)) ([7628999](https://github.com/thaynes43/haynesnetwork/commit/7628999910b7be6cb8b76490bd20f0e6e1bd7eac))
+
+
+### Bug Fixes
+
+* an episode fix never blocks a copy on its way, and subtitles no longer lock it ([#1115](https://github.com/thaynes43/haynesnetwork/issues/1115)) ([770ba91](https://github.com/thaynes43/haynesnetwork/commit/770ba917061e39af04c01b1fc806c9f57d6b9d54))
+* answer an open episode repair with what is true now ([#1118](https://github.com/thaynes43/haynesnetwork/issues/1118)) ([94ee58b](https://github.com/thaynes43/haynesnetwork/commit/94ee58b0706022fed8cb1cfa6054f31374978793))
+
 ## [0.130.1](https://github.com/thaynes43/haynesnetwork/compare/v0.130.0...v0.130.1) (2026-12-29)
 
 

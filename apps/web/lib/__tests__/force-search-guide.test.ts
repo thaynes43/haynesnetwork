@@ -14,6 +14,8 @@ import {
   joinLabels,
   outcomeSearched,
   outcomeText,
+  searchLeftOutLines,
+  searchNotes,
   progressDetail,
   progressPercent,
   readsQueueFirst,
@@ -284,6 +286,10 @@ describe('the staff path: one sentence per Import Check reason', () => {
       `A repair is already open for ${t}. Staff can check its progress and the download.`,
     );
   });
+  it('an episode that has its file now says so (OP1559 P3)', () => {
+    expect(stepHeading(plan({ state: 'has_file' }), t, null)).toBe(`${t} has its file now`);
+    expect(confirmText('has_file', null)).toBeNull();
+  });
   it('an open repair with nothing in the queue is never called a stuck download (OP1559 N1)', () => {
     const empty = plan({ state: 'staff', activeRequest: true, check: null, download: null });
     expect(stepHeading(empty, t, null)).toBe('A repair is still open');
@@ -316,6 +322,55 @@ describe('the outcome line (D-07)', () => {
       // OP1559: true before and after the result is known, because the live status under it says the rest.
       `Force Search asked for ${t}. The status below shows what it finds.`,
     );
+  });
+
+  it('OP1563: names what a season or show search left out', () => {
+    const ep = (season: number, n: number, state: 'on_its_way' | 'stopped' = 'on_its_way') => ({ episodeId: season * 100 + n, label: `S0${season}E0${n}`, state, seasonNumber: season });
+    const text = (found: Parameters<typeof searchLeftOutLines>[0]) => searchLeftOutLines(found, 'The Show').map((l) => l.text);
+    expect(text({})).toEqual([]);
+    expect(text({ leftOut: [ep(1, 1), ep(1, 2)] })).toEqual(['S01E01 and S01E02 already have new copies on their way, so they were not searched again.']);
+    const stopped = searchLeftOutLines({ leftOut: [ep(1, 3, 'stopped')] }, 'The Show');
+    expect(stopped).toEqual([
+      {
+        text: 'A new copy of S01E03 was found, but its download has stopped, so it was not searched again. Staff can get it going again.',
+        stopped: { label: 'S01E03', episodeId: 103 },
+      },
+    ]);
+    // A long list is counted by season.
+    const many = [1, 2, 3, 4, 5, 6].map((n) => ep(1, n));
+    expect(text({ leftOut: [...many, ep(2, 1)] })).toEqual([
+      '6 episodes of Season 1 and 1 episode of Season 2 already have new copies on their way, so they were not searched again.',
+    ]);
+    expect(searchLeftOutLines({ leftOut: [...many, ep(2, 1)].map((e) => ({ ...e, state: 'stopped' as const })) }, 'The Show')).toEqual([
+      {
+        text: 'New copies of 6 episodes of Season 1 and 1 episode of Season 2 were found, but their downloads have stopped, so they were not searched again. Staff can get them going again.',
+        stopped: { label: 'The Show', episodeId: null },
+      },
+    ]);
+    expect(text({ unplaced: [{ label: 'Season 1', state: 'on_its_way' }] })).toEqual([
+      'A download for Season 1 is on its way, but the media manager does not say which episodes it holds, so Season 1 was not searched. Use Force Search again once it is in.',
+    ]);
+    expect(searchLeftOutLines({ unplaced: [{ label: 'Season 1', state: 'stopped' }] }, 'The Show')[0]).toEqual({
+      text: 'A download for Season 1 has stopped, and the media manager does not say which episodes it holds, so Season 1 was not searched. Staff can get it going again.',
+      stopped: { label: 'Season 1', episodeId: null },
+    });
+  });
+
+  it('OP1563: says what is searched in a season with a copy, and which seasons failed', () => {
+    expect(searchNotes({})).toEqual([]);
+    expect(searchNotes({ unplaced: [{ label: 'Season 1', state: 'on_its_way' }] })).toEqual([]);
+    expect(searchNotes({ missingOnly: ['Season 1', 'Season 3'] })).toEqual([
+      'While a copy is in the queue, only missing episodes are searched for in Season 1 and Season 3.',
+    ]);
+    expect(searchNotes({ missingOnly: ['Season 1'], fixing: true })).toEqual([
+      'While a copy is in the queue, only missing episodes and the ones being fixed are searched for in Season 1.',
+    ]);
+    expect(searchNotes({ failed: ['Season 2'] })).toEqual([
+      'The search for Season 2 may not have started. Use Force Search on that season to try again.',
+    ]);
+    expect(searchNotes({ failed: ['Season 2', 'Season 4'] })).toEqual([
+      'The searches for Season 2 and Season 4 may not have started. Use Force Search on each of those seasons to try again.',
+    ]);
   });
 
   it('only a search hands over to the live progress view', () => {
@@ -364,6 +419,8 @@ describe('OP1559 L4: following the download "Search again" found', () => {
     for (const state of ['import', 'import_onto', 'remove_and_search', 'staff'] as const) {
       expect(followQueuedDownload(found, plan({ state, download: later }))).toEqual({ state: 'needs_look', download: later });
     }
+    // OP1559 P3: the episode has its file, while Sonarr's queue may still list the finished download.
+    expect(followQueuedDownload(found, plan({ state: 'has_file', activeRequest: true, download: later }))).toEqual({ state: 'landed', download: null });
     // The queue is not read for this target any more (the remedy went off): keep what was found.
     expect(followQueuedDownload(found, plan({ queueAware: false, state: 'search', download: null }))).toEqual({ state: found.state, download: found.download });
   });

@@ -766,6 +766,43 @@ function workJoins(): SQL {
        AND ${partnerItems.deletedAt} IS NULL`;
 }
 
+/** The text query matches the WORK: anchor or carried partner, title or author (ADR-075 E-3 union). */
+function workTextMatch(query: string): SQL {
+  const like = `%${query}%`;
+  return sql`(${booksItems.title} ILIKE ${like} OR ${booksItems.author} ILIKE ${like}
+       OR ${partnerItems.title} ILIKE ${like} OR ${partnerItems.author} ILIKE ${like})`;
+}
+
+/**
+ * DESIGN-026 D-12 — how many tiles the Books and Comics walls would show for a text query with no other refinement:
+ * the live works plus the wanted tiles `books.search` weaves in. It shares that query's predicates, so a count can
+ * never promise a tile the wall does not have. The caller owns the `books` section gate.
+ */
+export async function countBooksWallMatches(
+  db: Database,
+  query: string,
+): Promise<{ books: number; comics: number }> {
+  const [counted, wantedWorks, wantedComics] = await Promise.all([
+    db.execute<{ comic: boolean; n: number }>(sql`
+      SELECT (${booksItems.mediaKind} = 'comic') AS comic, COUNT(*)::int AS n
+        FROM ${booksItems}${workJoins()}
+       WHERE ${booksItems.deletedAt} IS NULL AND ${anchorExclusion()} AND ${workTextMatch(query)}
+       GROUP BY 1`),
+    getWantedBookRequests({ db, format: WALL_FORMAT.book }),
+    getWantedBookRequests({ db, format: WALL_FORMAT.comic }),
+  ]);
+  const live = (comic: boolean) => counted.rows.find((r) => r.comic === comic)?.n ?? 0;
+  return {
+    books:
+      live(false) +
+      filterWantedByQuery(
+        wantedWorks.filter((v) => v.origin !== 'pairing'),
+        query,
+      ).length,
+    comics: live(true) + filterWantedByQuery(wantedComics, query).length,
+  };
+}
+
 /** ADR-066 / DESIGN-038 D-05 — the group card's cover-fan sample bound (the PLAN-037 idiom). */
 const BOOKS_COLLECTION_COVER_SAMPLE = 4;
 
@@ -1067,12 +1104,7 @@ export const booksRouter = router({
         anchorExclusion(),
       ];
       if (input.query && input.query.length > 0) {
-        // The text query matches the WORK: anchor or carried partner, title or author (E-3 union).
-        const like = `%${input.query}%`;
-        conditions.push(
-          sql`(${booksItems.title} ILIKE ${like} OR ${booksItems.author} ILIKE ${like}
-             OR ${partnerItems.title} ILIKE ${like} OR ${partnerItems.author} ILIKE ${like})`,
-        );
+        conditions.push(workTextMatch(input.query));
       }
       if (input.genres && input.genres.length > 0) {
         // PLAN-029 fix — the ledger engine's jsonb `?|` overlap idiom (same-field OR); work grain

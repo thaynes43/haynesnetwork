@@ -5,18 +5,22 @@
 // the phase is non-terminal (stop on terminal/unmount — never a polling storm), and
 // render the live phase as a compact chip (button slots, table rows) or the full
 // dialog block (big meter + plain-language copy + retry + per-child roll-up).
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
+import Link from 'next/link';
 import { trpc } from '@/lib/trpc-client';
 import { PhaseChip, ProgressMeter } from '@hnet/ui';
 import {
   ACTION_PHASE_LABELS,
+  OPEN_FIX_STATUSES,
   actionPhaseCopy,
   actionPhaseTone,
   formatEta,
+  heldTicketText,
   isTerminalActionPhase,
   type ActionScope,
   type ArrKindName,
 } from '@/lib/media';
+import { ticketComposeHref } from '@/lib/ticket-compose-link';
 
 /** The D-21 wire shape both progress queries return. */
 export interface ActionProgressData {
@@ -28,6 +32,8 @@ export interface ActionProgressData {
   label?: string;
   awaitingSync?: boolean;
   retryAllowed?: boolean;
+  /** The request is still open and holds the target: a retry could only be refused, so staff are offered instead. */
+  askStaff?: true;
 }
 
 /** fix.searchProgress input — the same grain shape fix.forceSearch takes. */
@@ -36,6 +42,12 @@ export interface SearchProgressInput {
   scope?: ActionScope;
   targetChildId?: number;
   seasonNumber?: number;
+}
+
+/** The grain a Fix or Force Search was sent for, from its own variables: what a dialog shows can change meanwhile. */
+export function grainOf(sent: SearchProgressInput): SearchProgressInput {
+  const { mediaItemId, scope, targetChildId, seasonNumber } = sent;
+  return { mediaItemId, scope, targetChildId, seasonNumber };
 }
 
 /**
@@ -53,6 +65,8 @@ export type ProgressSource =
 const FAST_POLL_MS = 2_500;
 export const SLOW_POLL_MS = 5_000;
 export const TABLE_POLL_MS = 8_000;
+/** An ended action that an open request still holds: read now and then, so it lets go by itself (OP1559). */
+const HELD_POLL_MS = 60_000;
 
 const PLACEHOLDER_UUID = '00000000-0000-0000-0000-000000000000';
 
@@ -64,7 +78,9 @@ function nextPollMs(query: PollableQueryState, slowMs: number): number | false {
   // A vanished anchor (e.g. the search event aged out) has nothing to poll.
   if (query.state.error?.data?.code === 'NOT_FOUND') return false;
   const data = query.state.data;
-  if (data && isTerminalActionPhase(data.phase) && !data.awaitingSync) return false;
+  if (data && isTerminalActionPhase(data.phase) && !data.awaitingSync) {
+    return data.askStaff ? HELD_POLL_MS : false;
+  }
   const phase = data?.phase;
   return phase === 'grabbed' || phase === 'downloading' || phase === 'importing'
     ? FAST_POLL_MS
@@ -82,11 +98,13 @@ export interface UseActionProgressResult {
 /**
  * Poll the progress source. `source: null` disables entirely (no query, no poll).
  * `onTerminal` fires once per terminal transition (refresh hooks — e.g. re-arming
- * the Fix button state on the item).
+ * the Fix button state on the item), and again when an ended action stops, or starts,
+ * being held by an open request (`askStaff`). A held answer is read again about once a minute while the page is visible;
+ * when what it was about is not known any more, it counts as not held.
  */
 export function useActionProgress(
   source: ProgressSource | null,
-  opts?: { slowMs?: number; onTerminal?: (phase: string) => void },
+  opts?: { slowMs?: number; onTerminal?: (phase: string, progress: ActionProgressData) => void },
 ): UseActionProgressResult {
   const slowMs = opts?.slowMs ?? SLOW_POLL_MS;
 
@@ -130,20 +148,34 @@ export function useActionProgress(
         : source?.kind === 'repair'
           ? repairQuery
           : null;
-  const progress = (active?.data as ActionProgressData | undefined) ?? null;
+  const answer = (active?.data as ActionProgressData | undefined) ?? null;
+  const gone = active?.error?.data?.code === 'NOT_FOUND';
+  const progress = useMemo(
+    () => (answer?.askStaff && gone ? { ...answer, askStaff: undefined, retryAllowed: undefined } : answer),
+    [answer, gone],
+  );
 
   // Fire onTerminal once per ENTRY into a terminal phase — a later non-terminal
-  // observation (e.g. a retry re-opened the window) re-arms it.
-  const wasTerminal = useRef(false);
+  // observation (e.g. a retry re-opened the window) re-arms it. An answer that is being
+  // read again is not acted on: after "Search again" it can still be the last search's end.
+  const firedFor = useRef<'free' | 'held' | null>(null);
   const onTerminal = opts?.onTerminal;
-  const phase = progress?.phase ?? null;
-  const settled = phase !== null && isTerminalActionPhase(phase) && !progress?.awaitingSync;
+  const ended =
+    progress === null || !isTerminalActionPhase(progress.phase) || progress.awaitingSync
+      ? null
+      : progress.askStaff
+        ? 'held'
+        : 'free';
+  const reading = active?.isFetching ?? false;
   useEffect(() => {
-    if (phase === null) return;
-    const enteringTerminal = settled && !wasTerminal.current;
-    wasTerminal.current = settled;
-    if (enteringTerminal) onTerminal?.(phase);
-  }, [phase, settled, onTerminal]);
+    if (progress === null || ended === null) {
+      firedFor.current = null;
+      return;
+    }
+    if (reading || firedFor.current === ended) return;
+    firedFor.current = ended;
+    onTerminal?.(progress.phase, progress);
+  }, [progress, ended, reading, onTerminal]);
 
   return {
     progress,
@@ -223,12 +255,68 @@ function meterPct(progress: ActionProgressData): number | undefined {
   }
 }
 
+/** What a held action's ticket is about. */
+export interface StaffAbout {
+  mediaItemId: string;
+  episodeId: number | null;
+  label: string;
+}
+
+/** OP1559 — "Ask staff" about a request that ended without a new copy and still holds its episode. */
+export function AskStaffAboutHeld({ about, progress }: { about: StaffAbout; progress: ActionProgressData }) {
+  const text = heldTicketText({ targetLabel: about.label, status: progress.label ?? ACTION_PHASE_LABELS[progress.phase] ?? null });
+  return (
+    <Link
+      className="btn sm"
+      href={ticketComposeHref({
+        mediaItemId: about.mediaItemId,
+        episodeId: about.episodeId,
+        subject: text.subject,
+        note: text.note,
+        category: 'missing',
+      })}
+    >
+      Ask staff
+    </Link>
+  );
+}
+
 export interface ActionProgressBlockProps extends UseActionProgressResult {
   kind: ArrKindName;
   /** Re-issue the action on the never-stuck terminals (stalled/nothing_found/failed). */
   onRetry?: () => void;
   retryLabel?: string;
   retryPending?: boolean;
+  /** Who the "Ask staff" ticket is about, shown in the retry's place when only staff can move it on. */
+  staffAbout?: StaffAbout;
+}
+
+/**
+ * "The current file is still there" is said only when it is known as the text is shown: the live episode list, read
+ * after the text appeared, has the file, and the episode's own open Fix holds it. A season or title request may have
+ * removed files, and any other request is not in the title's Fix list, so then nothing is said (OP1559).
+ */
+function HeldCopy({ about, progress, kind }: { about: StaffAbout; progress: ActionProgressData; kind: ArrKindName }) {
+  const { mediaItemId, episodeId } = about;
+  const enabled = progress.phase === 'nothing_found' && episodeId !== null;
+  const children = trpc.ledger.children.useQuery({ mediaItemId }, { enabled, staleTime: 0 });
+  const detail = trpc.ledger.detail.useQuery({ id: mediaItemId }, { enabled, staleTime: 0 });
+  const read = [children, detail].every((q) => q.isSuccess && q.isFetchedAfterMount);
+  const episode = children.data?.find((c) => c.arrChildId === episodeId);
+  const open = (detail.data?.fixes ?? []).filter(
+    (f) => OPEN_FIX_STATUSES.has(f.status) && f.reason !== 'missing_subtitles',
+  );
+  const own = open.some((f) => f.targetScope === 'episode' && f.targetArrChildId === episodeId);
+  const wider = open.some(
+    (f) => f.targetScope === 'item' || (f.targetScope === 'season' && f.targetSeason === episode?.seasonNumber),
+  );
+  return actionPhaseCopy({
+    phase: progress.phase,
+    kind,
+    message: progress.message,
+    held: true,
+    fileKept: enabled && read && episode?.hasFile === true && own && !wider,
+  });
 }
 
 /**
@@ -245,6 +333,7 @@ export function ActionProgressBlock({
   onRetry,
   retryLabel = 'Search again',
   retryPending = false,
+  staffAbout,
 }: ActionProgressBlockProps) {
   const phase = progress?.phase ?? null;
   const terminal = phase !== null && isTerminalActionPhase(phase);
@@ -271,13 +360,18 @@ export function ActionProgressBlock({
             ? 'Checking status…'
             : progress.label !== undefined && progress.message !== undefined
               ? progress.message
-              : actionPhaseCopy({
-                  phase: progress.phase,
-                  kind,
-                  progressPct: progress.progressPct,
-                  etaSeconds: progress.etaSeconds,
-                  message: progress.message,
-                })}
+              : progress.askStaff && staffAbout ? (
+                  <HeldCopy about={staffAbout} progress={progress} kind={kind} />
+                ) : (
+                  actionPhaseCopy({
+                    phase: progress.phase,
+                    kind,
+                    progressPct: progress.progressPct,
+                    etaSeconds: progress.etaSeconds,
+                    message: progress.message,
+                    held: progress.askStaff,
+                  })
+                )}
       </p>
       {/* The retry slot is ALWAYS rendered (reserved height) — it fills in on the
           never-stuck terminals instead of appearing and pushing the dialog taller. */}
@@ -286,6 +380,8 @@ export function ActionProgressBlock({
           <button type="button" className="btn sm" disabled={retryPending} onClick={onRetry}>
             {retryPending ? 'Starting…' : retryLabel}
           </button>
+        ) : progress?.askStaff && staffAbout ? (
+          <AskStaffAboutHeld about={staffAbout} progress={progress} />
         ) : null}
       </div>
       {progress?.perChild !== undefined && progress.perChild.length > 0 ? (

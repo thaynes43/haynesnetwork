@@ -149,6 +149,8 @@ The token/base URL come from `assertPlexEnv(process.env).hayneskube` — never s
 
 ### D-05 — UI: server-gated route + Library sub-tabs (ADR-015, no new hex)
 
+> **Amended 2026-12-29:** the title search lives in `?q=`, and its empty state is DESIGN-026 D-12.
+
 The `/library` route becomes a thin **server component** (the ADR-037 `metrics/page.tsx` gate pattern),
 because the current client page can't resolve the session:
 

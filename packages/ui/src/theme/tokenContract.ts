@@ -6,6 +6,8 @@
 
 export const REQUIRED_TOKENS = [
   '--color-accent',
+  // Green used as text: the brand green is too faint for text on a light surface (DESIGN-006 D-04).
+  '--color-accent-text',
   '--color-accent-contrast',
   '--color-bg',
   '--color-surface',
@@ -13,6 +15,8 @@ export const REQUIRED_TOKENS = [
   '--color-border',
   '--color-text',
   '--color-text-muted',
+  // Muted text on a colored wash (a gray badge, a chosen option), where plain muted text is too faint.
+  '--color-text-muted-on-tint',
   '--color-topbar',
   '--color-nav-active',
   '--color-danger',

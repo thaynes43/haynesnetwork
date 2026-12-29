@@ -131,11 +131,24 @@ describe('starting and joining', () => {
     await t.db.delete(episodeFixRuns);
     await expect(start({ episodeIds: [3, 4] })).rejects.toThrow('already open');
   });
+
+  it('refuses while a Fix of its season is open, and starts beside a Fix of another season', async () => {
+    const season = (seasonNumber: number) => createFixRequest({ db: t.db, requesterId: viewer, mediaItemId, scope: 'season', targetArrChildId: null, seasonNumber, reason: 'wrong_language' });
+    await season(2);
+    await start({ episodeId: 9, episodeIds: [9], oldFile: { id: 90, path: '/tv/Some Show/S01E09.mkv', size: 1000 } });
+    await t.db.delete(episodeFixRuns);
+    await t.db.delete(fixRequests);
+    await season(1);
+    await expect(start()).rejects.toThrow('already open');
+    expect(await t.db.select().from(episodeFixRuns)).toEqual([]);
+  });
 });
 
 describe('another Fix or repair while a run is open', () => {
+  // Like every caller, with the seasons of the live episode list.
+  const episodeSeasons = new Map([[3, 1], [4, 1], [5, 0], [6, 1]]);
   const fix = (o: Partial<Parameters<typeof createFixRequest>[0]>) =>
-    createFixRequest({ db: t.db, requesterId: viewer, mediaItemId, scope: 'episode', targetArrChildId: 4, seasonNumber: null, reason: 'wrong_language', ...o });
+    createFixRequest({ db: t.db, requesterId: viewer, mediaItemId, scope: 'episode', targetArrChildId: 4, seasonNumber: null, reason: 'wrong_language', episodeSeasons, ...o });
   const repair = (targetChildIds: number[], scope: 'season' | 'episode' = 'episode') =>
     createRepairRequest({ db: t.db, requesterId: viewer, mediaItemId, kind: 'release_pick', scope, seasonNumber: 1, targetChildIds, preview: {} });
 

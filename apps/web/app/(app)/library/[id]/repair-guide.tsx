@@ -24,12 +24,12 @@
 // (`modal--guide`) and only its body scrolls, so a step that replaces another never moves anything else. Copy follows
 // the owner's rules: plain, friendly, no em-dashes, no names, links where there is somewhere to go.
 import Link from 'next/link';
-import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ConsumeLink } from '@hnet/ui';
 import { trpc, type RouterOutputs } from '@/lib/trpc-client';
 import { ticketComposeHref } from '@/lib/ticket-compose-link';
-import { appCodeOf, canTryAgain, describeGuideError, downloadStopped } from '@/lib/app-error';
-import type { FoundDownload } from '@/lib/force-search-guide';
+import { appCodeOf, canTryAgain, copyInQueue, describeGuideError } from '@/lib/app-error';
+import type { FoundDownload, SearchLeftOut } from '@/lib/force-search-guide';
 import {
   FIX_REASON_LABELS,
   fixReasonsForKind,
@@ -43,6 +43,7 @@ import {
   GUIDE_REASON_LABELS,
   OTHER_AUDIO_LANGUAGES,
   confirmFieldsFor,
+  andList,
   confirmLabelFor,
   describeRelease,
   episodeReplacementChoice,
@@ -50,6 +51,7 @@ import {
   firstGuideStep,
   fixDoneLead,
   goneLinesFor,
+  heldBackText,
   languageUnblockedText,
   joinServerNames,
   languagePlans,
@@ -65,17 +67,19 @@ import {
   type GuideRefusal,
   type GuideRemedies,
   type GuideStep,
+  type LeftOutEpisode,
 } from '@/lib/repair-guide';
 import { REMAP_CHOICE_LABELS, remapKindFor, titleFlagText } from '@/lib/remap-guide';
 import { Modal } from '@/components/modal';
 import {
   ActionProgressBlock,
+  grainOf,
   useActionProgress,
   type ProgressSource,
   type SearchProgressInput,
 } from '@/components/action-progress';
 import { EpisodeRemap } from './episode-remap';
-import { AskStaffAboutDownload, FoundInQueue } from './queued-download';
+import { AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue, LeftOutEpisodes, SearchLeftOutEpisodes, SeasonLeftOut } from './queued-download';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
 export type { GuideRemedies };
@@ -105,6 +109,8 @@ export interface RepairGuideProps {
   remedies: GuideRemedies;
   knownIssueServers: readonly string[];
   onSubmitted: () => void;
+  /** "Search again" started a search: the title page follows it too, and refreshes. */
+  onSearched: (search: { input: SearchProgressInput }) => void;
   /** DESIGN-055 D-10 (PLAN-077 P3) — opened from a Seerr report: the reason its type points at, preselected. */
   initialReason?: FixReasonName | null;
   /** D-11 — a short note above the guide's steps when it opened from a Seerr report. */
@@ -126,10 +132,15 @@ interface DoneState {
   searchInput: SearchProgressInput;
   /** DESIGN-055 D-08 rule 4 — the Language Replace's grab (null: it fell back to a search). */
   grabbedRelease?: string | null;
-  /** What was done before the search (absent on a season Fix). */
+  /** What was done before the search. */
   grabBlocked?: boolean;
   fileRemoved?: boolean;
   mayFindOldRelease?: boolean;
+  /** DESIGN-005 D-15 (OP1563) — a season Fix's episodes with a new copy already found, and any pack left unblocked. */
+  leftOut?: LeftOutEpisode[];
+  packKept?: string[];
+  /** What "Search again" on a season left out (DESIGN-005 D-17, OP1563). */
+  searchedAgain?: SearchLeftOut;
 }
 
 type AudioPreview = RouterOutputs['fix']['audioPreference'];
@@ -145,10 +156,6 @@ function languageName(code: string, found: ReadonlyArray<{ code: string; name: s
     code.toUpperCase()
   );
 }
-
-/** "HaynesTower and HaynesOps". */
-const andList = (names: readonly string[]) =>
-  names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 
 /**
  * DESIGN-055 D-08 rule 3 — which track to pick and how, on each kind of player. Plain and specific: the track as Plex
@@ -211,6 +218,7 @@ export function RepairGuide({
   remedies,
   knownIssueServers,
   onSubmitted,
+  onSearched,
   initialReason = null,
   intro,
   remapOn = false,
@@ -254,10 +262,10 @@ export function RepairGuide({
     { mediaItemId: item.id },
     { enabled: open && step === 'pick' },
   );
-  const pickedLabel = (children.data ?? []).find((c) => c.arrChildId === pickedChild)?.label ?? '';
+  const picked = (children.data ?? []).find((c) => c.arrChildId === pickedChild);
   const effectiveTarget: ActionTarget | null =
     target ??
-    (isTv && pickedChild !== '' ? { scope: 'episode', childId: pickedChild, label: pickedLabel } : null);
+    (isTv && pickedChild !== '' ? { scope: 'episode', childId: pickedChild, label: picked?.label ?? '' } : null);
   const scopeInput = targetToInput(effectiveTarget);
   const isSeason = effectiveTarget?.scope === 'season';
   const isEpisode = effectiveTarget?.scope === 'episode';
@@ -332,7 +340,7 @@ export function RepairGuide({
   const utils = trpc.useUtils();
   const create = trpc.fix.create.useMutation({
     onError: (err) => {
-      setError(describeGuideError(err));
+      setError(copyInQueue(err) ? null : describeGuideError(err));
       if (appCodeOf(err) === 'FIX_PLAN_CHANGED') {
         setAcks(new Set());
         void utils.fix.preview.invalidate();
@@ -348,30 +356,40 @@ export function RepairGuide({
         grabBlocked: result.grabBlocked,
         fileRemoved: result.fileRemoved,
         mayFindOldRelease: result.mayFindOldRelease,
-        searchInput: {
-          mediaItemId: variables.mediaItemId,
-          scope: variables.scope,
-          targetChildId: variables.targetChildId,
-          seasonNumber: variables.seasonNumber,
-        },
+        leftOut: result.leftOut,
+        packKept: result.packKept,
+        searchInput: grainOf(variables),
       });
       setStep('done');
       onSubmitted();
     },
   });
+  /** One per opening, as in the classic dialog: an answer that lands after a close changes only the title page. */
+  const visit = useRef(0);
   const retrySearch = trpc.fix.forceSearch.useMutation({
-    onError: (err) => setError(describeGuideError(err)),
-    onSuccess: (result) => {
-      setError(null);
+    onMutate: () => visit.current,
+    onError: (err, _variables, sentIn) => {
+      if (sentIn === visit.current) setError(describeGuideError(err));
+    },
+    onSuccess: (result, variables, sentIn) => {
+      // The dialog may have been closed meanwhile: the page is still told, but the next Fix starts clean.
+      const here = sentIn === visit.current;
+      if (here) setError(null);
       if (result.outcome === 'on_its_way' || result.outcome === 'stopped') {
         // Nothing was searched, so there is no new search to follow: follow what is already there.
-        setOnItsWay({ state: result.outcome, download: result.download ?? null, at: Date.now() });
+        if (here) {
+          const searched = result.leftOut ? result : undefined;
+          setOnItsWay({ state: result.outcome, download: result.download ?? null, at: Date.now(), searched });
+        }
         onSubmitted();
         return;
       }
-      setRetried(true);
+      if (here) {
+        setRetried(true);
+        setDone((d) => d && { ...d, searchedAgain: result });
+      }
       void utils.fix.searchProgress.invalidate();
-      onSubmitted();
+      onSearched({ input: grainOf(variables) });
     },
   });
   /** A copy was found but its download has stopped: the way on is staff (DESIGN-005 D-15). */
@@ -392,6 +410,7 @@ export function RepairGuide({
   const live = useActionProgress(source, { onTerminal: () => onSubmitted() });
 
   function close() {
+    visit.current += 1;
     setStep(firstStep);
     setPickedChild('');
     setChosen(new Set());
@@ -462,6 +481,9 @@ export function RepairGuide({
     });
   }
 
+  // A copy is already in the queue, found by the preview or by the press itself: the outcome takes the step's place.
+  const refused =
+    [create.error, step === 'preview' && !preview.isFetching ? preview.error : null].find((e) => copyInQueue(e) !== null) ?? null;
   const plan: GuidePlan | null = preview.data?.plan ?? null;
   const goneLines = useMemo(() => goneLinesFor(plan), [plan]);
   const refusal = refusalFor(plan, remedies);
@@ -1033,10 +1055,7 @@ export function RepairGuide({
               </p>
             ) : preview.error && !canTryAgain(preview.error) ? (
               <>
-                <p role="status">
-                  {describeGuideError(preview.error)}
-                  {downloadStopped(preview.error) ? <> {askStaffStopped}.</> : null}
-                </p>
+                <p role="status">{describeGuideError(preview.error)}</p>
                 <div className="form-actions">
                   <button type="button" className="btn primary" onClick={close}>
                     Done
@@ -1055,6 +1074,7 @@ export function RepairGuide({
               </>
             ) : plan ? (
               <PlanView
+                mediaItemId={item.id}
                 plan={plan}
                 remedies={remedies}
                 refusal={refusal}
@@ -1171,6 +1191,7 @@ export function RepairGuide({
               })}
             </p>
             {done.targetLabel ? <p className="muted">Target: {done.targetLabel}</p> : null}
+            <SeasonLeftOut mediaItemId={item.id} leftOut={retried || onItsWay ? undefined : done.leftOut} packKept={done.packKept} />
             {isSubtitlePath ? (
               <p className="muted">Subtitle downloads finish on their own.</p>
             ) : (
@@ -1184,6 +1205,7 @@ export function RepairGuide({
                   />
                 ) : (
                   <>
+                    <SearchLeftOutEpisodes mediaItemId={item.id} found={done.searchedAgain ?? {}} label={done.targetLabel ?? item.title} />
                     <ActionProgressBlock
                       progress={live.progress}
                       pending={live.pending}
@@ -1192,6 +1214,11 @@ export function RepairGuide({
                       onRetry={() => retrySearch.mutate({ ...done.searchInput })}
                       retryLabel="Search again"
                       retryPending={retrySearch.isPending}
+                      staffAbout={{
+                        mediaItemId: item.id,
+                        episodeId: item.arrKind === 'sonarr' ? (done.searchInput.targetChildId ?? null) : null,
+                        label: done.targetLabel ?? item.title,
+                      }}
                     />
                     <p className="muted">
                       You can close this. The live status stays on the title and under{' '}
@@ -1219,16 +1246,19 @@ export function RepairGuide({
       className="modal--guide"
       banner={
         error ? (
-          <p className="alert">
-            {error}
-            {downloadStopped(create.error) && error === describeGuideError(create.error) ? <> {askStaffStopped}.</> : null}
-          </p>
+          <p className="alert">{error}</p>
         ) : null
       }
     >
       <div className="repair-guide">
-        {intro && done === null ? intro : null}
-        {body}
+        {intro && done === null && refused === null ? intro : null}
+        <FixRefusedOutcome
+          refusal={copyInQueue(refused)}
+          message={describeGuideError(refused)}
+          askStaff={askStaffStopped}
+          onDone={close}
+        />
+        {refused === null ? body : null}
       </div>
     </Modal>
   );
@@ -1236,6 +1266,7 @@ export function RepairGuide({
 
 
 function PlanView({
+  mediaItemId,
   plan,
   remedies,
   refusal,
@@ -1244,6 +1275,7 @@ function PlanView({
   reason,
   askStaffHref,
 }: {
+  mediaItemId: string;
   plan: GuidePlan;
   remedies: GuideRemedies;
   refusal: GuideRefusal | null;
@@ -1504,16 +1536,21 @@ function PlanView({
           </ul>
         </section>
       ) : null}
+      {plan.actionable && plan.marks.length + plan.deletes.length === 0 ? (
+        <p>Only the missing episodes are searched for, because every episode here already has a new copy found.</p>
+      ) : null}
+      {plan.leftOut.length > 0 ? (
+        <section className="repair-guide__group">
+          <h4>Left alone: a new copy was already found</h4>
+          <LeftOutEpisodes mediaItemId={mediaItemId} leftOut={plan.leftOut} />
+        </section>
+      ) : null}
       {plan.heldBack.length > 0 ? (
         <section className="repair-guide__group">
           <h4>Left alone: part of a pack</h4>
           <ul className="repair-guide__facts">
             {plan.heldBack.map((h, i) => (
-              <li key={i}>
-                {list(h.chosen)} came in a pack that also holds {list(h.others)}, which you marked fine. Blocking it
-                would cost those too, so fix {h.chosen.length === 1 ? 'that episode' : 'those episodes'} on its own
-                from the episode list.
-              </li>
+              <li key={i}>{heldBackText(h)}</li>
             ))}
           </ul>
         </section>

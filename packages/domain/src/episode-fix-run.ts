@@ -187,6 +187,8 @@ export async function startEpisodeFixRun(input: StartEpisodeFixRunInput): Promis
       requesterIsAdmin: input.requesterIsAdmin,
       scope: 'episode',
       targetArrChildId: input.episodeId,
+      // A file is of one season, so only a Fix of that season is in its way.
+      episodeSeasons: new Map([[input.episodeId, input.seasonNumber]]),
       targetLabel: input.label,
       reason: 'auto',
     });

@@ -32,6 +32,7 @@ import {
   EVENT_TYPE_LABELS,
   FIX_REASON_LABELS,
   FIX_STATUS_LABELS,
+  OPEN_FIX_STATUSES,
   RESOLUTION_LABELS,
   fixStatusTone,
   formatBytes,
@@ -54,9 +55,11 @@ import { TrashPendingNotice, type TrashAccess } from '@/components/trash-shield'
 import { PROTECTED_TAG } from '@/lib/trash';
 import {
   ActionLiveChip,
+  AskStaffAboutHeld,
   useActionProgress,
   type ProgressSource,
   type SearchProgressInput,
+  type StaffAbout,
 } from '@/components/action-progress';
 import { FixDialog } from './fix-dialog';
 import type { GuideRemapStart } from './repair-guide';
@@ -84,9 +87,6 @@ type PendingAction = {
   /** PLAN-077 P7 — the Seerr report the guide was opened from; its remedies name it, so the bridge can resolve it. */
   seerrIssueId?: number | null;
 };
-
-/** Client mirror of @hnet/domain OPEN_FIX_STATUSES (lib/media never imports domain). */
-const OPEN_FIX_STATUSES = new Set(['pending', 'actioned', 'search_triggered']);
 
 /** An open fix row as ledger.detail returns it (the lock's data source). */
 interface OpenFixRow {
@@ -121,7 +121,6 @@ function searchInputKey(kind: ArrKindName, input: SearchProgressInput): string {
 
 interface LiveSearch {
   input: SearchProgressInput;
-  label: string;
 }
 
 /**
@@ -131,13 +130,14 @@ interface LiveSearch {
  * would only CONFLICT) — the chip plus the re-enabled Force Search button as the retry.
  * The slot's min-width is reserved in CSS for its widest state (hard rule 9).
  */
-function ActionSlot({
+export function ActionSlot({
   fix,
   liveSearch,
   onSearchTerminal,
   onFixTerminal,
   fixButton,
   searchButton,
+  staffAbout,
   className,
 }: {
   fix: OpenFixRow | null;
@@ -146,6 +146,8 @@ function ActionSlot({
   onFixTerminal: () => void;
   fixButton: ReactNode;
   searchButton: ReactNode;
+  /** What an "Ask staff" ticket from this slot is about. */
+  staffAbout: StaffAbout;
   className?: string;
 }) {
   // A session search is the newest signal for the grain; else the caller's own open
@@ -158,7 +160,11 @@ function ActionSlot({
         ? { kind: 'fix', fixRequestId: fix.id }
         : null;
   const live = useActionProgress(source, {
-    onTerminal: liveSearch !== null ? onSearchTerminal : onFixTerminal,
+    // A search that ended while an open request still holds this keeps its row, which is where "Ask staff" is.
+    onTerminal: (_phase, progress) => {
+      if (liveSearch !== null && !progress.askStaff) onSearchTerminal();
+      else onFixTerminal();
+    },
   });
   const phase = live.progress?.phase ?? null;
 
@@ -174,7 +180,15 @@ function ActionSlot({
   );
   let liveNode: ReactNode = null;
   if (source !== null) {
-    if (liveSearch === null && (phase === 'completed' || (phase === 'failed' && !live.progress?.awaitingSync))) {
+    if (live.progress?.askStaff) {
+      // The request still holds the episode, so every button here could only be refused: staff take its place.
+      liveNode = (
+        <>
+          <ActionLiveChip {...live} />
+          <AskStaffAboutHeld about={staffAbout} progress={live.progress} />
+        </>
+      );
+    } else if (liveSearch === null && (phase === 'completed' || (phase === 'failed' && !live.progress?.awaitingSync))) {
       // The fix reached a real terminal — the buttons re-arm (live === null ⇒ resting shows).
       liveNode = null;
     } else if (liveSearch === null && (phase === 'nothing_found' || phase === 'stalled')) {
@@ -424,6 +438,8 @@ export function ItemDetail({
     void utils.ledger.events.invalidate();
     void utils.ledger.children.invalidate({ mediaItemId });
     void utils.fix.myFixes.invalidate();
+    // A row an open request held lets go once that request is closed.
+    void utils.fix.searchProgress.invalidate({ mediaItemId });
     // DESIGN-055 D-05 — a re-map moves files, so the Title Check flags and the season's re-map view are re-read.
     void utils.fix.titleFlags.invalidate({ mediaItemId });
     void utils.fix.remapSeason.invalidate();
@@ -449,10 +465,10 @@ export function ItemDetail({
         (f.targetSeason ?? null) === seasonNumber,
     ) ?? null;
 
-  const registerSearch = (search: { input: SearchProgressInput; label: string }) => {
+  const registerSearch = ({ input }: LiveSearch) => {
     setLiveSearches((prev) => ({
       ...prev,
-      [searchInputKey(kindName, search.input)]: search,
+      [searchInputKey(kindName, input)]: { input },
     }));
     refresh();
   };
@@ -482,6 +498,8 @@ export function ItemDetail({
     seasonNumber?: number | null;
     fixButton: ReactNode;
     searchButton: ReactNode;
+    /** The episode's name, for an "Ask staff" ticket; the title when left out. */
+    label?: string;
     className?: string;
   }) => {
     const childId = input.childId ?? null;
@@ -497,6 +515,11 @@ export function ItemDetail({
         onFixTerminal={refresh}
         fixButton={input.fixButton}
         searchButton={input.searchButton}
+        staffAbout={{
+          mediaItemId,
+          episodeId: input.scope === 'episode' ? childId : null,
+          label: input.label ?? item.title,
+        }}
         className={input.className}
       />
     );
@@ -541,6 +564,7 @@ export function ItemDetail({
         {actionSlot({
           scope,
           childId: child.arrChildId,
+          label: child.label,
           fixButton: child.hasFile ? (
             <MediaAction
               action="fix"
@@ -1128,6 +1152,7 @@ export function ItemDetail({
         item={{ id: item.id, arrKind: item.arrKind, title: item.title }}
         target={action?.mode === 'fix' ? action.target : null}
         onSubmitted={refresh}
+        onSearched={registerSearch}
         play={item.play}
         initialReason={action?.mode === 'fix' ? (action.reason ?? null) : null}
         intro={action?.mode === 'fix' && action.intro ? <GuideIntro text={action.intro} /> : undefined}

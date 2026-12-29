@@ -126,6 +126,7 @@ export * from './fix-flow';
 export * from './repair-guide-settings';
 export * from './fix-guards';
 export * from './fix-plan';
+export * from './queued-copies';
 export {
   readFileAudio,
   languageVerdict,
@@ -167,6 +168,7 @@ export {
   type ParsedReleaseName as TitleEvidenceParsedName,
 } from './title-evidence';
 export * from './search-requests';
+export * from './rollup-search';
 export * from './search-flow';
 // ADR-071 owner ruling 2026-07-19 — the bulk movies/TV collection Force Search (fans out the per-item
 // runForceSearch over a collection's missing members, capped; gated exactly as the per-item path).
