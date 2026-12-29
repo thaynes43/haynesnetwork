@@ -288,7 +288,10 @@ test.describe('nav restructure — menu-item push + active-state correctness (DE
       await expect(current).toHaveAttribute('aria-current', 'page');
       const other = links.filter({ hasNotText: name }).first();
       const colorOf = (el: Element) => getComputedStyle(el).color;
-      expect(await current.evaluate(colorOf)).not.toBe(await other.evaluate(colorOf));
+      // The color fades in over 0.15s, so the first read can still be the neighbors' color.
+      await expect
+        .poll(async () => (await current.evaluate(colorOf)) !== (await other.evaluate(colorOf)))
+        .toBe(true);
       expect(await boxes()).toEqual(before);
     }
 
