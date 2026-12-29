@@ -1229,6 +1229,93 @@ describe('the low points of the review', () => {
   });
 });
 
+describe('rules that nothing tested before the review', () => {
+  /** Run `happens` once, right after the engine's `n`th read whose address ends in `path`. */
+  const afterRead = (path: string, n: number, happens: () => void) => {
+    const real = s.fetch;
+    let seen = 0;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const answer = await real(input as never, init);
+      if ((init.method ?? 'GET') === 'GET' && new URL(String(input)).pathname.endsWith(path) && ++seen === n) happens();
+      return answer;
+    }) as typeof fetch;
+    return () => void (s.fetch = real);
+  };
+  const byHand = (id: number) => {
+    const at = s.records.find((r) => r.id === s.ep(id).episodeFileId)!;
+    s.disk.delete(at.path);
+    s.put([id], content('BY HAND', 3_333, '23:00'));
+  };
+
+  it.each([
+    ['the episode', E, 'superseded'],
+    ['the spare episode', P, 'not_fixed'],
+  ] as const)('reads both sides again right before the exchange: %s changed since the first read', async (_, id, end) => {
+    promise = false;
+    const runId = await press();
+    await before(runId, 'exchanging');
+    const back = afterRead('/command', 2, () => byHand(id)); // The wait for quiet, after both sides were judged.
+    const { run } = await toEnd(runId);
+    back();
+    expect(swaps()).toEqual([]);
+    expect(run.state).toBe(end);
+    expect(s.holds(id)).toBe('BY HAND');
+  });
+
+  it('reads both sides again right before the exchange is sent once more', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    s.crash = 'between';
+    await pass();
+    s.restart();
+    expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', null]);
+    // A scan completes the picture in the meantime: the old file is back on E.
+    const back = afterRead('/command', 2, () => {
+      const nw = s.records.find((r) => r.path === P_PATH)!;
+      s.put([E], s.disk.get(OLD_PATH)!, OLD_PATH);
+      s.ep(P).episodeFileId = nw.id;
+    });
+    await pass({ maxSteps: 1 });
+    expect(swaps()).toHaveLength(1); // Judged again before anything more is sent.
+    back();
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it('reads the spare episode right before the staging import, which would delete what it holds', async () => {
+    const runId = await held();
+    await looked(runId);
+    const back = afterRead('/manualimport', 1, () => s.put([P], content('REAL FIVE', 6, '1:00')));
+    const { run } = await toEnd(runId);
+    back();
+    expect(sent('ManualImport')).toEqual([]);
+    expect(s.holds(P)).toBe('REAL FIVE');
+    expect(run.state).toBe('not_fixed');
+    expect(s.holds(E)).toBe('OLD');
+  });
+
+  it.each(['a rejected copy', 'a stalled download', 'a failed download'])('asks for no other release while the download of %s is still there', async (what) => {
+    const runId = await press();
+    if (what === 'a rejected copy') s.releases[0]!.content = content('OLD', 1_300_000, '23:03');
+    await until(runId, 'downloading');
+    s.refuse.add('remove');
+    if (what === 'a rejected copy') {
+      s.finish();
+      s.keepsImported = true;
+    } else if (what === 'a failed download') s.jobs[0]!.state = 'failed';
+    else {
+      await pass();
+      clock += FIX_NO_PROGRESS_MS;
+    }
+    for (let i = 0; i < 12; i += 1) await pass();
+    expect(sent('POST /release')).toHaveLength(1);
+    expect(sent('DELETE /queue').length).toBeGreaterThan(1);
+    expect((await read(runId)).run.finishedAt).toBeNull();
+    s.refuse.delete('remove');
+    expect((await toEnd(runId)).run.state).toBe('completed');
+    expect(s.jobs).toEqual([]);
+  });
+});
+
 describe('what a stop and the switch hold back (M2)', () => {
   /** Do something right before the engine saves the intent of a write: at its last read of the commands. */
   const atLastLook = (runId: string, happens: () => Promise<unknown>, commandsRead: number) => {

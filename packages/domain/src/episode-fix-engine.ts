@@ -92,8 +92,8 @@ export interface EpisodeFixEngineDeps {
   db?: DbClient;
   arr: ArrClientBundle;
   seerr?: SeerrRequestReader | null;
-  /** Null: only Sonarr's queue is checked for a second copy. */
-  downloadClient?: FixDownloadClient | null;
+  /** Its own list of jobs. Sonarr's queue is a view of it that is empty for a while after a start and a grab. */
+  downloadClient: FixDownloadClient;
   /** This worker's name, unique per process. */
   owner: string;
   now?: () => Date;
@@ -715,8 +715,8 @@ class Pass {
       error = episodeFixErrorText(err);
     }
     const left = await this.whereIs(downloadId);
-    // With an error the answer of the client counts; Sonarr's queue alone may be empty because it has just started.
-    const gone = !left.record && !left.inClient && (error === null || !!this.deps.downloadClient);
+    // Sonarr's queue alone says nothing: it may be empty because Sonarr has just started. The client's own list counts.
+    const gone = !left.record && !left.inClient;
     await this.settle(call, { gone, ...(error ? { error } : {}) });
     return gone;
   }
@@ -777,15 +777,13 @@ class Pass {
     const after = Number(lastCall(a, 'grab')?.intent.historyAfter ?? 0);
     const grabbed = history.find((h) => h.id > after && h.eventType.toLowerCase() === 'grabbed' && h.downloadId !== a.downloadId && h.episodeId !== null && run.episodeIds.includes(h.episodeId));
     if (grabbed) return this.decide('not_fixed', `Someone sent another copy for this episode: "${grabbed.sourceTitle ?? 'unnamed'}" (${grabbed.downloadId ?? 'no download id'}). It was left alone.`);
-    if (this.deps.downloadClient) {
-      const job = (await this.clientJobs()).find((j) => j.id !== a.downloadId && name(j.name) === a.normalizedTitle && (j.finishedAt === null || j.finishedAt > a.createdAt));
-      if (job) return this.decide('not_fixed', `The download client has the same release a second time (${job.id}). It was left alone: Sonarr may import it onto the episode.`);
-    }
+    const job = (await this.clientJobs()).find((j) => j.id !== a.downloadId && name(j.name) === a.normalizedTitle && (j.finishedAt === null || j.finishedAt > a.createdAt));
+    if (job) return this.decide('not_fixed', `The download client has the same release a second time (${job.id}). It was left alone: Sonarr may import it onto the episode.`);
     return null;
   }
   private async clientJobs() {
     try {
-      return (await this.deps.downloadClient?.jobs()) ?? [];
+      return await this.deps.downloadClient.jobs();
     } catch (err) {
       throw Object.assign(new Error(`the download client did not answer: ${episodeFixErrorText(err)}`), { code: 'FIX_DOWNLOAD_CLIENT' });
     }

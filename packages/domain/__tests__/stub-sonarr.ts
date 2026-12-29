@@ -92,6 +92,8 @@ export class StubSonarr {
   mediaInfoOn = true;
   originalLanguage = 'English';
   redownloadFailed = false;
+  /** Sonarr leaves an imported download in its client. */
+  keepsImported = false;
   /** Someone removed the show: its queue records are gone with it, the download is not. */
   showGone = false;
   /** Commands stay queued. */
@@ -265,7 +267,7 @@ export class StubSonarr {
       this.commands.push({ id: this.ids++, name: 'RescanSeries', status: 'queued', body: { seriesId: 77 } });
       return;
     }
-    this.jobs = this.jobs.filter((j) => j !== job);
+    if (!this.keepsImported) this.jobs = this.jobs.filter((j) => j !== job);
   }
   private manualImport(entries: Entry[]): void {
     entries.forEach((e, i) => {

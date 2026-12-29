@@ -189,12 +189,13 @@ Agent working state lives in `.agents/` (`HANDOFF.md` is the resume point; dated
    that it parsed as carrying the language. With no such release nothing is removed. Through `@hnet/arr/write` from
    `packages/domain` only.
    **ADR-130 (Proposed) adds the Checked Swap** (DESIGN-055 D-16; OpenProject #1562), staff only and off: the audited
-   `episode_fix_engine` setting is off by default, no run starts and nothing is sent while it is off, and nothing here may run
+   `episode_fix_engine` setting is off by default; while it is off no run starts and no
+   grab, staging import, new exchange or delete of an old file is sent (a run still takes back or finishes what it started), and nothing here may run
    for a viewer until ADR-130 is Accepted. For one Sonarr episode file, started with `repair-guide.ts fix-start` and advanced
    by the sync mode `episode-fix`, one worker per run by a lease, the app may: grab one release at a time (`POST /release`,
-   override body) for a Staging Episode (an episode of the same series with no file); import it there with one `ManualImport`;
+   override body) for a Staging Episode (an episode of the same series with no file), Usenet releases only; import it there with one `ManualImport`;
    exchange it with the current file through one two-entry `ManualImport` that re-links both and never carries a download id;
-   send `RescanSeries`; rename the new file; and ask Bazarr for subtitles once. A series with no such episode goes to staff
+   send `RescanSeries` (also before a staging import, and before an empty Staging Episode is believed); rename the new file; and ask Bazarr for subtitles once. A series with no such episode goes to staff
    before anything is downloaded. The staged file must be exactly as large as the download and pass the Copy Check. The
    current file is deleted (`DELETE /episodefile`) only after that `RescanSeries` has finished and one read shows the new file
    on the episode and the old one on the Staging Episode, each with its recorded size. A copy that fails is deleted from the
