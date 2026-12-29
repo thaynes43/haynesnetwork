@@ -17,14 +17,14 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
   return {
     address: fixClientAddress(baseUrl),
     remove: (id) => sab.removeJob(id),
-    async jobs() {
+    async jobs(signal) {
       // The queue first, for a job that finishes in between. The queue once more, for one whose repair needs more blocks: that
       // goes from the history back to the queue, with its old id. The later answer about a job counts.
       const jobs = new Map<string, FixJob>();
-      for (const j of await sab.getQueue()) jobs.set(j.nzoId, { id: j.nzoId, name: j.name });
+      for (const j of await sab.getQueue(signal)) jobs.set(j.nzoId, { id: j.nzoId, name: j.name });
       // A job leaves the queue when it is fetched. The history also lists what is still verified, repaired or unpacked. Only a completed job keeps a folder.
-      for (const j of await sab.listHistory({ archive: false })) jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...(j.status === 'Completed' && j.storage ? { folder: j.storage } : {}) });
-      for (const j of await sab.getQueue()) {
+      for (const j of await sab.listHistory({ archive: false }, signal)) jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...(j.status === 'Completed' && j.storage ? { folder: j.storage } : {}) });
+      for (const j of await sab.getQueue(signal)) {
         const sure = j.status === 'Downloading' && j.mb !== undefined && j.mbLeft !== undefined && j.mbPerSecond !== undefined;
         jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...(sure ? { left: { mb: j.mbLeft!, ofMb: j.mb!, mbPerSecond: j.mbPerSecond! } } : {}) });
       }

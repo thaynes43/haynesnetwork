@@ -2259,9 +2259,10 @@ describe('a download that nothing holds (N3)', () => {
    * The review's moments: Sonarr never wrote the grab down and is away until `back`. The client has fetched the job at
    * `fetched` and unpacks it until `ready`, all in seconds after the grab. Sonarr has a round the moment it is back. From
    * `hangs` on it does not refuse a request but leaves it open until the asker gives up, by the client's real limits.
-   * `whole`: how long the job would take with its repair blocks, which are counted as left and not fetched.
+   * `whole`: how long the job would take with its repair blocks, which are counted as left and not fetched. With `queueOnly`
+   * Sonarr is up again at `hangs`, and until `back` only its queue hangs.
    */
-  async function moment(mb: number, fetched: number, ready: number, back: number, hangs = Infinity, whole = fetched) {
+  async function moment(mb: number, fetched: number, ready: number, back: number, hangs = Infinity, whole = fetched, queueOnly = false) {
     for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets]) await t.db.delete(table);
     fresh();
     const runId = await press();
@@ -2276,13 +2277,13 @@ describe('a download that nothing holds (N3)', () => {
       for (const j of s.jobs) {
         if (at() >= fetched && j.state === 'downloading') Object.assign(j, { state: 'done', sizeLeft: 0, busyUntil: new Date(t0 + ready * 1000) });
       }
-      if (at() >= back && s.down) s.restart();
+      if (at() >= (queueOnly ? Math.min(hangs, back) : back) && s.down) s.restart();
       for (; !s.down && at() >= nextRound; nextRound += 60) if (s.jobs.every((j) => !j.busyUntil || j.busyUntil <= new Date(clock))) s.round();
       s.work();
     };
     const real = s.fetch;
     const hanging = (async (input: unknown, init: RequestInit = {}) => {
-      if (!s.down || at() < hangs) return real(input as never, init);
+      if (queueOnly ? !(at() >= hangs && at() < back && new URL(String(input)).pathname.endsWith('/queue')) : !s.down || at() < hangs) return real(input as never, init);
       for (; !init.signal!.aborted; vi.advanceTimersByTime(1000)) work(1000);
       throw init.signal!.reason;
     }) as typeof fetch;
@@ -2312,15 +2313,116 @@ describe('a download that nothing holds (N3)', () => {
     expect(lost).toEqual([]);
   }, 180_000);
 
-  it.each<[string, number, number, number, number, number[], number[]]>([
+  it.each([false, true].flatMap((queueOnly) => (<Array<[string, number, number, number, number, number[], number[]]>>[
     ['6 GB at 25 MB a second, a fifth of it repair blocks', 6_000, 192, 205, 240, [60, 90, 105, 115, 125, 132], Array.from({ length: 16 }, (_, i) => 140 + i * 6)],
     ['700 MB in 28 seconds', 700, 28, 40, 28, [0, 3], Array.from({ length: 6 }, (_, i) => 20 + i * 15)],
-  ])('nor when Sonarr leaves requests open instead of refusing them: %s', async (_, mb, fetched, ready, whole, hangs, backs) => {
+  ]).map(([name, ...o]) => [`${queueOnly ? 'only the queue, ' : ''}${name}`, queueOnly, ...o] as const)))('nor when Sonarr leaves requests open instead of refusing them: %s', async (_, queueOnly, mb, fetched, ready, whole, hangs, backs) => {
     promise = false;
     const lost: string[] = [];
-    for (const from of hangs) for (const back of backs) if ((await moment(mb, fetched, ready, back, from, whole)) !== 'OLD') lost.push(`${from}/${back}`);
+    for (const from of hangs) for (const back of backs) if ((await moment(mb, fetched, ready, back, from, whole, queueOnly)) !== 'OLD') lost.push(`${from}/${back}`);
     expect(lost).toEqual([]);
   }, 140_000);
+
+  it.each([3, 5])('keeps a good grab of a small release when every read of Sonarr takes %i seconds', async (seconds) => {
+    s.fetching = () => ({ mb: 700, left: 600, speed: 25 });
+    const real = s.fetch;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      for (let i = 0; i < seconds; i += 1) {
+        clock += 1000;
+        vi.advanceTimersByTime(1000);
+      }
+      init.signal?.throwIfAborted();
+      return real(input as never, init);
+    }) as typeof fetch;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const runId = await press();
+      await before(runId, 'grabbing');
+      await until(runId, 'downloading');
+      expect([s.asked, sent('DELETE /queue'), s.jobs.length]).toEqual([[], [], 1]);
+      const { run, attempts } = await toEnd(runId);
+      expect([run.state, attempts.map((a) => a.outcome)]).toEqual(['completed', ['used']]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('takes the job out of a client that needs 12 seconds to list it, with Sonarr away', async () => {
+    s.fetching = () => ({ mb: 700, left: 600, speed: 1 });
+    const client: FixDownloadClient = { ...s.client, jobs: async (signal) => {
+      for (let i = 0; i < 12; i += 1) {
+        clock += 1000;
+        vi.advanceTimersByTime(1000);
+        signal?.throwIfAborted();
+      }
+      return s.client.jobs();
+    } };
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    const from = clock;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await advanceEpisodeFixRuns(deps({ downloadClient: client, maxSteps: 1 }));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect([s.jobs, s.removed]).toEqual([[], [nzo('g1')]]);
+    expect(clock - from).toBeLessThan(2 * MIN);
+    s.restart();
+    s.round();
+    untouched();
+  });
+
+  it('finds and removes a job that Sonarr never wrote down when the show is gone from Sonarr by then', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    promise = false;
+    const real = s.fetch;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      if (s.showGone && /\/series\/77$|history\/series/.test(new URL(String(input)).pathname)) return new Response('{}', { status: 404 });
+      return real(input as never, init);
+    }) as typeof fetch;
+    await pass({ maxSteps: 1, ...waiting((sec) => {
+      if (sec !== 3) return;
+      s.showGone = true;
+      s.restart();
+    }) });
+    const { run } = await follow(runId);
+    expect(run.state).toBe('not_fixed');
+    expect(s.jobs).toEqual([]);
+  });
+
+  it('does not call a grab never taken after minutes in which neither could be read', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    // The client lists the job late, and Sonarr never wrote it down.
+    let hidden = true;
+    let silent = false;
+    const client: FixDownloadClient = { ...s.client, jobs: async () => {
+      if (silent) throw new Error('timed out');
+      return hidden ? [] : s.client.jobs();
+    } };
+    s.jobs.forEach((j) => (j.agedOut = true));
+    await pass({ downloadClient: client, maxSteps: 1, ...waiting((sec) => sec === 3 && s.restart(), {}) });
+    s.jobs.forEach((j) => (j.agedOut = true));
+    await pass({ downloadClient: client, maxSteps: 1 });
+    expect((await read(runId)).attempts[0]!.missingSince).not.toBeNull();
+    silent = true;
+    s.down = true;
+    await pass({ downloadClient: client, maxSteps: 1, ...waiting((sec) => {
+      if (sec !== 720) return;
+      silent = false;
+      s.restart();
+    }) });
+    expect((await read(runId)).attempts[0]).toMatchObject({ outcome: null });
+    hidden = false;
+    await pass({ downloadClient: client, maxSteps: 1 });
+    expect(s.jobs).toEqual([]);
+    untouched();
+  });
 
   it('gives two jobs of that name the two minutes, not the ten: nobody can say which one is still coming', async () => {
     const runId = await press();
@@ -2699,6 +2801,20 @@ describe('a held download that is gone from Sonarr and the client when the run h
     s.jobs = [];
     await stopNow(runId);
     expect(await ended(runId)).toBeNull();
+  });
+
+  it('does not call it gone while the client does not answer, and removes it when it does', async () => {
+    const runId = await held();
+    s.jobs[0]!.agedOut = true;
+    await stopNow(runId);
+    // It answers a request only after a minute, with an error, like the client that the worker uses.
+    const silent = { ...s.client, jobs: async () => ((clock += 60_000), Promise.reject(new Error('timed out'))) };
+    for (let i = 0; i < 8; i += 1) await pass({ downloadClient: silent });
+    const { run, attempts } = await read(runId);
+    expect([run.finishedAt, attempts[0]!.outcome, attempts[0]!.missingSince, s.jobs.length]).toEqual([null, null, null, 1]);
+    expect((await follow(runId, 12)).run.state).toBe('stopped');
+    expect(s.jobs).toEqual([]);
+    untouched();
   });
 
   it('counts from the start again when a list could not be read', async () => {

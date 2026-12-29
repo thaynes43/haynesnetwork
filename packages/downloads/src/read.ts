@@ -340,13 +340,15 @@ export class SabnzbdReadClient {
   protected async getJson<S extends z.ZodType>(
     params: Record<string, string | number | undefined>,
     schema: S,
+    signal?: AbortSignal,
   ): Promise<z.infer<S>> {
     const { url, redacted } = this.buildUrl(params);
     let res: Response;
     try {
+      const limit = AbortSignal.timeout(this.timeoutMs);
       res = await this.fetchImpl(url, {
         headers: { accept: 'application/json' },
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: signal ? AbortSignal.any([limit, signal]) : limit,
       });
     } catch (err) {
       throw new DownloadsHttpError(redacted, undefined, err instanceof Error ? err.message : String(err));
@@ -358,8 +360,8 @@ export class SabnzbdReadClient {
   }
 
   /** `mode=queue` — the still-downloading slots (progress %). */
-  async getQueue(): Promise<SabQueueSlot[]> {
-    const data = await this.getJson({ mode: 'queue' }, sabQueueSchema);
+  async getQueue(signal?: AbortSignal): Promise<SabQueueSlot[]> {
+    const data = await this.getJson({ mode: 'queue' }, sabQueueSchema, signal);
     const speed = toNumber(data.queue.kbpersec);
     const known = (key: 'mb' | 'mbLeft' | 'mbPerSecond', n: number | undefined) => (n === undefined ? {} : { [key]: n });
     return (data.queue.slots ?? []).map((s) => ({
@@ -379,7 +381,7 @@ export class SabnzbdReadClient {
    * narrowed by category, status and/or job ids, with each slot's finish time. Read-only. SAB answers an unknown id
    * with no slot, so a job absent from both views is gone.
    */
-  async listHistory(query: SabHistoryQuery): Promise<SabJanitorHistorySlot[]> {
+  async listHistory(query: SabHistoryQuery, signal?: AbortSignal): Promise<SabJanitorHistorySlot[]> {
     if (query.nzoIds !== undefined && query.nzoIds.length === 0) return [];
     const data = await this.getJson(
       {
@@ -391,6 +393,7 @@ export class SabnzbdReadClient {
         limit: query.limit ?? 10_000,
       },
       sabHistorySchema,
+      signal,
     );
     return (data.history.slots ?? []).map((s) => ({
       nzoId: s.nzo_id,

@@ -2085,11 +2085,14 @@ The engine removes the job **in SABnzbd itself** when:
   at least another minute (plus the time Sonarr took to fail). For that a fifth of the whole job is taken off what is left,
   because repair blocks are counted and often never fetched, and the speed is what SABnzbd says or 25 MB a second, whichever is
   more. When any of it is unknown, or a stop was asked, the job goes after 10 seconds: a lost download is cheap, the old file
-  is not. So a download of up to about 2 GB is never waited for. **One read of Sonarr's history is given up after 8 seconds
-  here**, second tries included: the usual three tries of 30 seconds are longer than that minute, and a small job is fetched in
-  less. While SABnzbd does not answer either, both are asked on to the
-  end of the pass. **Such a removal is no download of the three or the five, and the release may be taken again**: nothing is
-  known against it. It is still one of the 8 releases of a press;
+  is not. So a download of up to about 2 GB is never waited for. **Until the grab is proved
+  to be held, one read of either is given up after 8 seconds, and all the reads of one look after 20**, second tries included:
+  the usual three tries of 30 seconds are longer than that minute, and a small job is fetched in less. A look that is not done by
+  then counts as no answer from Sonarr. A Sonarr that takes 5 seconds for each read stays within it. While SABnzbd does not
+  answer either, both are asked on to the end of the pass, SABnzbd with twice the time after each failure. Every look that fails
+  starts the 10 minutes again after which a grab that nothing shows counts as never taken. **A download taken
+  out because Sonarr did not answer is none of the three or the five, and the release may be taken again**: nothing is known
+  against it. It is still one of the 8 releases of a press;
 - it is held, the run is ending or taking another copy, and Sonarr has not listed it for 10 minutes. Sonarr reads only the 60
   newest finished jobs.
 
