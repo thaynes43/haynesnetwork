@@ -30,7 +30,9 @@ const IMPORT_CHECK_TONE: Record<string, string> = {
   import: 'ok',
   import_onto: 'info',
   remove_and_search: 'warn',
+  stopped: 'warn',
   on_its_way: 'info',
+  has_file: 'ok',
   search: 'muted',
   staff: 'danger',
 };
@@ -39,6 +41,8 @@ const IMPORT_CHECK_LABEL: Record<string, string> = {
   import_onto: 'Names another episode',
   remove_and_search: 'Remove and search',
   on_its_way: 'On its way',
+  stopped: 'Download stopped',
+  has_file: 'Has its file',
   search: 'Nothing queued',
   staff: 'Needs staff',
 };

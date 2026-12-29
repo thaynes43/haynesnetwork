@@ -123,6 +123,15 @@ describe('the found download, read again with the Fix still open (OP1559 N5)', (
     expect(reads).toBe(settled);
   });
 
+  it('moving, then in the library while Sonarr still lists the download: says the file is there (OP1559 P3)', async () => {
+    await show();
+    next = answer({ state: 'has_file', download: download({ status: 'completed', trackedState: 'imported', progress: 1 }) });
+    await nextRead();
+    expect(text()).toContain(`${LABEL} has its file now.`);
+    expect(text()).not.toMatch(/closer look|left the queue/i);
+    expect(onLeft).toHaveBeenCalledTimes(1);
+  });
+
   it('moving, then stalled: says it has stopped, offers staff, and keeps reading in case it moves again', async () => {
     await show();
     next = STALLED;

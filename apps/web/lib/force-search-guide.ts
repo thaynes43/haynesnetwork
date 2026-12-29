@@ -202,6 +202,8 @@ export function stepHeading(
       return plan.removeWhy === 'defect'
         ? `The download for ${targetLabel} is broken.`
         : `The last download for ${targetLabel} failed.`;
+    case 'has_file':
+      return `${targetLabel} has its file now`;
     case 'staff':
       if (openWithNothingQueued(plan)) return 'A repair is still open';
       return plan.activeRequest
@@ -397,15 +399,17 @@ export interface FoundDownload {
 
 /**
  * DESIGN-055 D-07 (OP1559) — the found download as the queue has it now: still there (moving or stopped), gone from the
- * queue (the Fix that asked for it may still be open), or waiting for a decision only Force Search's own step can offer.
+ * queue (the Fix that asked for it may still be open), in the library (`landed`), or waiting for a decision only Force
+ * Search's own step can offer.
  * Until the queue is read again it is what the press found.
  */
 export function followQueuedDownload(
   found: FoundDownload,
   now: Pick<SearchPlan, 'queueAware' | 'state' | 'download' | 'activeRequest'> | undefined,
-): { state: FoundDownload['state'] | 'left' | 'needs_look'; download: SearchPlanDownload | null } {
+): { state: FoundDownload['state'] | 'left' | 'landed' | 'needs_look'; download: SearchPlanDownload | null } {
   if (!now || !now.queueAware) return { state: found.state, download: found.download };
   if (now.state === 'on_its_way' || now.state === 'stopped') return { state: now.state, download: now.download };
+  if (now.state === 'has_file') return { state: 'landed', download: null };
   if (now.state === 'search' || openWithNothingQueued(now)) return { state: 'left', download: null };
   return { state: 'needs_look', download: now.download };
 }
