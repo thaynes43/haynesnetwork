@@ -437,6 +437,8 @@ export interface SyncReport {
   booksSync?:
     | (SyncBooksReport & {
         syncedSources: string[];
+        /** OP1539 — libraries whose rows were kept (the listing did not show them); empty normally. */
+        protectedLibraries?: { source: string; libraryId: string }[];
         absProgress?: SyncAbsUserProgressReport | null;
       })
     | null;
@@ -1502,6 +1504,7 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
     let booksSync:
       | (SyncBooksReport & {
           syncedSources: string[];
+          protectedLibraries?: { source: string; libraryId: string }[];
           absProgress?: SyncAbsUserProgressReport | null;
         })
       | null = null;
@@ -1523,7 +1526,11 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
         protectedLibraries: snapshot.protectedLibraries,
         now: options.now,
       });
-      booksSync = { ...report, syncedSources: snapshot.syncedSources };
+      booksSync = {
+        ...report,
+        syncedSources: snapshot.syncedSources,
+        protectedLibraries: snapshot.protectedLibraries,
+      };
       // ADR-053 / DESIGN-026 D-07 — per-user ABS listening-progress read (ISOLATED: a failure here never
       // fails books-sync; a no-op when no user has an ABS handle). Runs after the books mirror upsert so
       // the external_id → books_items join sees the fresh rows.
