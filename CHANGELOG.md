@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.133.3](https://github.com/thaynes43/haynesnetwork/compare/v0.133.2...v0.133.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* the one-press engine can remove a download from today's SABnzbd ([#1134](https://github.com/thaynes43/haynesnetwork/issues/1134)) ([3afced8](https://github.com/thaynes43/haynesnetwork/commit/3afced8778b97fedda5157abe2eff054ba64414f))
+
+## [0.133.2](https://github.com/thaynes43/haynesnetwork/compare/v0.133.1...v0.133.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* book sync signs in to Audiobookshelf with accessToken, which version 3 requires ([#1132](https://github.com/thaynes43/haynesnetwork/issues/1132)) ([0410448](https://github.com/thaynes43/haynesnetwork/commit/0410448a8e7c3663b690ed66ad7349c9cbbadf6d))
+
 ## [0.133.1](https://github.com/thaynes43/haynesnetwork/compare/v0.133.0...v0.133.1) (2026-12-29)
 
 

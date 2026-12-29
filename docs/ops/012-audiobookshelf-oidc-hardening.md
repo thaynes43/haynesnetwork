@@ -108,8 +108,14 @@ it back, in order of preference:
 
 `audiobookshelf-secret` holds only `ABS_ROOT_PASS` (no admin API token). The homepage-secret
 `HOMEPAGE_VAR_ABS_API_TOKEN` is non-admin (401 on `/api/settings`,`/api/users`). To hit the admin
-settings/users APIs, authenticate as `root`: `POST /login` with `root` + `ABS_ROOT_PASS`; the response
+settings/users APIs, authenticate as `root`: `POST /login` with `root` + `ABS_ROOT_PASS`; on 2.x the response
 `user.accessToken` (JWT) and `user.token` (long-lived) both work as `Authorization: Bearer`.
+
+**ABS 3 (OP1552, read in the v2.26.0, v2.39.0 and v3.0.1 source, 2026-12-29).** ABS 3 no longer returns `user.token` and
+refuses a bearer JWT that is not an expiring access token, so use `user.accessToken`. It expires after an hour
+by default (`ACCESS_TOKEN_EXPIRY`); sign in again on a 401. The login answer carries it without any extra
+header (`x-return-tokens: true` only adds `user.refreshToken`). An API key made in ABS (type `api`) still
+works. haynesnetwork's book client reads `accessToken` (DESIGN-024 D-02 amendment of 2026-12-29).
 
 ## Addendum — 2026-07-15: AudioBooth mobile client + the progress-loss incident
 
