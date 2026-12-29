@@ -43,6 +43,7 @@ import {
   GUIDE_REASON_LABELS,
   OTHER_AUDIO_LANGUAGES,
   confirmFieldsFor,
+  andList,
   confirmLabelFor,
   describeRelease,
   episodeReplacementChoice,
@@ -50,6 +51,7 @@ import {
   firstGuideStep,
   fixDoneLead,
   goneLinesFor,
+  heldBackText,
   languageUnblockedText,
   joinServerNames,
   languagePlans,
@@ -65,6 +67,7 @@ import {
   type GuideRefusal,
   type GuideRemedies,
   type GuideStep,
+  type LeftOutEpisode,
 } from '@/lib/repair-guide';
 import { REMAP_CHOICE_LABELS, remapKindFor, titleFlagText } from '@/lib/remap-guide';
 import { Modal } from '@/components/modal';
@@ -76,7 +79,7 @@ import {
   type SearchProgressInput,
 } from '@/components/action-progress';
 import { EpisodeRemap } from './episode-remap';
-import { AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue } from './queued-download';
+import { AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue, LeftOutEpisodes, SeasonLeftOut } from './queued-download';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
 export type { GuideRemedies };
@@ -129,10 +132,13 @@ interface DoneState {
   searchInput: SearchProgressInput;
   /** DESIGN-055 D-08 rule 4 — the Language Replace's grab (null: it fell back to a search). */
   grabbedRelease?: string | null;
-  /** What was done before the search (absent on a season Fix). */
+  /** What was done before the search. */
   grabBlocked?: boolean;
   fileRemoved?: boolean;
   mayFindOldRelease?: boolean;
+  /** DESIGN-005 D-15 (OP1563) — a season Fix's episodes with a new copy already found, and any pack left unblocked. */
+  leftOut?: LeftOutEpisode[];
+  packKept?: string[];
 }
 
 type AudioPreview = RouterOutputs['fix']['audioPreference'];
@@ -148,10 +154,6 @@ function languageName(code: string, found: ReadonlyArray<{ code: string; name: s
     code.toUpperCase()
   );
 }
-
-/** "HaynesTower and HaynesOps". */
-const andList = (names: readonly string[]) =>
-  names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 
 /**
  * DESIGN-055 D-08 rule 3 — which track to pick and how, on each kind of player. Plain and specific: the track as Plex
@@ -352,6 +354,8 @@ export function RepairGuide({
         grabBlocked: result.grabBlocked,
         fileRemoved: result.fileRemoved,
         mayFindOldRelease: result.mayFindOldRelease,
+        leftOut: result.leftOut,
+        packKept: result.packKept,
         searchInput: grainOf(variables),
       });
       setStep('done');
@@ -1062,6 +1066,7 @@ export function RepairGuide({
               </>
             ) : plan ? (
               <PlanView
+                mediaItemId={item.id}
                 plan={plan}
                 remedies={remedies}
                 refusal={refusal}
@@ -1178,6 +1183,7 @@ export function RepairGuide({
               })}
             </p>
             {done.targetLabel ? <p className="muted">Target: {done.targetLabel}</p> : null}
+            <SeasonLeftOut mediaItemId={item.id} leftOut={done.leftOut} packKept={done.packKept} />
             {isSubtitlePath ? (
               <p className="muted">Subtitle downloads finish on their own.</p>
             ) : (
@@ -1251,6 +1257,7 @@ export function RepairGuide({
 
 
 function PlanView({
+  mediaItemId,
   plan,
   remedies,
   refusal,
@@ -1259,6 +1266,7 @@ function PlanView({
   reason,
   askStaffHref,
 }: {
+  mediaItemId: string;
   plan: GuidePlan;
   remedies: GuideRemedies;
   refusal: GuideRefusal | null;
@@ -1519,16 +1527,21 @@ function PlanView({
           </ul>
         </section>
       ) : null}
+      {plan.actionable && plan.marks.length + plan.deletes.length === 0 ? (
+        <p>Only the missing episodes are searched for, because every episode here already has a new copy found.</p>
+      ) : null}
+      {plan.leftOut.length > 0 ? (
+        <section className="repair-guide__group">
+          <h4>Left alone: a new copy was already found</h4>
+          <LeftOutEpisodes mediaItemId={mediaItemId} leftOut={plan.leftOut} />
+        </section>
+      ) : null}
       {plan.heldBack.length > 0 ? (
         <section className="repair-guide__group">
           <h4>Left alone: part of a pack</h4>
           <ul className="repair-guide__facts">
             {plan.heldBack.map((h, i) => (
-              <li key={i}>
-                {list(h.chosen)} came in a pack that also holds {list(h.others)}, which you marked fine. Blocking it
-                would cost those too, so fix {h.chosen.length === 1 ? 'that episode' : 'those episodes'} on its own
-                from the episode list.
-              </li>
+              <li key={i}>{heldBackText(h)}</li>
             ))}
           </ul>
         </section>

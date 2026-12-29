@@ -821,6 +821,7 @@ export async function runWrongContentReplace(
         mediaItemId: input.mediaItemId,
         scope: 'episode',
         targetArrChildId: plan.slot[0]!.id,
+        episodeSeasons: new Map([[plan.slot[0]!.id, input.seasonNumber]]),
         targetLabel: plan.slot.map((e) => e.label).join(' + '),
         reason: 'wrong_content',
       });

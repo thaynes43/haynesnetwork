@@ -18,6 +18,7 @@ import {
   EPISODE_REPLACEMENT_REASON,
   episodeReplacementChoice,
   fixDoneLead,
+  type LeftOutEpisode,
 } from '@/lib/repair-guide';
 import {
   FIX_REASON_LABELS,
@@ -35,7 +36,7 @@ import {
   type ProgressSource,
   type SearchProgressInput,
 } from '@/components/action-progress';
-import { AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue } from './queued-download';
+import { AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue, SeasonLeftOut } from './queued-download';
 import { RepairGuide, type GuidePlayTarget, type GuideRemapStart } from './repair-guide';
 import { titleFlagText } from '@/lib/remap-guide';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
@@ -111,9 +112,12 @@ interface DoneState {
   fixRequestId: string;
   pathTaken: string;
   targetLabel: string | null;
-  /** What was done before the search (absent on a season Fix). */
+  /** What was done before the search. */
   grabBlocked?: boolean;
   fileRemoved?: boolean;
+  /** DESIGN-005 D-15 (OP1563) — a season Fix's episodes with a new copy already found, and any pack left unblocked. */
+  leftOut?: LeftOutEpisode[];
+  packKept?: string[];
   /** The grain submitted — the "Search again" retry re-issues a search on it. */
   searchInput: SearchProgressInput;
 }
@@ -177,6 +181,8 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, onSearched
         targetLabel: result.targetLabel,
         grabBlocked: result.grabBlocked,
         fileRemoved: result.fileRemoved,
+        leftOut: result.leftOut,
+        packKept: result.packKept,
         searchInput: grainOf(variables),
       });
     },
@@ -314,6 +320,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, onSearched
             {fixDoneLead({ ...done, language: null, foundInQueue: onItsWay !== null })}
           </p>
           {done.targetLabel ? <p className="muted">Target: {done.targetLabel}</p> : null}
+          <SeasonLeftOut mediaItemId={item.id} leftOut={done.leftOut} packKept={done.packKept} />
           {isSubtitlePath ? (
             <p className="muted">
               Subtitle downloads finish on their own — nothing else to watch here.

@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { test as base, expect, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
 import { signIn } from './support/helpers';
 import { readRuntimeEnv } from './support/env';
+import { closeOpenFixes } from './support/open-fixes';
 import { createOwnedProcessRunner } from './support/owned-process';
 import {
   STUB_SEERR_BRIDGE_USER_ID,
@@ -86,32 +87,6 @@ async function setImportCheck(page: Page, on: boolean): Promise<void> {
   else await box.uncheck();
   await card.getByRole('button', { name: 'Save' }).click();
   await expect(card.getByRole('status')).toHaveText('Saved.');
-}
-
-/**
- * Close every open Fix on Breaking Prod (the admin escape hatch, the two-step ConfirmButton), so the import below meets no
- * open fix on its season left by an earlier spec (the repair-guide.spec.ts pattern).
- */
-async function closeOpenFixes(page: Page): Promise<void> {
-  await page.goto('/admin/fixes');
-  // The list loads after the page: count the close buttons only once it is there (a row, or the empty state when this
-  // spec runs alone on a fresh database).
-  await expect(page.locator('.admin-table tbody tr').first().or(page.getByText(/^No fix requests/))).toBeVisible();
-  const rows = page.locator('.admin-table tbody tr').filter({ hasText: 'Breaking Prod' });
-  const close = rows.getByRole('button', { name: /Close the open fix/ });
-  const confirm = rows.getByRole('button', { name: /Confirm closing the fix/ });
-  const open = close.or(confirm);
-  for (let i = 0; i < 10; i += 1) {
-    const before = await open.count();
-    if (before === 0) return;
-    await close.first().click();
-    await expect(confirm).toBeVisible();
-    await page.waitForTimeout(350);
-    await confirm.click();
-    // ConfirmButton disarms immediately. Wait for the refreshed rows to show the persisted close.
-    await expect.poll(() => open.count()).toBeLessThan(before);
-  }
-  await expect(open).toHaveCount(0);
 }
 
 /** The Replies in Seerr card on /admin/seerr: both switches and the bridge user, one Save. */

@@ -62,8 +62,8 @@ describe('appCode error surfacing (DESIGN-003 D-13)', () => {
   });
 
   it('OP1559: an open fix is described without pointing at a status that is not there', () => {
-    const open = { message: 'A fix for this episode is already open.', data: { appCode: 'FIX_ALREADY_OPEN' } };
-    expect(describeMutationError(open)).toBe('A fix or repair for this is already open, so nothing was changed.');
+    const open = { message: 'A fix that covers this episode is already open.', data: { appCode: 'FIX_ALREADY_OPEN' } };
+    expect(describeMutationError(open)).toBe('A fix or repair that covers this, or part of it, is already open, so nothing was changed.');
   });
 
   it('OP1559: the guides never show an internal id or an API path', () => {

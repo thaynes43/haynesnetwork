@@ -18,6 +18,7 @@ import {
   type SearchPlanDownload,
   type StoppedDownload,
 } from '@/lib/force-search-guide';
+import { leftOutLines, packKeptText, type LeftOutEpisode } from '@/lib/repair-guide';
 import { ticketComposeHref } from '@/lib/ticket-compose-link';
 import { SLOW_POLL_MS, type SearchProgressInput } from '@/components/action-progress';
 
@@ -60,6 +61,50 @@ export function AskStaffAboutDownload({
     >
       Ask staff
     </Link>
+  );
+}
+
+/** DESIGN-005 D-15 (OP1563) — the episodes a season Fix leaves out, each stopped one with its way to staff. */
+export function LeftOutEpisodes({ mediaItemId, leftOut }: { mediaItemId: string; leftOut: LeftOutEpisode[] | undefined }) {
+  const lines = leftOutLines(leftOut);
+  if (lines.length === 0) return null;
+  return (
+    <ul className="repair-guide__facts" data-testid="fix-left-out">
+      {lines.map(({ text, stopped }) => (
+        <li key={stopped?.episodeId ?? 'coming'}>
+          {text}
+          {stopped ? (
+            <>
+              {' '}
+              <AskStaffAboutDownload
+                input={{ mediaItemId, scope: 'episode', targetChildId: stopped.episodeId }}
+                label={stopped.label}
+                download={null}
+              />
+            </>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** What a finished season Fix did not touch, and why. Nothing for any other Fix. */
+export function SeasonLeftOut({
+  mediaItemId,
+  leftOut,
+  packKept,
+}: {
+  mediaItemId: string;
+  leftOut: LeftOutEpisode[] | undefined;
+  packKept: string[] | undefined;
+}) {
+  const kept = packKeptText(packKept);
+  return (
+    <>
+      <LeftOutEpisodes mediaItemId={mediaItemId} leftOut={leftOut} />
+      {kept ? <p className="muted">{kept}</p> : null}
+    </>
   );
 }
 
