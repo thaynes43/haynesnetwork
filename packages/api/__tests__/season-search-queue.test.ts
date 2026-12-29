@@ -187,7 +187,8 @@ describe('Force Search while a one-press Fix is at work on an episode (DESIGN-05
   it('Add and search leaves them out, and the report says so', async () => {
     const t = await show();
     const tvdbId = 5_000_000 + t.series;
-    await tdb.db.update(schema.mediaItems).set({ tvdbId, monitored: false }).where(eq(schema.mediaItems.id, t.item.id));
+    const unmonitored = () => seedMediaItem(tdb.db, 'sonarr', { title: t.item.title, arrItemId: t.series, tvdbId, monitored: false });
+    expect((await unmonitored()).id).toBe(t.item.id);
     const stub = stubArrBundle([
       { path: '/api/v3/series', body: [seriesJson(t.series, { tvdbId, monitored: false })] },
       { method: 'PUT', path: '/api/v3/series/editor', status: 202, body: [] },
@@ -204,7 +205,7 @@ describe('Force Search while a one-press Fix is at work on an episode (DESIGN-05
       { name: 'SeasonSearch', seriesId: t.series, seasonNumber: 3 },
     ]);
     await end();
-    await tdb.db.update(schema.mediaItems).set({ monitored: false }).where(eq(schema.mediaItems.id, t.item.id));
+    await unmonitored();
     expect(await add()).toEqual(expect.not.objectContaining({ searchNote: expect.anything() }));
     expect(searched().at(-1)).toEqual({ name: 'SeriesSearch', seriesId: t.series });
   });
