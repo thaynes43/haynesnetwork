@@ -2085,7 +2085,9 @@ The engine removes the job **in SABnzbd itself** when:
   at least another minute (plus the time Sonarr took to fail). For that a fifth of the whole job is taken off what is left,
   because repair blocks are counted and often never fetched, and the speed is what SABnzbd says or 25 MB a second, whichever is
   more. When any of it is unknown, or a stop was asked, the job goes after 10 seconds: a lost download is cheap, the old file
-  is not. So a download of up to about 2 GB is never waited for. While SABnzbd does not answer either, both are asked on to the
+  is not. So a download of up to about 2 GB is never waited for. **One read of Sonarr's history is given up after 8 seconds
+  here**, second tries included: the usual three tries of 30 seconds are longer than that minute, and a small job is fetched in
+  less. While SABnzbd does not answer either, both are asked on to the
   end of the pass. **Such a removal is no download of the three or the five, and the release may be taken again**: nothing is
   known against it. It is still one of the 8 releases of a press;
 - it is held, the run is ending or taking another copy, and Sonarr has not listed it for 10 minutes. Sonarr reads only the 60
@@ -2093,7 +2095,8 @@ The engine removes the job **in SABnzbd itself** when:
 
 When a run ends and **neither** list shows its download, that counts as gone after one minute of looks a few seconds apart, if
 Sonarr had recorded the grab, and the run ends in the same pass. SABnzbd is the client that would have to have the job, and it was
-read each time. A read that fails starts the minute again. Without a record of the grab it stays at 10 minutes, and so does a
+read each time. The minute starts with the first look of this ending, however long the download was missing before, and a read
+that fails starts it again. Without a record of the grab it stays at 10 minutes, and so does a
 download that vanishes while the run goes on.
 
 Only a job proved to be ours is removed that way: Sonarr recorded its id for our grab, or it is **the only job with the exact
@@ -2331,7 +2334,7 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 |---|---|
 | Sonarr, the download client or an indexer is down | The run waits and retries reads until its 24 hours end, then `not_fixed`, once Sonarr answers again and shows that the current file is there. The current file is untouched. **A run with a download or a staged copy still in Sonarr does not end before that is removed**, however long Sonarr is down: once it ends, the janitor and Sonarr itself may import the download onto E, unchecked. Meanwhile the viewer sees the waiting text of the state table |
 | One run is slow | Up to four runs, each of another show, are worked on side by side. While one pass goes on, the others are looked at again every minute, and a new run gets its first pass, for up to 30 minutes. An import that Sonarr is still carrying out holds every run's next file command back, as before. Tests: describe `one slow run beside the others` |
-| Sonarr gives errors for minutes after a grab | Decision 11: the download is kept while the client certainly has a good part of it to fetch, for 10 minutes at most. Tests: `keeps a download that is still coming in when Sonarr is away for 5 minutes after the grab`; `never loses the old file, whenever Sonarr comes back` |
+| Sonarr gives errors for minutes after a grab | Decision 11: the download is kept while the client certainly has a good part of it to fetch, for 10 minutes at most. Tests: `keeps a download that is still coming in when Sonarr is away for 5 minutes after the grab`; `never loses the old file, whenever Sonarr comes back`; `nor when Sonarr leaves requests open instead of refusing them` |
 | The run ends and its download is in neither list | Gone after a minute of good reads when Sonarr had recorded the grab. Tests: describe `a held download that is gone from Sonarr and the client when the run has to end` |
 | The app restarts, or two workers run | A lease on the run row lets one worker act. It lasts 5 minutes by the database's clock, whatever a worker's own clock says, and is renewed when a write's intent is saved; the longest call to Sonarr, a grab, gives up after 2 minutes. A lapsed lease refuses every write. Every write has an intent row first. An unknown result is read back, never repeated blind |
 | Another copy of the episode is in the queue, and its download has stopped (paused, or stalled in the client) | It is somebody's download. The run ends `not_fixed` for staff before anything is downloaded, also when it is seen only right before the grab. Nothing is started or removed. Our own download is different: the 6-hour rule below applies to it. Test: `downloads and removes nothing beside a copy whose download was paused` |
@@ -2523,9 +2526,9 @@ each sends what it always sent, after one more read of our own database.
 
 | Search or import | While a run is open |
 |---|---|
-| The janitor (`bad_release`, `manual_match`, `importable`, `retry_import`; DESIGN-046 D-29) | A download that names a held episode is left alone whole: not removed, imported or searched. Its row says why (`FIX_RUN_WAIT_REASON`). So is one whose Import Check would put a file on a held episode. When the run has ended it is handled as usual |
+| The janitor (`bad_release`, `manual_match`, `importable`, `retry_import`; DESIGN-046 D-29) | A download that names a held episode is left alone whole: not removed, imported or searched. Its row says why (`FIX_RUN_WAIT_REASON`). So is one whose Import Check would put a file on a held episode. When the run has ended it is handled as usual, but for one from before the end: **after `completed`** it is not imported onto E and E is not searched, and P is searched only while it has no file. After `needs_staff` nothing is imported onto P |
 | The janitor's search of a whole show, after a download that names no episode | The download goes as before. The show is then searched without the held episodes: their seasons by episode, the others as seasons. With nothing left, no search is sent and the row does not claim one. The held episodes are searched after the run, if they are still missing and monitored |
-| The janitor's failed-download retry (D-24) | A failure of a held episode waits, uses none of the loop guard's tries, and is retried after the run, also when the run took longer than the 24 hours the retry looks back. The run's own grab of P does not count as a new try for P. **When the run ended as `completed`, a failure of E from before that is closed without a search**: the search could replace the checked copy by an unchecked one. The other episodes of that download are searched at once |
+| The janitor's failed-download retry (D-24) | A failure of a held episode waits, uses none of the loop guard's tries, and is retried after the run, also when the run took longer than the 24 hours the retry looks back. The run's own grab of P does not count as a new try for P. **When the run ended as `completed`, a failure of E from before that is closed without a search**: the search could replace the checked copy by an unchecked one. **A failure of P is searched only while P has no file**: after `needs_staff` the old file can lie there. The other episodes of that download are searched at once |
 | Force Search on a failed import in Activity (DESIGN-030) | Refused for a held episode, with nothing written down. For a whole show the rest is searched and the page names what was left out; with nothing left it is refused |
 | The ledger's Add and search (DESIGN-009 D-05) | The rest of the show is searched, and the report names what was left out |
 | Force Search on that one episode | Refused, with `import_check` on (D-07) and off (`being_repaired`) |

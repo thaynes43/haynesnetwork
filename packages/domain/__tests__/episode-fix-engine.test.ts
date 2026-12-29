@@ -1,7 +1,7 @@
 // DESIGN-055 D-16 (OpenProject #1562) — the Checked Swap against a stand-in Sonarr that behaves as the disposable one did
 // (stub-sonarr.ts). The tests named in D-16's failure table are here under those names. Two promises are checked in
 // every test: the old file's bytes exist until the new file is in place, and nothing is deleted that the run did not record.
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { appSettings, episodeFixAttempts, episodeFixRuns, fixRequests, ledgerEvents, notificationOutbox, repairRequests, ticketReplies, tickets, watchCarries } from '@hnet/db';
 import {
@@ -2257,9 +2257,11 @@ describe('a download that nothing holds (N3)', () => {
 
   /**
    * The review's moments: Sonarr never wrote the grab down and is away until `back`. The client has fetched the job at
-   * `fetched` and unpacks it until `ready`, all in seconds after the grab. Sonarr has a round the moment it is back.
+   * `fetched` and unpacks it until `ready`, all in seconds after the grab. Sonarr has a round the moment it is back. From
+   * `hangs` on it does not refuse a request but leaves it open until the asker gives up, by the client's real limits.
+   * `whole`: how long the job would take with its repair blocks, which are counted as left and not fetched.
    */
-  async function moment(mb: number, fetched: number, ready: number, back: number) {
+  async function moment(mb: number, fetched: number, ready: number, back: number, hangs = Infinity, whole = fetched) {
     for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets]) await t.db.delete(table);
     fresh();
     const runId = await press();
@@ -2267,9 +2269,9 @@ describe('a download that nothing holds (N3)', () => {
     s.crash = 'unwritten';
     const t0 = clock;
     const at = () => (clock - t0) / 1000;
-    s.fetching = () => ({ mb, left: Math.max(0, mb * (1 - at() / fetched)), speed: mb / fetched });
+    s.fetching = () => ({ mb, left: Math.max(0, mb * (1 - at() / whole)), speed: mb / whole });
     let nextRound = back;
-    await advanceEpisodeFixRuns(deps({ maxSteps: 2, sleep: async (ms) => {
+    const work = (ms: number) => {
       clock += ms;
       for (const j of s.jobs) {
         if (at() >= fetched && j.state === 'downloading') Object.assign(j, { state: 'done', sizeLeft: 0, busyUntil: new Date(t0 + ready * 1000) });
@@ -2277,7 +2279,21 @@ describe('a download that nothing holds (N3)', () => {
       if (at() >= back && s.down) s.restart();
       for (; !s.down && at() >= nextRound; nextRound += 60) if (s.jobs.every((j) => !j.busyUntil || j.busyUntil <= new Date(clock))) s.round();
       s.work();
-    } }));
+    };
+    const real = s.fetch;
+    const hanging = (async (input: unknown, init: RequestInit = {}) => {
+      if (!s.down || at() < hangs) return real(input as never, init);
+      for (; !init.signal!.aborted; vi.advanceTimersByTime(1000)) work(1000);
+      throw init.signal!.reason;
+    }) as typeof fetch;
+    const opts = { apiKey: 'test', retryDelayMs: 0, fetchImpl: hanging } as const;
+    const arr = buildArrClientBundle({ sonarr: { ...opts, baseUrl: 'http://sonarr' }, radarr: { ...opts, baseUrl: 'http://radarr' }, lidarr: { ...opts, baseUrl: 'http://lidarr' }, bazarr: { ...opts, baseUrl: 'http://bazarr' } });
+    if (hangs < Infinity) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await advanceEpisodeFixRuns(deps({ maxSteps: 2, sleep: async (ms) => work(ms), ...(hangs < Infinity ? { arr } : {}) }));
+    } finally {
+      vi.useRealTimers();
+    }
     if (s.down) s.restart();
     clock = Math.max(clock, t0 + ready * 1000);
     s.finish();
@@ -2295,6 +2311,30 @@ describe('a download that nothing holds (N3)', () => {
     for (let back = from; back <= to; back += step) if ((await moment(mb, fetched, ready, back)) !== 'OLD') lost.push(back);
     expect(lost).toEqual([]);
   }, 180_000);
+
+  it.each<[string, number, number, number, number, number[], number[]]>([
+    ['6 GB at 25 MB a second, a fifth of it repair blocks', 6_000, 192, 205, 240, [60, 90, 105, 115, 125, 132], Array.from({ length: 16 }, (_, i) => 140 + i * 6)],
+    ['700 MB in 28 seconds', 700, 28, 40, 28, [0, 3], Array.from({ length: 6 }, (_, i) => 20 + i * 15)],
+  ])('nor when Sonarr leaves requests open instead of refusing them: %s', async (_, mb, fetched, ready, whole, hangs, backs) => {
+    promise = false;
+    const lost: string[] = [];
+    for (const from of hangs) for (const back of backs) if ((await moment(mb, fetched, ready, back, from, whole)) !== 'OLD') lost.push(`${from}/${back}`);
+    expect(lost).toEqual([]);
+  }, 140_000);
+
+  it('gives two jobs of that name the two minutes, not the ten: nobody can say which one is still coming', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    let waited = 0;
+    await pass({ maxSteps: 1, ...waiting((sec) => {
+      waited = sec;
+      if (sec === 3) oldJob(nzo('second'));
+    }) });
+    expect(s.jobs).toHaveLength(2);
+    expect(waited).toBeGreaterThanOrEqual(115);
+    expect(waited).toBeLessThan(135);
+  });
 
   it('does not count a download that it took out only because Sonarr did not answer, and may take that release again', async () => {
     const runId = await press();
@@ -2626,6 +2666,19 @@ describe('a held download that is gone from Sonarr and the client when the run h
     expect(after).toBeLessThan(75);
     expect((await read(runId)).run.state).toBe('stopped');
     expect(s.asked).toEqual([]);
+    untouched();
+  });
+
+  it('starts that minute with the first look of this ending, however long it was missing before', async () => {
+    const runId = await held();
+    s.jobs = [];
+    await pass();
+    await pass();
+    expect((await read(runId)).attempts[0]!.missingSince).not.toBeNull();
+    await stopNow(runId);
+    const after = await ended(runId);
+    expect(after).toBeGreaterThanOrEqual(60);
+    expect(after).toBeLessThan(75);
     untouched();
   });
 

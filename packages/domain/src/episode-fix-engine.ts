@@ -19,7 +19,7 @@
 //
 // Hard rule 4: every Sonarr write goes through `@hnet/arr/write`, and only from here. The one write to the download client,
 // the removal of the run's own job (decision 11), goes through `@hnet/downloads/write` in episode-fix-worker.ts.
-import { ArrHttpError, type ArrQueueRecordBase, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrManualImportFile, type SonarrQueueRecord } from '@hnet/arr';
+import { ArrHttpError, ArrTimeoutError, type ArrQueueRecordBase, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrManualImportFile, type SonarrQueueRecord } from '@hnet/arr';
 import { mediaItems, type DbClient, type EpisodeFixAttemptRow, type EpisodeFixCall, type EpisodeFixFinalState, type EpisodeFixRunRow, type EpisodeFixState } from '@hnet/db';
 import { eq } from 'drizzle-orm';
 import { getAppSetting, setAppSetting } from './app-settings';
@@ -79,6 +79,11 @@ export const FIX_GRAB_ANSWER_MS = 2 * MINUTE;
 export const FIX_GRAB_WAIT_MS = 10 * MINUTE;
 /** One or two errors right after a grab are no reason for that yet. */
 export const FIX_GRAB_BLIP_MS = 10_000;
+/**
+ * So long one read of Sonarr's history may take right after a grab, second tries included. The *arr client's own three tries
+ * of 30 seconds are longer than a download may need to finish. Under FIX_GRAB_BLIP_MS, so that one slow answer is no reason yet.
+ */
+export const FIX_GRAB_READ_MS = 8_000;
 /** So long a download must still take, at the least, to be left alone while Sonarr is away. */
 export const FIX_GRAB_LEFT_MS = MINUTE;
 /** The speed a client may reach at any moment, whatever it says now: 3 GB in two minutes. */
@@ -384,6 +389,16 @@ async function advanceSteps(deps: EpisodeFixEngineDeps, runId: string, pass: Pas
 }
 
 /** Sonarr, the download client or Bazarr did not answer, or answered with an error. */
+/** One read of Sonarr that is given up after `ms`, the client's own second tries and the body included. */
+async function within<T>(ms: number, path: string, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const limit = new AbortController();
+  const timer = setTimeout(() => limit.abort(new ArrTimeoutError('GET', path, ms)), ms);
+  try {
+    return await read(limit.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 function isUpstream(err: unknown): boolean {
   // fetch reports a refused or dropped connection as a TypeError, which the *arr client passes on as it is.
   if (err instanceof TypeError && err.message === 'fetch failed') return true;
@@ -981,7 +996,7 @@ class Pass {
     for (;;) {
       const asked = this.now().getTime();
       try {
-        return await this.sonarr.getSeriesReleaseHistory(run.seriesId);
+        return await within(FIX_GRAB_READ_MS, 'history/series', (signal) => this.sonarr.getSeriesReleaseHistory(run.seriesId, signal));
       } catch (err) {
         if (!isUpstream(err) || (err instanceof ArrHttpError && err.status === 404)) throw err;
         const now = this.now().getTime();
@@ -1156,6 +1171,8 @@ class Pass {
     const proof = ((grab?.result?.recordedOn as unknown[] | undefined) ?? []).length > 0 ? 'grab' : 'name';
     const from = this.now().getTime();
     let listed = from;
+    // Not `missingSince`: that can be from a pass before the run had to end.
+    let unseen: number | null = null;
     for (;;) {
       const a = await this.attempt();
       const { record, job } = await this.whereIs(downloadId).catch(async (err: unknown) => {
@@ -1169,6 +1186,7 @@ class Pass {
       let looking = loose;
       if (job) listed = looked;
       if (record || job) {
+        unseen = null;
         if (a.missingSince !== null || (record && a.unlistedSince !== null)) await this.patch({ missingSince: null, ...(record ? { unlistedSince: null } : {}) });
       }
       if (record) {
@@ -1181,7 +1199,8 @@ class Pass {
         return true;
       } else if (!loose && !elsewhere && proof === 'grab') {
         // The client that has to have it was read, and so was Sonarr. Seen by neither for a minute of such looks: it is gone.
-        if (await this.absent(a, FIX_GONE_SURE_MS)) return true;
+        unseen ??= looked;
+        if (looked - unseen >= FIX_GONE_SURE_MS) return true;
         looking = true;
       } else if (!loose || waited >= FIX_LOOSE_LOOK_MS) {
         return elsewhere ? false : this.lost(downloadId);

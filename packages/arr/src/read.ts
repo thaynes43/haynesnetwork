@@ -595,9 +595,10 @@ export class SonarrClient extends ArrReadClientBase {
   }
 
   /** `GET /history/series?seriesId=` — every history record of one series (the grab ⇄ import join filters). */
-  getSeriesReleaseHistory(seriesId: number): Promise<ArrReleaseHistoryRecord[]> {
+  getSeriesReleaseHistory(seriesId: number, signal?: AbortSignal): Promise<ArrReleaseHistoryRecord[]> {
     return this.http.requestJson('GET', 'history/series', z.array(arrReleaseHistoryRecordSchema), {
       query: { seriesId },
+      signal,
     });
   }
 

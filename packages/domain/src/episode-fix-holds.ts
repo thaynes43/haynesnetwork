@@ -13,8 +13,10 @@ import { normalizeReleaseName } from './fix-guards';
 export const FIX_RUN_HOLD_REASON = 'Belongs to a one-press Fix, which decides what happens to it.';
 /** The reason it records on somebody else's download that names an episode a Fix Run holds, for as long as the run is open. */
 export const FIX_RUN_WAIT_REASON = 'Names an episode that a one-press Fix is working on, so it waits until that Fix has ended.';
-/** The reason it records on a failed download that waited for a run which then put a checked copy on that episode. */
-export const FIX_RUN_DONE_REASON = 'A one-press Fix has put a checked copy on this episode since, so no other is searched for.';
+/** The reason it records on a failed or stuck download that waited for a run which then put a checked copy on that episode. */
+export const FIX_RUN_DONE_REASON = 'A one-press Fix has put a checked copy on this episode since, so no other is searched for or imported.';
+/** The reason it records on a download that would be imported over the file a run left on its spare episode for staff. */
+export const FIX_RUN_KEPT_REASON = 'A one-press Fix left a file on this episode for staff to look at, so nothing is imported over it.';
 
 /**
  * Is an open Fix Run at work on this target? A run covers every episode of its file, and its Fix Request names only one of
@@ -66,6 +68,10 @@ export interface FixRunHold {
   episodeIds: ReadonlySet<number>;
   /** The episodes that got its checked copy. Empty unless it ended as `completed`. */
   replaced: ReadonlySet<number>;
+  /** The Staging Episodes alone. */
+  staging: ReadonlySet<number>;
+  /** Those that may still hold a file staff were told is kept. Empty unless it ended as `needs_staff`. */
+  kept: ReadonlySet<number>;
   /** The downloads it sent for itself. */
   downloadIds: ReadonlySet<string>;
   openedAt: Date;
@@ -98,8 +104,22 @@ export async function readFixRunHolds(input: { db?: DbClient; endedSince?: Date 
     ...run,
     episodeIds: new Set([...episodeIds, ...stagingEpisodeIds]),
     replaced: new Set(state === 'completed' ? episodeIds : []),
+    staging: new Set(stagingEpisodeIds),
+    kept: new Set(state === 'needs_staff' ? stagingEpisodeIds : []),
     downloadIds: new Set(sent.flatMap((a) => (a.runId === id && a.downloadId !== null ? [a.downloadId] : []))),
   }));
+}
+
+/**
+ * Did a run end after `at` that had this episode among its `which`? What failed or was sent for before that end is from before
+ * the file that lies there now. `at` null: nobody knows when, so it counts as before.
+ */
+export function endedOnSince(
+  holds: readonly FixRunHold[],
+  which: 'replaced' | 'staging' | 'kept',
+  of: { seriesId: number | null | undefined; episodeId: number | null | undefined; at: Date | null },
+): boolean {
+  return holds.some((h) => h.endedAt !== null && h.seriesId === of.seriesId && of.episodeId != null && h[which].has(of.episodeId) && (of.at === null || of.at <= h.endedAt));
 }
 
 /** A show that open Fix Runs are at work on, and the episodes they hold there. */
