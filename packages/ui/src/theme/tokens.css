@@ -38,6 +38,7 @@
   --color-border: #2b2f36;
   --color-text: #f2f4f5;
   --color-text-muted: #a8acb2;
+  --color-text-muted-on-tint: var(--color-text-muted);
   --color-topbar: #000000;
   --color-danger: #e0524f;
   --color-danger-strong: #c23a37;
@@ -68,7 +69,10 @@
   --color-surface-2: #eef1f3;
   --color-border: #c6c9ca;
   --color-text: #53565a;
-  --color-text-muted: #5e6369;
+  /* As light as 4.5:1 on the raised surface allows, so muted text still looks muted next to normal text. On a colored
+     wash that is too faint, so those places take the darker gray (the "muted text on a wash" rule in app.css). */
+  --color-text-muted: #686d73;
+  --color-text-muted-on-tint: #5c6167;
   --color-topbar: #ffffff;
   --color-danger: #c0392b;
   --color-danger-strong: #97271a;

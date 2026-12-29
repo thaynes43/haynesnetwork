@@ -4,9 +4,10 @@
 // deletion surfaces) and /settings/trash (rules + operational settings — ADR-032 moved
 // them out of the Trash tabs).
 //
-// Two audiences (D-04 amended 2026-12-29). An ADMIN always sees it, with reserved height in every state (ADR-015): it
-// recolors between loading/safe/warn/down and never appears or disappears under the page. A VIEWER sees it only when
-// something is wrong, in plain words: "Maintainerr connected" answers no question a viewer has. Checking
+// Two levels of detail (D-09 amended 2026-12-29). FULL, for admins on /trash and for everybody who can open
+// /settings/trash (section Edit), is always there with reserved height in every state (ADR-015): it recolors between
+// loading/safe/warn/down and never appears or disappears under the page. PROBLEMS, for everybody else on /trash, shows
+// only when something is wrong, in plain words: "Maintainerr connected" answers no question a viewer has. Checking
 // draws nothing either, so on a good day the page never moves. It can appear later only when a fresh read finds a
 // problem, which is the one time a viewer should be interrupted.
 import type { ReactNode } from 'react';
@@ -58,19 +59,19 @@ function viewerProblem(
   return status.sweepPause ? { state: 'warn', text: SWEEP_PAUSED_COPY[status.sweepPause] } : null;
 }
 
-/** DESIGN-010 D-04 — the safety banner: always there for an admin, problems only for a viewer. */
+/** DESIGN-010 D-04 — the safety banner: always there with the detail, or problems only. */
 export function SafetyBanner({
-  audience,
+  detail,
   status,
   loading,
   failed,
 }: {
-  audience: 'admin' | 'viewer';
+  detail: 'full' | 'problems';
   status: SafetyStatus | undefined;
   loading: boolean;
   failed: boolean;
 }) {
-  if (audience === 'viewer') {
+  if (detail === 'problems') {
     const problem = loading ? null : viewerProblem(status, failed);
     if (problem === null) return null;
     return (

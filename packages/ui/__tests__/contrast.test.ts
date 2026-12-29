@@ -39,6 +39,8 @@ function tokenReader(theme: string) {
 
 const SURFACES = ['--color-bg', '--color-surface', '--color-surface-2', '--color-topbar'];
 const TEXT = ['--color-text', '--color-text-muted', '--color-accent-text'];
+/** Muted text that sits on a colored wash, where plain muted text would drop under 4.5:1. */
+const ON_TINT = '--color-text-muted-on-tint';
 
 describe.each(THEMES.map((t) => [t] as const))('%s: text contrast', (theme) => {
   const token = tokenReader(theme);
@@ -50,24 +52,38 @@ describe.each(THEMES.map((t) => [t] as const))('%s: text contrast', (theme) => {
     },
   );
 
-  // Chips, tags and the current top bar entry: green text over a wash of the same green.
-  it.each(SURFACES.flatMap((surface) => [12, 14, 16, 18].map((pct) => [surface, pct] as const)))(
+  // Chips, tags, chosen options and the current top bar entry: text over a wash of the brand green.
+  it.each(
+    SURFACES.flatMap((surface) => [6, 8, 10, 12, 14, 16, 18].map((pct) => [surface, pct] as const)),
+  )(
     'green and gray text over the green wash on %s at %i percent is at least 4.5:1',
     (surface, pct) => {
       const wash = tinted(token('--color-accent'), token(surface), pct);
       expect(contrast(token('--color-accent-text'), wash)).toBeGreaterThanOrEqual(AA_TEXT);
-      expect(contrast(token('--color-text-muted'), wash)).toBeGreaterThanOrEqual(AA_TEXT);
+      expect(contrast(token(ON_TINT), wash)).toBeGreaterThanOrEqual(AA_TEXT);
     },
   );
 
-  // The gray badge: muted text over a wash of itself, on a page or a card.
-  it.each(['--color-bg', '--color-surface'])(
-    'the gray badge on %s is at least 4.5:1',
+  // The gray badge: gray text over a gray wash. The raised surface counts too: badges sit on table rows and chips there.
+  it.each(SURFACES)(
+    'gray text over the gray and amber washes on %s is at least 4.5:1',
     (surface) => {
-      const muted = token('--color-text-muted');
-      expect(contrast(muted, tinted(muted, token(surface), 14))).toBeGreaterThanOrEqual(AA_TEXT);
+      for (const wash of ['--color-text-muted', ON_TINT, '--color-warning']) {
+        for (const pct of [8, 10, 12, 14]) {
+          if (wash === '--color-warning' && pct > 10) continue; // no amber wash under gray text is stronger
+          const back = tinted(token(wash), token(surface), pct);
+          expect(contrast(token(ON_TINT), back), `${wash} ${pct}%`).toBeGreaterThanOrEqual(AA_TEXT);
+        }
+      }
     },
   );
+
+  // Muted text has to LOOK muted, or the hierarchy is gone.
+  it('muted text is visibly lighter than normal text', () => {
+    expect(contrast(token('--color-text'), token('--color-text-muted'))).toBeGreaterThanOrEqual(
+      1.35,
+    );
+  });
 
   it('text on a filled green button is at least 4.5:1', () => {
     expect(
@@ -104,16 +120,72 @@ describe('green text uses the text-safe green', () => {
       expect(offenders).toEqual([]);
     },
   );
+});
 
-  // Chips that take one `--x-tone` for border, wash and text need a text partner when the tone is the fill green.
-  it('a tone that is the bright green never colors text on its own', () => {
-    const css = read('../../../apps/web/app/app.css');
-    const green = new Set(
-      [...css.matchAll(/(--[\w-]+-tone):\s*var\(--color-accent\)/g)].map((m) => m[1]),
-    );
-    const asText = [...css.matchAll(/(?:^|[;\s{])color:\s*var\((--[\w-]+-tone)\)/g)].map(
-      (m) => m[1],
-    );
-    expect(asText.filter((tone) => green.has(tone))).toEqual([]);
+// Chips take one `--x-tone` for border, wash and text. A tone of the fill green or of plain muted gray is too faint as
+// text on its own wash, so the rule that sets such a tone must also set the text color, `--x-text`.
+const TONE_TEXT: Record<string, string> = {
+  '--color-accent': '--color-accent-text',
+  '--color-text-muted': '--color-text-muted-on-tint',
+};
+const APP_CSS = '../../../apps/web/app/app.css';
+const readCss = (path: string) =>
+  readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8').replace(
+    /\/\*[\s\S]*?\*\//g,
+    '',
+  );
+
+function faintTones(css: string): string[] {
+  const colors = [...css.matchAll(/(?:^|[;\s{])color:\s*([^;}]+)/g)].map((m) => m[1]!);
+  const offenders: string[] = [];
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    for (const [, name, value] of (body ?? '').matchAll(/--([\w-]+)-tone:\s*var\((--[\w-]+)\)/g)) {
+      const needed = TONE_TEXT[value!];
+      if (needed === undefined) continue;
+      const hasPartner = colors.some((c) => c.includes(`var(--${name}-text`));
+      const paintsText = hasPartner || colors.some((c) => c.includes(`var(--${name}-tone`));
+      if (paintsText && !new RegExp(`--${name}-text:\\s*var\\(${needed}\\)`).test(body ?? '')) {
+        offenders.push(`${(selector ?? '').trim()} (--${name}-tone)`);
+      }
+    }
+  }
+  return offenders;
+}
+
+describe('chip tones', () => {
+  it('every tone that is too faint as text brings its own text color', () => {
+    expect(faintTones(readCss(APP_CSS))).toEqual([]);
+  });
+
+  it.each(['--pill-text', '--uptime-text', '--feedback-text', '--pool-text'])(
+    'the check above fails when %s is missing',
+    (name) => {
+      const css = readCss(APP_CSS);
+      const without = css.replace(new RegExp(`${name}:[^;]+;`, 'g'), '');
+      expect(without).not.toBe(css);
+      expect(faintTones(without)).not.toEqual([]);
+    },
+  );
+});
+
+describe('muted text on a wash', () => {
+  // A rule that paints a see-through wash behind its own muted text must use the darker gray for it.
+  it.each([[APP_CSS], ['../src/filters/filters.css']])('%s uses the on-tint gray', (path) => {
+    const css = readCss(path);
+    const swapped = new Set<string>();
+    const washed: string[] = [];
+    for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const names = (selectors ?? '').split(',').map((n) => n.trim());
+      if (/--color-text-muted:\s*var\(--color-text-muted-on-tint\)/.test(body ?? '')) {
+        for (const n of names) swapped.add(n);
+      }
+      if (
+        /(?:^|[;\s])color:\s*var\(--color-text-muted\)/.test(body ?? '') &&
+        /background:\s*color-mix\(in srgb, var\(--(?!color-surface\))[\w-]+\) \d+%/.test(body ?? '')
+      ) {
+        washed.push(...names);
+      }
+    }
+    expect(washed.filter((n) => !swapped.has(n))).toEqual([]);
   });
 });

@@ -15,6 +15,8 @@ export const REQUIRED_TOKENS = [
   '--color-border',
   '--color-text',
   '--color-text-muted',
+  // Muted text on a colored wash (a gray badge, a chosen option), where plain muted text is too faint.
+  '--color-text-muted-on-tint',
   '--color-topbar',
   '--color-nav-active',
   '--color-danger',

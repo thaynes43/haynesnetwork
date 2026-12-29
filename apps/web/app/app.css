@@ -303,6 +303,27 @@ button.motd__dismiss:hover {
   max-width: 760px;
   margin-bottom: var(--space);
 }
+
+/* Muted text on a wash (DESIGN-006 D-04). Plain muted text is as light as the page allows, so on a colored wash it would
+   drop under 4.5:1. Inside these it is the darker gray, for the element itself and for any muted text it holds.
+   packages/ui/__tests__/contrast.test.ts fails when a new gray-on-wash rule is not listed here. */
+.badge--muted,
+.badge--lock,
+.trash-days--muted,
+.batch-state[data-tone='muted'],
+.uptime-badge__label,
+.scoreboard__label,
+.activity-notice__chip,
+.acq-puck--off,
+.composer-acq,
+.composer-acq--locked,
+.release-pick__row--best,
+.tcat-opt.is-active,
+.policy-graduation[data-meets],
+.trash-safety[data-state='safe'],
+.batch-history tr.is-selected td {
+  --color-text-muted: var(--color-text-muted-on-tint);
+}
 /* D-17 compose helpers: the char count + "Markdown supported" affordance and the Insert-link
    button share one row under the textarea; the row wraps on narrow screens without reflowing
    anything else. */
@@ -911,6 +932,7 @@ button.motd__dismiss:hover {
 }
 .seerr-report--resolved {
   --seerr-tone: var(--color-text-muted);
+  --seerr-text: var(--color-text-muted-on-tint);
 }
 .seerr-report__icon {
   grid-area: icon;
@@ -918,7 +940,7 @@ button.motd__dismiss:hover {
   align-items: center;
   justify-content: center;
   height: 22px;
-  color: var(--seerr-tone);
+  color: var(--seerr-text, var(--seerr-tone));
 }
 .seerr-report__icon svg {
   width: 18px;
@@ -949,7 +971,7 @@ button.motd__dismiss:hover {
   font-size: 11px;
   font-weight: 600;
   line-height: 1.6;
-  color: var(--seerr-tone, var(--color-info));
+  color: var(--seerr-text, var(--seerr-tone, var(--color-info)));
   background: color-mix(in srgb, var(--seerr-tone, var(--color-info)) 14%, transparent);
   border-radius: 999px;
   padding: 1px 9px;
@@ -3957,14 +3979,17 @@ input[aria-invalid='true'] {
 .phase-chip,
 .progress-meter {
   --feedback-tone: var(--color-text-muted);
+  --feedback-text: var(--color-text-muted-on-tint);
 }
 .phase-chip--info,
 .progress-meter--info {
   --feedback-tone: var(--color-info);
+  --feedback-text: var(--color-info);
 }
 .phase-chip--progress,
 .progress-meter--progress {
   --feedback-tone: var(--color-progress);
+  --feedback-text: var(--color-progress);
 }
 .phase-chip--success,
 .progress-meter--success {
@@ -3974,16 +3999,19 @@ input[aria-invalid='true'] {
 .phase-chip--warning,
 .progress-meter--warning {
   --feedback-tone: var(--color-warning);
+  --feedback-text: var(--color-warning);
 }
 .phase-chip--danger,
 .progress-meter--danger {
   --feedback-tone: var(--color-danger);
+  --feedback-text: var(--color-danger);
 }
 .phase-chip--neutral,
 .progress-meter--neutral,
 .phase-chip--muted,
 .progress-meter--muted {
   --feedback-tone: var(--color-text-muted);
+  --feedback-text: var(--color-text-muted-on-tint);
 }
 
 /* Compact single-line chip — same height as a `.btn.sm` so a button ↔ chip swap in a
@@ -8052,10 +8080,11 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
 }
 .metrics-pool--critical {
   --pool-tone: var(--color-accent);
+  --pool-text: var(--color-accent-text);
 }
 .metrics-pool--expendable {
   --pool-tone: var(--color-text-muted);
-  --pool-text: var(--color-text-muted);
+  --pool-text: var(--color-text-muted-on-tint);
 }
 .metrics-pool__badge {
   display: inline-block;
@@ -8867,6 +8896,7 @@ body:has(.gallery) {
    the 30d qualifier (ADR-015). Tokens only — the established color-mix tint idiom. */
 .uptime-badge {
   --uptime-tone: var(--color-text-muted);
+  --uptime-text: var(--color-text-muted-on-tint);
   display: inline-flex;
   align-items: stretch;
   height: 21px;
@@ -8885,9 +8915,11 @@ body:has(.gallery) {
 }
 .uptime-badge--down {
   --uptime-tone: var(--color-danger);
+  --uptime-text: var(--color-danger);
 }
 .uptime-badge--unmeasured {
   --uptime-tone: var(--color-text-muted);
+  --uptime-text: var(--color-text-muted-on-tint);
 }
 .uptime-badge__label {
   display: inline-flex;

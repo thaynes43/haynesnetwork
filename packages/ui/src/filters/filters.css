@@ -286,6 +286,12 @@
 .hnet-ac-option:hover {
   background: var(--color-surface-2);
 }
+.hnet-ac-option.is-active,
+.hnet-efcell.filtered,
+.hnet-efcell.drill:hover {
+  /* Muted text on a wash takes the darker gray (DESIGN-006 D-04). */
+  --color-text-muted: var(--color-text-muted-on-tint);
+}
 .hnet-ac-option.is-active {
   background: color-mix(in srgb, var(--color-accent) 18%, transparent);
 }

@@ -1,5 +1,5 @@
-// DESIGN-010 D-04 (amended 2026-12-29): admins always see the Maintainerr banner; everyone else sees it only when
-// something is wrong, in plain words.
+// DESIGN-010 D-04 (amended 2026-12-29): admins, and everybody who can open Trash settings, always see the
+// Maintainerr banner; everyone else sees it only when something is wrong, in plain words.
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -14,19 +14,19 @@ const SAFE: SafetyStatus = {
   activeCollections: 2,
 };
 const render = (
-  audience: 'admin' | 'viewer',
+  detail: 'full' | 'problems',
   status: SafetyStatus | undefined,
   rest: { loading?: boolean; failed?: boolean } = {},
 ) =>
   renderToStaticMarkup(
-    createElement(SafetyBanner, { audience, status, loading: false, failed: false, ...rest }),
+    createElement(SafetyBanner, { detail, status, loading: false, failed: false, ...rest }),
   );
 const state = (html: string) => /data-state="(\w+)"/.exec(html)?.[1];
 
-describe('SafetyBanner for a viewer', () => {
+describe('SafetyBanner, problems only (a viewer on /trash)', () => {
   it('shows nothing while all is well, and nothing while checking', () => {
-    expect(render('viewer', SAFE)).toBe('');
-    expect(render('viewer', undefined, { loading: true })).toBe('');
+    expect(render('problems', SAFE)).toBe('');
+    expect(render('problems', undefined, { loading: true })).toBe('');
   });
 
   it.each([
@@ -40,27 +40,27 @@ describe('SafetyBanner for a viewer', () => {
     ],
     ['a paused sweep', { ...SAFE, sweepPause: 'gate' as const }, 'warn'],
   ])('shows a problem without app names: %s', (_name, status, expected) => {
-    const html = render('viewer', status, { failed: status === undefined });
+    const html = render('problems', status, { failed: status === undefined });
     expect(state(html)).toBe(expected);
     expect(html).not.toMatch(/Maintainerr|Tautulli|pool|rule|expedite/i);
   });
 
   it('says what still works', () => {
-    expect(render('viewer', { ...SAFE, reachable: false })).toContain(
+    expect(render('problems', { ...SAFE, reachable: false })).toContain(
       'nothing can be saved or deleted',
     );
-    expect(render('viewer', { ...SAFE, safe: false })).toContain('You can still save titles');
+    expect(render('problems', { ...SAFE, safe: false })).toContain('You can still save titles');
   });
 });
 
-describe('SafetyBanner for an admin', () => {
+describe('SafetyBanner, full (an admin on /trash, anybody who can edit on /settings/trash)', () => {
   it('keeps every state, with the detail', () => {
-    expect(state(render('admin', undefined, { loading: true }))).toBe('loading');
-    const safe = render('admin', SAFE);
+    expect(state(render('full', undefined, { loading: true }))).toBe('loading');
+    const safe = render('full', SAFE);
     expect(state(safe)).toBe('safe');
     expect(safe).toContain('Maintainerr connected');
     expect(safe).toContain('1 rule armed');
-    expect(render('admin', { ...SAFE, safe: false, integrations: { tautulli: false } })).toContain(
+    expect(render('full', { ...SAFE, safe: false, integrations: { tautulli: false } })).toContain(
       'Tautulli not connected',
     );
   });
