@@ -114,6 +114,13 @@ export const arrFileMediaInfoSchema = z
   .object({
     audioLanguages: z.string().nullish(),
     subtitles: z.string().nullish(),
+    /**
+     * DESIGN-055 D-16 — the file's own length, whole seconds (`"21:12"`, `"1:02:03"`: Sonarr 4.0.20.3012's
+     * `MediaInfoResource.FormatRuntime` drops the fraction), its audio track count and its picture size (`"0x0"`: none).
+     */
+    runTime: z.string().nullish(),
+    audioStreamCount: z.number().int().nullish(),
+    resolution: z.string().nullish(),
   })
   .nullish();
 export type ArrFileMediaInfo = z.infer<typeof arrFileMediaInfoSchema>;

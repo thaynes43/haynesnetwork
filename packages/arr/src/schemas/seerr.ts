@@ -37,6 +37,8 @@ export const seerrRequestSchema = z.object({
     status: z.number().int(),
   }),
   requestedBy: seerrRequestedBySchema,
+  /** DESIGN-055 D-16: the seasons a series request includes. */
+  seasons: z.array(z.object({ seasonNumber: z.number().int() })).nullish(),
 });
 export type SeerrRequest = z.infer<typeof seerrRequestSchema>;
 

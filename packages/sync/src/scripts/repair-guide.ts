@@ -10,6 +10,8 @@
 //   tsx repair-guide.ts release-list (--tmdb <id> | --tvdb <id> --episode S01E05) [--json]
 //   tsx repair-guide.ts release-grab (--tmdb <id> | --tvdb <id> --episode S01E05) --key <row key from release-list>
 //   tsx repair-guide.ts queue-check
+//   tsx repair-guide.ts fix-plan --tvdb <id> --episode S06E03 [--search] [--json]
+//   tsx repair-guide.ts fix-census [--concurrency <1-4>] [--json]
 //   tsx repair-guide.ts title-check (--backfill [--dry-run] [--json] | --flags <sonarr series id>)
 //   tsx repair-guide.ts season-plan --tvdb <id> --season <n> [--place <from>:<to>,...] [--keep <n>,...] [--json]
 //   tsx repair-guide.ts season-run  --tvdb <id> --season <n> [--place ...] [--keep ...] --digest <d> [--ignore-plex]
@@ -153,6 +155,15 @@ import {
   wrongContentRetryRefusalText,
   planOwnedSonarrImport,
   runOwnedSonarrImport,
+  planEpisodeFix,
+  runFixCensus,
+  seerrIssueReaderFromEnv,
+  RELEASE_DROP_TEXT,
+  type EpisodeFixPlan,
+  type FixCause,
+  type FixCensus,
+  type FixRemedy,
+  type ReleaseDrop,
   type OwnedImportParent,
 } from '@hnet/domain';
 
@@ -168,6 +179,8 @@ const USAGE = `Usage:
   repair-guide.ts release-list (--tmdb <id> | --tvdb <id> --episode S01E05) [--json]
   repair-guide.ts release-grab (--tmdb <id> | --tvdb <id> --episode S01E05) --key <row key from release-list>
   repair-guide.ts queue-check
+  repair-guide.ts fix-plan --tvdb <id> --episode S06E03 [--search] [--json]
+  repair-guide.ts fix-census [--concurrency <1-4>] [--json]
   repair-guide.ts title-check (--backfill [--dry-run] [--json] | --flags <sonarr series id>)
   repair-guide.ts remap-plan --tvdb <id> --season <n> [--shift <from>:<+1|-1>[:<through>] | --move <from>:<to>]
   repair-guide.ts remap-run  --tvdb <id> --season <n> (--shift ... | --move ...) --digest <the remap-plan digest>
@@ -213,6 +226,10 @@ no-op. audio-preference --household previews or sets one show under the same rul
 season-run, copy-run and ordering-run carry every account's Plex watch state onto the content it watched (the Watch
 Carry, ADR-114): a snapshot first (refused when it cannot be read), then the move, then the carry and a per-account
 check. carry-finish re-runs a carry from its snapshot; carry-revert restores what it wrote.
+fix-plan and fix-census only read (DESIGN-055 D-16 step 1, no engine yet). fix-plan says what one press of Fix would do for
+one episode; --search also asks every indexer for releases (one season search in Sonarr), so leave it out to look only.
+fix-census reads two lists per show from Sonarr, 2 shows at a time unless --concurrency says otherwise. Both read Seerr's
+request list too (SEERR_API_KEY); without it they leave out every episode that would complete its season.
 Remedies: ${REPAIR_GUIDE_REMEDIES.join(', ')}.`;
 
 export interface RepairGuideArgs {
@@ -225,6 +242,8 @@ export interface RepairGuideArgs {
     | 'release-list'
     | 'release-grab'
     | 'queue-check'
+    | 'fix-plan'
+    | 'fix-census'
     | 'title-check'
     | 'remap-plan'
     | 'remap-run'
@@ -249,6 +268,10 @@ export interface RepairGuideArgs {
     | 'replace-retry-run'
     | 'owned-import-plan'
     | 'owned-import-run';
+  /** fix-plan: run the live release search (every indexer is asked). */
+  search?: boolean;
+  /** fix-census: shows read at the same time. */
+  concurrency?: number;
   parent?: OwnedImportParent;
   download?: string;
   conflictingDownload?: string;
@@ -381,6 +404,8 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
     command !== 'release-list' &&
     command !== 'release-grab' &&
     command !== 'queue-check' &&
+    command !== 'fix-plan' &&
+    command !== 'fix-census' &&
     command !== 'title-check' &&
     command !== 'remap-plan' &&
     command !== 'remap-run' &&
@@ -498,6 +523,14 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
         break;
       case '--json':
         args.json = true;
+        break;
+      case '--search':
+        args.search = true;
+        break;
+      case '--concurrency':
+        if (!value || !/^[1-4]$/.test(value)) throw new Error('--concurrency needs a number from 1 to 4');
+        args.concurrency = Number(value);
+        i += 1;
         break;
       case '--shift': {
         const m = /^(\d+):([+-]1)(?::(\d+))?$/.exec(value ?? '');
@@ -647,6 +680,15 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
         throw new Error(`unknown argument "${flag}"`);
     }
   }
+  if (command === 'fix-plan' || command === 'fix-census') {
+    const allowed = ['command', 'replaceFile', 'json', ...(command === 'fix-plan' ? ['tvdb', 'episode', 'search'] : ['concurrency'])];
+    if (args.replaceFile || Object.keys(args).some((k) => !allowed.includes(k)) || (command === 'fix-plan' && (args.tvdb === undefined || !args.episode))) {
+      throw new Error('fix-plan needs --tvdb and --episode, with only --search and --json; fix-census takes only --concurrency and --json');
+    }
+    return args;
+  }
+  if (args.search) throw new Error('--search is for fix-plan');
+  if (args.concurrency !== undefined) throw new Error('--concurrency is for fix-census');
   if (command === 'replace-part-plan' || command === 'replace-part-run') {
     const allowed = ['command', 'replaceFile', 'parent', 'part', 'digest', 'evidence'];
     if (Object.keys(args).some(k => !allowed.includes(k)) || args.parent?.kind !== 'fix' || !args.part ||
@@ -839,6 +881,119 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
   return args;
 }
 
+const FIX_CAUSE_TEXT: Record<FixCause, string> = {
+  on_its_way: 'a copy is already on its way',
+  download_stopped: 'a copy was found and its download has stopped',
+  search_running: 'Sonarr is searching for it now',
+  stuck_download: 'a finished download is stuck',
+  missing: 'the episode is missing',
+  same_as_another_episode: 'the file is likely the same as another episode',
+  named_for_another_episode: 'the file is named for another episode',
+  broken_file: 'the file is broken',
+  audio_starts_in_another_language: 'the sound starts in another language',
+  audio_missing: "neither English nor the show's own language is in the file",
+  no_english_subtitles: 'the sound is not English and the file has no English subtitles',
+  nothing_found: 'nothing found; a person says it is wrong',
+};
+
+const FIX_REMEDY_TEXT: Record<FixRemedy, string> = {
+  wait: 'wait for what is running, then look again',
+  import_check: 'check and import the download that is stuck',
+  get_a_copy: 'get a copy',
+  replace: 'get a different copy, check it, then swap it in',
+  audio_preference: "set the show's sound language in Plex",
+  subtitle_search: 'one subtitle search',
+  staff: 'hand it to staff before anything is downloaded',
+};
+
+const inMiB = (n: number | null) => (n === null ? 'size unknown' : `${(n / 1_048_576).toFixed(1)} MiB`);
+
+/** `fix-plan` in plain lines (exported for the test). */
+export function formatFixPlan(plan: EpisodeFixPlan): string {
+  const d = plan.diagnosis;
+  const lines = [`${plan.title}, ${plan.episodes.map((e) => e.label).join(' and ')}. This plan only reads; nothing was changed.`, ''];
+  lines.push(
+    plan.file
+      ? `File ${plan.file.id}: ${plan.file.size ?? 'unknown'} bytes, ${plan.file.runtimeSeconds ?? 'unknown'} seconds, ${plan.file.quality ?? 'unknown quality'}, group ${plan.file.group ?? 'unknown'}`
+      : 'File: none',
+  );
+  lines.push(`What is wrong: ${FIX_CAUSE_TEXT[d.cause]}`, `Fix would: ${FIX_REMEDY_TEXT[d.remedy]}`);
+  for (const b of d.before) lines.push(`First: ${b}`);
+  if (d.wrongContent) lines.push('The new copy must be named for this episode.');
+  if (d.needsLanguages.length > 0) lines.push(`The new copy must have one of: ${d.needsLanguages.join(', ')}`);
+  lines.push('', 'Evidence:');
+  for (const e of d.evidence) lines.push(`  ${e.source}: ${e.finding}. Shows: ${e.proves}.`);
+
+  if (plan.releases) {
+    const { ranked, dropped, otherEpisodes, searched } = plan.releases;
+    lines.push('', `Releases: ${searched} listed, ${ranked.length} could be used, ${dropped.length} dropped, ${otherEpisodes} for other episodes.`);
+    ranked.slice(0, 5).forEach((r, i) =>
+      lines.push(`  ${i === 0 ? 'would take' : `then ${i + 1}`}: ${r.title} (${r.quality ?? 'unknown quality'}, ${inMiB(r.sizeBytes)}, ${r.indexer ?? 'unknown indexer'}; name ${r.titleVerdict ?? 'silent'}${r.override ? '; needs an override' : ''})`),
+    );
+    if (ranked.length === 0) lines.push('  None can be used: the run would end with a ticket, and the current file would stay.');
+    const byReason = new Map<ReleaseDrop, typeof dropped>();
+    for (const x of dropped) byReason.set(x.why, [...(byReason.get(x.why) ?? []), x]);
+    for (const [why, list] of byReason) {
+      lines.push(`  dropped ${list.length}: ${RELEASE_DROP_TEXT[why]}`);
+      for (const x of list.slice(0, 3)) lines.push(`    ${x.title}${x.detail ? ` (${x.detail})` : ''}`);
+      if (list.length > 3) lines.push(`    and ${list.length - 3} more (--json lists all)`);
+    }
+  }
+
+  const p = plan.place;
+  if (p.kind !== 'not_needed') {
+    lines.push('');
+    if (p.kind === 'spare') {
+      lines.push(`Checked on: ${p.episode.label} (episode ${p.episode.episodeId}, ${p.episode.monitored ? 'monitored' : 'not monitored'}, ${p.episode.aired ? 'aired' : 'not aired'}); ${p.alternatives} other spare episode(s).`);
+    } else {
+      lines.push(`No place to check a copy: ${p.why}. This would go to staff before anything is downloaded.`);
+    }
+    const left = Object.entries(plan.sparesLeftOut);
+    if (left.length > 0) lines.push(`  Episodes with no file that were left out: ${left.map(([why, n]) => `${n} ${why.replaceAll('_', ' ')}`).join(', ')}`);
+  }
+  const s = plan.settings;
+  const onOff = (v: boolean | null) => (v === null ? 'unknown' : v ? 'on' : 'off');
+  lines.push('', `Sonarr: media info ${onOff(s.mediaInfoOn)}, recycle bin ${s.recycleBinSet ? 'set' : 'not set'}, unmonitor deleted episodes ${onOff(s.unmonitorsDeleted)}, hard links ${onOff(s.hardlinksOn)}`);
+  if (plan.couldNotTell.length > 0) {
+    lines.push('', 'Could not tell:');
+    for (const c of plan.couldNotTell) lines.push(`  ${c}`);
+  }
+  return lines.join('\n');
+}
+
+/** `fix-census` in plain lines (exported for the test). */
+export function formatFixCensus(c: FixCensus): string {
+  const lines = [
+    `Fix census: ${c.seriesRead} show(s) and ${c.files} episode file(s) read; nothing was changed.`,
+    '',
+    'Spare episodes',
+    `  no file, outside the airing window: ${c.spares.seriesWithPlain} show(s), ${c.spares.seriesWithPlainUnmonitored} with one that is not monitored`,
+    `  usable (also not queued${c.spares.seerrRead ? ', and nobody waits for the season in Seerr' : '; Seerr was not read, so none that would complete a season'}): ${c.spares.seriesWithUsable} show(s)`,
+    ...(c.spares.seerrRead ? [`    of these, ${c.spares.usableOnlyByCompletingASeason} only have a spare that would complete its season`] : []),
+    `  none usable: ${c.spares.seriesWithNone} show(s) (${c.spares.continuingWithNone} not ended), ${c.spares.filesInSeriesWithNone} file(s)`,
+    ...c.spares.largestWithNone.map((s) => `    ${s.title}: ${s.files} file(s)`),
+    '',
+    'Lengths',
+    `  unknown: ${c.runtimes.unknown} file(s)`,
+    `  same length to the second as another file of the season: ${c.runtimes.sameSecond} file(s)`,
+    `  length says nothing (2 or more others within a second): ${c.runtimes.lengthSaysNothing} file(s)`,
+    '',
+    'Pairs of files in one show with the same length',
+    ...c.twins.sameLengthPairsWithin.map((b) => (b.bytes === 0 ? `  exactly the same size: ${b.pairs} pair(s)` : `  at most ${(b.bytes / 1024).toLocaleString('en-US')} KiB apart: ${b.pairs} pair(s)`)),
+    `  at most 4 KiB apart with different lengths: ${c.twins.closeSizeOtherLength} pair(s)`,
+    '',
+    `Likely the same content (not proof): ${c.twins.pairs.length} pair(s)`,
+    `  ${c.twins.ignored} more within 4 KiB are not believed: the file has several look-alikes, or the show has many${c.twins.manyInShow.length > 0 ? ` (${c.twins.manyInShow.join(', ')})` : ''}`,
+    ...c.twins.pairs.map((t) => `  ${t.show}: ${t.a} and ${t.b}, ${t.sizeDifference} bytes apart, ${t.runtimeSeconds} seconds`),
+    '',
+    `Sonarr: recycle bin ${c.settings.recycleBinSet ? 'set' : 'not set'}, media info ${c.settings.mediaInfoOn ? 'on' : 'off or unknown'}, unmonitor deleted episodes ${c.settings.unmonitorsDeleted ? 'on' : 'off or unknown'}, hard links ${c.settings.hardlinksOn ? 'on' : 'off or unknown'}, search again after a failure ${c.settings.searchesAfterFailure ? 'on' : 'off'}`,
+    'Connections',
+    ...(c.connections.length === 0 ? ['  none'] : c.connections.map((n) => `  ${n.name} (${n.implementation}${n.tagged ? ', only tagged shows' : ''}): ${n.events.join(', ') || 'no events'}`)),
+  ];
+  if (c.seriesFailed.length > 0) lines.push('', `Could not read ${c.seriesFailed.length} show(s):`, ...c.seriesFailed.map((f) => `  ${f}`));
+  return lines.join('\n');
+}
+
 /** A Watch Carry's verification in plain lines: counts per server and account index, never a name (exported for the test). */
 export function formatCarryResult(result: WatchCarryResult): string {
   const lines: string[] = [];
@@ -935,6 +1090,18 @@ async function main(): Promise<number> {
     return 2;
   }
   const db = defaultDb;
+  if (args.command === 'fix-census') {
+    const report = await runFixCensus({
+      arr: arrClientBundleFromEnv(),
+      seerr: seerrIssueReaderFromEnv(),
+      concurrency: args.concurrency,
+      onProgress: (done, total) => {
+        if (done % 100 === 0 || done === total) console.error(`repair-guide: ${done} of ${total} shows read`);
+      },
+    });
+    console.log(args.json ? JSON.stringify(report, null, 2) : formatFixCensus(report));
+    return report.seriesFailed.length > 0 ? 1 : 0;
+  }
   if (args.command === 'replace-part-plan' || args.command === 'replace-part-run') {
     const request = { db, arr: arrClientBundleFromEnv(), actor: { kind: 'staff' as const },
       fixRequestId: args.parent!.id, partId: args.part! };
@@ -1329,6 +1496,12 @@ async function main(): Promise<number> {
     }
     const plan = await planEpisodeRemap({ ...target, claim, remapOn: true });
     console.log(JSON.stringify({ title: item.title, plan }, null, 2));
+    return 0;
+  }
+
+  if (args.command === 'fix-plan') {
+    const plan = await planEpisodeFix({ db, arr, seerr: seerrIssueReaderFromEnv(), mediaItemId: item.id, episodeId: scope.targetChildId!, search: args.search });
+    console.log(args.json ? JSON.stringify(plan, null, 2) : formatFixPlan(plan));
     return 0;
   }
 

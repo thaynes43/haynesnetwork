@@ -193,3 +193,50 @@ export const sonarrQueueRecordSchema = queueRecordBaseSchema.extend({
   seasonNumber: z.number().int().nullish(),
 });
 export type SonarrQueueRecord = z.infer<typeof sonarrQueueRecordSchema>;
+
+/**
+ * DESIGN-055 D-16 — the settings a Checked Swap depends on (`GET /config/mediamanagement`, MediaManagementConfigResource,
+ * Sonarr 4.0.20.3012). The recycle bin's path is reduced to whether one is set.
+ */
+export const sonarrMediaManagementSchema = z
+  .object({
+    recycleBin: z.string().nullish(),
+    enableMediaInfo: z.boolean().nullish(),
+    autoUnmonitorPreviouslyDownloadedEpisodes: z.boolean().nullish(),
+    copyUsingHardlinks: z.boolean().nullish(),
+  })
+  .transform((c) => ({
+    recycleBinSet: (c.recycleBin ?? '').trim() !== '',
+    mediaInfoOn: c.enableMediaInfo ?? null,
+    unmonitorsDeleted: c.autoUnmonitorPreviouslyDownloadedEpisodes ?? null,
+    hardlinksOn: c.copyUsingHardlinks ?? null,
+  }));
+export type SonarrMediaManagement = z.infer<typeof sonarrMediaManagementSchema>;
+
+/**
+ * DESIGN-055 D-16 — one Sonarr connection (`GET /notification`): its name, its kind and the events it takes. Its
+ * `fields` carry tokens and webhook URLs, so they are never parsed.
+ */
+export const sonarrConnectionSchema = z
+  .object({
+    name: z.string().nullish(),
+    implementation: z.string().nullish(),
+    tags: z.array(z.number().int()).nullish(),
+    onGrab: z.boolean().nullish(),
+    onDownload: z.boolean().nullish(),
+    onUpgrade: z.boolean().nullish(),
+    onImportComplete: z.boolean().nullish(),
+    onRename: z.boolean().nullish(),
+    onEpisodeFileDelete: z.boolean().nullish(),
+    onEpisodeFileDeleteForUpgrade: z.boolean().nullish(),
+    onManualInteractionRequired: z.boolean().nullish(),
+  })
+  .transform(({ name, implementation, tags, ...events }) => ({
+    name: name ?? '',
+    implementation: implementation ?? '',
+    tagged: (tags ?? []).length > 0,
+    events: Object.entries(events)
+      .filter(([, on]) => on === true)
+      .map(([event]) => event),
+  }));
+export type SonarrConnection = z.infer<typeof sonarrConnectionSchema>;

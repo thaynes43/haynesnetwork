@@ -1,8 +1,8 @@
 // ADR-109 / DESIGN-055 (PLAN-077 P1) — the Repair Guide's in-cluster tool parses its commands strictly: a read can never
 // be mistaken for a write, and `settings` writes only with --set / --known-issue.
 import { describe, expect, it } from 'vitest';
-import { formatAudioScan, formatCarryResult, formatReleaseList, formatSeasonPlan, formatTitleCheckBackfill, parseRepairGuideArgs } from '../src/scripts/repair-guide';
-import type { SeasonRemapView, WatchCarryResult } from '@hnet/domain';
+import { formatAudioScan, formatCarryResult, formatFixCensus, formatFixPlan, formatReleaseList, formatSeasonPlan, formatTitleCheckBackfill, parseRepairGuideArgs } from '../src/scripts/repair-guide';
+import type { EpisodeFixPlan, FixCensus, SeasonRemapView, WatchCarryResult } from '@hnet/domain';
 
 describe('repair-guide.ts arguments', () => {
   it('staff failed-grab retry derives scope only from the original Fix and requires physical discard proof', () => {
@@ -44,6 +44,19 @@ describe('repair-guide.ts arguments', () => {
     expect(parseRepairGuideArgs(['owned-import-run', '--parent', p, '--download', 'owned-dl', '--digest', 'abcdef012345',
       '--evidence', 'Physical episode and English audio confirmed'])).toMatchObject({ command: 'owned-import-run' });
   });
+  it('fix-plan reads one episode, searches only with --search; fix-census takes no title (DESIGN-055 D-16 step 1)', () => {
+    const plan = ['fix-plan', '--tvdb', '1', '--episode', 'S06E03'];
+    expect(parseRepairGuideArgs(plan)).toMatchObject({ command: 'fix-plan', tvdb: 1, episode: { season: 6, episode: 3 } });
+    expect((parseRepairGuideArgs(plan) as { search?: boolean }).search).toBeUndefined();
+    expect(parseRepairGuideArgs([...plan, '--search', '--json'])).toMatchObject({ search: true, json: true });
+    expect(() => parseRepairGuideArgs(['fix-plan', '--tvdb', '1', '--season', '6'])).toThrow(/needs --tvdb and --episode/);
+    expect(() => parseRepairGuideArgs([...plan, '--digest', 'abcdef012345'])).toThrow(/fix-plan needs/);
+    expect(parseRepairGuideArgs(['fix-census', '--concurrency', '3'])).toMatchObject({ command: 'fix-census', concurrency: 3 });
+    expect(() => parseRepairGuideArgs(['fix-census', '--concurrency', '20'])).toThrow(/1 to 4/);
+    expect(() => parseRepairGuideArgs(['fix-census', '--tvdb', '1'])).toThrow(/fix-census takes only/);
+    expect(() => parseRepairGuideArgs(['release-list', '--tvdb', '1', '--episode', 'S06E03', '--search'])).toThrow(/--search is for fix-plan/);
+  });
+
   it('preview a movie, an episode, a season with chosen episodes', () => {
     expect(parseRepairGuideArgs(['preview', '--tmdb', '769'])).toMatchObject({ command: 'preview', tmdb: 769 });
     expect(parseRepairGuideArgs(['preview', '--tvdb', '1', '--episode', 'S01E05'])).toMatchObject({
@@ -493,4 +506,78 @@ describe('repair-guide.ts arguments', () => {
     expect(()=>parseRepairGuideArgs(['replace-retry-plan','--parent',parent,'--failed-download','dl-actual','--episode','S01E13'])).toThrow();
   });
 
+});
+
+describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
+  const settings = { recycleBinSet: false, mediaInfoOn: true, unmonitorsDeleted: false, hardlinksOn: true };
+  const plan: EpisodeFixPlan = {
+    seriesId: 700,
+    title: 'Ghosts (US)',
+    episodes: [{ id: 603, label: 'S06E03' }],
+    file: { id: 9003, size: 2_429_379_257, runtimeSeconds: 1272, group: 'OLD', quality: 'WEBDL-1080p', names: [] },
+    diagnosis: {
+      cause: 'same_as_another_episode',
+      remedy: 'replace',
+      wrongContent: true,
+      needsLanguages: [],
+      before: [],
+      evidence: [{ source: 'twin', finding: "same length and 2,408 bytes apart from S06E01's file", proves: 'the two are likely the same' }],
+      twins: [{ fileId: 9001, episodes: 'S06E01', sizeDifference: 2408, runtimeSeconds: 1272 }],
+    },
+    releases: null,
+    place: { kind: 'spare', episode: { episodeId: 620, label: 'S06E20', monitored: true, aired: true }, alternatives: 1 },
+    sparesLeftOut: { would_complete_season: 2 },
+    settings,
+    couldNotTell: ['Which release it would take: no search was run.'],
+  };
+
+  it('says what is wrong, why, where a copy is checked, and what it could not tell', () => {
+    const text = formatFixPlan(plan);
+    expect(text).toContain('nothing was changed');
+    expect(text).toContain('What is wrong: the file is likely the same as another episode');
+    expect(text).toContain("2,408 bytes apart from S06E01's file");
+    expect(text).toContain('Checked on: S06E20');
+    expect(text).toContain('2 would complete season');
+    expect(text).toContain('Could not tell:\n  Which release');
+    expect(text).not.toContain('Releases:');
+  });
+
+  it('lists the release it would take, the drops by reason, and no place to check a copy', () => {
+    const dropped = [1, 2, 3, 4].map((n) => ({ title: `Old.${n}`, indexer: null, why: 'tried_before' as const, detail: null }));
+    const text = formatFixPlan({
+      ...plan,
+      releases: {
+        searched: 5,
+        otherEpisodes: 0,
+        dropped,
+        ranked: [{ key: 'k', title: 'New.S06E03', group: 'NEW', quality: 'WEBDL-1080p', sizeBytes: 1_048_576, indexer: 'I', titleVerdict: 'agrees', override: false }],
+      },
+      place: { kind: 'none', why: 'this show has no spare episode a run may use' },
+    });
+    expect(text).toContain('would take: New.S06E03 (WEBDL-1080p, 1.0 MiB, I; name agrees)');
+    expect(text).toContain('dropped 4: already tried in the last 30 days');
+    expect(text).toContain('and 1 more');
+    expect(text).toContain('This would go to staff before anything is downloaded');
+  });
+
+  it('prints the census with its failures', () => {
+    const census: FixCensus = {
+      seriesRead: 2,
+      seriesFailed: ['Broken Show: timed out'],
+      files: 7,
+      spares: { seriesWithPlain: 2, seriesWithPlainUnmonitored: 1, seriesWithUsable: 1, usableOnlyByCompletingASeason: 1, seerrRead: true, seriesWithNone: 1, continuingWithNone: 0, filesInSeriesWithNone: 3, largestWithNone: [{ title: 'Full', files: 3 }] },
+      runtimes: { unknown: 0, sameSecond: 4, lengthSaysNothing: 4 },
+      twins: { ignored: 9, manyInShow: ['Cops'], sameLengthPairsWithin: [{ bytes: 0, pairs: 0 }, { bytes: 4_096, pairs: 1 }], closeSizeOtherLength: 0, pairs: [{ show: 'Ghosts (US)', seriesId: 700, a: 'S06E03', b: 'S06E01', sizeDifference: 2408, runtimeSeconds: 1272 }] },
+      settings: { ...settings, searchesAfterFailure: false },
+      connections: [{ name: 'Chat', implementation: 'Discord', tagged: false, events: ['onGrab'] }],
+    };
+    const text = formatFixCensus(census);
+    expect(text).toContain('Ghosts (US): S06E03 and S06E01, 2408 bytes apart, 1272 seconds');
+    expect(text).toContain('at most 4 KiB apart: 1 pair(s)');
+    expect(text).toContain('9 more within 4 KiB are not believed');
+    expect(text).toContain('1 only have a spare that would complete its season');
+    expect(formatFixCensus({ ...census, spares: { ...census.spares, seerrRead: false } })).toContain('Seerr was not read');
+    expect(text).toContain('Chat (Discord): onGrab');
+    expect(text).toContain('Broken Show: timed out');
+  });
 });
