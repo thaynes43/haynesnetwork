@@ -18,7 +18,7 @@
 // Reflow-free (ADR-015): fixed 2:3 poster boxes, dim-in-place on refetch, a fixed-height sort row,
 // and skeleton tiles on first load.
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   arrowFor,
   cmpNum,
@@ -36,6 +36,8 @@ import {
   type WallView,
 } from '@/lib/library-views';
 import { WALL_VIEWS, registryFor, type ViewLevelKey } from '@/lib/library-view-registry';
+import { showTitleMatches } from '@/lib/search-elsewhere';
+import { SearchElsewhere, type SearchScope } from '@/components/search-elsewhere';
 import type { YtdlsubShow } from '@hnet/api';
 
 // The registry's wall-level keys (added_at / title) bound to the client-side field specs.
@@ -48,16 +50,32 @@ export function YtdlsubBrowser({
   library,
   label,
   stored,
+  searchScope,
 }: {
   library: 'peloton' | 'youtube';
   label: string;
   /** The caller's stored wall preference (null = none; undefined = still loading). */
   stored: WallView | null | undefined;
+  searchScope: SearchScope;
 }) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const [query, setQuery] = useState('');
+  // The search lives in the URL (?q=), like the other walls, so a link from another tab arrives with it filled in. The
+  // box is a local draft, written back after 250 ms; the filter itself reads the draft and stays instant.
+  const [query, setQuery] = useState(() => searchParams.get('q') ?? '');
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const params = new URLSearchParams(window.location.search);
+      if (query === (params.get('q') ?? '')) return;
+      if (query === '') params.delete('q');
+      else params.set('q', query);
+      router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+    }, 250);
+    return () => clearTimeout(t);
+    // Reads the live location; re-arming on query edits is the whole point.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query]);
 
   const entry = registryFor(`${library}:wall` as ViewLevelKey);
   const sortKeys = useMemo(() => entry.sorts.map((s) => s.key), [entry]);
@@ -113,8 +131,7 @@ export function YtdlsubBrowser({
 
   const shows = useMemo(() => {
     const rows = list.data?.items ?? [];
-    const q = query.trim().toLowerCase();
-    const filtered = q === '' ? rows : rows.filter((r) => r.title.toLowerCase().includes(q));
+    const filtered = rows.filter((r) => showTitleMatches(r.title, query));
     const spec = SORT_FIELDS[sort.field];
     if (spec === undefined) return filtered;
     return sortRowsClientSide(filtered, sortToken, {
@@ -176,9 +193,17 @@ export function YtdlsubBrowser({
         <section className="card empty-state" data-testid="ytdlsub-missing">
           <p className="muted">The {label} library isn’t on the server yet.</p>
         </section>
+      ) : shows.length === 0 && query.trim() !== '' ? (
+        <SearchElsewhere
+          open={library}
+          where={`in ${label}`}
+          query={query}
+          searching={false}
+          scope={searchScope}
+        />
       ) : shows.length === 0 ? (
         <section className="card empty-state">
-          <p>Nothing matches your search.</p>
+          <p>Nothing in {label} yet.</p>
         </section>
       ) : (
         <PosterGrid refreshing={refreshing} testId="ytdlsub-grid">

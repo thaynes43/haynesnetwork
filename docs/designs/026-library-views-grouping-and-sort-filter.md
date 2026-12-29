@@ -469,3 +469,59 @@ component (ADR-051 C-01).
   Books wall's facet-gating cases (audio-gated vs ebook-gated chips present/absent by the seeded work's
   formats) + the three Format seg states; the `audiobooks:*` level assertions are removed. Comics rows are
   unchanged (regression guard). See PRD R-231/R-167/R-165/R-169/R-170.
+
+## Amendment — 2026-12-29 (OP1559 — an empty search looks in the other tabs)
+
+People search in whichever tab is open. A show typed into Movies came back "Nothing matches your search", which reads
+as "we do not have it".
+
+### D-12 — Search across the caller's tabs, only when the open one is empty
+
+**What the person sees.** `Nothing in Movies matches “dune”.`, then one button per tab that has it, in tab order, with
+a count: `TV (1 match)`, `Books (3 matches)`. When the open tab itself has matches that its filters, a drill-in or a
+grouped view were hiding, it is listed too, under the name of its full list (`All movies (2 matches)`). When no tab has
+it, the card says so and offers what this account can use: Seerr with the search filled in (the caller's own Seerr
+card), and Book lists. There is no request path for music, so none is offered.
+
+If a tab could not be read, the card says that some tabs could not be checked before it suggests a request. When a
+category chip hides a matching collection, the card names the chip (`Nothing in Holiday collections matches “dune”.`)
+and the first button turns it off and keeps the search (`All collections (1 match)`). An open collection that is empty,
+or a link to one that is gone, says that about the collection, never about the whole tab.
+
+**Answers arrive at different times.** The counts come from our database; the Peloton and YouTube lists are live Plex
+reads that can hang. So those reads travel outside the tRPC batch (`skipBatch`), and count matches show as soon as the
+counts answer. Only "your other tabs don't have it either", with the request it leads to, waits for Plex. The card
+waits eight seconds for either kind of answer, then says that some tabs could not be checked. Nothing on screen moves for a late answer (ADR-015):
+links are only ever added after the ones shown, so Peloton and YouTube come after the counted tabs, together, and a
+match that turns up after the request suggestion goes below it. A person with one tab never reads about other tabs.
+
+**Access.** The rule is that a tab the person cannot open is never named, not even as a zero.
+
+- `library.searchCounts` returns only the tabs the caller has: Movies, TV and Music by ADR-047 (`visibleArrKinds` for
+  the tab AND `libraryAccessWhere` for the titles), Books and Comics by the `books` section. A tab the caller lacks is
+  absent from the answer.
+- Peloton and YouTube go through `ytdlsub.list`, which has its own gate (ADR-038, ADR-047).
+- The client lists only the tabs the server gave it for the tab strip.
+
+**Cost.** Nothing runs while the open tab has results, and nothing runs per keystroke.
+
+- The counts are asked once, after the open tab has settled on zero results and the typing has paused (250 ms before
+  the search, 400 ms more before the counts), and only for two letters or more. The answer is kept for one minute.
+- It is one grouped count over the ledger and one over the books, with the same predicates as `ledger.search` and
+  `books.search`, so a count equals what the tab then shows. A test holds them equal.
+- Peloton and YouTube have no stored table. The browser matches titles in the same list those tabs load, kept for five
+  minutes, by the same rule the tabs use.
+
+**Links (extends D-10).** A link carries `q` and names the view that lists titles: `view=flat` for Movies and Books,
+`view=hierarchy` for TV, `view=grouped&by=series` for Comics. Without it the tab would open in the person's saved view,
+and a wall of authors or collections cannot show a matching title. A link is a PUSH, like a tab. Changing tabs by hand
+is unchanged and still drops the search. The Peloton and YouTube search box now lives in `?q=` like every other wall.
+
+**Layout (ADR-015).** The answer is a `role="status"` region with room reserved for one line and one row of buttons. A
+longer answer (the two request buttons on a phone) grows the card downwards. Nothing sits below the card, so nothing
+moves.
+
+**Not built: one search box for every type.** The counts make it a small next step: a box above the tabs that keeps
+`q` across tab changes and shows each tab's count on the tab itself. It would run the count on every settled search
+rather than only on empty ones, would need the counts to fit in the tab strip on a phone without moving it, and changes
+what a tab change does to the search. That is an owner decision.

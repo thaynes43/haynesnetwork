@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appCodeOf, canTryAgain, describeGuideError, describeMutationError, downloadStopped } from '../app-error';
+import { appCodeOf, canTryAgain, copyInQueue, describeGuideError, describeMutationError } from '../app-error';
 import { expediteErrorAction } from '../trash';
 
 describe('appCode error surfacing (DESIGN-003 D-13)', () => {
@@ -76,11 +76,12 @@ describe('appCode error surfacing (DESIGN-003 D-13)', () => {
     expect(describeGuideError(refused)).toBe(refused.message);
   });
 
-  it('OP1559 M3: a refusal over a stopped download is told apart, so staff can be offered', () => {
-    expect(downloadStopped({ data: { appCode: 'FIX_REFUSED', refusal: 'download_stopped' } })).toBe(true);
-    expect(downloadStopped({ data: { appCode: 'FIX_REFUSED', refusal: 'on_its_way' } })).toBe(false);
-    expect(downloadStopped({ data: { appCode: 'FIX_REFUSED' } })).toBe(false);
-    expect(downloadStopped(null)).toBe(false);
+  it('OP1559 M3: a refusal over a copy in the queue is told apart from a failure, and a stopped one from a moving one', () => {
+    expect(copyInQueue({ data: { appCode: 'FIX_REFUSED', refusal: 'download_stopped' } })).toBe('download_stopped');
+    expect(copyInQueue({ data: { appCode: 'FIX_REFUSED', refusal: 'on_its_way' } })).toBe('on_its_way');
+    expect(copyInQueue({ data: { appCode: 'FIX_REFUSED', refusal: 'no_safe_replacement' } })).toBeNull();
+    expect(copyInQueue({ data: { appCode: 'FIX_REFUSED' } })).toBeNull();
+    expect(copyInQueue(null)).toBeNull();
   });
 
   it('OP1559: "Try again" is offered only where it can work', () => {

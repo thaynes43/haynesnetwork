@@ -112,7 +112,8 @@ exist at all: Phase 1 has **no role-mutation procedure**; Admin comes only from 
 
 ### D-03 — Transport conventions (mirroring the donor)
 
-- tRPC v11, `httpBatchLink`, React Query on the client; `createCallerFactory` for
+- tRPC v11, `httpBatchLink` (a query that may hang on another server opts out with `skipBatch`, 2026-12-29),
+  React Query on the client; `createCallerFactory` for
   server-component prefetch and integration tests.
 - **No wire transformer** (donor has none): procedures return plain-JSON-safe shapes;
   timestamps are emitted as ISO-8601 strings explicitly, never raw `Date` fields.

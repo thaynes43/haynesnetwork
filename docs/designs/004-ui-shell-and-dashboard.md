@@ -1,7 +1,7 @@
 # DESIGN-004: UI shell and dashboard (Phase 1)
 
 - **Status:** Accepted — presentation details partially superseded by DESIGN-006 (visual identity: brand mark, typeface, radii, tile geometry); the mechanism and structure here remain normative
-- **Last updated:** 2026-09-25 (D-26, the Haynes Quest card)
+- **Last updated:** 2026-12-29 (D-27, the current page in the top bar). Prior: 2026-09-25 (D-26, the Haynes Quest card)
 - **Satisfies:** PRD-001 R-10, R-12, R-14 (rendering side), R-60, R-61, R-66, AC-01, AC-04, AC-10, R-254/AC-32 (D-26); governed by ADR-005 (CSS-token theming via `data-theme`) and **ADR-012 (unified Role model)** — API consumed per DESIGN-003 / ADR-004 (API layer: tRPC v11).
 
 > **Amended by ADR-012 (2026-07-05):** the admin permissions UI is now role-based.
@@ -136,6 +136,9 @@ keys and brand string changed:
 - `:root` structural block unchanged (`--radius`, `--radius-sm`, `--space`, `--font`,
   `--scrollbar-size`, `--color-nav-active: var(--color-accent)`) except
   `--brand-name: 'haynesnetwork'`.
+
+> **2026-12-29 update:** one token was added, `--color-accent-text` (green used as text), and the light theme's
+> `--color-text-muted` was darkened. Values and reasons: DESIGN-006 D-04.
 
 The full required-token list is exactly demo-console's `REQUIRED_TOKENS` (accent,
 accent-contrast, bg, surface, surface-2, border, text, text-muted, topbar, nav-active,
@@ -1028,7 +1031,8 @@ id, grant row, or stored value changes — it is a labelling + placement change,
   2026-07-18, the only UNIVERSAL tooling item, so its separator now always renders; the rest unchanged
   from D-16) and Sign out follow below the separator. Every item shares the `usermenu__item` styling;
   navigating is a `<Link>` **push** (D-19).
-- **Active-state:** the universal bar carries **no** active-highlight mechanism (it never has), so a
+- **Active-state** _(amended 2026-12-29 by **D-27**: the entry for the current page is now marked; a route
+  outside the row still marks nothing)_**:** the universal bar carries **no** active-highlight mechanism (it never has), so a
   route that is no longer a tab — `/metrics`, `/integrations` — leaves **no** stale tab highlighted;
   that is the sane, tested treatment. Screen-level tab activeness stays where it belongs: exactly one
   active inner tab on a tabbed page (e.g. the Tickets page's `[Tickets] [Feed]`, #278 precedent).
@@ -1303,6 +1307,24 @@ insert, an existing card that wins, an all-apps Family role, the journal entry),
 `packages/domain/__tests__/effective-apps.test.ts` (a Family-role user's apps include the card; Admin
 sees it), and `packages/ui/__tests__/icons.test.tsx` (the new key renders a self-contained
 `currentColor` SVG).
+
+### D-27 — Amendment 2026-12-29 (site usability, OP1559) — the current page in the top bar
+
+The four entries looked the same on every page, so the bar never said where you were (usability audit, F-18 and ranked
+change 2). The entry for the current page is now marked.
+
+- **Which entry.** `navCurrent(pathname, href)` (`apps/web/lib/nav-current.ts`): `aria-current="page"` on the page
+  itself, `aria-current="true"` on a page inside its section (a title under Library, a ticket under Tickets). Home and
+  every page opened from the account menu mark nothing. **My Plex** (`/library/plex`) is one of those although its path
+  is under `/library`.
+- **How it looks.** `--color-accent-text` on a 12% green wash, keyed on `[aria-current]`, so the look and the
+  accessible state cannot disagree.
+- **Nothing moves (ADR-015).** Color only. Weight, size and padding are the same as the other entries, so the row still
+  fits 320 px.
+- **Unchanged.** The names, the order and the role gating of D-22 and D-23.
+
+Enforced by `apps/web/lib/__tests__/nav-current.test.ts` and `nav-restructure.spec.ts` (each entry marked in turn with
+identical boxes; `/metrics` and `/library/plex` mark nothing).
 
 ## Open questions
 

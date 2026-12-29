@@ -1,7 +1,7 @@
 # DESIGN-029: Integrations hub, the Goodreads sub-section, shelf chips, and the composed Library-Wanted
 
 - **Status:** Accepted
-- **Last updated:** 2026-10-07 (amendment 6: the Wanted detail's admin-only History, issue #792). Prior: 2026-07-14
+- **Last updated:** 2026-12-29 (D-04: the placeholder card is gone). Prior: 2026-10-07 (amendment 6: the Wanted detail's admin-only History, issue #792). Prior: 2026-07-14
 - **Satisfies:** PRD-001 R-188..R-191; governed by ADR-057 (hub + all-shelves acquisition + composed
   Wanted), ADR-055/056 (linking, requests, Kapowarr routing — unchanged), ADR-046 (mirror purity),
   ADR-051 (registry seam), ADR-015 (reflow-free), ADR-021 (section permissions). Supersedes the UI
@@ -67,7 +67,8 @@ Provider CARDS in the Trash-Overview whole-card-button idiom (`.hub-card`): the 
 the provider glyph, the Linked/Not-linked badge, and a reserved stat block (want-shelf coverage % +
 shelved-books count; a "first sync in progress" hint while pending; the not-linked hint otherwise), and
 PUSHES `/integrations/goodreads` (D-19). A dashed non-interactive ghost card names the saga's future
-providers — an honest placeholder, not a dead control.
+providers — an honest placeholder, not a dead control. _Amended 2026-12-29: that card is removed. It promised something
+with no date and gave a person nothing to do. A provider gets a card when it works._
 
 ### D-05 — The Goodreads sub-section (`/integrations/goodreads`)
 

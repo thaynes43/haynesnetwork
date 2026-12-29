@@ -115,6 +115,8 @@ test.describe('Integrations hub + Goodreads sub-section', () => {
     await openUserMenu(page);
     await page.getByRole('menuitem', { name: 'Integrations' }).click();
     await expect(page.getByTestId('integrations-hub')).toBeVisible();
+    // Every card is a real destination: Book lists and Goodreads, no placeholder for later.
+    await expect(page.getByTestId('integrations-hub').locator('.hub-card')).toHaveCount(2);
     await page.getByTestId('hub-card-goodreads').click();
     await expect(page).toHaveURL(/\/integrations\/goodreads/);
     await expect(page.getByTestId('integrations-link-card')).toBeVisible();

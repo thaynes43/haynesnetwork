@@ -240,6 +240,12 @@ test.describe('live *arr action feedback (ADR-028 / PLAN-015)', () => {
     await dialog.getByRole('button', { name: 'Submit fix' }).click();
     await expect(dialog).toContainText('A new copy of this episode is already on its way, so nothing was changed.', { timeout: 15_000 });
     await expect(dialog.locator('.action-progress')).toHaveCount(0);
+    // Good news, so not a red error, and nothing left to press that could only give the same answer.
+    await expect(dialog.locator('.status-note')).toBeVisible();
+    await expect(dialog.locator('.alert')).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: 'Submit fix' })).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Done' }).click();
+    await expect(dialog).toHaveCount(0);
 
     // Nothing was marked, deleted or searched, and no request holds the episode.
     expect(await stubArrCalls()).toEqual([]);

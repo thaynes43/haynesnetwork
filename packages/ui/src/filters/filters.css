@@ -47,7 +47,7 @@
 }
 .hnet-addbtn:hover {
   border-color: var(--color-accent);
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 
 /* ── the editable filter chip + its inline editor popover ──
@@ -65,16 +65,16 @@
   min-height: 36px;
   padding: 4px 8px 4px 14px;
   border-radius: 999px;
-  color: var(--fc, var(--color-accent));
+  color: var(--fc, var(--color-accent-text));
   border: 1px solid color-mix(in srgb, var(--fc, var(--color-accent)) 55%, var(--color-border));
   background: color-mix(in srgb, var(--fc, var(--color-accent)) 12%, transparent);
   white-space: nowrap;
   flex: none;
 }
-/* Light theme deepens the active-chip accent toward text (DESIGN-006 D-04: pure accent on a
-   near-white tint is ~2.3:1 — the same crispening the tile icons got). */
-[data-theme='hnet-light'] .hnet-filter-chip {
-  color: color-mix(in srgb, var(--fc, var(--color-accent)) 62%, var(--color-text));
+/* A per-value `--fc` tint has to be readable as text in the light theme too, so deepen it toward the text color.
+   The default green needs no help: --color-accent-text is already text-safe (DESIGN-006 D-04). */
+[data-theme='hnet-light'] .hnet-filter-chip[style*='--fc'] {
+  color: color-mix(in srgb, var(--fc) 62%, var(--color-text));
 }
 .hnet-filter-chip.is-empty {
   color: var(--color-text-muted);
@@ -202,11 +202,8 @@
   font-weight: 600;
   padding: 4px 6px 4px 12px;
   border-radius: 999px;
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   background: color-mix(in srgb, var(--color-accent) 12%, transparent);
-}
-[data-theme='hnet-light'] .hnet-chip-token {
-  color: color-mix(in srgb, var(--color-accent) 62%, var(--color-text)); /* D-04 contrast */
 }
 .hnet-chip-token-x {
   background: transparent;
@@ -289,6 +286,12 @@
 .hnet-ac-option:hover {
   background: var(--color-surface-2);
 }
+.hnet-ac-option.is-active,
+.hnet-efcell.filtered,
+.hnet-efcell.drill:hover {
+  /* Muted text on a wash takes the darker gray (DESIGN-006 D-04). */
+  --color-text-muted: var(--color-text-muted-on-tint);
+}
 .hnet-ac-option.is-active {
   background: color-mix(in srgb, var(--color-accent) 18%, transparent);
 }
@@ -321,7 +324,7 @@
   text-decoration: none;
 }
 .hnet-efcell.drill {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   font-weight: 600;
 }
 .hnet-efcell.drill::after {
@@ -403,14 +406,14 @@
 }
 .hnet-copybtn:hover {
   background: var(--color-surface-2);
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 .hnet-copybtn:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 1px;
 }
 .hnet-copybtn.copied {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 .hnet-copy-glyph {
   font-size: 12px;

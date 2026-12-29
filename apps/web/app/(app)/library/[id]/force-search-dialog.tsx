@@ -768,7 +768,7 @@ function ClassicForceSearchDialog({
             retryPending={search.isPending}
           />
           <p className="muted">
-            You can close this. The live status stays on the item until it finishes.
+            You can close this. The live status stays on the title until it finishes.
           </p>
           <div className="form-actions">
             <button type="button" className="btn primary" onClick={close}>

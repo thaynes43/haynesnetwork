@@ -9,6 +9,9 @@ export type ArrKindName = 'sonarr' | 'radarr' | 'lidarr';
 // detail view and both dialogs agree on the shape carried into the tRPC mutations.
 export type ActionScope = 'item' | 'show' | 'season' | 'episode' | 'artist' | 'album';
 
+/** Client mirror of @hnet/domain OPEN_FIX_STATUSES (this file never imports domain). */
+export const OPEN_FIX_STATUSES: ReadonlySet<string> = new Set(['pending', 'actioned', 'search_triggered']);
+
 export interface ActionTarget {
   scope: ActionScope;
   /** What the dialog names in its copy, e.g. 'S01E02 · Chapter 2' / 'Season 2' / a title. */
@@ -277,8 +280,10 @@ export function actionPhaseCopy(input: {
   progressPct?: number;
   etaSeconds?: number;
   message?: string;
-  /** The request is still open, so nothing can be tried again yet. */
+  /** A repair of this is still open, so nothing can be tried again from the app. */
   held?: boolean;
+  /** The file it had is known to be there still, as this text is shown. */
+  fileKept?: boolean;
 }): string {
   const manager = ARR_MANAGER_NAMES[input.kind] ?? 'the manager';
   switch (input.phase) {
@@ -302,7 +307,7 @@ export function actionPhaseCopy(input: {
       return 'Done. The new copy is in.';
     case 'nothing_found':
       return input.held
-        ? 'No release found yet. A repair of this is still open, so it cannot search again.'
+        ? `${input.fileKept ? 'No other copy was found. The current file is still there.' : 'No new copy was found.'} Staff can take it from here.`
         : 'No release found yet. You can try again later.';
     case 'stalled':
       return input.message

@@ -234,6 +234,8 @@ export function TrashSettingsClient({
       <h1 className="page-title">Trash settings</h1>
 
       <SafetyBanner
+        // Everybody who can open this page can edit what the banner is about (section Edit), so they get all of it.
+        detail="full"
         status={status.data}
         loading={status.isLoading}
         failed={status.error !== null}
