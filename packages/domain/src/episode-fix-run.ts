@@ -1,0 +1,619 @@
+// ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562) — THE FIX RUN'S SINGLE WRITER: every write to
+// episode_fix_runs and episode_fix_attempts, each with its entry in the Fix Request's `actions_taken` in the same
+// transaction (hard rule 6). It calls no *arr; the state machine that does is episode-fix-engine.ts.
+//
+// A worker owns a run through its lease. Every write made for a pass names the lease's owner and is refused once the
+// lease is lost, so a worker that slept through its lease cannot act on a run another one has taken over.
+//
+// The Fix Request stays at `actioned` for as long as the run is open: `completeFixRequests` closes only
+// `search_triggered` requests, and an import on the Staging Episode must never close one.
+import {
+  EPISODE_FIX_OPEN_STATES,
+  episodeFixAttempts,
+  episodeFixRuns,
+  fixRequests,
+  ledgerEvents,
+  roles,
+  tickets,
+  users,
+  type DbClient,
+  type EpisodeFixAttemptOutcome,
+  type EpisodeFixAttemptRow,
+  type EpisodeFixCall,
+  type EpisodeFixEnding,
+  type EpisodeFixFinalState,
+  type EpisodeFixOpenState,
+  type EpisodeFixRunRow,
+  type EpisodeFixState,
+  type FixReason,
+  type FixStatus,
+  type Transaction,
+} from '@hnet/db';
+import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { inTransaction, resolveDb } from './db-client';
+import { FixAlreadyOpenError, InvalidFixTransitionError, NotFoundError } from './errors';
+import { normalizeReleaseName } from './fix-guards';
+import { createFixRequest, OPEN_FIX_STATUSES, recordFixAction } from './fix-requests';
+import { addTicketReply, createTicket } from './tickets';
+
+/** Time per press (D-16's bounds, starting values). */
+export const EPISODE_FIX_DEADLINE_MS = 24 * 3_600_000;
+/** How long a worker owns a run without renewing. Every wait inside a pass renews it. */
+export const EPISODE_FIX_LEASE_MS = 5 * 60_000;
+export const EPISODE_FIX_BOUND_WINDOW_MS = 30 * 24 * 3_600_000;
+
+/** Another worker owns the run now, or it has ended. The pass stops at once; nothing was written. */
+export class EpisodeFixLeaseLostError extends Error {
+  readonly code = 'EPISODE_FIX_LEASE_LOST' as const;
+}
+
+/** Where a run may go from each state. A run may end from any open state; only `cleaning` ends in `completed`. */
+const NEXT: Record<EpisodeFixOpenState, readonly EpisodeFixOpenState[]> = {
+  diagnosing: ['remedy', 'choosing'],
+  remedy: ['diagnosing', 'choosing'],
+  choosing: ['grabbing'],
+  grabbing: ['downloading', 'choosing'],
+  downloading: ['staging', 'choosing'],
+  staging: ['checking', 'choosing'],
+  checking: ['exchanging', 'rejecting'],
+  rejecting: ['choosing'],
+  exchanging: ['cleaning', 'rejecting'],
+  cleaning: ['exchanging'],
+};
+
+const isOpenState = (s: EpisodeFixState): s is EpisodeFixOpenState => (EPISODE_FIX_OPEN_STATES as readonly string[]).includes(s);
+
+/** One run with every release it tried. `current` is the attempt it is working on. */
+export interface EpisodeFixRunRecord {
+  run: EpisodeFixRunRow;
+  attempts: EpisodeFixAttemptRow[];
+  current: EpisodeFixAttemptRow | null;
+  fix: { id: string; status: FixStatus; requesterId: string | null; targetLabel: string | null };
+}
+
+interface Owned {
+  db?: DbClient;
+  runId: string;
+  /** The lease's owner. */
+  owner: string;
+  now?: Date;
+}
+
+async function audit(tx: Transaction, run: Pick<EpisodeFixRunRow, 'id' | 'fixRequestId'>, step: string, at: Date, detail: Record<string, unknown> = {}): Promise<void> {
+  const entry = [{ step: `fix_run_${step}`, at: at.toISOString(), runId: run.id, ...detail }];
+  await tx
+    .update(fixRequests)
+    .set({ actionsTaken: sql`${fixRequests.actionsTaken} || ${JSON.stringify(entry)}::jsonb`, updatedAt: at })
+    .where(eq(fixRequests.id, run.fixRequestId));
+}
+
+/** The run, locked, open and owned by this worker. */
+async function owned(tx: Transaction, input: Owned): Promise<EpisodeFixRunRow> {
+  const now = input.now ?? new Date();
+  const [run] = await tx.select().from(episodeFixRuns).where(eq(episodeFixRuns.id, input.runId)).for('update');
+  if (!run) throw new NotFoundError(`Fix run ${input.runId} not found`);
+  if (run.finishedAt !== null || run.leaseOwner !== input.owner || run.leaseUntil === null || run.leaseUntil <= now) {
+    throw new EpisodeFixLeaseLostError(`Fix run ${run.id} is not this worker's any more`);
+  }
+  return run;
+}
+
+async function currentAttempt(tx: Transaction, runId: string): Promise<EpisodeFixAttemptRow> {
+  const [row] = await tx
+    .select()
+    .from(episodeFixAttempts)
+    .where(and(eq(episodeFixAttempts.runId, runId), isNull(episodeFixAttempts.outcome)))
+    .for('update');
+  if (!row) throw new InvalidFixTransitionError(`Fix run ${runId} has no release it is working on`);
+  return row;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Starting, reading, stopping
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface StartEpisodeFixRunInput {
+  db?: DbClient;
+  mediaItemId: string;
+  /** Null: started by staff from the in-cluster tool. */
+  requesterId: string | null;
+  requesterIsAdmin?: boolean;
+  seriesId: number;
+  seasonNumber: number;
+  /** The episode Fix was pressed on. */
+  episodeId: number;
+  /** Every episode of its file, in episode order. */
+  episodeIds: readonly number[];
+  /** The file as it is now: the only file this run may ever delete, beside the ones it staged itself. */
+  oldFile: { id: number; path: string; size: number } | null;
+  label: string;
+  now?: Date;
+}
+
+/**
+ * A press of Fix: one Fix Request and its run, or the open run of the same file (a second press joins it). The Fix
+ * Request's own guards apply: the hourly budget and one open request per episode.
+ */
+export async function startEpisodeFixRun(input: StartEpisodeFixRunInput): Promise<{ runId: string; fixRequestId: string; joined: boolean }> {
+  const now = input.now ?? new Date();
+  const leadEpisodeId = Math.min(...input.episodeIds);
+  if (!input.episodeIds.includes(input.episodeId)) throw new Error('startEpisodeFixRun: the episode is not one of its file');
+  return inTransaction(input.db, async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('episode_fix_runs'), ${input.seriesId}::integer)`);
+    const [open] = await tx
+      .select({ id: episodeFixRuns.id, fixRequestId: episodeFixRuns.fixRequestId })
+      .from(episodeFixRuns)
+      .where(
+        and(
+          eq(episodeFixRuns.seriesId, input.seriesId),
+          isNull(episodeFixRuns.finishedAt),
+          arrayOverlaps(episodeFixRuns.episodeIds, [...input.episodeIds]),
+        ),
+      )
+      .orderBy(asc(episodeFixRuns.createdAt))
+      .limit(1);
+    if (open) {
+      await audit(tx, { id: open.id, fixRequestId: open.fixRequestId }, 'joined', now, { requesterId: input.requesterId });
+      return { runId: open.id, fixRequestId: open.fixRequestId, joined: true };
+    }
+    // createFixRequest looks at the pressed episode only; the file's other episodes count here too.
+    const [other] = await tx
+      .select({ id: fixRequests.id })
+      .from(fixRequests)
+      .where(
+        and(
+          eq(fixRequests.mediaItemId, input.mediaItemId),
+          inArray(fixRequests.targetArrChildId, [...input.episodeIds]),
+          inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+        ),
+      )
+      .limit(1);
+    if (other) throw new FixAlreadyOpenError('A fix for this episode is already open.');
+    if (input.requesterId === null) await ticketAuthor(tx, null); // A run that fails must be able to file its ticket.
+    const fix = await createFixRequest({
+      db: tx,
+      mediaItemId: input.mediaItemId,
+      requesterId: input.requesterId,
+      requesterIsAdmin: input.requesterIsAdmin,
+      scope: 'episode',
+      targetArrChildId: input.episodeId,
+      targetLabel: input.label,
+      // `auto` is a FixRequestReason, stored but never offered. createFixRequest's input takes the wider type once the
+      // open change to fix-requests.ts (OP1559) has merged.
+      reason: 'auto' as unknown as FixReason,
+    });
+    const [run] = await tx
+      .insert(episodeFixRuns)
+      .values({
+        fixRequestId: fix.fixRequestId,
+        mediaItemId: input.mediaItemId,
+        seriesId: input.seriesId,
+        seasonNumber: input.seasonNumber,
+        leadEpisodeId,
+        episodeIds: [...input.episodeIds],
+        oldFileId: input.oldFile?.id ?? null,
+        oldPath: input.oldFile?.path ?? null,
+        oldSize: input.oldFile?.size ?? null,
+        stateAt: now,
+        deadlineAt: new Date(now.getTime() + EPISODE_FIX_DEADLINE_MS),
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+    if (!run) throw new Error('episode_fix_runs insert returned no row');
+    await recordFixAction({
+      db: tx,
+      fixRequestId: fix.fixRequestId,
+      transition: 'actioned',
+      pathTaken: 'checked_swap',
+      actions: [
+        {
+          step: 'fix_run_started',
+          at: now.toISOString(),
+          runId: run.id,
+          episodeIds: run.episodeIds,
+          oldFile: input.oldFile,
+        },
+      ],
+    });
+    return { runId: run.id, fixRequestId: fix.fixRequestId, joined: false };
+  });
+}
+
+export async function readEpisodeFixRun(input: { db?: DbClient; runId: string }): Promise<EpisodeFixRunRecord> {
+  const db = resolveDb(input.db);
+  const [row] = await db
+    .select({
+      run: episodeFixRuns,
+      fix: { id: fixRequests.id, status: fixRequests.status, requesterId: fixRequests.requesterId, targetLabel: fixRequests.targetLabel },
+    })
+    .from(episodeFixRuns)
+    .innerJoin(fixRequests, eq(fixRequests.id, episodeFixRuns.fixRequestId))
+    .where(eq(episodeFixRuns.id, input.runId));
+  if (!row) throw new NotFoundError(`Fix run ${input.runId} not found`);
+  const attempts = await db
+    .select()
+    .from(episodeFixAttempts)
+    .where(eq(episodeFixAttempts.runId, input.runId))
+    .orderBy(asc(episodeFixAttempts.attemptNo));
+  return { ...row, attempts, current: attempts.find((a) => a.outcome === null) ?? null };
+}
+
+/** The newest runs, open ones first. */
+export async function listEpisodeFixRuns(input: { db?: DbClient; openOnly?: boolean; limit?: number } = {}): Promise<EpisodeFixRunRow[]> {
+  return resolveDb(input.db)
+    .select()
+    .from(episodeFixRuns)
+    .where(input.openOnly ? isNull(episodeFixRuns.finishedAt) : undefined)
+    .orderBy(sql`${episodeFixRuns.finishedAt} IS NOT NULL`, desc(episodeFixRuns.createdAt))
+    .limit(input.limit ?? 20);
+}
+
+/** Ask an open run to stop. The worker does it; once the exchange has started it finishes instead. */
+export async function requestEpisodeFixStop(input: { db?: DbClient; runId: string; actorId: string | null; now?: Date }): Promise<{ state: EpisodeFixState; alreadyAsked: boolean }> {
+  const now = input.now ?? new Date();
+  return inTransaction(input.db, async (tx) => {
+    const [run] = await tx.select().from(episodeFixRuns).where(eq(episodeFixRuns.id, input.runId)).for('update');
+    if (!run) throw new NotFoundError(`Fix run ${input.runId} not found`);
+    if (run.finishedAt !== null) throw new InvalidFixTransitionError(`Fix run ${run.id} has already ended (${run.state})`);
+    if (run.stopRequestedAt !== null) return { state: run.state, alreadyAsked: true };
+    await tx.update(episodeFixRuns).set({ stopRequestedAt: now, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'stop_requested', now, { actorId: input.actorId, state: run.state });
+    return { state: run.state, alreadyAsked: false };
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The lease
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Take the next run to advance. Only the oldest open run of a series is ever active, so two runs never use one show's
+ * spare episodes or commands at the same time. A run another worker owns is left alone, and so are the series behind it.
+ */
+export async function claimEpisodeFixRun(input: { db?: DbClient; owner: string; except?: ReadonlySet<string>; now?: Date }): Promise<string | null> {
+  const now = input.now ?? new Date();
+  return inTransaction(input.db, async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('episode_fix_runs'), hashtext('claim'))`);
+    const open = await tx
+      .select({ id: episodeFixRuns.id, seriesId: episodeFixRuns.seriesId, leaseUntil: episodeFixRuns.leaseUntil })
+      .from(episodeFixRuns)
+      .where(isNull(episodeFixRuns.finishedAt))
+      .orderBy(asc(episodeFixRuns.createdAt), asc(episodeFixRuns.id));
+    const seen = new Set<number>();
+    for (const run of open) {
+      if (seen.has(run.seriesId)) continue;
+      seen.add(run.seriesId);
+      if (input.except?.has(run.id) || (run.leaseUntil !== null && run.leaseUntil > now)) continue;
+      await tx
+        .update(episodeFixRuns)
+        .set({ leaseOwner: input.owner, leaseUntil: new Date(now.getTime() + EPISODE_FIX_LEASE_MS) })
+        .where(eq(episodeFixRuns.id, run.id));
+      return run.id;
+    }
+    return null;
+  });
+}
+
+export async function renewEpisodeFixLease(input: Owned): Promise<void> {
+  const now = input.now ?? new Date();
+  await inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    await tx.update(episodeFixRuns).set({ leaseUntil: new Date(now.getTime() + EPISODE_FIX_LEASE_MS) }).where(eq(episodeFixRuns.id, run.id));
+  });
+}
+
+/** Give the run back at the end of a pass. A lease that is already someone else's is left alone. */
+export async function releaseEpisodeFixLease(input: Owned): Promise<void> {
+  await resolveDb(input.db)
+    .update(episodeFixRuns)
+    .set({ leaseOwner: null, leaseUntil: null })
+    .where(and(eq(episodeFixRuns.id, input.runId), eq(episodeFixRuns.leaseOwner, input.owner)));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Moving on
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface EpisodeFixRunPatch {
+  diagnosis?: Record<string, unknown>;
+  stagingEpisodeIds?: number[];
+  /** The old file's new id after this run itself linked it again. Its path and size never change. */
+  oldFileId?: number;
+}
+
+/** Move the run to another open state. */
+export async function moveEpisodeFixRun(input: Owned & { to: EpisodeFixOpenState; set?: EpisodeFixRunPatch; note?: Record<string, unknown> }): Promise<void> {
+  const now = input.now ?? new Date();
+  await inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    if (!isOpenState(run.state) || !NEXT[run.state].includes(input.to)) {
+      throw new InvalidFixTransitionError(`Fix run ${run.id} cannot go '${run.state}' → '${input.to}'`);
+    }
+    await tx.update(episodeFixRuns).set({ ...input.set, state: input.to, stateAt: now, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'state', now, { from: run.state, to: input.to, ...input.set, ...input.note });
+  });
+}
+
+/** Record facts without changing the state. */
+export async function patchEpisodeFixRun(input: Owned & { set: EpisodeFixRunPatch }): Promise<void> {
+  const now = input.now ?? new Date();
+  await inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    await tx.update(episodeFixRuns).set({ ...input.set, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'facts', now, { ...input.set });
+  });
+}
+
+/** Save the next release, before anything is sent for it. The run is then `grabbing`. */
+export async function openEpisodeFixAttempt(
+  input: Owned & {
+    stagingEpisodeIds: number[];
+    release: { guid: string; indexerId: number; title: string; body: Record<string, unknown> };
+    note?: Record<string, unknown>;
+  },
+): Promise<void> {
+  const now = input.now ?? new Date();
+  await inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    if (run.state !== 'choosing') throw new InvalidFixTransitionError(`Fix run ${run.id} is not choosing`);
+    const [last] = await tx
+      .select({ no: sql<number>`coalesce(max(${episodeFixAttempts.attemptNo}), 0)::int` })
+      .from(episodeFixAttempts)
+      .where(eq(episodeFixAttempts.runId, run.id));
+    const attemptNo = (last?.no ?? 0) + 1;
+    await tx.insert(episodeFixAttempts).values({
+      runId: run.id,
+      attemptNo,
+      guid: input.release.guid,
+      indexerId: input.release.indexerId,
+      releaseTitle: input.release.title,
+      normalizedTitle: normalizeReleaseName(input.release.title),
+      release: input.release.body,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await tx
+      .update(episodeFixRuns)
+      .set({ state: 'grabbing', stateAt: now, updatedAt: now, stagingEpisodeIds: input.stagingEpisodeIds })
+      .where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'state', now, {
+      from: run.state,
+      to: 'grabbing',
+      attemptNo,
+      release: input.release.title,
+      stagingEpisodeIds: input.stagingEpisodeIds,
+      ...input.note,
+    });
+  });
+}
+
+export interface EpisodeFixAttemptPatch {
+  grabbed?: boolean;
+  downloadId?: string;
+  downloadedAt?: Date;
+  progressAt?: Date;
+  progressLeft?: number | null;
+  missingSince?: Date | null;
+  downloadSize?: number;
+  stagedFileId?: number | null;
+  stagedPath?: string | null;
+  stagedSize?: number | null;
+  checks?: Record<string, unknown>;
+}
+
+/** Facts about the current release. A bare progress tick (how much is left, not listed since) leaves no audit entry. */
+export async function patchEpisodeFixAttempt(input: Owned & { set: EpisodeFixAttemptPatch }): Promise<void> {
+  const now = input.now ?? new Date();
+  await inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    const attempt = await currentAttempt(tx, run.id);
+    await tx.update(episodeFixAttempts).set({ ...input.set, updatedAt: now }).where(eq(episodeFixAttempts.id, attempt.id));
+    const { progressAt: _at, progressLeft: _left, missingSince: _missing, ...facts } = input.set;
+    if (Object.keys(facts).length > 0) await audit(tx, run, 'facts', now, { attemptNo: attempt.attemptNo, ...facts });
+  });
+}
+
+/** Save what is about to be sent. The returned id names the call in `settleEpisodeFixCall`. */
+export async function beginEpisodeFixCall(input: Owned & { kind: string; intent: Record<string, unknown> }): Promise<string> {
+  const now = input.now ?? new Date();
+  return inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    const attempt = await currentAttempt(tx, run.id);
+    const id = `${input.kind}-${attempt.calls.length + 1}`;
+    const call: EpisodeFixCall = { id, kind: input.kind, at: now.toISOString(), intent: input.intent };
+    await tx
+      .update(episodeFixAttempts)
+      .set({ calls: [...attempt.calls, call], updatedAt: now })
+      .where(eq(episodeFixAttempts.id, attempt.id));
+    await audit(tx, run, 'call', now, { attemptNo: attempt.attemptNo, call: id, intent: input.intent });
+    return id;
+  });
+}
+
+/** Save what the read-back found. A call keeps its first result. */
+export async function settleEpisodeFixCall(input: Owned & { callId: string; result: Record<string, unknown> }): Promise<void> {
+  const now = input.now ?? new Date();
+  await inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    const attempt = await currentAttempt(tx, run.id);
+    if (!attempt.calls.some((c) => c.id === input.callId && c.result === undefined)) return;
+    await tx
+      .update(episodeFixAttempts)
+      .set({
+        calls: attempt.calls.map((c) => (c.id === input.callId ? { ...c, result: input.result, resultAt: now.toISOString() } : c)),
+        updatedAt: now,
+      })
+      .where(eq(episodeFixAttempts.id, attempt.id));
+    await audit(tx, run, 'result', now, { attemptNo: attempt.attemptNo, call: input.callId, result: input.result });
+  });
+}
+
+/** This release is done with; the run chooses again. Only the final `used` leaves the run where it is (see finish). */
+export async function closeEpisodeFixAttempt(input: Owned & { outcome: Exclude<EpisodeFixAttemptOutcome, 'used'>; reason: string }): Promise<void> {
+  const now = input.now ?? new Date();
+  await inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    if (!isOpenState(run.state) || !NEXT[run.state].includes('choosing')) {
+      throw new InvalidFixTransitionError(`Fix run ${run.id} cannot go '${run.state}' → 'choosing'`);
+    }
+    const attempt = await currentAttempt(tx, run.id);
+    await tx
+      .update(episodeFixAttempts)
+      .set({ outcome: input.outcome, outcomeReason: input.reason, updatedAt: now })
+      .where(eq(episodeFixAttempts.id, attempt.id));
+    await tx.update(episodeFixRuns).set({ state: 'choosing', stateAt: now, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'state', now, { from: run.state, to: 'choosing', attemptNo: attempt.attemptNo, outcome: input.outcome, reason: input.reason });
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Ending
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Decide how the run ends. The first decision stands; the run ends once nothing of its own is left in Sonarr. */
+export async function setEpisodeFixEnding(input: Owned & { ending: Omit<EpisodeFixEnding, 'at'> }): Promise<EpisodeFixEnding> {
+  const now = input.now ?? new Date();
+  return inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    if (run.ending) return run.ending;
+    const ending: EpisodeFixEnding = { ...input.ending, at: now.toISOString() };
+    await tx.update(episodeFixRuns).set({ ending, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'ending', now, { from: run.state, to: ending.state, reason: ending.reason });
+    return ending;
+  });
+}
+
+/**
+ * Who a run's ticket is from: the person who pressed Fix, else (a run staff started from the tool) the longest-standing
+ * admin. Tickets need an author, and the tool acts for the admins.
+ */
+async function ticketAuthor(tx: Transaction, requesterId: string | null): Promise<string> {
+  if (requesterId !== null) return requesterId;
+  const [admin] = await tx
+    .select({ id: users.id })
+    .from(users)
+    .innerJoin(roles, eq(roles.id, users.roleId))
+    .where(eq(roles.isAdmin, true))
+    .orderBy(asc(users.createdAt), asc(users.id))
+    .limit(1);
+  if (!admin) throw new NotFoundError('No admin account to file a Fix ticket under');
+  return admin.id;
+}
+
+const FIX_STATUS: Record<EpisodeFixFinalState, FixStatus> = {
+  completed: 'completed',
+  not_fixed: 'failed',
+  superseded: 'failed',
+  needs_staff: 'failed',
+  stopped: 'closed_manually',
+};
+
+/**
+ * End the run: its ticket, the run, its attempt and its Fix Request in one transaction, so "we've told the staff" is
+ * never shown without a ticket. The episode's open ticket gets a reply; else a new one is filed. A Fix Request someone
+ * closed meanwhile keeps the state they gave it.
+ */
+export async function finishEpisodeFixRun(
+  input: Owned & {
+    state: EpisodeFixFinalState;
+    reason: string;
+    ticket: { title: string; body: string; season: number; episode: number } | null;
+    adminEmail?: string;
+  },
+): Promise<{ ticketId: string | null }> {
+  const now = input.now ?? new Date();
+  return inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    if (input.state === 'completed' && run.state !== 'cleaning') {
+      throw new InvalidFixTransitionError(`Fix run ${run.id} cannot go '${run.state}' → 'completed'`);
+    }
+    const [fix] = await tx.select().from(fixRequests).where(eq(fixRequests.id, run.fixRequestId)).for('update');
+    if (!fix) throw new NotFoundError(`Fix request ${run.fixRequestId} not found`);
+
+    let ticketId: string | null = null;
+    if (input.ticket) {
+      const authorId = await ticketAuthor(tx, fix.requesterId);
+      const [open] = await tx
+        .select({ id: tickets.id })
+        .from(tickets)
+        .where(
+          and(
+            eq(tickets.mediaItemId, run.mediaItemId),
+            eq(tickets.targetKind, 'episode'),
+            inArray(tickets.targetChildId, run.episodeIds),
+            inArray(tickets.status, ['open', 'in_progress']),
+          ),
+        )
+        .orderBy(asc(tickets.createdAt))
+        .limit(1);
+      if (open) {
+        await addTicketReply({ db: tx, ticketId: open.id, authorId, body: input.ticket.body, now });
+        ticketId = open.id;
+      } else {
+        const ticket = await createTicket({
+          db: tx,
+          authorId,
+          title: input.ticket.title,
+          body: input.ticket.body,
+          category: 'other',
+          mediaItemId: run.mediaItemId,
+          target: {
+            kind: 'episode',
+            childId: fix.targetArrChildId ?? run.leadEpisodeId,
+            season: input.ticket.season,
+            episode: input.ticket.episode,
+            label: fix.targetLabel ?? '',
+          },
+          now,
+          adminEmail: input.adminEmail,
+        });
+        ticketId = ticket.id;
+      }
+    }
+
+    await tx
+      .update(episodeFixAttempts)
+      .set({ outcome: input.state === 'completed' ? 'used' : 'abandoned', outcomeReason: input.reason, updatedAt: now })
+      .where(and(eq(episodeFixAttempts.runId, run.id), isNull(episodeFixAttempts.outcome)));
+    await tx
+      .update(episodeFixRuns)
+      .set({ state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, ticketId, leaseOwner: null, leaseUntil: null })
+      .where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'ended', now, { from: run.state, to: input.state, reason: input.reason, ticketId });
+    if ((OPEN_FIX_STATUSES as readonly string[]).includes(fix.status)) {
+      await tx.update(fixRequests).set({ status: FIX_STATUS[input.state], updatedAt: now }).where(eq(fixRequests.id, fix.id));
+      if (input.state !== 'stopped') {
+        await tx.insert(ledgerEvents).values({
+          mediaItemId: run.mediaItemId,
+          eventType: input.state === 'completed' ? 'fix_completed' : 'fix_failed',
+          source: 'app',
+          occurredAt: now,
+          payload: { fixRequestId: fix.id, runId: run.id, outcome: input.state },
+        });
+      }
+    }
+    return { ticketId };
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// What earlier runs did
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Every release tried for these episodes in the last 30 days, by any run, this one included. */
+export async function recentEpisodeFixAttempts(input: { db?: DbClient; seriesId: number; episodeIds: readonly number[]; now?: Date }): Promise<{ titles: string[]; guids: string[]; downloads: number }> {
+  const since = new Date((input.now ?? new Date()).getTime() - EPISODE_FIX_BOUND_WINDOW_MS);
+  const rows = await resolveDb(input.db)
+    .select({ title: episodeFixAttempts.releaseTitle, guid: episodeFixAttempts.guid, grabbed: episodeFixAttempts.grabbed })
+    .from(episodeFixAttempts)
+    .innerJoin(episodeFixRuns, eq(episodeFixRuns.id, episodeFixAttempts.runId))
+    .where(
+      and(
+        eq(episodeFixRuns.seriesId, input.seriesId),
+        arrayOverlaps(episodeFixRuns.episodeIds, [...input.episodeIds]),
+        gte(episodeFixAttempts.createdAt, since),
+      ),
+    );
+  return { titles: rows.map((r) => r.title), guids: rows.map((r) => r.guid), downloads: rows.filter((r) => r.grabbed).length };
+}

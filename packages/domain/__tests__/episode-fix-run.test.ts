@@ -1,0 +1,263 @@
+// DESIGN-055 D-16 (OpenProject #1562) — the Fix Run's single writer: one open run per file, the lease, the state order, and
+// an audit entry in the Fix Request in the same transaction as every change.
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  episodeFixAttempts,
+  episodeFixRuns,
+  fixRequests,
+  ledgerEvents,
+  notificationOutbox,
+  roles,
+  ticketReplies,
+  tickets,
+} from '@hnet/db';
+import { eq } from 'drizzle-orm';
+import {
+  EPISODE_FIX_LEASE_MS,
+  EpisodeFixLeaseLostError,
+  beginEpisodeFixCall,
+  claimEpisodeFixRun,
+  closeEpisodeFixAttempt,
+  closeFixManually,
+  finishEpisodeFixRun,
+  moveEpisodeFixRun,
+  openEpisodeFixAttempt,
+  patchEpisodeFixAttempt,
+  readEpisodeFixRun,
+  recentEpisodeFixAttempts,
+  releaseEpisodeFixLease,
+  renewEpisodeFixLease,
+  requestEpisodeFixStop,
+  setEpisodeFixEnding,
+  settleEpisodeFixCall,
+  startEpisodeFixRun,
+  type StartEpisodeFixRunInput,
+  upsertMediaItemsBatch,
+} from '../src/index';
+import { bootMigratedDb, createUser, type TestDb } from './helpers';
+
+const SERIES = 77;
+const NOW = new Date('2026-12-29T12:00:00Z');
+const later = (ms: number) => new Date(NOW.getTime() + ms);
+const ME = 'worker-a';
+
+let t: TestDb;
+let mediaItemId: string;
+let admin: string;
+
+beforeAll(async () => {
+  t = await bootMigratedDb();
+  await upsertMediaItemsBatch({
+    db: t.db,
+    arrKind: 'sonarr',
+    items: [{ arrItemId: SERIES, tvdbId: 1, title: 'Some Show', sortTitle: 'some show', monitored: true, qualityProfileId: 1, qualityProfileName: 'Any', rootFolder: '/tv' }],
+  });
+  mediaItemId = (await t.db.query.mediaItems.findMany())[0]!.id;
+  const [role] = await t.db.select().from(roles).where(eq(roles.isAdmin, true));
+  admin = (await createUser(t.db, { roleId: role!.id })).id;
+}, 240_000);
+afterAll(async () => {
+  await t?.stop();
+});
+beforeEach(async () => {
+  await t.db.delete(episodeFixAttempts);
+  await t.db.delete(episodeFixRuns);
+  await t.db.delete(ledgerEvents);
+  await t.db.delete(fixRequests);
+  await t.db.delete(notificationOutbox);
+  await t.db.delete(tickets);
+});
+
+const start = (o: Partial<StartEpisodeFixRunInput> = {}) =>
+  startEpisodeFixRun({
+    db: t.db,
+    mediaItemId,
+    requesterId: null,
+    seriesId: SERIES,
+    seasonNumber: 1,
+    episodeId: 3,
+    episodeIds: [3],
+    oldFile: { id: 30, path: '/tv/Some Show/S01E03.mkv', size: 1000 },
+    label: 'S01E03 · Three',
+    now: NOW,
+    ...o,
+  });
+const own = (runId: string, now = NOW) => ({ db: t.db, runId, owner: ME, now });
+const claim = (now = NOW, owner = ME) => claimEpisodeFixRun({ db: t.db, owner, now });
+const audit = async (fixRequestId: string) => (await t.db.select().from(fixRequests).where(eq(fixRequests.id, fixRequestId)))[0]!;
+const RELEASE = { guid: 'g1', indexerId: 1, title: 'Some.Show.S01E03.1080p.WEB-GRP', body: { quality: {}, languages: [] } };
+/** A run of ours with one release open, in `grabbing`. */
+async function grabbing() {
+  const run = await start();
+  await claim();
+  await moveEpisodeFixRun({ ...own(run.runId), to: 'choosing', set: { diagnosis: { cause: 'nothing_found' } } });
+  await openEpisodeFixAttempt({ ...own(run.runId), stagingEpisodeIds: [5], release: RELEASE });
+  return run;
+}
+
+describe('starting and joining', () => {
+  it('opens one Fix Request and one run, with the file as it is now', async () => {
+    const started = await start();
+    const { run, fix } = await readEpisodeFixRun({ db: t.db, runId: started.runId });
+    expect(run).toMatchObject({ state: 'diagnosing', leadEpisodeId: 3, oldFileId: 30, oldPath: '/tv/Some Show/S01E03.mkv', oldSize: 1000, finishedAt: null });
+    expect(run.deadlineAt).toEqual(later(24 * 3_600_000));
+    expect(fix.status).toBe('actioned');
+    const row = await audit(started.fixRequestId);
+    expect(row).toMatchObject({ reason: 'auto', pathTaken: 'checked_swap', targetArrChildId: 3 });
+    expect(row.actionsTaken.map((a) => a.step)).toEqual(['created', 'fix_run_started']);
+    expect((await t.db.select().from(ledgerEvents)).map((e) => e.eventType).sort()).toEqual(['fix_actioned', 'fix_requested']);
+  });
+
+  it('joins the open run of the same file, from either episode of a pair, also when two people press at once', async () => {
+    const [a, b] = await Promise.all([start({ episodeIds: [3, 4] }), start({ episodeId: 4, episodeIds: [3, 4] })]);
+    expect(a!.runId).toBe(b!.runId);
+    expect([a!.joined, b!.joined].sort()).toEqual([false, true]);
+    expect(await t.db.select().from(episodeFixRuns)).toHaveLength(1);
+    expect((await audit(a!.fixRequestId)).actionsTaken.at(-1)!.step).toBe('fix_run_joined');
+  });
+
+  it('refuses while another Fix is open on any episode of the file', async () => {
+    await start({ episodeId: 4, episodeIds: [4] });
+    await t.db.delete(episodeFixRuns);
+    await expect(start({ episodeIds: [3, 4] })).rejects.toThrow('already open');
+  });
+
+  it('refuses a staff run that could never file its ticket', async () => {
+    const [role] = await t.db.select().from(roles).where(eq(roles.isDefault, true));
+    const users = (await import('@hnet/db')).users;
+    await t.db.update(users).set({ roleId: role!.id }).where(eq(users.id, admin));
+    try {
+      await expect(start()).rejects.toThrow('No admin account');
+      expect(await t.db.select().from(fixRequests)).toHaveLength(0);
+    } finally {
+      const [adminRole] = await t.db.select().from(roles).where(eq(roles.isAdmin, true));
+      await t.db.update(users).set({ roleId: adminRole!.id }).where(eq(users.id, admin));
+    }
+  });
+});
+
+describe('the lease', () => {
+  it('gives a run to one worker, and to another only after it lapsed', async () => {
+    const { runId } = await start();
+    const got = await Promise.all([claim(NOW, 'a'), claim(NOW, 'b')]);
+    expect(got.filter(Boolean)).toEqual([runId]);
+    expect(await claim(later(EPISODE_FIX_LEASE_MS - 1), 'c')).toBeNull();
+    expect(await claim(later(EPISODE_FIX_LEASE_MS), 'c')).toBe(runId);
+  });
+
+  it('refuses every write of a worker that lost its lease', async () => {
+    const { runId } = await grabbing();
+    const late = later(EPISODE_FIX_LEASE_MS);
+    await claim(late, 'worker-b');
+    for (const write of [
+      () => renewEpisodeFixLease(own(runId, late)),
+      () => moveEpisodeFixRun({ ...own(runId, late), to: 'downloading' }),
+      () => beginEpisodeFixCall({ ...own(runId, late), kind: 'grab', intent: {} }),
+      () => patchEpisodeFixAttempt({ ...own(runId, late), set: { grabbed: true } }),
+      () => setEpisodeFixEnding({ ...own(runId, late), ending: { state: 'not_fixed', reason: 'x', ticket: false } }),
+      () => finishEpisodeFixRun({ ...own(runId, late), state: 'not_fixed', reason: 'x', ticket: null }),
+    ]) await expect(write()).rejects.toThrow(EpisodeFixLeaseLostError);
+    await releaseEpisodeFixLease(own(runId, late));
+    expect((await readEpisodeFixRun({ db: t.db, runId })).run.leaseOwner).toBe('worker-b');
+  });
+
+  it('lets only the oldest open run of a series advance', async () => {
+    const first = await start();
+    const second = await start({ episodeId: 9, episodeIds: [9], now: later(1000) });
+    expect(await claim(later(2000))).toBe(first.runId);
+    expect(await claim(later(2000), 'b')).toBeNull();
+    await releaseEpisodeFixLease(own(first.runId));
+    expect(await claimEpisodeFixRun({ db: t.db, owner: ME, except: new Set([first.runId]), now: later(3000) })).toBeNull();
+    await claim(later(3000));
+    await finishEpisodeFixRun({ ...own(first.runId, later(3000)), state: 'stopped', reason: 'x', ticket: null });
+    expect(await claim(later(4000))).toBe(second.runId);
+  });
+});
+
+describe('moving on', () => {
+  it('writes an audit entry with every change, and keeps the Fix Request at actioned', async () => {
+    const { runId, fixRequestId } = await grabbing();
+    const id = await beginEpisodeFixCall({ ...own(runId), kind: 'grab', intent: { guid: 'g1' } });
+    await patchEpisodeFixAttempt({ ...own(runId), set: { progressAt: NOW, progressLeft: 5 } });
+    await patchEpisodeFixAttempt({ ...own(runId), set: { grabbed: true, downloadId: 'dl' } });
+    await settleEpisodeFixCall({ ...own(runId), callId: id, result: { ok: true } });
+    await settleEpisodeFixCall({ ...own(runId), callId: id, result: { ok: false } });
+    await moveEpisodeFixRun({ ...own(runId), to: 'downloading' });
+    const row = await audit(fixRequestId);
+    expect(row.status).toBe('actioned');
+    expect(row.actionsTaken.slice(2).map((a) => [a.step, a.to ?? a.call ?? a.downloadId])).toEqual([
+      ['fix_run_state', 'choosing'],
+      ['fix_run_state', 'grabbing'],
+      ['fix_run_call', 'grab-1'],
+      ['fix_run_facts', 'dl'],
+      ['fix_run_result', 'grab-1'],
+      ['fix_run_state', 'downloading'],
+    ]);
+    const { current } = await readEpisodeFixRun({ db: t.db, runId });
+    expect(current!.calls).toEqual([{ id: 'grab-1', kind: 'grab', at: NOW.toISOString(), intent: { guid: 'g1' }, result: { ok: true }, resultAt: NOW.toISOString() }]);
+  });
+
+  it('leaves neither the change nor the audit entry when one of them fails', async () => {
+    const { runId, fixRequestId } = await grabbing();
+    const before = (await audit(fixRequestId)).actionsTaken.length;
+    // downloadSize takes a whole number: the row update fails after the lock.
+    await expect(patchEpisodeFixAttempt({ ...own(runId), set: { downloadSize: 1.5 } })).rejects.toThrow();
+    expect((await audit(fixRequestId)).actionsTaken).toHaveLength(before);
+  });
+
+  it('refuses a state that does not follow', async () => {
+    const { runId } = await grabbing();
+    await expect(moveEpisodeFixRun({ ...own(runId), to: 'exchanging' })).rejects.toThrow("cannot go 'grabbing' → 'exchanging'");
+    await expect(finishEpisodeFixRun({ ...own(runId), state: 'completed', reason: 'x', ticket: null })).rejects.toThrow('completed');
+  });
+
+  it('remembers what was tried for 30 days, across runs, and counts only what was downloaded', async () => {
+    const { runId } = await grabbing();
+    await patchEpisodeFixAttempt({ ...own(runId), set: { grabbed: true } });
+    await closeEpisodeFixAttempt({ ...own(runId), outcome: 'rejected', reason: 'same file' });
+    await openEpisodeFixAttempt({ ...own(runId), stagingEpisodeIds: [5], release: { ...RELEASE, guid: 'g2', title: 'Other' } });
+    await finishEpisodeFixRun({ ...own(runId), state: 'stopped', reason: 'x', ticket: null });
+    const seen = (now: Date) => recentEpisodeFixAttempts({ db: t.db, seriesId: SERIES, episodeIds: [2, 3], now });
+    expect(await seen(NOW)).toEqual({ titles: [RELEASE.title, 'Other'], guids: ['g1', 'g2'], downloads: 1 });
+    expect((await seen(later(31 * 86_400_000))).downloads).toBe(0);
+  });
+});
+
+describe('ending', () => {
+  const ticket = { title: 'Fix failed: Some Show S01E03', body: 'What was tried.', season: 1, episode: 3 };
+
+  it('saves the ticket with the end of the run, and adds a second failure to the open one', async () => {
+    const one = await start();
+    await claim();
+    await finishEpisodeFixRun({ ...own(one.runId), state: 'not_fixed', reason: 'No copy passed.', ticket });
+    const { run, fix } = await readEpisodeFixRun({ db: t.db, runId: one.runId });
+    const [row] = await t.db.select().from(tickets);
+    expect(run).toMatchObject({ state: 'not_fixed', ticketId: row!.id, outcomeReason: 'No copy passed.', finishedAt: NOW, leaseOwner: null });
+    expect(row).toMatchObject({ authorUserId: admin, targetChildId: 3, targetLabel: 'S01E03 · Three', status: 'open' });
+    expect(fix.status).toBe('failed');
+
+    const two = await start({ now: later(1000) });
+    await claim(later(1000));
+    await finishEpisodeFixRun({ ...own(two.runId, later(1000)), state: 'needs_staff', reason: 'Again.', ticket: { ...ticket, body: 'Second.' } });
+    expect(await t.db.select().from(tickets)).toHaveLength(1);
+    expect((await t.db.select().from(ticketReplies)).map((r) => r.body)).toEqual(['Second.']);
+  });
+
+  it('does not end a run whose ticket cannot be saved', async () => {
+    const { runId } = await start();
+    await claim();
+    await expect(finishEpisodeFixRun({ ...own(runId), state: 'not_fixed', reason: 'x', ticket: { ...ticket, title: null as never } })).rejects.toThrow();
+    expect((await readEpisodeFixRun({ db: t.db, runId })).run.finishedAt).toBeNull();
+  });
+
+  it('keeps the first decision, and a Fix Request someone closed keeps its state', async () => {
+    const { runId, fixRequestId } = await start();
+    await claim();
+    await closeFixManually({ db: t.db, fixRequestId, actorId: admin, actorIsAdmin: true });
+    await setEpisodeFixEnding({ ...own(runId), ending: { state: 'stopped', reason: 'Closed.', ticket: false } });
+    expect((await setEpisodeFixEnding({ ...own(runId), ending: { state: 'not_fixed', reason: 'y', ticket: true } })).state).toBe('stopped');
+    await finishEpisodeFixRun({ ...own(runId), state: 'stopped', reason: 'Closed.', ticket: null });
+    expect((await audit(fixRequestId)).status).toBe('closed_manually');
+    await expect(requestEpisodeFixStop({ db: t.db, runId, actorId: null })).rejects.toThrow('already ended');
+  });
+});

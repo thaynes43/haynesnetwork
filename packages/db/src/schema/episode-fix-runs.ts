@@ -17,6 +17,7 @@ import {
   EPISODE_FIX_OPEN_STATES,
   EPISODE_FIX_STATES,
   type EpisodeFixAttemptOutcome,
+  type EpisodeFixFinalState,
   type EpisodeFixState,
 } from './enums';
 import { fixRequests } from './fix-requests';
@@ -35,6 +36,16 @@ export interface EpisodeFixCall {
   /** Absent while the outcome is unknown: the next pass reads Sonarr, it never repeats the call blind. */
   result?: Record<string, unknown>;
   resultAt?: string;
+}
+
+/** How a run is going to end, once its own download and staged copy are gone. */
+export interface EpisodeFixEnding {
+  state: EpisodeFixFinalState;
+  /** For staff. */
+  reason: string;
+  /** Staff get a ticket. */
+  ticket: boolean;
+  at: string;
 }
 
 /**
@@ -72,6 +83,8 @@ export const episodeFixRuns = pgTable(
     /** The Staging Episode(s), one per episode of the file. Empty until one is chosen. */
     stagingEpisodeIds: integer('staging_episode_ids').array().notNull().default(sql`'{}'::integer[]`),
     stopRequestedAt: timestamp('stop_requested_at', { withTimezone: true }),
+    /** Decided, and waiting until nothing of the run's own is left in Sonarr. A run never ends before that. */
+    ending: jsonb('ending').$type<EpisodeFixEnding>(),
     deadlineAt: timestamp('deadline_at', { withTimezone: true }).notNull(),
     /** Why the run ended, for staff. */
     outcomeReason: text('outcome_reason'),
@@ -129,6 +142,8 @@ export const episodeFixAttempts = pgTable(
     /** The last time the download moved, and how much was left then. */
     progressAt: timestamp('progress_at', { withTimezone: true }),
     progressLeft: bigint('progress_left', { mode: 'number' }),
+    /** Since when Sonarr has not listed the download; its list is empty for a while after a restart. */
+    missingSince: timestamp('missing_since', { withTimezone: true }),
     /** The download's exact size from Sonarr's manual-import view. */
     downloadSize: bigint('download_size', { mode: 'number' }),
     stagedFileId: integer('staged_file_id'),
