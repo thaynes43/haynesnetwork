@@ -21,7 +21,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { MediaAction, ReservedActionSlot } from '@hnet/ui';
 import { trpc } from '@/lib/trpc-client';
-import { appCodeOf, describeMutationError } from '@/lib/app-error';
+import { appCodeOf, describeGuideError } from '@/lib/app-error';
 import {
   REMAP_FIX_REASON,
   REMAP_NOTHING_LOST,
@@ -52,8 +52,10 @@ import {
   type ShiftChoice,
 } from '@/lib/remap-guide';
 import { PICK_ENTRY_SHORT_NOTE } from '@/lib/release-pick-guide';
+import type { SearchPlanDownload } from '@/lib/force-search-guide';
 import type { ActionTarget } from '@/lib/media';
 import { ActionLiveChip, useActionProgress, type SearchProgressInput } from '@/components/action-progress';
+import { AskStaffAboutDownload } from './queued-download';
 import { ReleasePick } from './release-pick';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
@@ -143,7 +145,7 @@ export function EpisodeRemap({
         void plan.refetch();
         return;
       }
-      setError(describeMutationError(err));
+      setError(describeGuideError(err));
     },
     onSuccess: (r) => {
       setError(null);
@@ -195,7 +197,7 @@ export function EpisodeRemap({
         <div className="repair-guide__step">
           {targetLine}
           <p className="alert">
-            Couldn&rsquo;t load the season{failure ? `: ${failure.message}` : '.'}
+            Couldn&rsquo;t load the season. {failure ? describeGuideError(failure) : ''}
           </p>
           <p className="muted">Nothing was changed.</p>
           <div className="form-actions">
@@ -371,7 +373,7 @@ export function EpisodeRemap({
           </p>
         ) : plan.error || !p ? (
           <>
-            <p className="alert">Couldn&rsquo;t work out the moves{plan.error ? `: ${plan.error.message}` : '.'}</p>
+            <p className="alert">Couldn&rsquo;t work out the moves. {plan.error ? describeGuideError(plan.error) : ''}</p>
             <p className="muted">Nothing was changed.</p>
             <div className="form-actions">
               <button type="button" className="btn" onClick={backToAsk}>
@@ -571,14 +573,23 @@ function VacatedEpisode({
 }) {
   const [input, setInput] = useState<SearchProgressInput | null>(null);
   const [note, setNote] = useState<string>('');
+  /** A copy was found but its download has stopped: staff can get it going (DESIGN-055 D-07). */
+  const [stopped, setStopped] = useState<SearchPlanDownload | true | null>(null);
   const search = trpc.fix.forceSearch.useMutation({
-    onError: (err) => setNote(describeMutationError(err)),
+    onError: (err) => setNote(describeGuideError(err)),
     onSuccess: (r, variables) => {
       if (r.outcome === 'searched' || r.outcome === 'removed_and_searched') {
         setNote('');
         setInput({ mediaItemId: variables.mediaItemId, scope: variables.scope, targetChildId: variables.targetChildId });
       } else {
-        setNote(r.outcome === 'on_its_way' ? 'Already on its way.' : 'Found a finished download and added it.');
+        setNote(
+          r.outcome === 'on_its_way'
+            ? 'Already on its way.'
+            : r.outcome === 'stopped'
+              ? 'A copy was found, but its download has stopped.'
+              : 'Found a finished download and added it.',
+        );
+        if (r.outcome === 'stopped') setStopped(r.download ?? true);
       }
       onSearched();
     },
@@ -600,6 +611,16 @@ function VacatedEpisode({
       ) : null}
       <span className="muted remap-guide__vacated-note" role="status">
         {note}
+        {stopped ? (
+          <>
+            {' '}
+            <AskStaffAboutDownload
+              input={{ mediaItemId: itemId, scope: 'episode', targetChildId: episode.id }}
+              label={episode.label}
+              download={stopped === true ? null : stopped}
+            />
+          </>
+        ) : null}
       </span>
     </li>
   );
@@ -620,7 +641,7 @@ function MislabelOffer({
 }) {
   const [answer, setAnswer] = useState<{ saved: boolean; text: string } | null>(null);
   const block = trpc.fix.mislabelBlock.useMutation({
-    onError: (err) => setAnswer({ saved: false, text: mislabelNotSavedText(describeMutationError(err)) }),
+    onError: (err) => setAnswer({ saved: false, text: mislabelNotSavedText(describeGuideError(err)) }),
     onSuccess: (r) =>
       setAnswer(
         r.saved

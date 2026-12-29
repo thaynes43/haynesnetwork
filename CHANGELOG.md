@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.130.1](https://github.com/thaynes43/haynesnetwork/compare/v0.130.0...v0.130.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* tell the viewer how an episode fix's search ended, for every reason ([#1108](https://github.com/thaynes43/haynesnetwork/issues/1108)) ([e7e407b](https://github.com/thaynes43/haynesnetwork/commit/e7e407b309cd067a0d3779a1fe4e226eabc767ba))
+
 ## [0.130.0](https://github.com/thaynes43/haynesnetwork/compare/v0.129.1...v0.130.0) (2026-12-29)
 
 

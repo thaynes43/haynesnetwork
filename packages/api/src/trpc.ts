@@ -571,7 +571,15 @@ const t = initTRPC.context<TRPCContext>().create({
     const cause = error.cause;
     for (const ErrorClass of APP_CODED_ERRORS) {
       if (cause instanceof ErrorClass) {
-        return { ...shape, data: { ...shape.data, appCode: cause.code } };
+        return {
+          ...shape,
+          data: {
+            ...shape.data,
+            appCode: cause.code,
+            // Why a Fix was refused, as its own word, so a guide can offer the right next step (DESIGN-005 D-15).
+            ...(cause instanceof FixRefusedError ? { refusal: cause.reason } : {}),
+          },
+        };
       }
     }
     return shape;
@@ -611,6 +619,7 @@ export const authedProcedure = t.procedure.use(({ ctx, next }) => {
  * | SubtitleFixUnsupportedError | SUBTITLE_FIX_UNSUPPORTED    | UNPROCESSABLE_CONTENT |
  * | LedgerItemTombstonedError   | LEDGER_ITEM_TOMBSTONED      | PRECONDITION_FAILED   |
  * | ArrUpstreamError            | ARR_UPSTREAM_UNAVAILABLE    | BAD_GATEWAY           |
+ * | ArrUpstreamError (recorded) | FIX_RECORDED_FAILED         | BAD_GATEWAY           |
  * | RestoreProfileUnmappedError | RESTORE_PROFILE_UNMAPPED    | UNPROCESSABLE_CONTENT |
  * | SearchCapExceededError      | ARR_ADD_SEARCH_CAP_EXCEEDED | UNPROCESSABLE_CONTENT |
  * | LibraryNotAllowedError      | LIBRARY_NOT_ALLOWED         | FORBIDDEN             |

@@ -11,11 +11,13 @@ const APP_CODE_COPY: Record<string, string> = {
   CONCURRENT_TRANSITION: 'That user’s role changed under you — refresh and try again.',
   // DESIGN-005 D-17 — media ledger / fix / restore codes.
   FIX_RATE_LIMIT_EXCEEDED: 'You have reached your hourly limit of media actions. Give it a little while and try again.',
-  FIX_ALREADY_OPEN: 'A fix is already open for this target — check its status below.',
+  FIX_ALREADY_OPEN: 'A fix or repair for this is already open, so nothing was changed.',
   FIX_TARGET_REQUIRED: 'Pick the episode or album that needs fixing first.',
   LEDGER_ITEM_TOMBSTONED: 'This item is no longer in the media manager — nothing to fix.',
-  ARR_UPSTREAM_UNAVAILABLE:
-    'The media manager did not respond. The request was recorded as failed — an admin can see the details.',
+  // OP1559 — nothing about a record here: most of these failures happen before anything is written.
+  ARR_UPSTREAM_UNAVAILABLE: 'The media manager did not respond. Try again in a little while.',
+  FIX_RECORDED_FAILED:
+    'The media manager did not respond, so this did not finish. The request was recorded as failed, and an admin can see the details.',
   RESTORE_PROFILE_UNMAPPED:
     'A recorded quality profile has no match on the live instance — see the per-item report.',
   // ADR-017 / DESIGN-007 D-05 — Plex library self-service codes.
@@ -33,7 +35,7 @@ const APP_CODE_COPY: Record<string, string> = {
     'Maintainerr isn’t in a safe state — nothing was deleted. Check the Trash safety banner.',
   MAINTAINERR_UNAVAILABLE: 'Maintainerr didn’t respond. Nothing changed — try again in a bit.',
   // ADR-093 / DESIGN-052 D-25av / D-25bu — Expedite's Release Block identity reads failed (Radarr or Sonarr down):
-  // nothing was recorded or deleted. Its own code, never ARR_UPSTREAM_UNAVAILABLE (that copy is the Fix path's).
+  // nothing was recorded or deleted. Its own code, never ARR_UPSTREAM_UNAVAILABLE (that copy does not say what was deleted).
   RELEASE_BLOCK_ARR_UNAVAILABLE:
     'Radarr or Sonarr did not answer, so nothing was deleted. Try again when the media apps respond normally.',
   // ADR-093 / DESIGN-052 D-25cc — Expedite and Expire now are held while watchlist protection is verified (PLAN-072
@@ -67,4 +69,34 @@ export function describeMutationError(err: unknown): string {
     if (typeof message === 'string' && message.length > 0) return message;
   }
   return 'Something went wrong. Try again.';
+}
+
+/** Codes whose server message is written for the person reading it (DESIGN-055 D-09). */
+const PLAIN_MESSAGE_CODES = new Set(['FIX_REFUSED', 'FIX_PLAN_CHANGED', 'FIX_RATE_LIMIT_EXCEEDED', 'SUBTITLE_FIX_UNSUPPORTED']);
+
+const isNotFound = (err: unknown) =>
+  typeof err === 'object' && err !== null && (err as { data?: { code?: unknown } | null }).data?.code === 'NOT_FOUND';
+
+/**
+ * DESIGN-055 D-01 (OP1559) — a failed read or press in the Repair Guide and Force Search, for the person: the code's own
+ * copy, a message written for people, or a plain sentence. Never a raw message, which can carry ids and API paths.
+ */
+export function describeGuideError(err: unknown): string {
+  const code = appCodeOf(err);
+  if (code && (APP_CODE_COPY[code] || PLAIN_MESSAGE_CODES.has(code))) return describeMutationError(err);
+  if (isNotFound(err)) return 'This is no longer in the media manager. Reload the page to see what is there now.';
+  return 'Something went wrong. Try again in a little while.';
+}
+
+/** DESIGN-005 D-15 (OP1559) — a Fix refused because a copy was found but its download has stopped: staff's to fix. */
+export function downloadStopped(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  return (err as { data?: { refusal?: unknown } | null }).data?.refusal === 'download_stopped';
+}
+
+/** Whether pressing the same thing again can help: not when the answer would be the same until something else changes. */
+export function canTryAgain(err: unknown): boolean {
+  const code = appCodeOf(err);
+  if (isNotFound(err)) return false;
+  return !['FIX_ALREADY_OPEN', 'FIX_RATE_LIMIT_EXCEEDED', 'FIX_REFUSED', 'LEDGER_ITEM_TOMBSTONED'].includes(code ?? '');
 }

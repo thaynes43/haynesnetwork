@@ -7,7 +7,7 @@ import {
 // DESIGN-055 P4 decision 38: explicitly confirmed import follows the request that owns the grab.
 // No public parent IDs, parallel repair, library remap, rejection stripping or uncertain-command replay.
 import { createHash, randomUUID } from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, ne } from 'drizzle-orm';
 import {
   fixRequests,
   mediaItems,
@@ -27,6 +27,7 @@ import {
   recordRepairTransition,
 } from './repair-requests';
 import { checkSonarrImport, queueTexts, type SonarrImportCheck } from './import-check';
+import { leadQueueState, queueRecordState } from './queue-state';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 
 /** Read-only proof that an ignored event is this parent's own post-verified neutral queue forget. */
@@ -151,7 +152,8 @@ export interface OwnedSonarrImportInput {
 }
 /** An existing request blocks another write but does not grant a continuation handle. */
 export interface OwnedSonarrImportDiscoveryStatus {
-  state: 'waiting' | 'staff';
+  /** `staff` without a download: the request is open and nothing for it is in the queue. */
+  state: 'waiting' | 'stopped' | 'staff';
   downloadId: string | null;
 }
 type Episode = Awaited<ReturnType<ArrClientBundle['read']['sonarr']['listEpisodes']>>[number];
@@ -395,6 +397,7 @@ async function assertNoOtherParent(
       and(
         eq(fixRequests.mediaItemId, p.mediaItemId),
         inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+        ne(fixRequests.reason, 'missing_subtitles'),
       ),
     );
   if (
@@ -1174,6 +1177,8 @@ export async function findOwnedSonarrImport(input: {
       and(
         eq(fixRequests.mediaItemId, item.id),
         inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+        // A subtitle request downloads no video, so nothing in the queue can be its (DESIGN-005 D-19, OP1559).
+        ne(fixRequests.reason, 'missing_subtitles'),
       ),
     );
   const rs = await db
@@ -1278,24 +1283,11 @@ export async function findOwnedSonarrImport(input: {
         )),
   );
   const status = (): OwnedSonarrImportDiscoveryStatus => {
-    const waiting = relevantQueue.find((r) => {
-      const state = (r.trackedDownloadState ?? '').toLowerCase();
-      return (
-        (r.status ?? '').toLowerCase() !== 'failed' &&
-        (r.trackedDownloadStatus ?? '').toLowerCase() !== 'error' &&
-        ![
-          'failed',
-          'failedpending',
-          'downloadfailed',
-          'importfailed',
-          'importblocked',
-          'importpending',
-        ].includes(state)
-      );
-    });
+    const lead = leadQueueState(relevantQueue);
+    const record = relevantQueue.find((r) => queueRecordState(r) === lead);
     return {
-      state: waiting ? 'waiting' : 'staff',
-      downloadId: waiting?.downloadId ?? relevantQueue[0]?.downloadId ?? null,
+      state: lead === 'on_its_way' ? 'waiting' : lead === 'stopped' ? 'stopped' : 'staff',
+      downloadId: record?.downloadId ?? null,
     };
   };
   const owned = (p: (typeof parents)[number]) =>

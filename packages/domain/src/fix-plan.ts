@@ -19,15 +19,18 @@ import { resolveFixTarget, type FixScope, type SearchScope } from './action-scop
 import { listTitleFlags } from './title-check';
 import {
   checkReplacement,
+  fileGrab,
   latestGrabsByEpisode,
   packCost,
   releaseCoversEpisode,
   splitSeasonByDownload,
   type CurrentFileIdentity,
   type EpisodeGrab,
+  type FileGrab,
   type ReplacementVerdict,
   type SameReleaseBasis,
 } from './fix-guards';
+import { queueRecordState } from './queue-state';
 import type { RepairGuideRemedies } from './repair-guide-settings';
 import type { LanguagePlan } from './language-replace';
 
@@ -76,7 +79,10 @@ export interface BlocklistPlan {
   kind: 'blocklist';
   scope: 'item' | 'episode';
   targetLabel: string | null;
-  grab: PlanGrab;
+  /** The download to mark failed; null when there is none to mark (`grabState`), so the Fix only searches. */
+  grab: PlanGrab | null;
+  /** Episode scope only: how the download behind the current file was found (DESIGN-005 D-15). */
+  grabState?: FileGrab['state'];
   /** The episode has a file, which this plan leaves in place (episode scope only). */
   hadFile?: boolean;
   /** Season guard: the other on-disk episodes this download also backs; blocking it costs them too. */
@@ -430,6 +436,55 @@ function episodeRef(children: readonly MediaChildTarget[], episodeId: number): P
   return { episodeId, label: child?.label ?? `Episode ${episodeId}` };
 }
 
+/**
+ * DESIGN-005 D-15 (OP1559) — an episode's Fix waits for a copy that is already in the download queue: another search, a
+ * mark or a delete can only cost that copy. Refused before anything is written. A queue that cannot be read throws
+ * ArrUpstreamError, so the Fix writes nothing then either. A failed or import-blocked download does not hold a Fix up; a
+ * paused or stalled one does, but as its own answer, because waiting does not end it. A Fix asks twice: when it starts,
+ * and right before its row is written, because planning can take a minute.
+ */
+export async function assertNoCopyOnItsWay(
+  arr: Pick<ArrClientBundle, 'read'>,
+  target: { arrKind: ArrKind; arrItemId: number; scope: FixScope; episodeId: number | null },
+): Promise<void> {
+  if (target.arrKind !== 'sonarr' || target.scope !== 'episode' || target.episodeId === null) return;
+  const queue = await guardArrCall(`sonarr GET /queue?seriesIds=${target.arrItemId}`, () =>
+    arr.read.sonarr.getQueue(target.arrItemId),
+  );
+  const states = queue.filter((r) => r.episodeId === target.episodeId).map(queueRecordState);
+  if (states.includes('on_its_way')) {
+    throw new FixRefusedError(
+      'on_its_way',
+      'A new copy of this episode is already on its way, so nothing was changed. If it is still wrong once the new copy is in, use Fix again.',
+    );
+  }
+  if (states.includes('stopped')) {
+    throw new FixRefusedError(
+      'download_stopped',
+      'A new copy of this episode was found, but its download has stopped, so nothing was changed. Staff can get it going again.',
+    );
+  }
+}
+
+/**
+ * The download behind each on-disk episode's file, for what a mark would cost. An episode whose own download cannot be
+ * told counts for its latest grab, which is a guess: if its file really came from this pack and it was grabbed again
+ * since, the pack is shown one episode cheaper than it is.
+ */
+export function grabsBehindFiles(
+  history: readonly ArrReleaseHistoryRecord[],
+  latest: ReadonlyMap<number, EpisodeGrab>,
+  children: readonly MediaChildTarget[],
+): Map<number, EpisodeGrab> {
+  const out = new Map<number, EpisodeGrab>();
+  for (const c of children) {
+    if (!c.hasFile) continue;
+    const grab = fileGrab(history, { episodeId: c.arrChildId, fileId: c.episodeFileId }).grab ?? latest.get(c.arrChildId);
+    if (grab) out.set(c.arrChildId, grab);
+  }
+  return out;
+}
+
 async function planEpisode(
   input: PlanFixInput,
   seriesId: number,
@@ -441,24 +496,27 @@ async function planEpisode(
   const target = children.find((c) => c.arrChildId === episodeId);
   if (!target) throw new NotFoundError(`sonarr episode ${episodeId} not found on live series ${seriesId}`);
   const onDisk = children.filter((c) => c.hasFile).map((c) => c.arrChildId);
-  const grab = latest.get(episodeId);
-  const cost = input.remedies.season_guard ? packCost(latest, onDisk, episodeId) : [];
-  const insteadOfPack = grab !== undefined && cost.length > 0 && input.replaceFile === true;
+  const own = fileGrab(history, { episodeId, fileId: target.episodeFileId });
+  const shared =
+    input.remedies.season_guard && own.grab ? packCost(grabsBehindFiles(history, latest, children), onDisk, episodeId) : [];
+  const insteadOfPack = shared.length > 0 && input.replaceFile === true;
+  // A pack that is already blocked costs nothing more, so blocking it is never offered.
+  const cost = own.state === 'known' ? shared : [];
 
-  if (grab && !insteadOfPack) {
-    const planGrab: PlanGrab = {
-      grabId: grab.grabId,
-      sourceTitle: grab.sourceTitle,
-      releaseSource: grab.releaseSource,
-    };
+  if (own.state !== 'no_record' && !insteadOfPack) {
+    const planGrab: PlanGrab | null =
+      own.state === 'known'
+        ? { grabId: own.grab.grabId, sourceTitle: own.grab.sourceTitle, releaseSource: own.grab.releaseSource }
+        : null;
     return {
       kind: 'blocklist',
       scope: 'episode',
       targetLabel: target.label,
       grab: planGrab,
+      grabState: own.state,
       hadFile: target.hasFile,
       packCost: cost.map((id) => episodeRef(children, id)),
-      digest: planDigest({ kind: 'blocklist', grabId: grab.grabId, packCost: cost }),
+      digest: planDigest({ kind: 'blocklist', grabId: planGrab?.grabId ?? null, packCost: cost }),
     };
   }
 
@@ -767,6 +825,12 @@ export async function previewFix(
     scope: input.scope,
     targetChildId: input.targetChildId,
     seasonNumber: input.seasonNumber,
+  });
+  await assertNoCopyOnItsWay(input.arr, {
+    arrKind: item.arrKind,
+    arrItemId: item.arrItemId,
+    scope: resolved.scope,
+    episodeId: resolved.targetChildId,
   });
   await assertEpisodeFixSafe({
     ...input,

@@ -1,0 +1,144 @@
+'use client';
+
+// DESIGN-055 D-07 (OP1559) — a download a Force Search press found already in the queue: what it is and how far along it
+// is, or that it has stopped and staff can help. Shown by Force Search's own step, and by "Search again" on a finished
+// Fix or Force Search, which then searches nothing and follows that download instead.
+import { useEffect, useRef } from 'react';
+import Link from 'next/link';
+import { useQuery } from '@tanstack/react-query';
+import { ProgressMeter } from '@hnet/ui';
+import { trpc } from '@/lib/trpc-client';
+import {
+  downloadStatusText,
+  followQueuedDownload,
+  progressDetail,
+  progressPercent,
+  stoppedTicketText,
+  type FoundDownload,
+  type SearchPlanDownload,
+  type StoppedDownload,
+} from '@/lib/force-search-guide';
+import { ticketComposeHref } from '@/lib/ticket-compose-link';
+import { SLOW_POLL_MS, type SearchProgressInput } from '@/components/action-progress';
+
+export function QueuedDownload({ download, label }: { download: SearchPlanDownload; label: string }) {
+  return (
+    <div className="repair-guide__card">
+      <span className="repair-guide__card-label">In the download queue</span>
+      <span className="repair-guide__release">{download.title ?? label}</span>
+      <span>{downloadStatusText(download)}</span>
+      <ProgressMeter
+        pct={progressPercent(download.progress) ?? undefined}
+        tone="progress"
+        detail={progressDetail(download)}
+        label={`How far along the download for ${label} is`}
+      />
+    </div>
+  );
+}
+
+/** "Ask staff" about a download that has stopped: a Helpdesk ticket with the title and the download filled in. */
+export function AskStaffAboutDownload({
+  input,
+  label,
+  download,
+}: {
+  input: SearchProgressInput;
+  label: string;
+  download: StoppedDownload | null;
+}) {
+  const text = stoppedTicketText({ targetLabel: label, download });
+  return (
+    <Link
+      href={ticketComposeHref({
+        mediaItemId: input.mediaItemId,
+        episodeId: input.scope === 'episode' ? (input.targetChildId ?? null) : null,
+        subject: text.subject,
+        note: text.note,
+        category: 'missing',
+      })}
+    >
+      Ask staff
+    </Link>
+  );
+}
+
+/** A press found this download in the queue, so nothing was sent. It is read again like the other live lines. */
+export function FoundInQueue({
+  found,
+  label,
+  input,
+  onLeft,
+}: {
+  found: FoundDownload;
+  label: string;
+  input: SearchProgressInput;
+  /** The download is no longer in the queue, so the title may have changed. */
+  onLeft: () => void;
+}) {
+  const { client } = trpc.useUtils();
+  // Each press reads under its own key, so an answer from before it (Force Search's own plan is cached for this target)
+  // is never shown, not even while the next reading fails.
+  const plan = useQuery({
+    queryKey: ['found-in-queue', input, found.at],
+    queryFn: ({ signal }) => client.fix.searchPlan.query(input, { signal }),
+    // Anything but a download still in the queue ends the reading: it left, or it needs Force Search's own step.
+    refetchInterval: (query) => {
+      const state = query.state.data?.state;
+      return state === undefined || state === 'on_its_way' || state === 'stopped' ? SLOW_POLL_MS : false;
+    },
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const now = followQueuedDownload(found, plan.data);
+  const left = now.state === 'left';
+  const onLeftRef = useRef(onLeft);
+  useEffect(() => {
+    onLeftRef.current = onLeft;
+  });
+  useEffect(() => {
+    if (left) onLeftRef.current();
+  }, [left]);
+
+  switch (now.state) {
+    case 'left':
+      return (
+        <p role="status">
+          <strong>The download has left the queue.</strong> The title shows what is in the library now.
+        </p>
+      );
+    case 'needs_look':
+      return (
+        <p role="status">
+          <strong>That download needs a closer look.</strong> Use Force Search on {label} to see what can be done with it.
+        </p>
+      );
+    case 'stopped':
+      return (
+        <div>
+          <p role="status">
+            <strong>A copy was found, but its download has stopped</strong>
+          </p>
+          {now.download ? <QueuedDownload download={now.download} label={label} /> : null}
+          <p>
+            Nothing was searched or changed. <AskStaffAboutDownload input={input} label={label} download={now.download} /> to
+            get it going again.
+          </p>
+        </div>
+      );
+    case 'on_its_way':
+      return (
+        <div>
+          <p role="status">
+            <strong>Already on its way</strong>
+          </p>
+          {now.download ? <QueuedDownload download={now.download} label={label} /> : null}
+          <p className="muted">
+            Nothing new was searched for. You can close this. The new copy shows on the title once it is added.
+          </p>
+        </div>
+      );
+  }
+}

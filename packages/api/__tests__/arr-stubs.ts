@@ -68,6 +68,10 @@ export function stubArrBundle(routes: ArrStubRoute[]): StubbedArrBundle {
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
     }
+    // DESIGN-005 D-15: an episode Fix reads the download queue before it writes. Default to nothing downloading.
+    if (!route && method === 'GET' && url.pathname === '/api/v3/queue') {
+      return new Response(JSON.stringify(historyPage([])), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
     if (!route) {
       return new Response(JSON.stringify({ message: `no stub for ${method} ${url.pathname}` }), {
         status: 404,
@@ -150,6 +154,33 @@ export function invalidEventTypeBody(value: string) {
     status: 400,
     traceId: '00-arrstub0000000000000000000000-0000000000000000-00',
     errors: { eventType: [`The value '${value}' is not valid.`] },
+  };
+}
+
+/** The import that put `fileId` on disk from download `downloadId` (`GET /history/series`; Sonarr sends ids as strings). */
+export function importHistoryJson(id: number, date: string, input: { episodeId: number; fileId: number; downloadId: string | null }) {
+  return {
+    id,
+    eventType: 'downloadFolderImported',
+    date,
+    sourceTitle: 'Some.Release.1080p.WEB-DL',
+    downloadId: input.downloadId,
+    episodeId: input.episodeId,
+    data: { fileId: String(input.fileId) },
+  };
+}
+
+/**
+ * `GET /history/series` for episodes whose current file (`episodeJson`'s `id * 10`) came from the given grab: each grab,
+ * and the import that ties it to the file.
+ */
+export function seriesHistoryRoute(grabs: Array<{ id: number; date: string; episodeId: number; seriesId: number }>): ArrStubRoute {
+  return {
+    path: '/api/v3/history/series',
+    body: grabs.flatMap((g) => [
+      grabHistoryJson(g.id, g.date, { episodeId: g.episodeId, seriesId: g.seriesId }),
+      importHistoryJson(g.id + 5_000_000, g.date, { episodeId: g.episodeId, fileId: g.episodeId * 10, downloadId: `dl-${g.id}` }),
+    ]),
   };
 }
 

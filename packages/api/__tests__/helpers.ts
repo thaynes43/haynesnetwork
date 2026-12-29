@@ -343,7 +343,7 @@ export async function auditRows(db: Database, action: schema.PermissionAuditActi
 export function wireShape(
   error: unknown,
   path: string,
-): { message: string; data: { code: string; appCode?: string } } {
+): { message: string; data: { code: string; appCode?: string; refusal?: string } } {
   if (!(error instanceof TRPCError)) {
     throw new Error(`expected a TRPCError, got ${String(error)}`);
   }
@@ -354,7 +354,7 @@ export function wireShape(
     path,
     input: undefined,
     ctx: undefined,
-  }) as { message: string; data: { code: string; appCode?: string } };
+  }) as { message: string; data: { code: string; appCode?: string; refusal?: string } };
 }
 
 /**
