@@ -1742,20 +1742,29 @@ async function filledSpares(client: QueueCleanupInstanceClient, items: QueueClea
   return items.filter((i) => filled.has(i.targetId!));
 }
 
-/** DESIGN-055 D-16 — a spare episode that an ended run left a file on for staff is `kept` only while it has a file. Not known: it is. */
-async function keptWhileFilled(client: QueueCleanupInstanceClient, holds: readonly FixRunHold[], items: readonly QueueCleanupQueueItem[], logger?: QueueCleanupLogger): Promise<FixRunHold[]> {
-  const out: FixRunHold[] = [];
-  for (const h of holds) {
-    const asked = h.kept.size > 0 && items.some((i) => i.parentId === h.seriesId);
-    const filled = asked
-      ? await client.episodesWithFile?.(h.seriesId).catch((err: unknown) => {
-          logger?.warn?.('queue-cleanup: read of a spare episode failed, taken as filled', { seriesId: h.seriesId, error: errMsg(err) });
-          return undefined;
-        })
-      : undefined;
-    out.push(filled ? { ...h, kept: new Set([...h.kept].filter((id) => filled.has(id))) } : h);
+/** The episodes of a show that have a file. Null: Sonarr did not say. */
+async function filledIn(client: Pick<QueueCleanupInstanceClient, 'episodesWithFile'>, seriesId: number, logger?: QueueCleanupLogger): Promise<ReadonlySet<number> | null> {
+  try {
+    return (await client.episodesWithFile?.(seriesId)) ?? null;
+  } catch (err) {
+    logger?.warn?.('queue-cleanup: read of which episodes have a file failed', { seriesId, error: errMsg(err) });
+    return null;
   }
-  return out;
+}
+
+/**
+ * DESIGN-055 D-16 — an episode that an ended run `replaced`, or whose file it left for staff (`kept`), counts as that for the
+ * queue only while it has a file. Not known: it has.
+ */
+async function endedWhileFilled(client: QueueCleanupInstanceClient, holds: readonly FixRunHold[], items: readonly QueueCleanupQueueItem[], logger?: QueueCleanupLogger): Promise<FixRunHold[]> {
+  const filled = new Map<number, ReadonlySet<number> | null>();
+  const asked = holds.filter((h) => h.replaced.size + h.kept.size > 0 && items.some((i) => i.parentId === h.seriesId)).map((h) => h.seriesId);
+  for (const seriesId of distinctIds(asked)) filled.set(seriesId, await filledIn(client, seriesId, logger));
+  return holds.map((h) => {
+    const has = filled.get(h.seriesId);
+    const still = (ids: ReadonlySet<number>) => new Set([...ids].filter((id) => has!.has(id)));
+    return has ? { ...h, replaced: still(h.replaced), kept: still(h.kept) } : h;
+  });
 }
 
 /** A removal the *arr answered with 404: it no longer tracks the download (D-11 rule 5). */
@@ -2411,7 +2420,7 @@ interface FailedRetryOutcome {
  * ONE search command (`blocklisted_searched`: the *arr blocklisted the release when it failed), which costs the per-run
  * cap once (`skipped_cap` when it is spent). A failure of an episode that an open Fix Run holds waits (`none`, with the
  * reason, one row a run) and is retried after that run has ended, however old it is by then, unless the run has replaced that
- * file (DESIGN-055 D-16); on the run's spare episode only while it has no file. So is an episode that a whole-show search left out for the run (`leftOutForFixRuns`). A failed read writes nothing and the next run tries again; a failed
+ * file and it is still there (DESIGN-055 D-16); on the run's spare episode only while it has no file. So is an episode that a whole-show search left out for the run (`leftOutForFixRuns`). A failed read writes nothing and the next run tries again; a failed
  * monitored check or search is `none` with outcome `error`, also tried again.
  */
 async function retryFailedDownloads(ctx: {
@@ -2428,6 +2437,8 @@ async function retryFailedDownloads(ctx: {
   searchedTargets: Set<number>;
   /** The Fix Runs that are open or ended within the lookback (Sonarr). */
   holds: readonly FixRunHold[];
+  /** The episodes of a show that have a file. Null: Sonarr did not say. */
+  filledIn: (seriesId: number) => Promise<ReadonlySet<number> | null>;
   logger?: QueueCleanupLogger;
 }): Promise<FailedRetryOutcome> {
   const { db, instance, source, mode, now } = ctx;
@@ -2443,15 +2454,20 @@ async function retryFailedDownloads(ctx: {
   let failures: QueueCleanupFailedDownload[];
   /** Ended runs, by the time a download was sent for: one that was still coming in at the end fails later. */
   let endedRuns: readonly FixRunHold[] = ctx.holds;
-  let from = Math.min(since, ...ended.map((h) => h.from));
-  // A grab that this read does not have is from before it.
-  const sentBy = (f: QueueCleanupFailedDownload) => ({ seriesId: f.parentId, episodeId: f.targetId, at: new Date(Math.min(f.failedAt.getTime(), f.grabbedHistory ? Date.parse(f.grabbedHistory.date) : from)) });
+  const from = Math.min(since, ...ended.map((h) => h.from));
+  // The history is read back to the end of every run that is asked about, so a grab that is not in it is from before that.
+  const sentAt = (f: QueueCleanupFailedDownload) => (f.grabbedHistory ? new Date(Math.min(f.failedAt.getTime(), Date.parse(f.grabbedHistory.date))) : null);
+  const sentBy = (f: QueueCleanupFailedDownload) => ({ seriesId: f.parentId, episodeId: f.targetId, at: sentAt(f) });
+  const queuedDownloads = new Set(ctx.queued.map((q) => nonEmpty(q.downloadId)).filter((d) => d !== null));
   try {
     const own = new Set(ctx.holds.flatMap((h) => [...h.downloadIds]));
     failures = await source.failedSince(new Date(from), own);
     // Sent for more than a day ago. A run on that episode may have ended since, and longer ago than `holds` goes back.
-    const slow = instance === 'sonarr' ? failures.filter((f) => f.failedAt.getTime() >= since && sentBy(f).at.getTime() <= since) : [];
+    // Only for those that this pass has to decide on.
+    let slow = instance === 'sonarr' ? failures.filter((f) => f.failedAt.getTime() >= since && (sentAt(f)?.getTime() ?? 0) <= since && f.downloadId !== null && f.message !== ARR_MANUAL_FAILURE_MESSAGE && !queuedDownloads.has(f.downloadId)) : [];
     if (slow.length > 0) {
+      const closed = await recordedFailures(db, instance, [...new Set(slow.map((f) => f.downloadId!))]);
+      slow = slow.filter((f) => !closed.has(failureKey(f)));
       const older = (await readFixRunHolds({ db, endedSince: new Date(now.getTime() - QUEUE_CLEANUP_LOOP_WINDOW_MS) })).filter(
         (h) => h.endedAt !== null && h.endedAt.getTime() <= since && slow.some((f) => f.parentId === h.seriesId && h.episodeIds.has(f.targetId)),
       );
@@ -2459,14 +2475,17 @@ async function retryFailedDownloads(ctx: {
         endedRuns = [...ctx.holds, ...older];
         const first = Math.min(...older.map((h) => h.endedAt!.getTime()));
         if (first < from) {
-          from = first;
-          failures = await source.failedSince(new Date(from), own);
+          failures = await source.failedSince(new Date(first), own).catch((err: unknown) => {
+            // The others need no such old grab. One that is not found counts as sent for before the end.
+            ctx.logger?.warn?.('queue-cleanup: longer history read failed, going on without it', { instance, error: errMsg(err) });
+            return failures;
+          });
         }
       }
     }
     failures = failures.filter((f) => f.failedAt.getTime() >= since || mayHaveWaited(f));
-    // The old file can lie on the spare episode for staff: a search that finds a better one would delete it.
-    failures = failures.map((f) => (endedOnSince(endedRuns, 'staging', sentBy(f)) ? { ...f, onlyIfMissing: true as const } : f));
+    // The old file can lie on the spare episode for staff, and the checked copy on the replaced one: a search that finds a better one would delete it.
+    failures = failures.map((f) => (endedOnSince(endedRuns, 'staging', sentBy(f)) || endedOnSince(endedRuns, 'replaced', sentBy(f)) ? { ...f, onlyIfMissing: true as const } : f));
     // After those, so that a failure Sonarr has recorded itself is taken from there.
     failures.push(...(await leftOutForFixRuns(db, instance, ended, failures)));
   } catch (err) {
@@ -2482,7 +2501,6 @@ async function retryFailedDownloads(ctx: {
   }
   if (byKey.size === 0) return out;
 
-  const queuedDownloads = new Set(ctx.queued.map((q) => nonEmpty(q.downloadId)).filter((d) => d !== null));
   const queuedTargets = new Set(distinctIds(ctx.queued.map((q) => q.targetId)));
   let recorded: Set<string>;
   try {
@@ -2514,13 +2532,19 @@ async function retryFailedDownloads(ctx: {
     return out;
   }
   const heldShows = showsHeldByFixRuns(ctx.holds);
-  // A run that ended as completed put a checked copy there after this was sent for. A search could replace it by an unchecked one.
-  const replacedSince = (f: QueueCleanupFailedDownload) => endedOnSince(endedRuns, 'replaced', sentBy(f));
+  // A run that ended as completed put a checked copy there after this was sent for. A search could replace it by an unchecked
+  // one, for as long as the episode has a file.
+  const replaced = fresh.filter((f) => endedOnSince(endedRuns, 'replaced', sentBy(f)));
+  const filled = new Map<number, ReadonlySet<number> | null>();
+  for (const seriesId of distinctIds(replaced.map((f) => f.parentId))) filled.set(seriesId, await ctx.filledIn(seriesId));
+  const unsure = new Set(replaced.filter((f) => !filled.get(f.parentId)));
+  const replacedSince = (f: QueueCleanupFailedDownload) => replaced.includes(f) && filled.get(f.parentId)?.has(f.targetId);
   const retryable = fresh.filter((f) => {
     const holdReason = isFixRunFailure(fixRunDownloads, { downloadId: f.downloadId, seriesId: f.parentId })
       ? FIX_RUN_HOLD_REASON
       : (ownedHolds.get(`${f.downloadId ?? ''}\u0000${f.parentId}`) ?? (heldShows.get(f.parentId)?.episodeIds.has(f.targetId) ? FIX_RUN_WAIT_REASON : replacedSince(f) ? FIX_RUN_DONE_REASON : undefined));
-    if (!holdReason) return true;
+    // Not known whether it has a file: the next pass asks again.
+    if (!holdReason) return !unsure.has(f);
     out.rows.push(notSearchedRow(instance, mode, f.targetId, f, holdReason));
     return false;
   });
@@ -2728,12 +2752,19 @@ export async function evaluateQueueCleanup(input: {
     // Those that ended while a download was in the queue count for that download, however long ago that is.
     const lookback = now.getTime() - FAILED_RETRY_LOOKBACK_MS;
     const oldest = items.reduce((at, i) => Math.min(at, i.addedAt?.getTime() ?? at), lookback);
-    const holds = instance === 'sonarr' ? await keptWhileFilled(client, await readFixRunHolds({ db, endedSince: new Date(oldest) }), items, input.logger) : [];
+    const holds = instance === 'sonarr' ? await readFixRunHolds({ db, endedSince: new Date(oldest) }) : [];
+    const filledHolds = await endedWhileFilled(client, holds, items, input.logger);
     /** From before the end of a run that replaced this episode's file, or that left one there for staff. Null: neither. */
     const settled = (i: QueueCleanupQueueItem, episodeId: number | null | undefined): string | null => {
       const of = { seriesId: i.parentId, episodeId, at: i.addedAt };
-      return endedOnSince(holds, 'replaced', of) ? FIX_RUN_DONE_REASON : endedOnSince(holds, 'kept', of) ? FIX_RUN_KEPT_REASON : null;
+      return endedOnSince(filledHolds, 'replaced', of) ? FIX_RUN_DONE_REASON : endedOnSince(filledHolds, 'kept', of) ? FIX_RUN_KEPT_REASON : null;
     };
+    /** The same for a whole download, by any of its records: Sonarr imports it whole. */
+    const settledWhole = new Map<QueueCleanupQueueItem, string>();
+    for (const group of filledHolds.length > 0 ? groupQueueRecordsByDownload(items) : []) {
+      const reason = group.map((i) => settled(i, i.targetId)).find((x) => x !== null);
+      if (reason) for (const i of group) settledWhole.set(i, reason);
+    }
     const heldShows = showsHeldByFixRuns(holds);
     const heldIn = (i: QueueCleanupQueueItem): ReadonlySet<number> | undefined => (i.parentId == null ? undefined : heldShows.get(i.parentId)?.episodeIds);
     const waitsForFixRun = new Set(
@@ -2778,7 +2809,7 @@ export async function evaluateQueueCleanup(input: {
       const held = heldByFixRun.has(item);
       const waits = waitsForFixRun.has(item);
       // Sonarr's import, started again, would put this copy over what a run has put or left there.
-      const over = actionClass === 'retry_import' ? settled(item, item.targetId) : null;
+      const over = actionClass === 'retry_import' ? (settledWhole.get(item) ?? null) : null;
       const wants = !young && !pending && !held && !waits && !over ? cellClass : null;
       verdicts.set(item, {
         item,
@@ -3137,7 +3168,7 @@ export async function evaluateQueueCleanup(input: {
         const apart = new Map(heldShows);
         for (const i of toSearch) {
           if (i.targetId != null) continue;
-          for (const h of holds) {
+          for (const h of filledHolds) {
             const ids = [...h.replaced, ...h.kept].filter((id) => h.seriesId === i.parentId && settled(i, id));
             if (ids.length > 0) apart.set(h.seriesId, { mediaItemId: h.mediaItemId, episodeIds: new Set([...(apart.get(h.seriesId)?.episodeIds ?? []), ...ids]) });
           }
@@ -3192,6 +3223,7 @@ export async function evaluateQueueCleanup(input: {
             .map((i) => ({ downloadId: i.downloadId, targetId: i.targetId ?? null })),
           searchedTargets,
           holds: holds.filter((h) => h.endedAt === null || h.endedAt.getTime() > lookback),
+          filledIn: (seriesId) => filledIn(client, seriesId, input.logger),
           logger: input.logger,
         })
       : null;

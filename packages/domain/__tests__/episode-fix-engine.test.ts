@@ -2589,6 +2589,28 @@ describe('requests that take their time around a grab', () => {
     untouched();
   });
 
+  it('starts the 10 minutes in which nothing showed the grab again when a slow read failed too', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    let seconds = 9;
+    via((path, init, go) => {
+      if (path === '/release' && init.method === 'POST') return Promise.reject(new TypeError('fetch failed'));
+      if ((init.method ?? 'GET') === 'GET') takes(seconds, init.signal);
+      return go();
+    });
+    const ofGrab = async () => (await read(runId)).attempts[0]!;
+    for (let i = 0; i < 5 && (await ofGrab()).missingSince === null; i += 1) await pass({ maxSteps: 1 });
+    expect((await ofGrab()).missingSince).not.toBeNull();
+    seconds = 40;
+    await pass({ maxSteps: 1 });
+    expect((await ofGrab()).missingSince).toBeNull();
+    seconds = 9;
+    const from = clock;
+    for (let i = 0; i < 20 && (await ofGrab()).outcome === null; i += 1) await pass({ maxSteps: 1 });
+    expect((await ofGrab()).outcome).toBe('failed');
+    expect(clock - from).toBeGreaterThanOrEqual(10 * MIN);
+  });
+
   it('finds, holds and uses a grab that Sonarr passes on only after 45 seconds, and never sends it twice', async () => {
     const runId = await press();
     await before(runId, 'grabbing');
