@@ -4523,7 +4523,7 @@ describe('grabs that Sonarr refuses (D-16, bounds)', () => {
     });
 
     it.each([
-      ['is not there', 'Download.Clients.DownloadClientUnavailableException', 'Unable to connect to SABnzbd, Connection refused (sab:8080)'],
+      ['is not there', 'Download.Clients.DownloadClientUnavailableException', 'Unable to connect to SABnzbd, HTTP request failed at [http://sab:8080/api?mode=addfile&apikey=a-secret-key&output=json]'],
       ['answers with an error', 'Download.Clients.DownloadClientException', 'Error response received from SABnzbd: API Key Incorrect'],
     ])('does not blame the indexer when Sonarr says that its download client %s', async (_, kind, message) => {
       const seen = alone(error(kind, message), 600);
@@ -4532,6 +4532,7 @@ describe('grabs that Sonarr refuses (D-16, bounds)', () => {
       expect(attempts.map((a) => a.outcomeReason)).toEqual(['Sonarr could not hand the release to the download client.']);
       expect(run.outcomeReason).toBe('No other release can be used (0 were found).');
       expect(seen.searches).toBe(2);
+      expect(attempts[0]!.checks).toEqual({ grabError: { status: 500, client: true } });
       // As before: it stays out for 30 days.
       expect((await tried()).guids).toEqual(['g1']);
     });

@@ -1019,7 +1019,7 @@ class Pass {
       } else if (err instanceof ArrHttpError) {
         // Sonarr passes on what its download client said, and its description names the kind of the error.
         const client = /DownloadClient\w*Exception|SABnzbd|[Dd]ownload client/.test(err.bodySnippet ?? '');
-        await this.patch({ checks: { grabError: { text: episodeFixErrorText(err), client } satisfies FixGrabError } });
+        await this.patch({ checks: { grabError: { status: err.status, client } satisfies FixGrabError } });
       }
     }
     this.grabBack = this.now().getTime();

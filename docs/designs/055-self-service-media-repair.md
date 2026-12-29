@@ -2156,7 +2156,7 @@ own download. A stopped run waits the same way and says the same.
 **A refused grab.** Sonarr answered with an error, and neither Sonarr nor the client shows a download. That says little about the
 release: when an indexer is down or its limit is reached, it refuses every one. After a 4xx nothing was sent, so one look is
 enough. After a 5xx something may have been, so it is looked for like a grab without an answer, for 10 minutes. What Sonarr
-4.0.20.3012 answers (its source, and the rig, runs 035 and 036):
+4.0.20.3012 answers (its source, and the rig, runs 035 to 039):
 
 | At fault | Sonarr's answer | Counts as refused |
 |---|---|---|
@@ -2164,6 +2164,8 @@ enough. After a 5xx something may have been, so it is looked for like a grab wit
 | The indexer sends an error text, or nothing usable, in place of the .nzb | 500, "Invalid NZB: ...", or the error of the XML reader | Yes |
 | The download client is away or answers with an error | 500. The message or the kind of the error names it ("Unable to connect to SABnzbd", `DownloadClientUnavailableException`) | No. The reason says so. The release stays out for 30 days, as before |
 | The download client answers without an error, and gives no job id | 409, word for word as for the indexer | Yes: it cannot be told apart. Not seen with the live settings |
+
+Of a 500 only the number and who was at fault are kept. Its text quotes the address of the download client with its API key.
 
 What a run does then:
 

@@ -637,9 +637,12 @@ type Tried = Pick<EpisodeFixAttemptRow, 'calls' | 'grabbed' | 'checks' | 'outcom
 const grabSays = (a: Pick<Tried, 'calls'>, says: (result: Record<string, unknown>) => boolean) => a.calls.some((c) => c.kind === 'grab' && c.result !== undefined && says(c.result));
 /** Sonarr no longer had the release from its search. Nobody was asked for it. */
 export const fixReleaseForgotten = (a: Tried) => !a.grabbed && grabSays(a, (r) => r.forgotten === true);
-/** What Sonarr answered to a grab with a 5xx. Something may have been sent all the same, so it is looked for, and this is kept beside it. */
+/**
+ * Sonarr answered a grab with a 5xx. Something may have been sent all the same, so it is looked for, and this is kept beside
+ * it. Not the text: Sonarr quotes the address of its download client in it, key included.
+ */
 export interface FixGrabError {
-  text: string;
+  status: number;
   /** Sonarr said that its download client was at fault, not the indexer. */
   client: boolean;
 }
