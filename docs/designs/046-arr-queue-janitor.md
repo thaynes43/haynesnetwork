@@ -751,6 +751,20 @@ The controls supply a destination to the replay predicate. The replay establishe
 classification from past imports. Live queue visibility, webhook delivery and actual
 pre-import removal still require validation.
 
+### D-29: A download that names an episode of an open one-press Fix waits (2026-12-29, OP1562, DESIGN-055 D-16, proposed)
+
+Sonarr only. The janitor reads the open Fix Runs once per pass, after the queue. With none open nothing in this file changes.
+
+| # | Ruling | Reason |
+|---|---|---|
+| 1 | **The run's own download is the run's.** Every record is `none`, with the reason `FIX_RUN_HOLD_REASON`. | The run decides what happens to it. |
+| 2 | **Somebody else's download waits whole** when one of its records names an episode a run holds (the episodes of the file being fixed, and the spare episode), or when the Import Check would put one of its files on such an episode. `none`, with `FIX_RUN_WAIT_REASON`, for every record and every class. | A removal is followed by a search for that episode, and an import would put an unchecked file on it. |
+| 3 | **A waiting row judges nothing.** It is no retry for the `retry_import` escalation and no try for a loop guard. When the run has ended, the next pass handles the download as usual. | The hours of a Fix are not the download's fault. |
+| 4 | **A download that names no episode is removed as usual**, and the whole-show search after it leaves the held episodes out: their seasons are searched by episode, the others as seasons. With nothing left to search for the rows say `removed_blocklisted`. | It cannot be told whether it is for a held episode, and Sonarr does not import what it cannot place. |
+| 5 | **The failed-download retry (D-24) waits per episode**, one row a pass with the same reason. It is not recorded as handled. A failure older than the 24 hours of the lookback is still taken up when a run that held its episode ended within them. | A run can last a day or more, and the failure would be forgotten. |
+
+Tests: `episode-fix-holds.test.ts`, describe `a download of somebody else that names a held episode (edge cases of #1562)`.
+
 ## Alternatives considered
 
 Covered in ADR-083 (off-the-shelf janitor, agentic cron, status quo). Within this design:

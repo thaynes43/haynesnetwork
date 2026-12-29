@@ -2617,6 +2617,209 @@ describe('the low points of the second review', () => {
   });
 });
 
+describe('another download that may land on the episode or the spare one (edge cases of #1562)', () => {
+  /** Somebody sends one; its name says the episodes. */
+  const send = (episodes: number[], id = 'nzo-theirs') =>
+    s.grab(`Some.Show.S01${episodes.map((n) => `E0${n - 100}`).join('')}.720p-THEIRS`, content('THEIRS', 9_000, '1:00'), episodes, id);
+  const kinds = async (runId: string) => (await read(runId)).attempts.flatMap((a) => a.calls.map((c) => c.kind));
+  /** Passes until the run has ended, with every download as it is. */
+  const ends = async (runId: string, max = 20) => {
+    for (let n = 0; n < max && !(await read(runId)).run.finishedAt; n += 1) await pass();
+    return (await read(runId)).run;
+  };
+  const onlyTheirs = () => expect(s.jobs.map((j) => j.downloadId)).toEqual(['nzo-theirs']);
+  /** The next time the run asks for `what`, this happens right after Sonarr's answer. */
+  const after = (what: string, then: () => void) => {
+    const real = s.fetch;
+    let done = false;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const answer = await real(input as never, init);
+      if (!done && `${init.method ?? 'GET'} ${String(input)}`.includes(what)) {
+        done = true;
+        then();
+      }
+      return answer;
+    }) as typeof fetch;
+  };
+
+  it('on the spare one, right before the grab: takes another spare episode', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    send([104, P]);
+    expect((await until(runId, 'downloading')).stagingEpisodeIds).toEqual([106]);
+    expect((await read(runId)).attempts.map((a) => a.outcome)).toEqual(['abandoned', null]);
+    expect(sent('POST /release')).toHaveLength(1);
+  });
+
+  it.each([['the episode', E], ['the spare one', P]])('on %s, taken a moment before the grab and not in the queue yet: waits until the queue shows it', async (_, on) => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    send([on]);
+    s.jobs.at(-1)!.unlisted = true;
+    expect((await pass({ maxSteps: 1 }))?.waiting).toContain('has just taken');
+    expect(s.sent).toEqual([]);
+    await pass({ maxSteps: 1 });
+    expect((await read(runId)).attempts[0]!.outcome).toBe('abandoned');
+  });
+
+  it.each([['the spare one', [P]], ['a neighbour and the spare one', [104, P]], ['a neighbour and the episode', [E, 104]]])(
+    'on %s, while the download is held: ends with the old file in place, and staff are told',
+    async (_, on) => {
+      const runId = await held();
+      send(on);
+      await pass();
+      const { run } = await read(runId);
+      expect(run).toMatchObject({ state: 'not_fixed', report: expect.stringContaining('nzo-theirs') as string });
+      onlyTheirs();
+      untouched();
+    },
+  );
+
+  it('is seen by its grab too, when the queue does not list it', async () => {
+    const runId = await held();
+    send([104, P]);
+    s.jobs.pop();
+    await pass();
+    expect((await read(runId)).run.state).toBe('not_fixed');
+    untouched();
+  });
+
+  it('is seen when Sonarr matched it to no episode of the season of the spare one', async () => {
+    const runId = await held();
+    s.grab('Some Show pack', content('THEIRS', 9_000, '1:00'), [], 'nzo-theirs');
+    await pass();
+    expect((await read(runId)).run.state).toBe('not_fixed');
+    untouched();
+  });
+
+  it.each([['the episode', [E]], ['the spare one', [P]], ['both', [E, P]]])('on %s, before the exchange: no exchange, and only the own copy goes', async (_, on) => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    send(on);
+    expect(await ends(runId)).toMatchObject({ state: 'not_fixed', report: expect.stringContaining('nzo-theirs') as string });
+    expect(swaps()).toEqual([]);
+    onlyTheirs();
+    untouched();
+  });
+
+  it('is seen by the last read, right before the exchange is sent', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    after('/manualimport?', () => send([104, P]));
+    expect((await ends(runId)).state).toBe('not_fixed');
+    expect(swaps()).toEqual([]);
+    untouched();
+  });
+
+  it.each([['the episode', [E]], ['the spare one', [P]]])('on %s, with the exchange half done: the old file goes back, and nothing is exchanged again', async (_, on) => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    s.refuse.add('first_entry');
+    await pass({ maxSteps: 1 });
+    expect([s.holds(E), s.holds(P)]).toEqual([null, 'OLD']);
+    s.refuse.delete('first_entry');
+    send(on);
+    const run = await ends(runId);
+    expect((await kinds(runId)).filter((k) => /exchange|undo/.test(k))).toEqual(['exchange', 'undo']);
+    expect(run).toMatchObject({ state: 'not_fixed', report: expect.stringContaining('nzo-theirs') as string });
+    onlyTheirs();
+    untouched();
+  });
+
+  it('on the episode, before the delete: the old file stays until that download is gone', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    send([E]);
+    for (let i = 0; i < 8; i += 1) expect((await pass())?.waiting).toContain('nzo-theirs');
+    expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
+    // The folder is not scanned again on every pass for that.
+    expect((await kinds(runId)).filter((k) => k === 'rescan')).toHaveLength(1);
+    s.jobs = s.jobs.filter((j) => j.downloadId !== 'nzo-theirs');
+    clock += 10 * MIN;
+    expect((await toEnd(runId)).run.state).toBe('completed');
+    expect(s.onDisk('OLD')).toEqual([]);
+  });
+
+  it('and staff get both files after 24 hours, with the name of the download', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    send([E]);
+    for (let i = 0; i < 1_000 && !(await read(runId)).run.finishedAt; i += 1) await pass();
+    const { run } = await read(runId);
+    expect(run).toMatchObject({ state: 'needs_staff', outcomeReason: expect.stringContaining('nzo-theirs') as string });
+    expect(clock - run.createdAt.getTime()).toBeGreaterThan(FIX_CLEANING_MS);
+    expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
+  });
+
+  it('on both, before the delete: a person at once, because its import would take both files', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    send([E, P]);
+    await pass();
+    expect((await read(runId)).run).toMatchObject({ state: 'needs_staff', outcomeReason: expect.stringContaining('nzo-theirs') as string });
+    expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
+  });
+
+  it.each(['on the spare one only', 'one that has failed'])('does not hold the delete up: %s', async (what) => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    send(what === 'one that has failed' ? [E] : [P]);
+    if (what === 'one that has failed') s.jobs.at(-1)!.state = 'failed';
+    clock += 10 * MIN;
+    await pass();
+    expect((await read(runId)).run.state).toBe('completed');
+    onlyTheirs();
+  });
+
+  const searches = [
+    ['EpisodeSearch', { episodeIds: [104, P] }],
+    ['SeasonSearch', { seriesId: 77, seasonNumber: 1 }],
+    ['SeriesSearch', { seriesId: 77 }],
+    ['MissingEpisodeSearch', {}],
+  ] as const;
+  const search = (name: string, body: Record<string, unknown>) => {
+    s.commands.push({ id: 990, name, status: 'started', body });
+    return () => Object.assign(s.commands.find((c) => c.id === 990)!, { status: 'completed', ended: new Date(clock).toISOString() });
+  };
+  it.each(['grabbing', 'exchanging', 'cleaning'].flatMap((state) => searches.map(([name, body]) => [state, name, body] as const)))(
+    'waits at %s for a %s that can reach the episode or the spare one, and goes on when it found nothing',
+    async (state, name, body) => {
+      const runId = await press();
+      await before(runId, state);
+      const [kind, holds] = [{ grabbing: 'grab', exchanging: 'exchange', cleaning: 'delete_old' }[state]!, [s.holds(E), s.holds(P)]];
+      const ended = search(name, body);
+      expect((await pass())?.waiting).toContain('a search');
+      expect(await kinds(runId)).not.toContain(kind);
+      expect([s.holds(E), s.holds(P)]).toEqual(holds);
+      ended();
+      expect((await toEnd(runId)).run.state).toBe('completed');
+    },
+  );
+
+  it('does not wait for a search of another show or of other episodes', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    search('SeriesSearch', { seriesId: 78 });
+    search('EpisodeSearch', { episodeIds: [104] });
+    search('SeasonSearch', { seriesId: 77, seasonNumber: 2 });
+    await pass();
+    expect((await read(runId)).run.state).toBe('completed');
+  });
+
+  it('ends without an exchange when a search that ran in between brought a copy', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    const ended = search('EpisodeSearch', { episodeIds: [E] });
+    await pass();
+    send([E]);
+    ended();
+    expect((await ends(runId)).state).toBe('not_fixed');
+    expect(swaps()).toEqual([]);
+    onlyTheirs();
+    untouched();
+  });
+});
+
 describe('a supervised run', () => {
   /** A person exchanges the two files back in Sonarr's own screen. */
   const putBack = () => {

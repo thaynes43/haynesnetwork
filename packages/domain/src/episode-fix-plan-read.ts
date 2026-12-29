@@ -3,7 +3,7 @@
 // release list is an interactive search (it costs every indexer a hit), so it runs only when the caller asks for it.
 import { and, desc, eq, gte, inArray, ne, or, sql } from 'drizzle-orm';
 import { fixRequests, mediaItems, notifications, repairRequests, titleChecks, type DbClient } from '@hnet/db';
-import type { ArrReleaseHistoryRecord, SonarrConnection, SonarrEpisode, SonarrEpisodeFileRelease, SonarrMediaManagement } from '@hnet/arr';
+import type { ArrCommandStatus, ArrReleaseHistoryRecord, SonarrConnection, SonarrEpisode, SonarrEpisodeFileRelease, SonarrMediaManagement } from '@hnet/arr';
 import type { SeerrClient } from '@hnet/arr/read';
 import type { ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
@@ -43,6 +43,14 @@ import { isLibraryFileName } from './title-check';
 export const FIX_TRIED_WINDOW_MS = 30 * 86_400_000;
 const PLAYBACK_WINDOW_MS = 48 * 3_600_000;
 const SEARCH_COMMANDS = new Set(['EpisodeSearch', 'SeasonSearch', 'SeriesSearch', 'MissingEpisodeSearch', 'CutoffUnmetEpisodeSearch']);
+/** Is this a queued or running search of Sonarr's that can take a release for one of these episodes? */
+export function searchReaches(c: ArrCommandStatus, at: { seriesId: number; episodeIds: ReadonlySet<number>; seasons: ReadonlySet<number> }): boolean {
+  if (!SEARCH_COMMANDS.has(c.name) || !['queued', 'started'].includes(c.status.toLowerCase())) return false;
+  const b = c.body;
+  if (b?.episodeIds && b.episodeIds.length > 0) return b.episodeIds.some((id) => at.episodeIds.has(id));
+  if (b?.seriesId != null && b.seriesId !== at.seriesId) return false;
+  return b?.seasonNumber == null || c.name !== 'SeasonSearch' || at.seasons.has(b.seasonNumber);
+}
 
 const planEpisode = (e: SonarrEpisode): FixPlanEpisode => ({
   id: e.id,
@@ -297,15 +305,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
       ),
     );
   const seasons = new Set(slot.map((e) => e.seasonNumber));
-  const runningSearches = commands
-    .filter((c) => {
-      if (!SEARCH_COMMANDS.has(c.name) || !['queued', 'started'].includes(c.status.toLowerCase())) return false;
-      const b = c.body;
-      if (b?.episodeIds && b.episodeIds.length > 0) return b.episodeIds.some((id) => slotIds.has(id));
-      if (b?.seriesId != null && b.seriesId !== seriesId) return false;
-      return b?.seasonNumber == null || c.name !== 'SeasonSearch' || seasons.has(b.seasonNumber);
-    })
-    .map((c) => c.name);
+  const runningSearches = commands.filter((c) => searchReaches(c, { seriesId, episodeIds: slotIds, seasons })).map((c) => c.name);
 
   const queued = queue.map((r) => ({
     episodeId: r.episodeId ?? null,

@@ -106,6 +106,10 @@ ADR-022 C-01). Returns `{ runId, status }`; the per-item report (AC-11) is read 
 the section never surfaces failsafe Restore runs. Over-cap selections reject
 (`ARR_ADD_SEARCH_CAP_EXCEEDED`) before any `*arr` call.
 
+*While a one-press Fix is open on a show in the selection (2026-12-29, OP1562, DESIGN-055 D-16, proposed)*, its episodes are
+left out of that show's search and the rest is searched. The item's `searchNote` says which, and the report shows it next to
+"searched". With nothing else left it says so without a search.
+
 `ledgerAdmin.runs` (read_only gate, like `run`) lists the newest 100 runs and, since the Runs
 tab (D-08, 2026-07-07), takes an **optional `arrKind`** so the tab's media-type filter narrows
 **server-side** — the newest-first window and the filter always agree (a client-side trim of a
