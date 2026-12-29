@@ -324,6 +324,7 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
   const resolveEntry = stepOk('resolve_grab', grabEndpoint, {
     grabHistoryId: grab?.id ?? null,
     ...(grab?.sourceTitle ? { sourceTitle: grab.sourceTitle } : {}),
+    ...(kind === 'sonarr' ? { hadFile: (episodeFileId ?? 0) > 0 } : {}),
   });
 
   let pathTaken: FixPath;
@@ -442,7 +443,7 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
         stepOk('trigger_search', commandEndpoint, {
           commandId: command.id,
           commandName: command.name,
-          ...(kind === 'sonarr' && input.reason === 'other' ? { requestedAt } : {}),
+          ...(kind === 'sonarr' ? { requestedAt } : {}),
         }),
       ],
     });
@@ -904,7 +905,7 @@ async function runGuardedFix(
         actions: [stepOk('trigger_search', endpoint, {
           commandId: command.id,
           commandName: command.name,
-          ...(kind === 'sonarr' && resolved.scope === 'episode' && input.reason === 'other' ? { requestedAt } : {}),
+          ...(kind === 'sonarr' && resolved.scope === 'episode' ? { requestedAt } : {}),
         })],
       });
     } catch (err) {
@@ -939,6 +940,7 @@ async function runGuardedFix(
         stepOk('resolve_grab', `GET ${base}/history (plan)`, {
           grabHistoryId: plan.grab.grabId,
           ...(plan.grab.sourceTitle ? { sourceTitle: plan.grab.sourceTitle } : {}),
+          ...(plan.hadFile !== undefined ? { hadFile: plan.hadFile } : {}),
         }),
         redownloadEntry(base, config, {
           ...(plan.grab.releaseSource ? { releaseSource: plan.grab.releaseSource } : {}),
@@ -1153,8 +1155,14 @@ async function runLanguageFix(
   await recordFixAction({ db: input.db, fixRequestId, transition: 'actioned', pathTaken, actions });
 
   const grabEndpoint = `POST ${base}/release`;
+  // Only the call itself: a failed database write after a good grab must not start a second download.
+  let grabFailure: { err: unknown } | null = null;
   try {
     await input.arr.write[kind].grabRelease({ guid: release.guid, indexerId: release.indexerId });
+  } catch (err) {
+    grabFailure = { err };
+  }
+  if (!grabFailure) {
     forgetReleaseLists([listKey]);
     await recordFixAction({
       db: input.db,
@@ -1170,31 +1178,35 @@ async function runLanguageFix(
       ],
     });
     return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, grabbedRelease: release.title };
-  } catch (err) {
-    if (!(err instanceof ArrError)) throw err;
-    // The *arr refused the grab (the row left its 30-minute cache, the site refused the file): fall back to a search.
-    const searchEndpoint = `POST ${base}/command`;
-    const grabFailed = stepFailed('language_grab', grabEndpoint, err);
-    try {
-      const command =
-        kind === 'sonarr'
-          ? await input.arr.write.sonarr.searchEpisodes([resolved.targetChildId!])
-          : await input.arr.write.radarr.searchMovies([item.arrItemId]);
-      await recordFixAction({
-        db: input.db,
-        fixRequestId,
-        transition: 'search_triggered',
-        actions: [grabFailed, stepOk('trigger_search', searchEndpoint, { commandId: command.id, commandName: command.name })],
-      });
-    } catch (searchErr) {
-      if (searchErr instanceof ArrError) {
-        await recordFixAction({ db: input.db, fixRequestId, transition: 'failed', actions: [grabFailed, stepFailed('trigger_search', searchEndpoint, searchErr)] });
-        throw new ArrUpstreamError(searchErr.message, { cause: searchErr });
-      }
-      throw searchErr;
-    }
-    return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, grabbedRelease: null };
   }
+
+  // A 4xx: the *arr refused the grab (the row left its 30-minute cache, the site refused the file). Anything else, a
+  // dropped connection included, may come after it already took the release, so the record says so and an empty search is
+  // not read as "not fixed" (DESIGN-055 D-15). Either way fall back to a search.
+  const { err } = grabFailure;
+  const refused = err instanceof ArrHttpError && err.status >= 400 && err.status < 500;
+  const searchEndpoint = `POST ${base}/command`;
+  const grabFailed: FixActionEntry = {
+    ...stepFailed('language_grab', grabEndpoint, err),
+    ...(refused ? {} : { uncertain: true, title: release.title }),
+  };
+  let command: { id: number; name: string };
+  try {
+    command =
+      kind === 'sonarr'
+        ? await input.arr.write.sonarr.searchEpisodes([resolved.targetChildId!])
+        : await input.arr.write.radarr.searchMovies([item.arrItemId]);
+  } catch (searchErr) {
+    await recordFixAction({ db: input.db, fixRequestId, transition: 'failed', actions: [grabFailed, stepFailed('trigger_search', searchEndpoint, searchErr)] });
+    throw new ArrUpstreamError(searchErr instanceof Error ? searchErr.message : 'fix step trigger_search failed', { cause: searchErr });
+  }
+  await recordFixAction({
+    db: input.db,
+    fixRequestId,
+    transition: 'search_triggered',
+    actions: [grabFailed, stepOk('trigger_search', searchEndpoint, { commandId: command.id, commandName: command.name })],
+  });
+  return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, grabbedRelease: null };
 }
 
 function replacementRefused(replacement: PlanReplacement): 'same_release' | 'no_replacement' | null {

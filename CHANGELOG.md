@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.130.0](https://github.com/thaynes43/haynesnetwork/compare/v0.129.1...v0.130.0) (2026-12-29)
+
+
+### Features
+
+* a book list request looks for both the ebook and the audiobook ([#1106](https://github.com/thaynes43/haynesnetwork/issues/1106)) ([d1de465](https://github.com/thaynes43/haynesnetwork/commit/d1de465159b511171be4bb9c018efc1eb28ec870))
+
 ## [0.129.1](https://github.com/thaynes43/haynesnetwork/compare/v0.129.0...v0.129.1) (2026-12-28)
 
 

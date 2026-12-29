@@ -3839,6 +3839,19 @@ input[aria-invalid='true'] {
   overflow-wrap: anywhere;
 }
 
+/* DESIGN-055 D-15 — why a held episode has no action to press: its own line, rendered with the row. Once the hold ends the
+   line only turns invisible, so the rows below stay where they are (hard rule 9). */
+.child-row__note {
+  flex: 1 0 100%;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+.child-row__note--over {
+  visibility: hidden;
+}
+
 /* DESIGN-055 D-05 / ADR-110 C-04 — the Mislabel Block and Title Check cards on /admin/fixes (the Repair Guide card's
    rhythm). A term's action cell reserves the armed label's width, so arming never moves the row. */
 .repair-admin-card {

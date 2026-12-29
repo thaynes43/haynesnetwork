@@ -1365,6 +1365,23 @@ describe('ADR-128: every list request looks for both formats', () => {
     expect((await request('audiobook')).llBookId).toBe(volume.volumeId);
     expect(f.add).toHaveBeenCalledExactlyOnceWith(volume.volumeId);
   });
+  it('looks up its own book when its other format, handled later, points at another work', async () => {
+    await legacyRequest('ebook', userId, book, { createdAt: new Date('2026-12-20T10:00:00Z') });
+    await legacyRequest('audiobook', userId, book, {
+      llBookId: 'dune',
+      createdAt: new Date('2026-12-21T10:00:00Z'),
+    });
+    const f = fixture([llBook({ bookId: 'dune', title: 'Dune Messiah', author: 'Frank Herbert' })]);
+    await runListBookRequests({ db: t.db, ...f, now });
+    // The ebook runs first, while the wrong id still stands on the audiobook and LazyLibrarian lists that book.
+    expect(f.gb.resolveVolume).toHaveBeenCalledTimes(1);
+    expect(await request('ebook')).toMatchObject({
+      llBookId: volume.volumeId,
+      ebookStatus: 'wanted',
+    });
+    expect((await request('audiobook')).llBookId).toBeNull();
+    expect(f.queue).toHaveBeenCalledExactlyOnceWith(volume.volumeId, 'ebook');
+  });
   it('a failure on one format does not lose the other', async () => {
     await addBookListItem({ db: t.db, userId, book });
     await requestListBook({ db: t.db, userId, workKey: book.workKey });

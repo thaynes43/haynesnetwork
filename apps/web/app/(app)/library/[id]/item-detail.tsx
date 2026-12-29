@@ -286,6 +286,22 @@ export function ItemDetail({
     { getNextPageParam: (last) => last.nextCursor ?? undefined },
   );
 
+  // DESIGN-055 D-15 — an episode held by a Fix whose search end proved nothing shows why as text (a chip's tooltip never
+  // opens on touch). Taken once from the page's own load, so the line comes with the row; when the hold ends during the
+  // visit the line empties but keeps its space (hard rule 9).
+  const [heldNotes, setHeldNotes] = useState<ReadonlyMap<string, string> | null>(null);
+  if (heldNotes === null && detail.data && detail.isFetchedAfterMount) {
+    setHeldNotes(
+      new Map(
+        detail.data.fixes.flatMap((f) =>
+          OPEN_FIX_STATUSES.has(f.status) && f.targetScope === 'episode' && f.searchOutcome
+            ? [[f.id, f.searchOutcome.message] as const]
+            : [],
+        ),
+      ),
+    );
+  }
+
   const arrKind = detail.data?.item.arrKind;
   const tombstoned = detail.data?.item.tombstonedAt != null;
   const needsChildren = arrKind === 'sonarr' || arrKind === 'lidarr';
@@ -553,8 +569,26 @@ export function ItemDetail({
         })}
       </span>
       {scope === 'episode' && child.hasFile ? titleFlagLine(child) : null}
+      {scope === 'episode' ? heldNoteLine(child.arrChildId) : null}
     </li>
   );
+
+  // DESIGN-055 D-15 — the held episode's sentence, on its own line under the row's chip.
+  function heldNoteLine(episodeId: number): ReactNode {
+    const held = fixes.find(
+      (f) => f.targetScope === 'episode' && f.targetArrChildId === episodeId && heldNotes?.has(f.id),
+    );
+    if (!held) return null;
+    const over = !OPEN_FIX_STATUSES.has(held.status);
+    return (
+      <span
+        className={`child-row__note${over ? ' child-row__note--over' : ''}`}
+        data-testid="held-fix-note"
+      >
+        {heldNotes!.get(held.id)}
+      </span>
+    );
+  }
 
   // DESIGN-055 D-05 — the Title Check flag line under an episode row, rendered with the row (hard rule 9).
   function titleFlagLine(child: { arrChildId: number; label: string }): ReactNode {

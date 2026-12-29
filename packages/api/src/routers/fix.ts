@@ -41,6 +41,7 @@ import {
   readSeasonChoices,
   runFixRequest,
   runForceSearch,
+  OBSERVED_EPISODE_FIX_REASONS,
   savedEpisodeFixSearchEnd,
   setAudioPreference,
   setKnownIssueServers,
@@ -522,7 +523,12 @@ export const fixRouter = router({
           planDigest: input.planDigest,
           seerrIssueId: input.seerrIssueId ?? null,
         });
-        if (ctx.afterResponse && input.reason === 'other' && input.targetChildId !== undefined && input.scope !== 'album') {
+        if (
+          ctx.afterResponse &&
+          OBSERVED_EPISODE_FIX_REASONS.includes(input.reason) &&
+          input.targetChildId !== undefined &&
+          input.scope !== 'album'
+        ) {
           const onReadError = (operation: string, error: unknown) => {
             console.warn('[fix] Sonarr search observation failed', {
               fixRequestId: result.id,
@@ -811,7 +817,7 @@ export const fixRouter = router({
       reasonText: row.reasonText,
       status: row.status,
       pathTaken: row.pathTaken,
-      searchOutcome: savedEpisodeFixSearchEnd(row.actionsTaken),
+      searchOutcome: savedEpisodeFixSearchEnd(row.actionsTaken, row.status),
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
     }));
@@ -876,7 +882,7 @@ export const fixRouter = router({
           reasonText: row.reasonText,
           status: row.status,
           pathTaken: row.pathTaken,
-          searchOutcome: savedEpisodeFixSearchEnd(row.actionsTaken),
+          searchOutcome: savedEpisodeFixSearchEnd(row.actionsTaken, row.status),
           actionsTaken: row.actionsTaken,
           createdAt: iso(row.createdAt),
           updatedAt: iso(row.updatedAt),

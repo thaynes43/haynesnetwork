@@ -164,11 +164,13 @@ describe('fix.create — safe wrong-file refusal for one episode (DESIGN-055 D-1
 });
 
 describe('fix.create — primary path (AC-07)', () => {
-  it('observes the acknowledged Other search after responding, even when the first read is still active', async () => {
+  it.each([
+    { reason: 'other', reasonText: 'Playback cuts out', seriesId: 65_001 },
+    { reason: 'wont_play_corrupt', seriesId: 65_101 },
+  ] as const)('observes the acknowledged $reason search after responding, even when the first read is still active', async ({ seriesId, ...report }) => {
     const member = await createUser(tdb.db);
-    const seriesId = 65_001;
-    const episodeId = 65_002;
-    const item = await seedMediaItem(tdb.db, 'sonarr', { title: 'Command Observation Test', arrItemId: seriesId });
+    const episodeId = seriesId + 1;
+    const item = await seedMediaItem(tdb.db, 'sonarr', { title: `Command Observation Test ${seriesId}`, arrItemId: seriesId });
     const tasks: Array<() => Promise<void>> = [];
     let queuedAt = '';
     let commandReads = 0;
@@ -196,7 +198,7 @@ describe('fix.create — primary path (AC-07)', () => {
       ...makeCtx(tdb.db, sessionUser(member), stub.bundle),
       afterResponse: (task) => { tasks.push(task); },
     });
-    const result = await api.fix.create({ mediaItemId: item.id, targetChildId: episodeId, reason: 'other', reasonText: 'Playback cuts out' });
+    const result = await api.fix.create({ mediaItemId: item.id, targetChildId: episodeId, ...report });
     expect(result.status).toBe('search_triggered');
     expect(commandReads).toBe(0);
     expect(tasks).toHaveLength(1);
@@ -1099,17 +1101,38 @@ describe('fix.progress / fix.searchProgress (PLAN-015 action feedback)', () => {
     const other = await createUser(tdb.db);
     const admin = await createUser(tdb.db, { admin: true });
     const item = await seedMediaItem(tdb.db, 'sonarr', { title: 'Prog Show', arrItemId: 907 });
+    // The Fix follows only its own search's download, so Sonarr answers with that search and its one grab (D-15).
+    let searchedAt = '';
+    const command = () => ({
+      id: 1,
+      name: 'EpisodeSearch',
+      trigger: 'manual',
+      body: { episodeIds: [90701] },
+      queued: searchedAt,
+      started: searchedAt,
+      ended: searchedAt,
+      status: 'completed',
+      message: 'Episode search completed. 1 reports downloaded.',
+    });
     const stub = stubArrBundle([
       { path: '/api/v3/episode', body: [episodeJson(90701, 1, 1, { seriesId: 907 })] },
       {
         path: '/api/v3/history',
-        body: historyPage([
+        body: () => historyPage([
+          ...(searchedAt
+            ? [grabHistoryJson(7702, searchedAt, { episodeId: 90701, seriesId: 907, data: { releaseSource: 'UserInvokedSearch' } })]
+            : []),
           grabHistoryJson(7701, '2026-07-01T10:00:00Z', { episodeId: 90701, seriesId: 907 }),
         ]),
       },
       { method: 'POST', path: /^\/api\/v3\/history\/failed\/\d+$/, body: {} },
-      { method: 'POST', path: '/api/v3/command', status: 201, body: { id: 1, name: 'EpisodeSearch' } },
-      { path: '/api/v3/queue', body: queuePage([downloadingQueueRec(90701, 907)]) },
+      { method: 'POST', path: '/api/v3/command', status: 201, body: () => {
+        searchedAt = new Date().toISOString();
+        return { id: 1, name: 'EpisodeSearch' };
+      } },
+      { path: '/api/v3/command/1', body: command },
+      { path: '/api/v3/command', body: () => [command()] },
+      { path: '/api/v3/queue', body: queuePage([{ ...downloadingQueueRec(90701, 907), downloadId: 'dl-7702' }]) },
     ]);
 
     const memberApi = caller(makeCtx(tdb.db, sessionUser(member), stub.bundle));
