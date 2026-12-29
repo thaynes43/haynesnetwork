@@ -1,4 +1,5 @@
 import {
+  episodeFixRuns,
   fixRequests,
   ledgerEvents,
   mediaItems,
@@ -9,10 +10,11 @@ import {
   type FixActionEntry,
   type FixPath,
   type FixReason,
+  type FixRequestReason,
   type FixStatus,
   type Transaction,
 } from '@hnet/db';
-import { and, eq, gt, gte, inArray, ne, sql } from 'drizzle-orm';
+import { and, eq, gt, gte, inArray, isNull, ne, notExists, sql } from 'drizzle-orm';
 import type { SonarrClient } from '@hnet/arr/read';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -144,7 +146,7 @@ async function findOpenRepairForFix(
  * DESIGN-005 D-19 (OP1559) — a subtitle request touches no video file, so it and a file repair never hold each other up.
  * Two subtitle requests on one target do, and so do two file repairs.
  */
-function sameWork(reason: FixReason | undefined) {
+function sameWork(reason: FixRequestReason | undefined) {
   return reason === 'missing_subtitles'
     ? eq(fixRequests.reason, 'missing_subtitles')
     : ne(fixRequests.reason, 'missing_subtitles');
@@ -178,7 +180,8 @@ export interface CreateFixRequestInput {
   seasonNumber?: number | null;
   /** Display-durable label, e.g. 'S06E02 · Rich' / album title / 'Season 6'. */
   targetLabel?: string | null;
-  reason: FixReason;
+  /** `auto` is a one-press Fix's (DESIGN-055 D-16): stored, and never offered to a person. */
+  reason: FixRequestReason;
   /** Required iff reason === 'other' — backstopped by the D-09 CHECK (SQLSTATE 23514). */
   reasonText?: string | null;
   /**
@@ -846,6 +849,13 @@ export async function expireStaleFixRequests(
         and(
           inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
           sql`${fixRequests.createdAt} < ${ref} - (interval '1 millisecond' * ${horizonMs})`,
+          // An open Fix Run has its own deadline, and may still have to delete or rename a file (DESIGN-055 D-16).
+          notExists(
+            tx
+              .select({ id: episodeFixRuns.id })
+              .from(episodeFixRuns)
+              .where(and(eq(episodeFixRuns.fixRequestId, fixRequests.id), isNull(episodeFixRuns.finishedAt))),
+          ),
         ),
       )
       .for('update');

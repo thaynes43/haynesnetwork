@@ -9,6 +9,7 @@ import {
   FIX_REASONS,
   FIX_STATUSES,
   REPAIR_GUIDE_REMEDIES,
+  episodeFixRuns,
   fixRequests,
   mediaItems,
   plexServers,
@@ -857,11 +858,16 @@ export const fixRouter = router({
           status: fixRequests.status,
           pathTaken: fixRequests.pathTaken,
           actionsTaken: fixRequests.actionsTaken,
+          runId: episodeFixRuns.id,
+          runState: episodeFixRuns.state,
+          runReason: episodeFixRuns.outcomeReason,
+          runReport: episodeFixRuns.report,
           createdAt: fixRequests.createdAt,
           updatedAt: fixRequests.updatedAt,
         })
         .from(fixRequests)
         .innerJoin(mediaItems, eq(mediaItems.id, fixRequests.mediaItemId))
+        .leftJoin(episodeFixRuns, eq(episodeFixRuns.fixRequestId, fixRequests.id))
         .leftJoin(users, eq(users.id, fixRequests.requesterId))
         .where(where.length > 0 ? and(...where) : undefined)
         .orderBy(desc(fixRequests.createdAt), desc(fixRequests.id))
@@ -884,6 +890,8 @@ export const fixRouter = router({
           pathTaken: row.pathTaken,
           searchOutcome: savedEpisodeFixSearchEnd(row.actionsTaken, row.status),
           actionsTaken: row.actionsTaken,
+          /** A one-press Fix's run (DESIGN-055 D-16). `report` is for staff: a viewer's run files a ticket instead. */
+          run: row.runId === null ? null : { state: row.runState!, reason: row.runReason, report: row.runReport },
           createdAt: iso(row.createdAt),
           updatedAt: iso(row.updatedAt),
         })),

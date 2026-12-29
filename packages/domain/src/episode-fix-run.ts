@@ -23,7 +23,6 @@ import {
   type EpisodeFixOpenState,
   type EpisodeFixRunRow,
   type EpisodeFixState,
-  type FixReason,
   type FixStatus,
   type Transaction,
 } from '@hnet/db';
@@ -175,9 +174,7 @@ export async function startEpisodeFixRun(input: StartEpisodeFixRunInput): Promis
       scope: 'episode',
       targetArrChildId: input.episodeId,
       targetLabel: input.label,
-      // `auto` is a FixRequestReason, stored but never offered. createFixRequest's input takes the wider type once the
-      // open change to fix-requests.ts (OP1559) has merged.
-      reason: 'auto' as unknown as FixReason,
+      reason: 'auto',
     });
     const [run] = await tx
       .insert(episodeFixRuns)

@@ -883,6 +883,7 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
 
 const FIX_CAUSE_TEXT: Record<FixCause, string> = {
   on_its_way: 'a copy is already on its way',
+  download_stopped: 'a copy was found and its download has stopped',
   search_running: 'Sonarr is searching for it now',
   stuck_download: 'a finished download is stuck',
   missing: 'the episode is missing',

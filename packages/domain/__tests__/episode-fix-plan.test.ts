@@ -136,6 +136,10 @@ describe('the diagnosis, in order', () => {
     const queue = [{ episodeId: 1, title: 'Show.S01E01', state: 'on_its_way' as const }];
     expect(diagnoseEpisode(diagnosisInput({ files, queue, runningSearches: ['SeasonSearch'] }))).toMatchObject({ cause: 'on_its_way', remedy: 'wait' });
     expect(diagnoseEpisode(diagnosisInput({ files, runningSearches: ['SeasonSearch'] }))).toMatchObject({ cause: 'search_running', remedy: 'wait' });
+    // A paused or stalled copy goes to staff; one that moves beside it wins, and it wins over one that is stuck.
+    const stopped = [{ episodeId: 1, title: 'P', state: 'stopped' as const }, { episodeId: 1, title: 'S', state: 'stuck' as const }];
+    expect(diagnoseEpisode(diagnosisInput({ files, queue: stopped }))).toMatchObject({ cause: 'download_stopped', remedy: 'staff', before: [] });
+    expect(diagnoseEpisode(diagnosisInput({ files, queue: [...stopped, ...queue] })).cause).toBe('on_its_way');
     // Another episode's download says nothing about this one.
     expect(diagnoseEpisode(diagnosisInput({ queue: [{ ...queue[0]!, episodeId: 2 }] })).cause).toBe('nothing_found');
   });

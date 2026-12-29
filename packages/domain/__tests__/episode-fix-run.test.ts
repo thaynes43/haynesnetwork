@@ -18,6 +18,7 @@ import {
   claimEpisodeFixRun,
   closeEpisodeFixAttempt,
   closeFixManually,
+  expireStaleFixRequests,
   finishEpisodeFixRun,
   moveEpisodeFixRun,
   openEpisodeFixAttempt,
@@ -242,6 +243,16 @@ describe('ending', () => {
     await claim();
     await expect(finishEpisodeFixRun({ ...own(runId), state: 'not_fixed', reason: 'x', report: { ...report, title: null as never } })).rejects.toThrow();
     expect((await readEpisodeFixRun({ db: t.db, runId })).run.finishedAt).toBeNull();
+  });
+
+  it('is never closed by the 48-hour sweep while its run is open', async () => {
+    const { runId, fixRequestId } = await start();
+    const asOf = new Date(Date.now() + 49 * 3_600_000);
+    expect(await expireStaleFixRequests({ db: t.db, asOf })).toEqual({ timedOut: [] });
+    expect((await readEpisodeFixRun({ db: t.db, runId })).fix.status).toBe('actioned');
+    // The sweep still closes every other old Fix, this one's too if it ever outlived its run.
+    await t.db.update(episodeFixRuns).set({ state: 'not_fixed', finishedAt: NOW });
+    expect((await expireStaleFixRequests({ db: t.db, asOf })).timedOut.map((f) => f.fixRequestId)).toEqual([fixRequestId]);
   });
 
   it('keeps the first decision, and a Fix Request someone closed keeps its state', async () => {

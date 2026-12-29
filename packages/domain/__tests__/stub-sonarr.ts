@@ -50,7 +50,7 @@ interface Job {
   title: string;
   file: { path: string; content: Content };
   sizeLeft: number;
-  state: 'downloading' | 'done' | 'failed';
+  state: 'downloading' | 'paused' | 'done' | 'failed';
 }
 interface Command {
   id: number;
@@ -400,6 +400,7 @@ export class StubSonarr {
   /** Listed under the episode its name says, whatever the grab named. */
   private queueRecords(j: Job) {
     const ids = this.namedBy(j.title) ?? [undefined];
+    const moving = j.state === 'downloading' || j.state === 'paused';
     return ids.map((id) => ({
       id: j.queueId,
       seriesId: 77,
@@ -409,9 +410,9 @@ export class StubSonarr {
       title: j.title,
       size: j.file.content.size,
       sizeleft: j.sizeLeft,
-      status: j.state === 'downloading' ? 'downloading' : j.state === 'done' ? 'completed' : 'failed',
-      trackedDownloadStatus: j.state === 'downloading' ? 'ok' : 'warning',
-      trackedDownloadState: j.state === 'downloading' ? 'downloading' : j.state === 'done' ? 'importPending' : 'failed',
+      status: j.state === 'done' ? 'completed' : j.state,
+      trackedDownloadStatus: moving ? 'ok' : 'warning',
+      trackedDownloadState: moving ? 'downloading' : j.state === 'done' ? 'importPending' : 'failed',
     }));
   }
   private release(r: Release) {

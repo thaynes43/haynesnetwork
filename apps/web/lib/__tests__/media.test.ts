@@ -20,6 +20,7 @@ describe('OP1559 L3: what a Fix did, for staff', () => {
     // A Language Replace that could not mark the download still deleted the file.
     expect(fixPathText({ pathTaken: 'delete_search', actionsTaken: [step('mark_failed', { skipped: true }), step('delete_file')] })).toBe('delete+search');
     expect(fixPathText({ pathTaken: 'bazarr_subtitle', actionsTaken: [] })).toBe('bazarr subtitles');
+    expect(fixPathText({ pathTaken: 'checked_swap', actionsTaken: [] })).toBe('new copy checked, then swapped in');
   });
 });
 
@@ -81,9 +82,10 @@ describe('onDiskSummary', () => {
 });
 
 describe('labels and tones', () => {
-  it('covers the R-45 reason taxonomy', () => {
+  it('covers the R-45 reason taxonomy, and the reason a one-press Fix stores', () => {
     expect(Object.keys(FIX_REASON_LABELS).sort()).toEqual(
       [
+        'auto',
         'missing_subtitles',
         'other',
         'wont_play_corrupt',

@@ -356,8 +356,8 @@ describe('found on the disposable Sonarr', () => {
   });
 
   it.each([
-    ['put the old file back', () => s.rescan(), 'OLD'],
-    ['left E empty', () => (s.ep(E).episodeFileId = 0), null],
+    ['put the old file back', (): void => s.rescan(), 'OLD'],
+    ['left E empty', (): void => void (s.ep(E).episodeFileId = 0), null],
   ] as const)('sends the exchange once more when a scan put the old file back or left E empty: %s', async (_what, interfere, found) => {
     const runId = await press();
     await before(runId, 'exchanging');
@@ -656,6 +656,22 @@ describe('downloads', () => {
     expect((await read(runId)).attempts[0]).toMatchObject({ outcome: 'failed' });
   });
 
+  it('treats its own paused download as one that does not move: 6 hours, then the next release', async () => {
+    const runId = await press();
+    await until(runId, 'downloading');
+    s.jobs[0]!.state = 'paused';
+    await pass();
+    clock += FIX_NO_PROGRESS_MS - 30 * MIN;
+    await pass();
+    expect((await read(runId)).attempts).toHaveLength(1);
+    expect(s.jobs.map((j) => j.downloadId)).toEqual(['nzo-g1']);
+    clock += 30 * MIN;
+    await pass();
+    expect((await read(runId)).attempts[0]).toMatchObject({ outcome: 'failed' });
+    expect(s.jobs.some((j) => j.downloadId === 'nzo-g1')).toBe(false);
+    expect(s.blocked).toEqual([]);
+  });
+
   it('does not take an empty queue right after a restart for a lost download', async () => {
     const runId = await held();
     const jobs = s.jobs;
@@ -703,6 +719,19 @@ describe('downloads', () => {
     for (let i = 0; i < 5; i += 1) await pass();
     expect((await read(runId)).run.state).toBe('diagnosing');
     expect(s.sent).toEqual([]);
+  });
+
+  it.each(['before the release is chosen', 'right before the grab'])('downloads and removes nothing beside a copy whose download was paused: %s', async (when) => {
+    const runId = await press();
+    if (when === 'right before the grab') await before(runId, 'grabbing');
+    s.grab('Some.Show.S01E03.480p-PAUSED', content('PAUSED', 9, '1:00'), [E], 'nzo-paused');
+    s.jobs[0]!.state = 'paused';
+    await pass();
+    const { run } = await read(runId);
+    expect(run.state).toBe('not_fixed');
+    expect(run.outcomeReason).toContain('its download has stopped');
+    expect(s.sent).toEqual([]);
+    expect(s.jobs).toHaveLength(1);
   });
 
   it('deletes a copy that Sonarr put on P by itself, because nothing says that it is whole', async () => {

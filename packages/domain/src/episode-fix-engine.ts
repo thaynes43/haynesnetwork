@@ -45,7 +45,7 @@ import { NotFoundError } from './errors';
 import { normalizeReleaseName } from './fix-guards';
 import { OPEN_FIX_STATUSES } from './fix-requests';
 import { episodeLabel, guardArrCall } from './media-children';
-import { queueRecordState } from './queue-aware-search';
+import { leadQueueState, queueRecordState } from './queue-state';
 import { carryTitleCheckForward } from './title-check';
 import { parseReleaseName } from './title-evidence';
 
@@ -149,6 +149,7 @@ const same = (f: Pick<FileOnDisk, 'path' | 'size'>, k: Known | null) => k !== nu
 const calls = (a: EpisodeFixAttemptRow, kind: string) => a.calls.filter((c) => c.kind === kind);
 const lastCall = (a: EpisodeFixAttemptRow, kind: string): EpisodeFixCall | null => calls(a, kind).at(-1) ?? null;
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const DOWNLOAD_STOPPED = 'Nothing was downloaded: another copy of this episode was found, and its download has stopped. A person has to get it going again or remove it.';
 const finished = (r: ArrQueueRecordBase) => queueRecordState(r) === 'stuck' || (r.status ?? '').toLowerCase() === 'completed';
 
 /** The spare episodes for one file: as many as it has episodes, all of one season (Sonarr imports a file into one). */
@@ -401,6 +402,7 @@ class Pass {
         subtitle_search: 'what is missing is subtitles, so a new file is not what it needs',
         staff: 'the current file may be the only copy of another episode',
       };
+      if (d.cause === 'download_stopped') return DOWNLOAD_STOPPED;
       return `Nothing was downloaded: ${what[d.remedy]}.`;
     }
     if (plan.settings.mediaInfoOn === false) return 'Nothing was downloaded: Sonarr does not read media info, so a new copy could not be checked.';
@@ -476,7 +478,9 @@ class Pass {
     if (sides.p.kind !== 'none') return this.nextRelease('abandoned', 'The spare episode was taken before the download was asked for.');
     // What is stuck in the queue for E goes first, without blocking it: the hold check below must find nothing there.
     const forE = queue.filter((q) => this.isFor(run, q));
-    if (forE.some((q) => queueRecordState(q) === 'on_its_way')) return this.nextRelease('abandoned', 'Another copy is on its way to this episode.');
+    const lead = leadQueueState(forE);
+    if (lead === 'on_its_way') return this.nextRelease('abandoned', 'Another copy is on its way to this episode.');
+    if (lead === 'stopped') return this.decide('not_fixed', DOWNLOAD_STOPPED);
     const [stuck] = forE;
     if (stuck) {
       const all = queue.filter((q) => q.downloadId === stuck.downloadId);
