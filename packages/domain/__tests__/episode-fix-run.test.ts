@@ -7,6 +7,7 @@ import {
   fixRequests,
   ledgerEvents,
   notificationOutbox,
+  repairRequests,
   ticketReplies,
   tickets,
 } from '@hnet/db';
@@ -14,10 +15,13 @@ import { eq } from 'drizzle-orm';
 import {
   EPISODE_FIX_LEASE_MS,
   EpisodeFixLeaseLostError,
+  assertFixAllowed,
   beginEpisodeFixCall,
   claimEpisodeFixRun,
   closeEpisodeFixAttempt,
   closeFixManually,
+  createFixRequest,
+  createRepairRequest,
   expireStaleFixRequests,
   finishEpisodeFixRun,
   moveEpisodeFixRun,
@@ -119,6 +123,35 @@ describe('starting and joining', () => {
     await start({ episodeId: 4, episodeIds: [4] });
     await t.db.delete(episodeFixRuns);
     await expect(start({ episodeIds: [3, 4] })).rejects.toThrow('already open');
+  });
+});
+
+describe('another Fix or repair while a run is open', () => {
+  const fix = (o: Partial<Parameters<typeof createFixRequest>[0]>) =>
+    createFixRequest({ db: t.db, requesterId: viewer, mediaItemId, scope: 'episode', targetArrChildId: 4, seasonNumber: null, reason: 'wrong_language', ...o });
+  const repair = (targetChildIds: number[], scope: 'season' | 'episode' = 'episode') =>
+    createRepairRequest({ db: t.db, requesterId: viewer, mediaItemId, kind: 'release_pick', scope, seasonNumber: 1, targetChildIds, preview: {} });
+
+  it('is refused on either episode of the file and on its season, and allowed elsewhere', async () => {
+    await start({ episodeIds: [3, 4] });
+    await expect(fix({})).rejects.toThrow('A fix for this episode is already open.');
+    await expect(assertFixAllowed({ db: t.db, requesterId: viewer, mediaItemId, scope: 'episode', targetArrChildId: 4, seasonNumber: null })).rejects.toThrow('already open');
+    await expect(fix({ scope: 'season', targetArrChildId: null, seasonNumber: 1 })).rejects.toThrow('A fix for this season is already open.');
+    await expect(repair([4])).rejects.toThrow('already open');
+    await expect(repair([], 'season')).rejects.toThrow('already open');
+    // Subtitles touch no video file, and another episode or season is another matter.
+    await fix({ reason: 'missing_subtitles' });
+    await fix({ targetArrChildId: 5 });
+    await fix({ scope: 'season', targetArrChildId: null, seasonNumber: 2 });
+    await repair([6]);
+    await t.db.delete(repairRequests);
+  });
+
+  it('is allowed again once the run has ended', async () => {
+    const { runId } = await start({ episodeIds: [3, 4] });
+    await claimEpisodeFixRun({ db: t.db, owner: ME, now: NOW });
+    await finishEpisodeFixRun({ db: t.db, runId, owner: ME, state: 'stopped', reason: 'Stopped.', report: null, now: NOW });
+    await fix({});
   });
 });
 

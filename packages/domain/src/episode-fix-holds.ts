@@ -5,12 +5,33 @@
 // like a stuck import, and the queue janitor's `importable` cell would import it onto E, unchecked. These reads let the
 // janitor, Activity and the ledger tell a run's own download apart. Read-only; the writer is episode-fix-run.ts.
 import { episodeFixAttempts, episodeFixRuns, type DbClient } from '@hnet/db';
-import { desc, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, arrayOverlaps, desc, eq, inArray, isNull, or } from 'drizzle-orm';
 import { resolveDb } from './db-client';
 import { normalizeReleaseName } from './fix-guards';
 
 /** The reason the janitor records on a download it leaves to a Fix Run. */
 export const FIX_RUN_HOLD_REASON = 'Belongs to a one-press Fix, which decides what happens to it.';
+
+/**
+ * Is an open Fix Run at work on this target? A run covers every episode of its file, and its Fix Request names only one of
+ * them, so another Fix or repair on the second half of a two-episode file, or on the season, has to ask here too: either
+ * could delete or move the file while the run is replacing it. No episode and no season means the whole show.
+ */
+export async function hasOpenFixRunOn(
+  db: DbClient,
+  target: { mediaItemId: string; episodeIds: readonly number[]; seasonNumber: number | null },
+): Promise<boolean> {
+  const at = [
+    ...(target.episodeIds.length > 0 ? [arrayOverlaps(episodeFixRuns.episodeIds, [...target.episodeIds])] : []),
+    ...(target.seasonNumber !== null ? [eq(episodeFixRuns.seasonNumber, target.seasonNumber)] : []),
+  ];
+  const [open] = await db
+    .select({ id: episodeFixRuns.id })
+    .from(episodeFixRuns)
+    .where(and(eq(episodeFixRuns.mediaItemId, target.mediaItemId), isNull(episodeFixRuns.finishedAt), or(...at)))
+    .limit(1);
+  return open !== undefined;
+}
 
 /** One release a Fix Run sent for. */
 export interface FixRunDownload {

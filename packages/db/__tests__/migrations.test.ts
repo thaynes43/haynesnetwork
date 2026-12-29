@@ -4216,10 +4216,12 @@ describe('migration journal integrity (_journal.json — the incremental-apply i
     expect(entry!.when).toBeGreaterThan(prev!.when);
     const sqlText = readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, '0119_episode_fix_runs.sql'), 'utf8');
     expect(sqlText).toContain('CREATE UNIQUE INDEX "episode_fix_runs_open_uq"');
-    // Additive: the only things dropped are the two CHECKs it widens.
+    // Additive: the only things dropped are the four CHECKs it widens.
     expect(sqlText.match(/\bDROP\b[^;]*/g)).toEqual([
       'DROP CONSTRAINT "fix_requests_reason_enum"',
       'DROP CONSTRAINT "fix_requests_path_enum"',
+      'DROP CONSTRAINT "app_settings_key_enum"',
+      'DROP CONSTRAINT "sync_runs_run_kind_enum"',
     ]);
   });
 });

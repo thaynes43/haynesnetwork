@@ -73,7 +73,7 @@ Staging Episode.
 
 ### Rule text for the implementing PR
 
-Not in force until the first writer lands. For hard rule 4:
+For hard rule 4. CLAUDE.md has it, with the engine's bounds, since the engine landed switched off and staff only:
 
 > **ADR-130 adds the Checked Swap** (DESIGN-055 D-16): one press of Fix on one Sonarr episode may grab one release at a
 > time for a Staging Episode (an episode of the same series with no file), import it there, and exchange it with the
@@ -85,7 +85,7 @@ Not in force until the first writer lands. For hard rule 4:
 > back, never repeated blind. Only writer: `episode-fix-run.ts`, through `@hnet/arr/write` (and `@hnet/plex/write` for the
 > household audio default) from `packages/domain` only.
 
-For hard rule 8, after its last sentence:
+For hard rule 8, after its last sentence. Not in force until viewers get the button (D-16 step 3):
 
 > One-press Fix on a single Sonarr episode has no confirm (ADR-130): the press deletes nothing, and it can be stopped
 > until the exchange starts.

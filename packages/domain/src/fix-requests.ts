@@ -25,6 +25,7 @@ import {
   NotFoundError,
 } from './errors';
 import { inTransaction, resolveDb } from './db-client';
+import { hasOpenFixRunOn } from './episode-fix-holds';
 import { seerrIssueLinkFor } from './seerr-issue-link';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
 import { resolveFixTarget, type FixScope, type SearchScope } from './action-scope';
@@ -150,6 +151,19 @@ function sameWork(reason: FixRequestReason | undefined) {
   return reason === 'missing_subtitles'
     ? eq(fixRequests.reason, 'missing_subtitles')
     : ne(fixRequests.reason, 'missing_subtitles');
+}
+
+/** DESIGN-055 D-16: an open Fix Run holds up a file repair on any episode of its file, and one on its season. */
+async function fixRunInTheWay(
+  tx: Transaction,
+  t: { mediaItemId: string; scope: FixScope; targetArrChildId: number | null; seasonNumber: number | null; reason?: FixRequestReason },
+): Promise<boolean> {
+  if (t.reason === 'missing_subtitles') return false;
+  return hasOpenFixRunOn(tx, {
+    mediaItemId: t.mediaItemId,
+    episodeIds: t.scope === 'episode' && t.targetArrChildId !== null ? [t.targetArrChildId] : [],
+    seasonNumber: t.scope === 'season' ? t.seasonNumber : null,
+  });
 }
 
 /** What a refusal calls the target: an id or an "item" means nothing to the person reading it. */
@@ -289,7 +303,7 @@ export async function createFixRequest(
           sameWork(input.reason),
         ),
       );
-    if (open) {
+    if (open || (await fixRunInTheWay(tx, { mediaItemId: input.mediaItemId, scope, targetArrChildId, seasonNumber, reason: input.reason }))) {
       throw new FixAlreadyOpenError(`A fix for this ${targetNoun(scope)} is already open.`);
     }
     const openRepair = input.reason === 'missing_subtitles' ? undefined : await findOpenRepairForFix(tx, {
@@ -393,7 +407,7 @@ export async function assertFixAllowed(input: {
           sameWork(input.reason),
         ),
       );
-    if (open) {
+    if (open || (await fixRunInTheWay(tx, input))) {
       throw new FixAlreadyOpenError(`A fix for this ${targetNoun(input.scope)} is already open.`);
     }
     const openRepair = input.reason === 'missing_subtitles' ? undefined : await findOpenRepairForFix(tx, {

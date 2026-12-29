@@ -2,7 +2,7 @@
 // (stub-sonarr.ts). The tests named in D-16's failure table are here under those names. Two promises are checked in
 // every test: the old file's bytes exist until the new file is in place, and nothing is deleted that the run did not record.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { episodeFixAttempts, episodeFixRuns, fixRequests, ledgerEvents, notificationOutbox, ticketReplies, tickets } from '@hnet/db';
+import { appSettings, episodeFixAttempts, episodeFixRuns, fixRequests, ledgerEvents, notificationOutbox, ticketReplies, tickets } from '@hnet/db';
 import {
   advanceEpisodeFixRuns,
   buildArrClientBundle,
@@ -10,9 +10,13 @@ import {
   FIX_CLEANING_MS,
   FIX_HOLD_MS,
   FIX_NO_PROGRESS_MS,
+  planForceSearch,
   readEpisodeFixRun,
   requestEpisodeFixStop,
+  sabnzbdFixClient,
+  setEpisodeFixEngine,
   startEpisodeFix,
+  startEpisodeFixRun,
   upsertMediaItemsBatch,
   type EpisodeFixEngineDeps,
   type FixDownloadClient,
@@ -57,6 +61,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets]) await t.db.delete(table);
+  await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
   clock = Date.parse('2026-12-29T12:00:00Z');
   s = new StubSonarr({
     1: [
@@ -161,6 +166,23 @@ function untouched() {
   expect(s.holds(E)).toBe('OLD');
   expect(s.disk.get(OLD_PATH)?.what).toBe('OLD');
   expect(s.holds(P)).toBeNull();
+}
+
+/** A show whose S01E03 and S01E04 are one file. */
+function pair() {
+  s = new StubSonarr({
+    1: [
+      { n: 1, title: 'The First Story', content: content('ONE', 1_100_000, '21:01') },
+      { n: 3, title: 'The Third Story' },
+      { n: 4, title: 'The Fourth Story' },
+      { n: 5, title: 'The Fifth Story' },
+      { n: 6, title: 'The Sixth Story' },
+      { n: 7, title: 'The Seventh Story' },
+    ],
+  });
+  s.now = () => new Date(clock);
+  s.put([103, 104], content('OLD', 1_300_000, '46:00'));
+  s.releases = [release(1), release(2, { title: 'Some.Show.S01E03E04.1080p.WEB-DL-PAIR' })];
 }
 
 describe('the normal path', () => {
@@ -423,19 +445,7 @@ describe('found on the disposable Sonarr', () => {
   });
 
   it('names every episode of a two-episode file in the exchange', async () => {
-    s = new StubSonarr({
-      1: [
-        { n: 1, title: 'The First Story', content: content('ONE', 1_100_000, '21:01') },
-        { n: 3, title: 'The Third Story' },
-        { n: 4, title: 'The Fourth Story' },
-        { n: 5, title: 'The Fifth Story' },
-        { n: 6, title: 'The Sixth Story' },
-        { n: 7, title: 'The Seventh Story' },
-      ],
-    });
-    s.now = () => new Date(clock);
-    s.put([103, 104], content('OLD', 1_300_000, '46:00'));
-    s.releases = [release(1), release(2, { title: 'Some.Show.S01E03E04.1080p.WEB-DL-PAIR' })];
+    pair();
     const { run } = await toEnd(await press({ episodeId: 104 }));
     expect(run).toMatchObject({ state: 'completed', episodeIds: [103, 104], stagingEpisodeIds: [105, 106] });
     expect(swaps()[0]!.map((f) => f.episodeIds)).toEqual([[103, 104], [105, 106]]);
@@ -863,6 +873,87 @@ describe('a stop after each state', () => {
     expect(attempts[0]!.calls.map((c) => c.kind)).toContain('delete_staged');
     expect(s.onDisk('NEW2')).toEqual([OLD_PATH]);
   });
+});
+
+describe('a Force Search while a download is held (D-07)', () => {
+  const plan = (episodeId: number, requesterId: string) =>
+    planForceSearch({ db: t.db, arr: deps().arr, mediaItemId, scope: 'episode', targetChildId: episodeId, importCheckOn: true, requesterId, requesterIsAdmin: false });
+
+  it('never offers to import our held download onto the episode being fixed', async () => {
+    await held({ requesterId: viewer });
+    const other = (await createUser(t.db)).id;
+    for (const who of [viewer, other]) {
+      const { state, activeRequest } = await plan(E, who);
+      expect([state, activeRequest]).toEqual(['staff', true]);
+    }
+    expect(sent('ManualImport')).toEqual([]);
+  });
+
+  it('nor onto the other episode of the same file', async () => {
+    pair();
+    s.releases = [release(2, { title: 'Some.Show.S01E03E04.1080p.WEB-DL-PAIR' })];
+    const runId = await press({ episodeId: 104 });
+    await until(runId, 'downloading');
+    s.finish();
+    for (const id of [103, 104]) expect((await plan(id, viewer)).state).toBe('staff');
+  });
+});
+
+describe('the switch', () => {
+  it('is off until someone turns it on: no run starts, and the worker does nothing', async () => {
+    await t.db.delete(appSettings);
+    await expect(press()).rejects.toThrow('switched off');
+    expect(await t.db.select().from(fixRequests)).toEqual([]);
+    expect(await advanceEpisodeFixRuns(deps())).toEqual({ off: true, passes: [], failed: [] });
+  });
+
+  it.each(['downloading', 'staging', 'exchanging', 'cleaning'])('turned off during a run at %s, sends nothing more, and goes on when it is on again', async (state) => {
+    const runId = await press();
+    await before(runId, state);
+    const before_ = s.sent.length;
+    await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+    for (let i = 0; i < 3; i += 1) await pass();
+    expect(s.sent).toHaveLength(before_);
+    expect((await read(runId)).run.state).toBe(state);
+    expect(s.onDisk('OLD')).toHaveLength(1);
+    await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it('turned off in the middle of a pass, stops at the next step', async () => {
+    const runId = await held();
+    const off = deps();
+    await advanceEpisodeFixRuns({ ...off, sleep: async (ms) => {
+      await off.sleep!(ms);
+      await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+    } });
+    expect(sent('ManualImport')).toHaveLength(1); // The staging import was on its way already.
+    expect((await read(runId)).run.finishedAt).toBeNull();
+    expect(s.holds(E)).toBe('OLD');
+  });
+});
+
+it('reads both lists of the download client, and counts a finished job with no time as new', async () => {
+  const at = new Date('2026-12-29T00:00:00Z');
+  const slot = { status: 'Completed', category: 'tv', storage: null, failMessage: null };
+  const jobs = await sabnzbdFixClient({
+    getQueue: async () => [{ nzoId: 'a', name: 'A', percentage: 5, status: 'Downloading', category: 'tv' }],
+    listHistory: async () => [{ nzoId: 'b', name: 'B', completedAt: at, ...slot }, { nzoId: 'c', name: 'C', completedAt: null, ...slot }],
+  }).jobs();
+  expect(jobs.slice(0, 2)).toEqual([{ id: 'a', name: 'A', finishedAt: null }, { id: 'b', name: 'B', finishedAt: at }]);
+  expect(jobs[2]!.finishedAt!.getTime()).toBeGreaterThan(at.getTime());
+});
+
+it('goes on with the next show when one run breaks off on an error of our own, and takes it up again later', async () => {
+  const runId = await held();
+  // A second show that this stand-in does not know: its requests throw, which no Sonarr answer does.
+  const other = await startEpisodeFixRun({ db: t.db, mediaItemId, requesterId: null, seriesId: 78, seasonNumber: 1, episodeId: 900, episodeIds: [900], oldFile: { id: 1, path: '/tv/b.mkv', size: 1 }, label: 'S01E01', now: new Date(clock) });
+  const result = await advanceEpisodeFixRuns(deps({ sleep: async () => {
+    throw new Error('a bug');
+  } }));
+  expect(result.failed.map((f) => f.runId)).toEqual([runId, other.runId]);
+  expect(result.failed[0]!.error).toBe('a bug');
+  expect((await toEnd(runId)).run.state).toBe('completed');
 });
 
 it('adds a second failure to the ticket that is still open', async () => {

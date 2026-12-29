@@ -17,6 +17,7 @@
 import { ArrHttpError, type ArrQueueRecordBase, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrManualImportFile, type SonarrQueueRecord } from '@hnet/arr';
 import { mediaItems, type DbClient, type EpisodeFixAttemptRow, type EpisodeFixCall, type EpisodeFixFinalState, type EpisodeFixRunRow, type EpisodeFixState } from '@hnet/db';
 import { eq } from 'drizzle-orm';
+import { getAppSetting, setAppSetting } from './app-settings';
 import type { ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
 import { checkCopy, type CopyCheckResult } from './episode-fix-checks';
@@ -149,6 +150,7 @@ const same = (f: Pick<FileOnDisk, 'path' | 'size'>, k: Known | null) => k !== nu
 const calls = (a: EpisodeFixAttemptRow, kind: string) => a.calls.filter((c) => c.kind === kind);
 const lastCall = (a: EpisodeFixAttemptRow, kind: string): EpisodeFixCall | null => calls(a, kind).at(-1) ?? null;
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const ENGINE_OFF = 'the engine is off';
 const DOWNLOAD_STOPPED = 'Nothing was downloaded: another copy of this episode was found, and its download has stopped. A person has to get it going again or remove it.';
 const finished = (r: ArrQueueRecordBase) => queueRecordState(r) === 'stuck' || (r.status ?? '').toLowerCase() === 'completed';
 
@@ -165,6 +167,16 @@ export function chooseStagingEpisodes(usable: readonly PlannedPlace[], count: nu
 // One pass
 // ---------------------------------------------------------------------------------------------------------------------
 
+/** ADR-130: is the engine on? Off: no run starts, and nothing is written to Sonarr for the runs that are open. */
+export async function episodeFixEngineOn(db?: DbClient): Promise<boolean> {
+  return (await getAppSetting(db, 'episode_fix_engine')) === true;
+}
+
+/** Audited write of that switch. Off freezes an open run where it is: no file is lost, and it goes on when it is on again. */
+export function setEpisodeFixEngine(input: { db?: DbClient; on: boolean; actorId: string | null }) {
+  return setAppSetting({ db: input.db, key: 'episode_fix_engine', value: input.on, actorId: input.actorId });
+}
+
 /** Advance one run this worker owns. Throws only when the lease is lost or the database fails. */
 export async function advanceEpisodeFixRun(deps: EpisodeFixEngineDeps, runId: string): Promise<EpisodeFixPassResult> {
   const pass = new Pass(deps, runId);
@@ -174,6 +186,7 @@ export async function advanceEpisodeFixRun(deps: EpisodeFixEngineDeps, runId: st
     const result = (ended: boolean, waiting: string | null): EpisodeFixPassResult => ({ runId, state: rec.run.state, steps, ended, waiting });
     if (rec.run.finishedAt !== null) return result(true, null);
     if (steps >= (deps.maxSteps ?? STEPS_PER_PASS)) return result(false, 'stopped as asked, after its last step');
+    if (!(await episodeFixEngineOn(deps.db))) return result(false, ENGINE_OFF);
     await pass.renew();
     let step: Step;
     try {
@@ -199,20 +212,27 @@ function isUpstream(err: unknown): boolean {
 }
 
 export interface EpisodeFixWorkerResult {
+  /** The setting is off: nothing was read or written. */
+  off: boolean;
   passes: EpisodeFixPassResult[];
+  /** Runs whose pass broke off on an error of our own. The next pass takes them up again. */
+  failed: Array<{ runId: string; error: string }>;
 }
 
 /** Every open run once, oldest first; of one series only the oldest. */
 export async function advanceEpisodeFixRuns(deps: EpisodeFixEngineDeps): Promise<EpisodeFixWorkerResult> {
   const now = deps.now ?? (() => new Date());
-  const passes: EpisodeFixPassResult[] = [];
+  const result: EpisodeFixWorkerResult = { off: !(await episodeFixEngineOn(deps.db)), passes: [], failed: [] };
+  if (result.off) return result;
   const seen = new Set<string>();
   for (;;) {
     const runId = await claimEpisodeFixRun({ db: deps.db, owner: deps.owner, except: seen, now: now() });
-    if (runId === null) return { passes };
+    if (runId === null) return result;
     seen.add(runId);
     try {
-      passes.push(await advanceEpisodeFixRun(deps, runId));
+      result.passes.push(await advanceEpisodeFixRun(deps, runId));
+    } catch (err) {
+      result.failed.push({ runId, error: errorText(err) });
     } finally {
       await releaseEpisodeFixLease({ db: deps.db, runId, owner: deps.owner });
     }
@@ -1131,6 +1151,7 @@ export interface StartEpisodeFixInput {
 
 /** One press of Fix. It reads what the episode holds now and records the run; the worker does everything else. */
 export async function startEpisodeFix(input: StartEpisodeFixInput): Promise<{ runId: string; fixRequestId: string; joined: boolean }> {
+  if (!(await episodeFixEngineOn(input.db))) throw new EpisodeFixRefusedError('This repair is switched off.');
   const [item] = await resolveDb(input.db).select().from(mediaItems).where(eq(mediaItems.id, input.mediaItemId));
   if (!item) throw new NotFoundError(`Media item ${input.mediaItemId} not found`);
   if (item.arrKind !== 'sonarr') throw new EpisodeFixRefusedError('This Fix is for one TV episode.');

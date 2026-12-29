@@ -1,10 +1,11 @@
--- ADR-130 / DESIGN-055 D-16 (OpenProject #1562). Journal idx 112. ADDITIVE, two parts:
+-- ADR-130 / DESIGN-055 D-16 (OpenProject #1562). Journal idx 112. ADDITIVE, three parts:
 -- (1) episode_fix_runs (the Fix Run: one one-press Fix of one Sonarr episode file) and episode_fix_attempts (the releases it
 --     tried, with the intent and the result of every write). Single writer packages/domain/src/episode-fix-run.ts.
 --     episode_fix_runs_open_uq: one open run per episode file. episode_fix_attempts_current_uq: one release at a time.
 -- (2) fix_requests.reason admits 'auto' and fix_requests.path_taken admits 'checked_swap'.
+-- (3) app_settings.key admits 'episode_fix_engine' (absent means off) and sync_runs.run_kind admits 'episode-fix'.
 -- The previous image never writes the new values and never reads the new tables, so it runs unchanged against this
--- schema. A down-migration drops both tables, deletes fix_requests rows with the new values and restores the old CHECKs.
+-- schema. A down-migration drops both tables, deletes the fix_requests and app_settings rows with the new values and restores the old CHECKs.
 CREATE TABLE "episode_fix_runs" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"fix_request_id" uuid NOT NULL,
@@ -76,4 +77,8 @@ CREATE INDEX "episode_fix_attempts_download_idx" ON "episode_fix_attempts" ("dow
 ALTER TABLE "fix_requests" DROP CONSTRAINT "fix_requests_reason_enum";--> statement-breakpoint
 ALTER TABLE "fix_requests" ADD CONSTRAINT "fix_requests_reason_enum" CHECK ("fix_requests"."reason" = ANY (ARRAY['wont_play_corrupt','wrong_language','wrong_version_quality','missing_subtitles','wrong_content','other','auto']));--> statement-breakpoint
 ALTER TABLE "fix_requests" DROP CONSTRAINT "fix_requests_path_enum";--> statement-breakpoint
-ALTER TABLE "fix_requests" ADD CONSTRAINT "fix_requests_path_enum" CHECK ("fix_requests"."path_taken" IS NULL OR "fix_requests"."path_taken" = ANY (ARRAY['blocklist_search','delete_search','bazarr_subtitle','checked_swap']));
+ALTER TABLE "fix_requests" ADD CONSTRAINT "fix_requests_path_enum" CHECK ("fix_requests"."path_taken" IS NULL OR "fix_requests"."path_taken" = ANY (ARRAY['blocklist_search','delete_search','bazarr_subtitle','checked_swap']));--> statement-breakpoint
+ALTER TABLE "app_settings" DROP CONSTRAINT "app_settings_key_enum";--> statement-breakpoint
+ALTER TABLE "app_settings" ADD CONSTRAINT "app_settings_key_enum" CHECK ("app_settings"."key" = ANY (ARRAY['trash_skip_admin_gate','trash_default_window_days','trash_relink_enabled','motd','space_targets','space_policy','notify_window','pool_refresh_after_save','final_warning','upload_capacity_mbps','download_capacity_mbps','authentik_owned_groups','authentik_group_map','collection_size_cap','mam_governor_config','arr_queue_cleanup_config','seerr_watchlist_enroll','repair_guide_remedies','playback_known_issue_servers','seerr_issue_bridge','seerr_issue_bridge_smoke','age_guard_ignore_library_fill','episode_fix_engine']));--> statement-breakpoint
+ALTER TABLE "sync_runs" DROP CONSTRAINT "sync_runs_run_kind_enum";--> statement-breakpoint
+ALTER TABLE "sync_runs" ADD CONSTRAINT "sync_runs_run_kind_enum" CHECK ("sync_runs"."run_kind" = ANY (ARRAY['full','incremental','metadata-refresh','trash-batch-sweep','space-policy','notify-outbox','smart-alerts','poster-guard','ai-usage-sync','authentik-users','books-sync','plex-match','mam-governor','goodreads-sync','activity-scan','failure-digest','collections-sync','format-pairing','books-collections-sync','queue-cleanup','watch','watchlist-registry','seerr-issues','title-check','episode-fix']));

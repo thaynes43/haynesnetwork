@@ -1711,8 +1711,15 @@ says a new copy is on its way (DESIGN-005 D-15).
 
 ### D-16 One-press Fix for one episode: the Checked Swap (OpenProject #1562, Proposed)
 
-**Status: Proposed.** Step 1 of the split (read-only) is built. No write described here may run for a viewer until ADR-130
-is Accepted, which waits for the engine to be proven. Until then D-15 is the behavior.
+**Status: Proposed.** Steps 1 (read-only) and 2 (the engine) of the split are built. The engine is staff only and off: the
+audited `episode_fix_engine` setting is off by default, and while it is off no run starts and nothing is sent to Sonarr.
+Turned off during a run, it stops the run at its next step; both files stay, and the run goes on when it is on again. No
+write described here may run for a viewer until ADR-130 is Accepted, which waits for the engine to be proven. Until then
+D-15 is the behavior.
+
+**How staff run it.** `repair-guide.ts settings --fix-engine on`, then `fix-start --tvdb <id> --episode S06E03`. The sync mode
+`episode-fix` does the work, one pass per call; `--max-steps=<n>` makes it a planned stop. `fix-show` prints a run, each call
+it sent and its report, and `fix-stop` asks it to stop. There is no CronJob yet, so nothing runs by itself.
 
 Owner ruling, direct to the coordinator, 2026-12-28 ET: "Users don't need choices they say fix and we need to figure it
 out on the backed and fix the damn episode. If they want choices they can be things other than 'Fix'". This section
@@ -2065,7 +2072,7 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | Sonarr, the download client or an indexer is down | The run waits and retries reads until its 24 hours end, then `not_fixed`. The current file is untouched. **A run with a download or a staged copy still in Sonarr does not end before that is removed**, however long Sonarr is down: once it ends, the janitor and Sonarr itself may import the download onto E, unchecked. Meanwhile the viewer sees the waiting text of the state table |
 | The app restarts, or two workers run | A lease on the run row lets one worker act. Every write has an intent row first. An unknown result is read back, never repeated blind |
 | Another copy of the episode is in the queue, and its download has stopped (paused, or stalled in the client) | It is somebody's download. The run ends `not_fixed` for staff before anything is downloaded, also when it is seen only right before the grab. Nothing is started or removed. Our own download is different: the 6-hour rule below applies to it. Test: `downloads and removes nothing beside a copy whose download was paused` |
-| Double press, or two people press | A unique open-run index per episode file. The second press joins the first |
+| Double press, or two people press | A unique open-run index per episode file. The second press joins the first. Another Fix or repair on any episode of the file, or on its season, is refused while the run is open, and a Force Search on any of them never offers the held download |
 | The grab is recorded on the wrong episode, or on none | The download is removed at once. Next release |
 | The staging import fails, or reports success and P has no file | P is still empty and E untouched. One retry when the download is still in the client, then the next release |
 | Someone puts a file on P meanwhile | Staging stops before the import, because P is read just before. If it happens in the seconds between, Sonarr deletes that file, as the proof showed. Never E's. See the bypasses |
@@ -2279,8 +2286,8 @@ Sonarr or storage setting. It does not cover a new series or root folder in Sona
 | Step | Ships | Proof before the next |
 |---|---|---|
 | 1. Read-only | `fix-plan` in the in-cluster tool: diagnosis, chosen release and P for one episode, plus `fix-census`: spare episodes, equal runtimes, size twins and Sonarr's connections. New fields on the file and config readers | The recorded facts of Ghosts S06E01 and S06E03 (repaired since) give the right plan as a fixture, and the plans for five live episodes read right. The bounds and the Twin File limit are set from the census (done for the limit) |
-| 2. The engine, staff only | Tables, writer, worker, CronJob, the exclusions for janitor, Activity and ledger. Started from the tool only. A show with no usable spare episode goes to staff | Every fixture test named in the failure table, then one owner-approved live episode, with a planned stop after each state |
-| 3. One-press Fix, on disk | The press, progress, ticket, named actions and the Force Search rule, in one release behind the `one_press_fix` switch, with the Feed rule for P (Notifications, point 4). Replacement only | A viewer account repairs one real episode |
+| 2. The engine, staff only | Tables, writer, worker, the audited switch (off), the CronJob (haynes-ops, with the live run), the exclusions for janitor, Activity and ledger. Started from the tool only. A show with no usable spare episode goes to staff | Every fixture test named in the failure table, then one owner-approved live episode, with a planned stop after each state |
+| 3. One-press Fix, on disk | The press, progress, ticket, named actions and the Force Search rule, in one release behind the `one_press_fix` switch, with the Feed rule for P (Notifications, point 4). Replacement only. Fix is never offered again where it can only be refused (coordinator, 2026-12-29) | A viewer account repairs one real episode |
 | 4. Missing episodes, audio and subtitles | Diagnosis rows 4, 7 and 8 | One live case of each |
 | 5. Wrong-content extras | Watch Carry, and keeping the old file on the episode it belongs to | One live case |
 | 6. Season and movie Fixes read the queue first | Today both still mark the newest grab as failed, which blocks it, without reading the queue. So they can block a good copy that is on its way. They get the same first look as an episode (D-07, D-15), and wait for what is coming | One season and one movie with a download on its way: nothing is blocked |

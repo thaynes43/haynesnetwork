@@ -124,6 +124,23 @@ describe('repair-guide.ts arguments', () => {
     expect(() => parseRepairGuideArgs(['remap-run', '--tvdb', '1', '--season', '1', '--move', '2:1', '--digest', 'nope'])).toThrow(/plan digest/);
   });
 
+  it('starts, shows and stops a one-press Fix, and turns its engine on or off (DESIGN-055 D-16)', () => {
+    const id = '0f14451a-8294-42c4-ae83-2465a425dd2a';
+    expect(parseRepairGuideArgs(['fix-start', '--tvdb', '1', '--episode', 'S06E03'])).toMatchObject({ command: 'fix-start', tvdb: 1, episode: { season: 6, episode: 3 } });
+    expect(parseRepairGuideArgs(['fix-show'])).toMatchObject({ command: 'fix-show' });
+    expect(parseRepairGuideArgs(['fix-show', '--run', id, '--json'])).toMatchObject({ run: id, json: true });
+    expect(parseRepairGuideArgs(['fix-stop', '--run', id])).toMatchObject({ command: 'fix-stop', run: id });
+    expect(parseRepairGuideArgs(['settings', '--fix-engine', 'on'])).toMatchObject({ fixEngine: true });
+    expect(parseRepairGuideArgs(['settings', '--fix-engine', 'off'])).toMatchObject({ fixEngine: false });
+    for (const bad of [['fix-start', '--tvdb', '1'], ['fix-start', '--tvdb', '1', '--episode', 'S06E03', '--search'], ['fix-start', '--tvdb', '1', '--episode', 'S06E03', '--replace-file'], ['fix-stop'], ['fix-stop', '--run', id, '--json']]) {
+      expect(() => parseRepairGuideArgs(bad)).toThrow(/fix-start needs only|--search/);
+    }
+    expect(() => parseRepairGuideArgs(['fix-show', '--run', 'x'])).toThrow(/--run needs the id/);
+    expect(() => parseRepairGuideArgs(['queue-check', '--run', id])).toThrow(/--run is for/);
+    expect(() => parseRepairGuideArgs(['queue-check', '--fix-engine', 'on'])).toThrow(/is for settings/);
+    expect(() => parseRepairGuideArgs(['settings', '--fix-engine', 'yes'])).toThrow(/needs on or off/);
+  });
+
   it('title-check runs the backfill (optionally dry) or lists one series\' flags (DESIGN-055 D-05, PLAN-077 P4)', () => {
     expect(parseRepairGuideArgs(['title-check', '--backfill', '--dry-run', '--json'])).toMatchObject({
       command: 'title-check',

@@ -11,6 +11,7 @@
 //   tsx repair-guide.ts release-grab (--tmdb <id> | --tvdb <id> --episode S01E05) --key <row key from release-list>
 //   tsx repair-guide.ts queue-check
 //   tsx repair-guide.ts fix-plan --tvdb <id> --episode S06E03 [--search] [--json]
+//   tsx repair-guide.ts fix-start --tvdb <id> --episode S06E03   (then the `episode-fix` sync mode does the work)
 //   tsx repair-guide.ts fix-census [--concurrency <1-4>] [--json]
 //   tsx repair-guide.ts title-check (--backfill [--dry-run] [--json] | --flags <sonarr series id>)
 //   tsx repair-guide.ts season-plan --tvdb <id> --season <n> [--place <from>:<to>,...] [--keep <n>,...] [--json]
@@ -160,6 +161,13 @@ import {
   seerrIssueReaderFromEnv,
   RELEASE_DROP_TEXT,
   type EpisodeFixPlan,
+  type EpisodeFixRunRecord,
+  episodeFixEngineOn,
+  listEpisodeFixRuns,
+  readEpisodeFixRun,
+  requestEpisodeFixStop,
+  setEpisodeFixEngine,
+  startEpisodeFix,
   type FixCause,
   type FixCensus,
   type FixRemedy,
@@ -174,13 +182,16 @@ const USAGE = `Usage:
   repair-guide.ts audio-preference (--tmdb <id> | --tvdb <id> (--episode S01E05 | --season <n>)) --language eng [--household] [--digest <d>]
   repair-guide.ts language-plan (--tmdb <id> | --tvdb <id> --episode S01E05) --language eng
   repair-guide.ts audio-scan [--json] [--apply-original eng | --apply-household]
-  repair-guide.ts settings [--set remedy=on|off,...] [--known-issue slug,slug | --known-issue none]
+  repair-guide.ts settings [--set remedy=on|off,...] [--known-issue slug,slug | --known-issue none] [--fix-engine on|off]
   repair-guide.ts search-plan (--tmdb <id> | --tvdb <id> --episode S01E05)
   repair-guide.ts release-list (--tmdb <id> | --tvdb <id> --episode S01E05) [--json]
   repair-guide.ts release-grab (--tmdb <id> | --tvdb <id> --episode S01E05) --key <row key from release-list>
   repair-guide.ts queue-check
   repair-guide.ts fix-plan --tvdb <id> --episode S06E03 [--search] [--json]
   repair-guide.ts fix-census [--concurrency <1-4>] [--json]
+  repair-guide.ts fix-start --tvdb <id> --episode S06E03
+  repair-guide.ts fix-show [--run <id>] [--json]
+  repair-guide.ts fix-stop --run <id>
   repair-guide.ts title-check (--backfill [--dry-run] [--json] | --flags <sonarr series id>)
   repair-guide.ts remap-plan --tvdb <id> --season <n> [--shift <from>:<+1|-1>[:<through>] | --move <from>:<to>]
   repair-guide.ts remap-run  --tvdb <id> --season <n> (--shift ... | --move ...) --digest <the remap-plan digest>
@@ -203,7 +214,7 @@ const USAGE = `Usage:
   repair-guide.ts owned-import-plan --parent fix:<id>|release_pick:<id> --download <id>
   repair-guide.ts owned-import-run --parent <kind>:<id> --download <id> --digest <d> --evidence "<physical proof>"
 
-preview, evidence, audio, search-plan, release-list, queue-check and remap-plan only read (remap-plan plans as if episode_remap were on). settings writes only with --set or --known-issue (audited, actor null).
+preview, evidence, audio, search-plan, release-list, queue-check and remap-plan only read (remap-plan plans as if episode_remap were on). settings writes only with --set, --known-issue or --fix-engine (audited, actor null).
 title-check only reads Sonarr; --backfill writes title_checks rows unless --dry-run, --flags clears a stale flag.
 remap-run is staff's Episode Re-map (DESIGN-055 P4 decision 17): it re-plans, refuses unless the plan's digest is the one
 given, then moves the files exactly as the guide does (one Repair Request, requester null: the staff tool).
@@ -226,10 +237,15 @@ no-op. audio-preference --household previews or sets one show under the same rul
 season-run, copy-run and ordering-run carry every account's Plex watch state onto the content it watched (the Watch
 Carry, ADR-114): a snapshot first (refused when it cannot be read), then the move, then the carry and a per-account
 check. carry-finish re-runs a carry from its snapshot; carry-revert restores what it wrote.
-fix-plan and fix-census only read (DESIGN-055 D-16 step 1, no engine yet). fix-plan says what one press of Fix would do for
+fix-plan and fix-census only read (DESIGN-055 D-16). fix-plan says what one press of Fix would do for
 one episode; --search also asks every indexer for releases (one season search in Sonarr), so leave it out to look only.
 fix-census reads two lists per show from Sonarr, 2 shows at a time unless --concurrency says otherwise. Both read Seerr's
 request list too (SEERR_API_KEY); without it they leave out every episode that would complete its season.
+fix-start is staff's one-press Fix (DESIGN-055 D-16, the Checked Swap): it records the run (a Fix Request, requester null)
+and changes nothing itself. The sync mode episode-fix then downloads another copy, checks it on a spare episode, swaps it
+in and deletes the old file last. It is refused while --fix-engine is off, which is the default. fix-show prints one run and
+what it did, or the last 20 without --run; a staff run files no ticket, so its report is here and on /admin/fixes. fix-stop
+asks a run to stop: before the swap it removes its own download and leaves the current file; after it, it finishes.
 Remedies: ${REPAIR_GUIDE_REMEDIES.join(', ')}.`;
 
 export interface RepairGuideArgs {
@@ -244,6 +260,9 @@ export interface RepairGuideArgs {
     | 'queue-check'
     | 'fix-plan'
     | 'fix-census'
+    | 'fix-start'
+    | 'fix-show'
+    | 'fix-stop'
     | 'title-check'
     | 'remap-plan'
     | 'remap-run'
@@ -317,6 +336,10 @@ export interface RepairGuideArgs {
   plexUsername?: string;
   set?: Partial<Record<RepairGuideRemedy, boolean>>;
   knownIssue?: string[];
+  /** settings: turn the Checked Swap's engine on or off. */
+  fixEngine?: boolean;
+  /** fix-show / fix-stop: the Fix Run's id. */
+  run?: string;
   /** title-check: the one-off backfill (with `dryRun`: write nothing), or one series' open flags. */
   backfill?: boolean;
   dryRun?: boolean;
@@ -406,6 +429,9 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
     command !== 'queue-check' &&
     command !== 'fix-plan' &&
     command !== 'fix-census' &&
+    command !== 'fix-start' &&
+    command !== 'fix-show' &&
+    command !== 'fix-stop' &&
     command !== 'title-check' &&
     command !== 'remap-plan' &&
     command !== 'remap-run' &&
@@ -513,6 +539,16 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
       case '--known-issue':
         if (!value) throw new Error('--known-issue needs server slugs or "none"');
         args.knownIssue = value === 'none' ? [] : value.split(',').map((s) => s.trim());
+        i += 1;
+        break;
+      case '--fix-engine':
+        if (value !== 'on' && value !== 'off') throw new Error('--fix-engine needs on or off');
+        args.fixEngine = value === 'on';
+        i += 1;
+        break;
+      case '--run':
+        if (!value || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)) throw new Error('--run needs the id fix-start printed');
+        args.run = value;
         i += 1;
         break;
       case '--backfill':
@@ -688,6 +724,15 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
     return args;
   }
   if (args.search) throw new Error('--search is for fix-plan');
+  if (args.fixEngine !== undefined && command !== 'settings') throw new Error('--fix-engine is for settings');
+  if (command === 'fix-start' || command === 'fix-show' || command === 'fix-stop') {
+    const allowed = ['command', 'replaceFile', ...{ 'fix-start': ['tvdb', 'episode'], 'fix-show': ['run', 'json'], 'fix-stop': ['run'] }[command]];
+    if (args.replaceFile || Object.keys(args).some((k) => !allowed.includes(k)) || (command === 'fix-start' && (args.tvdb === undefined || !args.episode)) || (command === 'fix-stop' && !args.run)) {
+      throw new Error('fix-start needs only --tvdb and --episode; fix-stop needs only --run; fix-show takes only --run and --json');
+    }
+    return args;
+  }
+  if (args.run) throw new Error('--run is for fix-show and fix-stop');
   if (args.concurrency !== undefined) throw new Error('--concurrency is for fix-census');
   if (command === 'replace-part-plan' || command === 'replace-part-run') {
     const allowed = ['command', 'replaceFile', 'parent', 'part', 'digest', 'evidence'];
@@ -961,6 +1006,28 @@ export function formatFixPlan(plan: EpisodeFixPlan): string {
   return lines.join('\n');
 }
 
+/** One Fix Run in plain lines: where it stands, what it tried and every write it sent (exported for the test). */
+export function formatFixRun({ run, attempts, fix }: EpisodeFixRunRecord, engineOn: boolean): string {
+  const lines = [`${fix.targetLabel ?? `episode ${run.leadEpisodeId}`}: ${run.state}${run.outcomeReason ? `. ${run.outcomeReason}` : ''}`];
+  if (!run.finishedAt) {
+    if (!engineOn) lines.push('The engine is off, so nothing happens until it is on.');
+    if (run.stopRequestedAt) lines.push('A stop was asked for.');
+    if (run.ending) lines.push(`Ending as ${run.ending.state}, once nothing of the run is left in Sonarr: ${run.ending.reason}`);
+    lines.push(`In this state since ${run.stateAt.toISOString()}; ends by ${run.deadlineAt.toISOString()} at the latest, or once its own download is gone.`);
+  }
+  if (run.oldPath) lines.push(`The file it replaces: ${run.oldPath} (${run.oldSize} bytes, id ${run.oldFileId})`);
+  if (run.stagingEpisodeIds.length > 0) lines.push(`Spare episode(s): ${run.stagingEpisodeIds.join(', ')}`);
+  for (const a of attempts) {
+    lines.push('', `${a.attemptNo}. ${a.releaseTitle}: ${a.outcome ?? 'now'}${a.outcomeReason ? `. ${a.outcomeReason}` : ''}`);
+    for (const c of a.calls) {
+      const r = c.result as { ok?: unknown } | undefined;
+      lines.push(`   ${c.at}  ${c.kind}: ${!r ? 'sent, no answer yet' : r.ok === false ? 'did not work' : 'done'}`);
+    }
+  }
+  if (run.report) lines.push('', 'Report', run.report);
+  return lines.join('\n');
+}
+
 /** `fix-census` in plain lines (exported for the test). */
 export function formatFixCensus(c: FixCensus): string {
   const lines = [
@@ -1145,9 +1212,10 @@ async function main(): Promise<number> {
   if (args.command === 'settings') {
     if (args.set) await setRepairGuideRemedies({ db, remedies: args.set, actorId: null });
     if (args.knownIssue) await setKnownIssueServers({ db, servers: args.knownIssue, actorId: null });
+    if (args.fixEngine !== undefined) await setEpisodeFixEngine({ db, on: args.fixEngine, actorId: null });
     console.log(
       JSON.stringify(
-        { remedies: await getRepairGuideRemedies(db), knownIssueServers: await getKnownIssueServers(db) },
+        { remedies: await getRepairGuideRemedies(db), knownIssueServers: await getKnownIssueServers(db), fixEngine: await episodeFixEngineOn(db) },
         null,
         2,
       ),
@@ -1156,6 +1224,21 @@ async function main(): Promise<number> {
   }
 
   if (args.command === 'title-check') return titleCheck(args, db);
+
+  if (args.command === 'fix-show' && !args.run) {
+    const runs = await listEpisodeFixRuns({ db, limit: 20 });
+    const on = await episodeFixEngineOn(db);
+    if (args.json) console.log(JSON.stringify({ engineOn: on, runs }, null, 2));
+    else console.log([`The engine is ${on ? 'on' : 'off'}.`, ...(runs.length === 0 ? ['No runs yet.'] : runs.map((r) => `${r.id}  ${r.createdAt.toISOString()}  ${r.state}${r.outcomeReason ? `: ${r.outcomeReason}` : ''}`))].join('\n'));
+    return 0;
+  }
+  if (args.command === 'fix-stop' || args.command === 'fix-show') {
+    if (args.command === 'fix-stop') await requestEpisodeFixStop({ db, runId: args.run!, actorId: null });
+    const record = await readEpisodeFixRun({ db, runId: args.run! });
+    // The guid can carry an indexer's own link.
+    console.log(args.json ? JSON.stringify(record, (key, value) => (key === 'guid' ? undefined : value), 2) : formatFixRun(record, await episodeFixEngineOn(db)));
+    return 0;
+  }
 
   if (args.command === 'audio-scan') {
     const arr = arrClientBundleFromEnv();
@@ -1496,6 +1579,12 @@ async function main(): Promise<number> {
     }
     const plan = await planEpisodeRemap({ ...target, claim, remapOn: true });
     console.log(JSON.stringify({ title: item.title, plan }, null, 2));
+    return 0;
+  }
+
+  if (args.command === 'fix-start') {
+    const started = await startEpisodeFix({ db, arr, mediaItemId: item.id, episodeId: scope.targetChildId!, requesterId: null });
+    console.log(`${started.joined ? 'This episode already has an open run' : 'Started'}: ${started.runId}\nNothing has changed yet. The sync mode episode-fix does the work; watch it with fix-show --run ${started.runId}`);
     return 0;
   }
 

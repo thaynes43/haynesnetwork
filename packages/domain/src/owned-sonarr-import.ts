@@ -9,6 +9,7 @@ import {
 import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, inArray, ne } from 'drizzle-orm';
 import {
+  episodeFixRuns,
   fixRequests,
   mediaItems,
   repairRequests,
@@ -1200,6 +1201,13 @@ export async function findOwnedSonarrImport(input: {
   ]);
   const target = episodes.find((e) => e.id === input.targetEpisodeId);
   if (!target) refuse('The intended episode disappeared.');
+  // A Fix Run covers every episode of its file, and its held download waits under any of them (DESIGN-055 D-16).
+  const runs = fs.length
+    ? await db
+        .select({ fixRequestId: episodeFixRuns.fixRequestId, episodeIds: episodeFixRuns.episodeIds })
+        .from(episodeFixRuns)
+        .where(inArray(episodeFixRuns.fixRequestId, fs.map((f) => f.id)))
+    : [];
   for (const f of fs) {
     const linked = carries.find((c) => c.detail.fixRequestId === f.id);
     const deletion = object(linked?.detail.wrongContentDeletion);
@@ -1211,6 +1219,7 @@ export async function findOwnedSonarrImport(input: {
     const matches =
       f.targetArrChildId === target.id ||
       slot.includes(target.id) ||
+      runs.some((r) => r.fixRequestId === f.id && r.episodeIds.includes(target.id)) ||
       f.targetScope === 'item' ||
       (f.targetScope === 'season' && f.targetSeason === target.seasonNumber);
     if (!matches) continue;

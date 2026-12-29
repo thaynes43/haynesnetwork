@@ -515,6 +515,11 @@ export const SYNC_RUN_KINDS = [
   // --source, writes NO sync_runs row (its trail is title_checks). It joins SYNC_RUN_KINDS so the CLI --mode parser +
   // SyncMode accept it (migration 0101 rebuilds the sync_runs.run_kind CHECK for parity).
   'title-check',
+  // ADR-130 / DESIGN-055 D-16 (OpenProject #1562) — 'episode-fix' advances every open Fix Run by one pass through the
+  // domain engine (advanceEpisodeFixRuns), one worker at a time by a lease on the run. Behind the audited
+  // `episode_fix_engine` setting. Standalone mode: no --source, writes NO sync_runs row (its trail is the Fix Run and
+  // its Fix Request). Migration 0119 rebuilds the sync_runs.run_kind CHECK for parity.
+  'episode-fix',
 ] as const;
 export type SyncRunKind = (typeof SYNC_RUN_KINDS)[number];
 
@@ -970,6 +975,9 @@ export const APP_SETTING_KEYS = [
   // protect a title that is older on another server in a library of the fitting type. A title with no Plex
   // match is unknown either way (judgeAge), which only ever keeps more. migration 0109.
   'age_guard_ignore_library_fill',
+  // ADR-130 / DESIGN-055 D-16 (OpenProject #1562) — the Checked Swap's engine (boolean). Absent ⇒ off: no run starts, and
+  // the `episode-fix` mode writes nothing to Sonarr, open runs included. migration 0119.
+  'episode_fix_engine',
 ] as const;
 export type AppSettingKey = (typeof APP_SETTING_KEYS)[number];
 
