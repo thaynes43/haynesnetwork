@@ -4,7 +4,7 @@
   approved in PLAN-077's order, one phase per release, each verified live before the next)
 - **Implementation amendment, 2026-10-14:** driving-agent design review authorized P4 decision 40 implementation
   at 09:36Z. This is not a new owner ADR ruling or approval for live execution. Accepted ADRs stay unchanged.
-- **Last updated:** 2026-12-29 (OP1562, D-16: the job ids of SABnzbd 5, and what the proof's stand-in for SABnzbd did not show). Before that 2026-12-29 (OP1562, D-09 and D-16: a season Fix and a search of a season, show or collection leave out the episodes an open Fix Run holds). Before that 2026-12-29 (OP1572, D-07: a download goes to staff while any open Fix waits for another episode that a removal or an import would touch, and an import counts only its own file, and a Fix is not waited for on a download it marked failed itself; D-08 and D-09: a Fix leaves a download alone while another episode's copy in it is still coming, searches for the missing episodes too when their copy in it is stuck, and gives the queued download as the reason when it is the reason). Before that 2026-12-29 (OP1571, D-02: a Repair Request and a Fix take the same title lock, and a season Fix does not hold up a repair of an episode it left out; D-07: a download that also holds an episode such a Fix still acts on goes to staff). Before that 2026-12-29 (OP1563, D-09 and D-15: a pack held for a copy says whether that copy is on its way or stopped, and Force Search on a season or a show leaves out the episodes with a copy, but searches the ones an open season Fix is for). Before that 2026-12-29 (OP1563, D-09 and D-15: a season Fix leaves out an episode whose new copy was already found, and file Fixes that overlap are refused). Before that 2026-12-29 (D-16 proposed: one-press Fix for one episode, ADR-130, OP1562). Before that 2026-12-29 (OP1559, the small dead ends: D-02, D-06, D-07, D-09 and D-15). Before that 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
+- **Last updated:** 2026-12-29 (OP1562, D-16: the proof with a real SABnzbd 5.2.0; a download that Sonarr recorded as failed is over at once; the app's own removal leaves no job in SABnzbd's archive). Before that 2026-12-29 (OP1562, D-16: the job ids of SABnzbd 5, and what the proof's stand-in for SABnzbd did not show). Before that 2026-12-29 (OP1562, D-09 and D-16: a season Fix and a search of a season, show or collection leave out the episodes an open Fix Run holds). Before that 2026-12-29 (OP1572, D-07: a download goes to staff while any open Fix waits for another episode that a removal or an import would touch, and an import counts only its own file, and a Fix is not waited for on a download it marked failed itself; D-08 and D-09: a Fix leaves a download alone while another episode's copy in it is still coming, searches for the missing episodes too when their copy in it is stuck, and gives the queued download as the reason when it is the reason). Before that 2026-12-29 (OP1571, D-02: a Repair Request and a Fix take the same title lock, and a season Fix does not hold up a repair of an episode it left out; D-07: a download that also holds an episode such a Fix still acts on goes to staff). Before that 2026-12-29 (OP1563, D-09 and D-15: a pack held for a copy says whether that copy is on its way or stopped, and Force Search on a season or a show leaves out the episodes with a copy, but searches the ones an open season Fix is for). Before that 2026-12-29 (OP1563, D-09 and D-15: a season Fix leaves out an episode whose new copy was already found, and file Fixes that overlap are refused). Before that 2026-12-29 (D-16 proposed: one-press Fix for one episode, ADR-130, OP1562). Before that 2026-12-29 (OP1559, the small dead ends: D-02, D-06, D-07, D-09 and D-15). Before that 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
   missing, is a pick for all of them). Before that 2026-10-13 (P4 decision 25, issue #928: the staff Second-Copy Fix). Before that 2026-10-13 (P5 decision 15: another movie's release is refused; P5 decisions 1-14 after D-06: the Release Pick as built, the season list narrowed to the episode, Q-07's override half resolved, the Release List, the open check per episode, the follow-through). Before that 2026-10-13 (P4 decisions 18 to 24, the owner's ruling on Q-11: staff's Season Re-map puts every file of a season where its own name says, passing cycles through a parking episode, after a Plex check, a watch-state check and an evidence spot-check). Before that 2026-10-13 (Q-10 ruled A, ADR-113: the Mislabel Block's mislabelled-name terms, D-05 "Q-10 ruling decisions"). Before that 2026-10-13 (P4 decisions after D-05: the Episode Re-map as built, no discard, the Title Check and the Mislabel Block as built; decisions 15 to 17: a flag the person cannot act on goes to staff, a library's own names are no evidence, staff run the re-map from the cluster). Before that 2026-10-12 (P3 decisions after D-11: the Seerr Issue mirror, the title page reports, the `/r/seerr/<id>` link, the admin list and Activity's Import Check row; P2 decisions in D-02, D-05 and D-07; P1 decisions in D-08 and D-09; D-12 and Q-04 and Q-09 amended: the readiness gate is the owner's judgment, ADR-112)
 - **Satisfies:** PRD-001 R-262..R-271, US-18, US-19, AC-40..AC-45; governed by ADR-109 (repair in place), ADR-110
   (episode-title evidence; amended by ADR-113, mislabelled-name terms), ADR-111 (Seerr issue bridge and readiness gate). Extends DESIGN-005 (Fix D-15, Force Search
@@ -1889,6 +1889,10 @@ is left alone, because a person may have started it, and the ticket names it.
 **When a download is gone.** An empty queue proves nothing: on the disposable Sonarr it was empty for 60 seconds after a start
 and for 2 seconds after a grab. A download counts as gone only when the run's own removal was read back from Sonarr's queue
 **and** the download client, or when neither of them listed it for 10 minutes. A read that fails starts the 10 minutes again.
+**One that failed is gone at once:** when neither list has it and Sonarr's history has `downloadFailed` for exactly its id, from
+after our grab, the next release is taken at that pass. Sonarr (Remove Failed is on for both SABnzbd clients) takes a failed job
+out of the client within seconds, so the run almost never sees it in the queue. While either list still has the job, that record
+counts for nothing, and so it does in a client this app cannot read.
 The same rule holds for a grab whose outcome is unknown, with Sonarr's history as a third place to look. Until then the run
 does not take the next release and does not end, also not after a Stop or its deadline. Sonarr takes a download out by itself
 once it is staged, so a run that is stopped after that ends 10 minutes later. Its copy is removed from P first.
@@ -2084,7 +2088,14 @@ that nothing holds is removed in the client.
 
 The engine removes the job **in SABnzbd itself** when:
 
-- nothing holds it and Sonarr has not listed it for 20 seconds;
+- **Sonarr answers, and neither its history has our grab nor its queue the job: at once.** The round that would list the job is
+  the one that imports it, so nothing is gained by waiting for it. The job has to be proved ours as always: the only one of that
+  name, and not there before the grab. When the history does not answer within 8 seconds, the next rule holds. Sonarr answers a
+  grab only after it has written it down (0.01 seconds after SABnzbd took it, in 35 of 36 grabs on the rig; the other one was 4
+  seconds late, right after a start, and was answered then). So only a grab that was never answered can be written down after we
+  looked. Up to 3 seconds after SABnzbd listed it, it is still used. Later than that it is taken out: one download is lost, and the
+  old file is not;
+- nothing holds it, Sonarr wrote the grab down on the wrong episode, and has not listed it for 20 seconds;
 - Sonarr is away after the grab. What it did not write down it imports the moment it is back, and SABnzbd obeys a delete only
   until it starts to unpack, so the job has to go before it is fetched. Sonarr is waited for **only while the job is certainly
   still downloading with a good part left, and for 10 minutes at most**: SABnzbd says `Downloading`, and what is left takes it
@@ -2098,8 +2109,10 @@ The engine removes the job **in SABnzbd itself** when:
   where there is nothing left to lose**, so that a Sonarr that is slow all the time does not keep a run open: when SABnzbd
   lists no single job that can be ours 2 minutes after the grab, a read gets 30 seconds, and when our removal was read back, as
   long as anywhere else. While SABnzbd does not
-  answer either, both are asked on to the end of the pass, SABnzbd with twice the time after each failure. Every look that fails
-  starts the 10 minutes again after which a grab that nothing shows counts as never taken. **A download taken
+  answer either, both are asked on to the end of the pass, SABnzbd with twice the time after each failure, up to 30 seconds. Every
+  look that fails starts the 10 minutes again after which a grab that nothing shows counts as never taken. **The same holds once
+  the removal has begun:** a SABnzbd that restarts then is asked again every 3 seconds to the end of the pass. One refusal used to
+  end the pass, and the job was left to a Sonarr that came back. **A download taken
   out because Sonarr did not answer is none of the three or the five, and the release may be taken again**: nothing is known
   against it. It is still one of the 8 releases of a press;
 - it is held, the run is ending or taking another copy, and Sonarr has not listed it for 10 minutes. Sonarr reads only the 60
@@ -2121,7 +2134,20 @@ has an intent first (`remove_job`, with the proof), and both lists are read afte
 
 SABnzbd removes the files of an unfinished job, but **not the folder of a finished one**; Sonarr does that itself when the
 removal goes through it. So a finished job removed directly leaves its folder on the downloads disk. The report and `fix-show`
-name that folder.
+name what SABnzbd names: the file itself when the folder holds one file, as for nearly every episode, else the folder.
+
+**The app's own removal leaves nothing in SABnzbd's archive** (`archive=0`; coordinator, 2026-12-29). By default a delete in the
+history only archives the job. With duplicate detection on (`no_dupes` 3, live), SABnzbd then fails the same release at once when
+it is taken again, as "Duplicate NZB". Sonarr itself archives a completed job that it removes, and other
+people's jobs stay too: such a release is refused when a run takes it, and the run goes to the next one. The reason then says that the
+client refused it as a duplicate, that nothing is known against it, and that Sonarr put it on its blocklist, where staff can take
+it off. The app does not write to the blocklist.
+
+**After such a removal the engine waits until no round of Sonarr's is under way** (`RefreshMonitoredDownloads`,
+`ProcessMonitoredDownloads`, and every command that works on the show's files), and only then reads what the episode holds. A
+round that saw the job before the removal still imports it. The first command queues the second before it ends, so there is no
+moment between them. When the episode has the download by then, the run takes no other release. It ends `superseded` and says
+that it was this Fix's own download.
 
 When Sonarr imports our own download onto the episode before it could be removed, the run ends as `superseded`, and its reason
 and report say that it was this Fix's own download, with its id. They never call it a change by someone else.
@@ -2310,8 +2336,8 @@ back to D-06's overridable rows, under the owner's Q-01 limits, with the server 
 | A download with no progress | 6 hours, then the next release |
 | Hourly budget | One unit per press, as today; live release searches keep D-06's limit and wait for it |
 
-A failed check blocks that release (its grab is marked failed), except when it only looks like a file we have (decision 8). A download that failed to unpack is
-not blocked (D-14).
+A failed check blocks that release (its grab is marked failed), except when it only looks like a file we have (decision 8). The app does
+not block a download that failed to unpack (D-14). Sonarr itself blocks every download that it records as failed.
 
 #### State table
 
@@ -2370,6 +2396,8 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | The deadline passes while the switch is off | Before the exchange the run ends. After it, it waits for the switch, and is named to staff once. Tests: describe `a run past its end (N4)` |
 | The show's folder is missing | No scan (decision 13). Tests: describe `the low points of the second review` |
 | A person puts the old file back after the exchange and stops the run | The run ends `stopped`, also while the switch is off, and removes its own copy. Test: `ends as stopped when a person put the old file back after the exchange and asked for a stop` |
+| The download fails | Sonarr records it, blocks the release and removes the job, all in one round. The run takes the next release at its next pass (decision 3). Tests: describe `a download that Sonarr took out because it failed (decision 3)` |
+| The client refuses the release because it has completed it before | A failed download with its own reason (decision 11). Tests: describe `a job that had finished and stays in the archive of the client` |
 | Sonarr's own Redownload Failed is on | A run does not start, and an open run takes no new copy: a copy that is marked failed would make Sonarr search for P. Tests: `does not start while Sonarr searches after a failure by itself, takes no new copy once that is on, and blocks nothing` |
 | The stuck download of E also holds other episodes, or Sonarr does not say which | Staff, and it is not touched. Test: `never removes a stuck download that …` |
 | The download client answers our grab with a download it already had (a torrent keeps its id) | It is not ours to remove. The run ends for staff and names it. Test: `never removes a download that was in the client before its own grab` |
@@ -2418,9 +2446,59 @@ Compared with the source of 5.2.0, neither stand-in shows this:
 | A delete that arrives while a job goes from the queue to post-processing is answered with success, and the job can come back in the history as `Failed` | Its files are gone, so nothing can be imported. Sonarr can record a failed download |
 | A job waiting for post-processing is deleted at once. One that has just ended is removed when its processing is over. Only in between is a delete ignored | As decision 11 assumes, or better |
 | A delete in the queue answers `status: false` for an id that is not there, which Sonarr reports as an error. The proof's stub said `true` | The app reads the lists and not the answer. Sonarr's error is tried again |
-| With duplicate detection on, deleting a job in the queue can start a paused duplicate of it, and a new one can arrive paused or failed | Another job of the same name, which decision 3 looks for. The live setting was not read |
-| With "new NZB on failure" on, a failed job can bring another one from the indexer | A job with a new id, perhaps of another name. The live setting was not read |
+| With duplicate detection on, deleting a job in the queue can start a paused duplicate of it, and a new one can arrive paused or failed | Another job of the same name, which decision 3 looks for. Live it is on (`no_dupes` 3): paused beside one in the queue, failed after a completed one, archived ones included (decision 11) |
+| With "new NZB on failure" on, a failed job can bring another one from the indexer | Off on the live system |
 | For a download of one file, the history names that file and not its folder | The report then names the file as left over |
+
+**With a real SABnzbd 5.2.0 (runs 024 to 031, 2026-12-29).** SABnzbd itself, unmodified but for a gate that can hold its
+verification, repair or unpacking. Its 66 Python source files are identical to those of the live pod. It has the live settings:
+`no_dupes` 3, `backup_for_duplicates` on with no folder for saved .nzb files, direct unpack on, pre-check off, hopeless jobs
+failed, history kept. It fetches generated videos, posted as RAR parts with par2, from a local news server stub. Sonarr is the
+disposable 4.0.20.3012.
+
+*What `removeJob` does in each state:*
+
+| State of the job | Result | Left on the disk |
+|---|---|---|
+| In the queue: waiting, downloading (also while direct unpack runs), paused, back for more repair blocks | Gone at once | Nothing |
+| Waiting for post-processing | Gone at once | Nothing |
+| Verifying, repairing, unpacking | Answered with success and ignored. The job goes on to `Completed`, and the next request removes it | Its video |
+| Completed | Gone at once | Its video |
+| Failed | Gone at once | Nothing |
+
+The queue answers `status: false` for a job that is in the history, and the history says `true` to everything. A cut, longer or
+capital id, `%`, `*` and an empty value change nothing, also when sent past the app's own guard. The word `all` sent past it
+emptied both lists, so that guard is needed. The jobs of other people, their rows and files were the same after every case.
+
+*What the engine did:*
+
+| Scenario | On the final code | Before it |
+|---|---|---|
+| Full replacement, a worker a minute, everything at its own pace | One download; the old file went last | The same |
+| A failed download, then the next release | Failed at 15 seconds, next grab at 19 | Next grab at 623 seconds |
+| Stopped while it downloads | Job and files gone, old file kept | The same |
+| SABnzbd has completed the release before, for somebody else | Refused as "Duplicate NZB", the reason says so, the next release was used. The other job stayed as it was | Not run |
+| The same release is another person's job, before or after our grab, with the grab recorded | Theirs was never asked for. Before: the run waits. After: only ours was removed | The same |
+| The same, with a grab that Sonarr did not write down | Before: only ours was removed. After: two jobs that can be ours, so neither was touched, and staff get both ids | The same |
+| Sonarr killed before it wrote the grab down, away until the app had removed the job | Removed in SABnzbd, nothing of it on the disk, the same release taken again | The same |
+| The same, a small job, Sonarr back 0 to 20 seconds later | See the next paragraph | Removed 25 to 28 seconds after Sonarr's start, 2 to 5 seconds before its first round. 12 runs, the old file never lost |
+| Both away, SABnzbd back after 100 seconds and Sonarr after 140 | Removed 2.4 seconds after SABnzbd answered | Removed 68 seconds after it, when Sonarr was back |
+| SABnzbd restarts during the removal, Sonarr is back a minute after it | Removed 9 seconds after SABnzbd answered | Not asked again until the next pass, 22 seconds after Sonarr was back |
+
+- **Found: only Sonarr's timing kept the old file.** A finished job that nothing holds was removed 20 seconds after Sonarr answered
+  again, because the app first waited for Sonarr to list it. That was 2 to 5 seconds before Sonarr's first round, which comes 30
+  seconds after its start. Decision 11 has the rule now: the app asks Sonarr's history once more and removes the job at once.
+- **Found: 10 minutes lost on every failed download, and a good release burnt after the app's own removal.** Decisions 3 and 11
+  have the rules now.
+- **Found: the app stopped hearing SABnzbd.** While both were away the time for one answer doubled with every refused connection.
+  After about a minute it was more than a timer can hold, which ends at once, so the app gave up every later answer after a
+  millisecond until its pass ended or Sonarr was back. It now ends at 30 seconds. Test: `is still heard when it answers again,
+  however often it refused, and the job goes before Sonarr is back`.
+- **Found: one refusal during a removal ended the pass.** The job then stayed until the next pass. SABnzbd is now asked again to the
+  end of the pass. Test: `does not leave the job there when the client restarts during the removal`.
+- **Seen, and left as it is.** SABnzbd was killed while it unpacked, and the app then removed that job. The same release, taken
+  again, was unpacked into the folder where the first video still lay. Sonarr saw two videos, so the run turned it away ("The
+  download holds 2 videos") and took the next release.
 
 **With two download clients (runs 018 to 021, 2026-12-29).** A second client stub has the tag `mediarequests`. Both stubs now
 keep the folder of a finished job, count whole seconds and answer Sonarr's page of 60, as SABnzbd's source does. The show has
@@ -2470,7 +2548,7 @@ shorter hold.
 
 | What | Why it stays | What it can cost |
 |---|---|---|
-| Sonarr stops, or gives up on a client that takes more than 100 seconds to answer, between its download client taking our grab and its history recording it | Nothing holds that download, and Sonarr's first round imports it. A live worker takes it out within the same pass, in the client itself when Sonarr is away and the client will soon have fetched it. That is too late when Sonarr is back sooner than the worker looks (every 3 seconds in a pass), or when the worker dies as well | The old file, replaced by a copy no one checked. It is the release the run had chosen. The run ends `superseded` and staff are told |
+| Sonarr stops, or gives up on a client that takes more than 100 seconds to answer, between its download client taking our grab and its history recording it | Nothing holds that download, and Sonarr's first round imports it. A live worker takes it out within the same pass, in the client itself when Sonarr is away and the client will soon have fetched it. **Known limit: that needs a pass that is running.** Sonarr's first round comes 30 seconds after its start. When the worker dies as well, as when the node of both restarts, or when a pass ends after its 30 minutes with the job still there, the next pass can come too late. See "How long nobody looks" below | The old file, replaced by a copy no one checked. It is the release the run had chosen. The run ends `superseded` and staff are told |
 | A download that nothing holds is being unpacked, so the client ignores its delete, and Sonarr's round comes in the last seconds before the next request | The client has no other way to stop it | The same as above. The run then says that it was its own download |
 | An older image of this app runs while a run is open | It does not know the hold | The old file. OPS-020 forbids a rollout or rollback with a run open |
 | The finished job, or an older one of the episode, is retried in either SABnzbd, or the same release is grabbed for E, just before Sonarr's next round | Sonarr imports within about a minute, and the worker looks about every two | The old file, replaced by a copy no one checked. It is the same release the run had chosen |
@@ -2480,6 +2558,19 @@ shorter hold.
 | P gets a file in the seconds between the read and staging | The same | P's new file, never E's |
 | A scan starts in the 0.1 seconds of the exchange | Sonarr runs scans beside imports | No bytes. E can be empty until the next pass repairs it, about two minutes |
 | A copy passes every check and is still wrong | No check sees the picture | The old file. No recycle bin is set (Q-15) |
+
+**How long nobody looks**, between two passes of one run. Sonarr needs 30 seconds after its start, and a job starts every minute at
+the most often, so **no schedule closes this gap**:
+
+| Situation | Longest gap, with a start of the job every N minutes |
+|---|---|
+| The run is the only one open | N |
+| The worker's pod was lost in the middle of a pass | 5 minutes (the lease) + N |
+| Four other runs are slow at the same time | About 30 minutes + N, also when the pod was lost |
+
+The gap costs a file only when three things meet: Sonarr did not write the grab down, the job is not taken out in the pass that
+sent it, and Sonarr has a round before the next pass. A download that Sonarr did write down is held by Sonarr itself, and no gap
+matters to it. Whether that is acceptable for a schedule is decided before there is one (OPS-020 section 7).
 
 When a bypass has already replaced E's file, the run ends `superseded`, never `completed`, and staff get a ticket that says
 the old file is gone.
@@ -2673,7 +2764,7 @@ below say.
 | Seerr 3.5.0: a season that is partly there is already left out of a new request; specials too, unless the setting is on | `server/entity/MediaRequest.ts` 364-411 |
 
 **Assumptions.** A disposable Sonarr 4.0.20.3012 tested A1 to A4 on 2026-12-29. Its download client was a stub and its disks
-were local, so a real SABnzbd and the two file servers are still for step 2's live run.
+were local, so the two file servers are still for step 2's live run. A real SABnzbd was added later (runs 024 on).
 
 | # | Assumption | State |
 |---|---|---|
