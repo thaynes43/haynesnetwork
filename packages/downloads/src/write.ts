@@ -142,8 +142,12 @@ export class ProwlarrWriteClient extends ProwlarrReadClient {
 /** SAB's answer to a delete: `{ status: true }`. A history delete says true for an unknown id too, a queue delete false. */
 const sabStatusSchema = z.object({ status: z.boolean().optional() }).passthrough();
 
-/** SAB's own job ids. Its delete also takes the words all, failed and completed, and lists: none of those may pass. */
-const SAB_JOB_ID = /^SABnzbd_nzo_\w+$/;
+/**
+ * One job id of SABnzbd: `str(uuid.uuid4())` since version 5 (nzbqueue.py), `SABnzbd_nzo_...` before it, which old jobs keep.
+ * SABnzbd compares ids letter by letter, so capitals name no job. Its delete also takes the words all, failed and completed,
+ * and lists: none of those may pass.
+ */
+const SAB_JOB_ID = /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|SABnzbd_nzo_\w+)$/;
 
 /**
  * The confined SABnzbd WRITE client, with one method for each of its two callers.

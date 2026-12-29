@@ -4,6 +4,7 @@
 // searchBook. Canned per-book statuses: gb-rpo LANDS (Open), gb-tog is dead-end Missing (Ignored) — the
 // Search-again target. NEVER models LL provider config (out of scope by design).
 import { createServer, type Server } from 'node:http';
+import { SAB_JOBS } from './stub-sabnzbd';
 
 export const STUB_LAZYLIBRARIAN_API_KEY = 'stub-ll-key';
 
@@ -96,7 +97,7 @@ function historyRows(): Array<Record<string, string | number | null>> {
       NZBdate: AGED,
       Status: 'Snatched',
       Source: 'SABNZBD',
-      DownloadID: 'sab-dl-1',
+      DownloadID: SAB_JOBS.downloading,
       AuxInfo: 'eBook',
       NZBmode: 'nzb',
       DLResult: null,
@@ -108,7 +109,7 @@ function historyRows(): Array<Record<string, string | number | null>> {
       NZBdate: AGED,
       Status: 'Snatched',
       Source: 'SABNZBD',
-      DownloadID: 'sab-strand-1',
+      DownloadID: SAB_JOBS.stranded,
       AuxInfo: 'eBook',
       NZBmode: 'nzb',
       DLResult: null,
@@ -132,7 +133,7 @@ function historyRows(): Array<Record<string, string | number | null>> {
       NZBdate: AGED,
       Status: 'Snatched',
       Source: 'SABNZBD',
-      DownloadID: 'sab-dead-1',
+      DownloadID: SAB_JOBS.dead,
       AuxInfo: 'eBook',
       NZBmode: 'nzb',
       DLResult: null,

@@ -118,7 +118,7 @@ export const repairGuideGrabIdFor = (episodeId: number) => 800_000 + episodeId;
  */
 export const IMPORT_CHECK_EPISODE_ID = 50110;
 export const IMPORT_CHECK_EPISODE_TITLE = '125 Years Young';
-export const IMPORT_CHECK_DOWNLOAD_ID = 'SABnzbd_nzo_stub_case_b';
+export const IMPORT_CHECK_DOWNLOAD_ID = '1f7b3c5d-92e4-4a68-8d01-7c2e5b9f0a44'; // SABnzbd 5 gives UUIDs.
 export const IMPORT_CHECK_FOLDER = 'Breaking_Prod_2019_S01E10_125_Years_Young_2160p_PCOK_WEB-DL_DDP5_1_Atmos_DV_HDR_H_265-FLUX';
 export const IMPORT_CHECK_FILE = `${IMPORT_CHECK_FOLDER}.mkv`;
 const IMPORT_CHECK_REJECTION =
@@ -333,7 +333,7 @@ function remapImportHistory(state: RemapStubState) {
         seriesId: STUB_SERIES_ID,
         episodeId: remapEpisodeIdFor(n),
         sourceTitle: f.sceneName,
-        downloadId: `SABnzbd_nzo_remap_${f.id}`,
+        downloadId: `3d9e6a21-0c47-4b85-a2f3-${String(f.id).padStart(12, '0')}`,
         data: { fileId: String(f.id), droppedPath: `/data/haynestower/usenet/complete-k8s/tv/${f.sceneName}/${f.sceneName}.mkv`, releaseGroup: f.releaseGroup },
       })),
     );
@@ -362,7 +362,7 @@ export function importCheckQueueFixture(): Record<string, unknown>[] {
       seriesId: STUB_SERIES_ID,
       episodeId: ON_ITS_WAY_EPISODE_ID,
       seasonNumber: 2,
-      downloadId: 'SABnzbd_nzo_stub_reckoning',
+      downloadId: '6a48d2f7-b530-4c19-9e7d-2f81c6e30b55',
       status: 'downloading',
       trackedDownloadStatus: 'ok',
       trackedDownloadState: 'downloading',
@@ -383,7 +383,7 @@ export function importCheckArchiveQueueFixture(): Record<string, unknown>[] {
       seriesId: STUB_SERIES_ID,
       episodeId: IMPORT_CHECK_EPISODE_ID,
       seasonNumber: 1,
-      downloadId: 'SABnzbd_nzo_stub_packed',
+      downloadId: '9c05e7b8-1f62-4d3a-b496-e8d7a2c41f66',
       status: 'completed',
       trackedDownloadStatus: 'warning',
       trackedDownloadState: 'importBlocked',

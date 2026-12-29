@@ -1,7 +1,7 @@
 # DESIGN-024: Books & Audiobooks Library — the `books_items` ledger, `books-sync`, section-gated walls + cover proxy
 
 - **Status:** Draft
-- **Last updated:** 2026-10-08 (issue #825: one-book series migration, independent successful chapter refresh and all actual Writers). Prior: 2026-10-06 (D-03 amendment, issue #761: a carried-forward run keeps a flat-layout series'
+- **Last updated:** 2026-12-29 (D-02 amendment, OP1552: the ABS login reads `user.accessToken`, which ABS 3 requires). Prior: 2026-10-08 (issue #825: one-book series migration, independent successful chapter refresh and all actual Writers). Prior: 2026-10-06 (D-03 amendment, issue #761: a carried-forward run keeps a flat-layout series'
   writers author, so its format pairs stop flapping). Prior: 2026-10-05 (D-03 amendment, issue #712: Kavita metadata edits reach the mirror via a bounded
   rolling re-read). Prior: 2026-10-04 (D-03 amendment, issue #661: the books-sync reads each Kavita book
   series' held books from `/api/Series/volumes` into `attrs.heldBooks`). Prior: 2026-07-21 (**Kavita metadata-writers author fallback** — the live pairing-gap
@@ -83,9 +83,18 @@ and the `sync_runs.run_kind` CHECK (`+books-sync`, parity only), and seeds the t
   `/api/Library/libraries` and `POST /api/Series/all-v2?PageNumber=&PageSize=` (a `FilterV2Dto` scoping to a
   library: `field 19 = Library`, `comparison 0 = Equal`); the per-library total comes from the `Pagination`
   response header. `fetchSeriesCover(id)` (server-side, apiKey query param) for the proxy.
-- **ABS:** `POST /login {username:'root', password}` → `{user:{token}}`. Reads `/api/libraries` and
-  `/api/libraries/{id}/items?limit=&page=` (`total` in the body). `fetchItemCover(id)` (bearer header) for
-  the proxy.
+- **ABS:** `POST /login {username:'root', password}` → `{user:{accessToken}}` (see the amendment below).
+  Reads `/api/libraries` and `/api/libraries/{id}/items?limit=&page=` (`total` in the body).
+  `fetchItemCover(id)` (bearer header) for the proxy.
+
+> **Amendment 2026-12-29 (OP1552 — the ABS 3 login token).** The bearer is `user.accessToken`; the old
+> non-expiring `user.token` is the fallback only for an ABS that sends nothing else, and an answer with neither
+> is a `BooksAuthError` before any API request. ABS 2.26 to 2.39 return both, ABS 3 returns only `accessToken` and
+> refuses the old token as a bearer (read in the v2.26.0, v2.39.0 and v3.0.1 source). The login answer includes it with
+> no extra header. It expires after an hour by default (`ACCESS_TOKEN_EXPIRY`), so the long-lived clients (the
+> web cover proxy's singleton, a long `books-sync`) meet a 401 hourly: each request still signs in again **once**
+> and retries, and requests that meet the expiry together share **one** login, so they open one ABS session,
+> not one each. No refresh-token flow: a fresh login per expiry is enough for a server-side client.
 
 Env contract (`assertBooksEnv`): `KAVITA_URL`/`KAVITA_USERNAME`/`KAVITA_PASSWORD`/`KAVITA_PUBLIC_URL` +
 `AUDIOBOOKSHELF_*` (URLs + usernames default to the in-cluster Service DNS + bootstrap accounts; passwords

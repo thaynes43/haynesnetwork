@@ -22,6 +22,7 @@ import {
   type AbsCollection,
   type AbsItem,
   type AbsLibrary,
+  type AbsLogin,
   type AbsMediaProgress,
   type KavitaCollection,
   type KavitaLibrary,
@@ -311,17 +312,60 @@ export interface AbsItemsPageResult {
   total: number;
 }
 
+/**
+ * The bearer from an ABS login answer (OP1552): `accessToken` first (2.26+, the only one ABS 3 returns),
+ * else the old `token` (2.x). Neither → BooksAuthError, never a request with an empty bearer.
+ */
+export function absBearerFromLogin(login: AbsLogin): string {
+  const bearer = login.user.accessToken || login.user.token;
+  if (!bearer) {
+    throw new BooksAuthError(
+      'Audiobookshelf',
+      'the login answer has neither user.accessToken nor user.token',
+    );
+  }
+  return bearer;
+}
+
 export class AudiobookshelfClient {
   private readonly baseUrl: string;
   private readonly opts: BooksClientOptions;
   private token: string | null = null;
+  /**
+   * The login in progress, shared by every request that needs a token meanwhile. An ABS 2.26+ access
+   * token expires after an hour, so a long-lived client (the web cover proxy, a long sync) signs in
+   * again on the first 401 after that; concurrent requests then share one login (one ABS session)
+   * instead of opening one each.
+   */
+  private pendingLogin: Promise<string> | null = null;
 
   constructor(options: BooksClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.opts = options;
   }
 
-  private async login(): Promise<void> {
+  private login(): Promise<string> {
+    this.pendingLogin ??= this.requestLogin().finally(() => {
+      this.pendingLogin = null;
+    });
+    return this.pendingLogin;
+  }
+
+  /** The current bearer, signing in first when there is none. */
+  private async currentToken(): Promise<string> {
+    return this.token ?? this.login();
+  }
+
+  /**
+   * After a 401: forget the refused bearer and sign in again, once. If another request already
+   * replaced it, use that newer token instead of signing in a second time.
+   */
+  private async renewToken(refused: string): Promise<string> {
+    if (this.token === refused) this.token = null;
+    return this.currentToken();
+  }
+
+  private async requestLogin(): Promise<string> {
     const url = `${this.baseUrl}/login`;
     let response: Response;
     try {
@@ -337,26 +381,26 @@ export class AudiobookshelfClient {
       throw new BooksAuthError('Audiobookshelf', error instanceof Error ? error.message : undefined);
     }
     const login = await parseJson(response, absLoginSchema, 'POST', url);
-    this.token = login.user.token;
+    const token = absBearerFromLogin(login);
+    this.token = token;
+    return token;
   }
 
   private async authed(path: string): Promise<Response> {
-    if (!this.token) await this.login();
     const url = `${this.baseUrl}${path}`;
-    const doFetch = (): Promise<Response> =>
+    const doFetch = (token: string): Promise<Response> =>
       rawFetch(url, {
         method: 'GET',
-        headers: { Authorization: `Bearer ${this.token ?? ''}`, Accept: 'application/json' },
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
         timeoutMs: this.opts.timeoutMs,
         fetchImpl: this.opts.fetchImpl,
       });
+    const token = await this.currentToken();
     try {
-      return await doFetch();
+      return await doFetch(token);
     } catch (error) {
       if (error instanceof BooksHttpError && error.status === 401) {
-        this.token = null;
-        await this.login();
-        return doFetch();
+        return doFetch(await this.renewToken(token));
       }
       throw error;
     }
@@ -364,9 +408,7 @@ export class AudiobookshelfClient {
 
   /** The bearer token (used server-side by the cover proxy's Authorization header). */
   async bearerToken(): Promise<string> {
-    if (!this.token) await this.login();
-    if (!this.token) throw new BooksAuthError('Audiobookshelf', 'no token in login response');
-    return this.token;
+    return this.currentToken();
   }
 
   async listLibraries(): Promise<AbsLibrary[]> {
@@ -442,19 +484,15 @@ export class AudiobookshelfClient {
   ): Promise<Response> {
     const fetchImpl = this.opts.fetchImpl ?? fetch;
     const query = variant ? `?width=${variant.width}&format=${variant.format}` : '';
-    const attempt = async (): Promise<Response> => {
-      const token = await this.bearerToken();
-      const url = `${this.baseUrl}/api/authors/${encodeURIComponent(authorId)}/image${query}`;
-      return fetchImpl(url, {
+    const url = `${this.baseUrl}/api/authors/${encodeURIComponent(authorId)}/image${query}`;
+    const attempt = (token: string): Promise<Response> =>
+      fetchImpl(url, {
         headers: { Authorization: `Bearer ${token}`, Accept: 'image/*' },
         signal: AbortSignal.timeout(10_000),
       });
-    };
-    const response = await attempt();
-    if (response.status === 401) {
-      this.token = null;
-      return attempt();
-    }
+    const token = await this.currentToken();
+    const response = await attempt(token);
+    if (response.status === 401) return attempt(await this.renewToken(token));
     return response;
   }
 
@@ -473,19 +511,15 @@ export class AudiobookshelfClient {
   ): Promise<Response> {
     const fetchImpl = this.opts.fetchImpl ?? fetch;
     const query = variant ? `?width=${variant.width}&format=${variant.format}` : '';
-    const attempt = async (): Promise<Response> => {
-      const token = await this.bearerToken();
-      const url = `${this.baseUrl}/api/items/${encodeURIComponent(itemId)}/cover${query}`;
-      return fetchImpl(url, {
+    const url = `${this.baseUrl}/api/items/${encodeURIComponent(itemId)}/cover${query}`;
+    const attempt = (token: string): Promise<Response> =>
+      fetchImpl(url, {
         headers: { Authorization: `Bearer ${token}`, Accept: 'image/*' },
         signal: AbortSignal.timeout(10_000),
       });
-    };
-    const response = await attempt();
-    if (response.status === 401) {
-      this.token = null;
-      return attempt();
-    }
+    const token = await this.currentToken();
+    const response = await attempt(token);
+    if (response.status === 401) return attempt(await this.renewToken(token));
     return response;
   }
 }

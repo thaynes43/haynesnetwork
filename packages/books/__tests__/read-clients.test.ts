@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BooksAuthError } from '../src/errors';
 import {
   AudiobookshelfClient,
   KavitaClient,
@@ -16,8 +17,10 @@ interface RecordedCall {
 interface Route {
   method?: string;
   match: (url: URL) => boolean;
-  status?: number;
+  /** A number, or a function of the recorded call (e.g. a 401 for a stale bearer). */
+  status?: number | ((call: RecordedCall) => number);
   headers?: Record<string, string>;
+  /** A JSON body, or a function of the recorded call (e.g. a fresh token per login). */
   body: unknown;
 }
 
@@ -35,7 +38,8 @@ function stubFetch(routes: Route[]): { fetchImpl: typeof fetch; calls: RecordedC
         body = init.body;
       }
     }
-    calls.push({ method, url, headers: new Headers(init.headers), body });
+    const call: RecordedCall = { method, url, headers: new Headers(init.headers), body };
+    calls.push(call);
     const route = routes.find(
       (r) => (r.method ?? 'GET') === method && r.match(url),
     );
@@ -45,8 +49,11 @@ function stubFetch(routes: Route[]): { fetchImpl: typeof fetch; calls: RecordedC
         headers: { 'content-type': 'application/json' },
       });
     }
-    return new Response(route.body === null ? null : JSON.stringify(route.body), {
-      status: route.status ?? 200,
+    const reply = typeof route.body === 'function' ? (route.body as (c: RecordedCall) => unknown)(call) : route.body;
+    const statusSpec = route.status; // read once: a test may count reads through a getter
+    const status = typeof statusSpec === 'function' ? statusSpec(call) : statusSpec;
+    return new Response(reply === null ? null : JSON.stringify(reply), {
+      status: status ?? 200,
       headers: { 'content-type': 'application/json', ...(route.headers ?? {}) },
     });
   }) as typeof fetch;
@@ -197,7 +204,7 @@ describe('AudiobookshelfClient', () => {
   it.each([{ authors: [{ id: 'terry', name: 'Terry Pratchett' }, { id: 'stephen', name: 'Stephen Baxter' }] },
     { authors: [] }, { authors: null }, {}])('reads expanded complete item author records without inventing omitted credits: %j', async (metadata) => {
     const { fetchImpl, calls } = stubFetch([
-      { method: 'POST', match: (u) => u.pathname === '/login', body: { user: { token: 'abs-tok' } } },
+      { method: 'POST', match: (u) => u.pathname === '/login', body: { user: { accessToken: 'abs-tok', refreshToken: null } } },
       { match: (u) => u.pathname === '/api/items/long-earth' && u.searchParams.get('expanded') === '1',
         body: { id: 'long-earth', libraryId: 'lib-1', media: { metadata: { title: 'The Long Earth', ...metadata } } } },
     ]);
@@ -212,7 +219,7 @@ describe('AudiobookshelfClient', () => {
       { id: 'other', libraryId: 'lib-1', media: { metadata: { authors: [{ name: 'A' }] } } },
     ]) {
       const { fetchImpl } = stubFetch([
-        { method: 'POST', match: (u) => u.pathname === '/login', body: { user: { token: 'abs-tok' } } },
+        { method: 'POST', match: (u) => u.pathname === '/login', body: { user: { accessToken: 'abs-tok', refreshToken: null } } },
         { match: (u) => u.pathname === '/api/items/item-1', body },
       ]);
       await expect(new AudiobookshelfClient({ ...ABS_OPTS, fetchImpl }).getItem('item-1')).rejects.toThrow();
@@ -224,7 +231,7 @@ describe('AudiobookshelfClient', () => {
       {
         method: 'POST',
         match: (u) => u.pathname === '/login',
-        body: { user: { token: 'abs-tok', username: 'root' } },
+        body: { user: { accessToken: 'abs-tok', refreshToken: null, username: 'root' } },
       },
       {
         match: (u) => u.pathname === '/api/libraries',
@@ -270,7 +277,7 @@ describe('AudiobookshelfClient', () => {
       {
         method: 'POST',
         match: (u) => u.pathname === '/login',
-        body: { user: { token: 'abs-tok', username: 'root' } },
+        body: { user: { accessToken: 'abs-tok', refreshToken: null, username: 'root' } },
       },
       {
         match: (u) => u.pathname === '/api/items/item-1/cover',
@@ -293,7 +300,7 @@ describe('AudiobookshelfClient', () => {
       {
         method: 'POST',
         match: (u) => u.pathname === '/login',
-        body: { user: { token: 'abs-tok', username: 'root' } },
+        body: { user: { accessToken: 'abs-tok', refreshToken: null, username: 'root' } },
       },
       {
         match: (u) => u.pathname === '/api/items/item-1/cover',
@@ -312,7 +319,7 @@ describe('AudiobookshelfClient', () => {
       {
         method: 'POST',
         match: (u) => u.pathname === '/login',
-        body: { user: { token: 'abs-tok', username: 'root' } },
+        body: { user: { accessToken: 'abs-tok', refreshToken: null, username: 'root' } },
       },
       {
         match: (u) => u.pathname === '/api/libraries/lib-1/authors',
@@ -339,7 +346,7 @@ describe('AudiobookshelfClient', () => {
       {
         method: 'POST',
         match: (u) => u.pathname === '/login',
-        body: { user: { token: 'abs-tok', username: 'root' } },
+        body: { user: { accessToken: 'abs-tok', refreshToken: null, username: 'root' } },
       },
       {
         match: (u) => u.pathname === '/api/authors/auth-1/image',
@@ -354,6 +361,147 @@ describe('AudiobookshelfClient', () => {
     expect(imageCall?.url.search).toBe('?width=300&format=webp');
     expect(imageCall?.headers.get('authorization')).toBe('Bearer abs-tok');
     expect(calls.every((c) => !c.url.search.includes('abs-tok'))).toBe(true);
+  });
+});
+
+// OP1552 — ABS 3 answers the login with `user.accessToken` only (the old `user.token` is gone and
+// no longer accepted as a bearer); 2.26..2.39 answer with both. The access token expires after an
+// hour by default, so a long-lived client signs in again once on the first 401 after that.
+describe('AudiobookshelfClient login token (OP1552)', () => {
+  const login = (user: Record<string, unknown>): Route => ({
+    method: 'POST',
+    match: (u) => u.pathname === '/login',
+    body: { user, userDefaultLibraryId: 'lib-1' },
+  });
+  const libraries: Route = {
+    match: (u) => u.pathname === '/api/libraries',
+    body: { libraries: [{ id: 'lib-1', name: 'Audio Books', mediaType: 'book' }] },
+  };
+  const bearerOf = (calls: RecordedCall[], path: string): (string | null)[] =>
+    calls.filter((c) => c.url.pathname === path).map((c) => c.headers.get('authorization'));
+
+  it('ABS 3: a login answer with only accessToken is the bearer', async () => {
+    const { fetchImpl, calls } = stubFetch([
+      login({ accessToken: 'v3-access', refreshToken: null, username: 'root' }),
+      libraries,
+      { match: (u) => u.pathname === '/api/items/item-1/cover', headers: { 'content-type': 'image/webp' }, body: null },
+    ]);
+    const client = new AudiobookshelfClient({ ...ABS_OPTS, fetchImpl });
+    expect(await client.listLibraries()).toHaveLength(1);
+    await client.fetchItemCover('item-1');
+    expect(bearerOf(calls, '/api/libraries')).toEqual(['Bearer v3-access']);
+    expect(bearerOf(calls, '/api/items/item-1/cover')).toEqual(['Bearer v3-access']);
+    expect(calls.filter((c) => c.url.pathname === '/login')).toHaveLength(1);
+  });
+
+  it('ABS 2.39.0: a login answer with both tokens uses accessToken, never the old token', async () => {
+    const { fetchImpl, calls } = stubFetch([
+      login({ token: 'v2-old-token', accessToken: 'v2-access', refreshToken: null, username: 'root' }),
+      libraries,
+      { match: (u) => u.pathname === '/api/authors/auth-1/image', headers: { 'content-type': 'image/webp' }, body: null },
+    ]);
+    const client = new AudiobookshelfClient({ ...ABS_OPTS, fetchImpl });
+    await client.listLibraries();
+    await client.fetchAuthorImage('auth-1');
+    expect(await client.bearerToken()).toBe('v2-access');
+    expect(bearerOf(calls, '/api/libraries')).toEqual(['Bearer v2-access']);
+    expect(bearerOf(calls, '/api/authors/auth-1/image')).toEqual(['Bearer v2-access']);
+    expect(calls.some((c) => c.headers.get('authorization')?.includes('v2-old-token'))).toBe(false);
+  });
+
+  it('an older ABS that answers with only the old token still signs in with it', async () => {
+    const { fetchImpl, calls } = stubFetch([login({ token: 'old-only', username: 'root' }), libraries]);
+    await new AudiobookshelfClient({ ...ABS_OPTS, fetchImpl }).listLibraries();
+    expect(bearerOf(calls, '/api/libraries')).toEqual(['Bearer old-only']);
+  });
+
+  it.each([
+    { username: 'root' },
+    { accessToken: null, token: null, username: 'root' },
+    { accessToken: '', token: '', username: 'root' },
+  ])('a login answer with neither token fails clearly and sends no API request: %j', async (user) => {
+    const { fetchImpl, calls } = stubFetch([login(user), libraries]);
+    const client = new AudiobookshelfClient({ ...ABS_OPTS, fetchImpl });
+    const failure = client.listLibraries();
+    await expect(failure).rejects.toBeInstanceOf(BooksAuthError);
+    await expect(failure).rejects.toThrow(
+      'Audiobookshelf authentication failed — the login answer has neither user.accessToken nor user.token',
+    );
+    await expect(client.bearerToken()).rejects.toBeInstanceOf(BooksAuthError);
+    expect(calls.filter((c) => c.url.pathname.startsWith('/api/'))).toHaveLength(0);
+  });
+
+  it('an expired accessToken is renewed once: one new login, the request retried with the new token', async () => {
+    let logins = 0;
+    let expired = new Set<string>();
+    const { fetchImpl, calls } = stubFetch([
+      {
+        method: 'POST',
+        match: (u) => u.pathname === '/login',
+        body: () => {
+          logins += 1;
+          return { user: { accessToken: `access-${logins}`, refreshToken: null, username: 'root' } };
+        },
+      },
+      {
+        ...libraries,
+        status: (call) => (expired.has(call.headers.get('authorization') ?? '') ? 401 : 200),
+      },
+    ]);
+    const client = new AudiobookshelfClient({ ...ABS_OPTS, fetchImpl });
+    await client.listLibraries();
+    expect(bearerOf(calls, '/api/libraries')).toEqual(['Bearer access-1']);
+
+    // An hour later the first token has expired: ABS answers 401, the client signs in again once.
+    expired = new Set(['Bearer access-1']);
+    expect(await client.listLibraries()).toHaveLength(1);
+    expect(logins).toBe(2);
+    expect(bearerOf(calls, '/api/libraries')).toEqual(['Bearer access-1', 'Bearer access-1', 'Bearer access-2']);
+
+    // The renewed token is kept: the next request signs in no further.
+    await client.listLibraries();
+    expect(logins).toBe(2);
+
+    // Only once: a 401 on the retry too is an error, not a loop of logins.
+    expired = new Set(['Bearer access-2', 'Bearer access-3']);
+    await expect(client.listLibraries()).rejects.toMatchObject({ status: 401 });
+    expect(logins).toBe(3);
+  });
+
+  it('requests that meet the expired token together share one new login (one ABS session)', async () => {
+    let logins = 0;
+    let expired = new Set<string>();
+    const { fetchImpl, calls } = stubFetch([
+      {
+        method: 'POST',
+        match: (u) => u.pathname === '/login',
+        body: () => {
+          logins += 1;
+          return { user: { accessToken: `access-${logins}`, refreshToken: null } };
+        },
+      },
+      { ...libraries, status: (call) => (expired.has(call.headers.get('authorization') ?? '') ? 401 : 200) },
+      {
+        match: (u) => /^\/api\/items\/item-\d\/cover$/.test(u.pathname),
+        status: (call) => (expired.has(call.headers.get('authorization') ?? '') ? 401 : 200),
+        headers: { 'content-type': 'image/webp' },
+        body: null,
+      },
+    ]);
+    const client = new AudiobookshelfClient({ ...ABS_OPTS, fetchImpl });
+    await client.listLibraries();
+    expired = new Set(['Bearer access-1']);
+
+    const covers = await Promise.all([
+      client.fetchItemCover('item-1'),
+      client.fetchItemCover('item-2'),
+      client.fetchItemCover('item-3'),
+      client.listLibraries(),
+    ]);
+    expect(covers.slice(0, 3).map((r) => (r as Response).status)).toEqual([200, 200, 200]);
+    expect(logins).toBe(2);
+    const retried = calls.filter((c) => c.url.pathname !== '/login' && c.headers.get('authorization') === 'Bearer access-2');
+    expect(retried).toHaveLength(4);
   });
 });
 
@@ -521,7 +669,7 @@ describe('collection reads (PLAN-051)', () => {
       {
         method: 'POST',
         match: (u) => u.pathname === '/login',
-        body: { user: { token: 'abs-tok', username: 'root' } },
+        body: { user: { accessToken: 'abs-tok', refreshToken: null, username: 'root' } },
       },
       {
         match: (u) => u.pathname === '/api/collections',
