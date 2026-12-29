@@ -164,6 +164,12 @@ describe('where "See every release" is offered', () => {
     expect(offersReleasePick({ arrKind: 'lidarr', target: null, releasePickOn: true })).toBe(false);
   });
 
+  it('OP1559: never on an episode that has a file, where the list only answers that it has one', () => {
+    const episode = { scope: 'episode' as const, childId: 50505, label: SPICE };
+    expect(offersReleasePick({ arrKind: 'sonarr', target: { ...episode, hasFile: true }, releasePickOn: true })).toBe(false);
+    expect(offersReleasePick({ arrKind: 'sonarr', target: { ...episode, hasFile: false }, releasePickOn: true })).toBe(true);
+  });
+
   it('says what it lists and what it costs before anyone presses it', () => {
     expect(PICK_ENTRY_NOTE).toContain('including ones the library would not normally take');
     expect(PICK_ENTRY_NOTE).toContain('one hourly media action');
@@ -384,7 +390,10 @@ describe('after the press', () => {
     expect(grabOutcomeText({ outcome: 'has_file', targetLabel: SPICE, override: false })).toBe(
       `${SPICE} has a file, so nothing was grabbed.`,
     );
-    expect(grabOutcomeText({ outcome: 'on_its_way', targetLabel: SPICE, override: false })).toContain('already downloading');
+    expect(grabOutcomeText({ outcome: 'on_its_way', targetLabel: SPICE, override: false })).toBe(
+      // True of a download that is moving, stopped or stuck (OP1559 N4).
+      `There is already a download for ${SPICE}, so nothing was grabbed.`,
+    );
     expect(grabOutcomeText({ outcome: 'not_allowed', targetLabel: SPICE, override: false })).toContain('ask staff');
   });
 
@@ -418,7 +427,10 @@ describe('after the press', () => {
       `A release picked for ${SPICE} is still on its way or being added`,
     );
     expect(statusStepText('queue_stuck', SPICE).body).toContain('Force Search');
-    for (const s of ['has_file', 'on_its_way', 'queue_stuck'] as const) {
+    // OP1559 N4: Force Search never adds a stopped download, so it is not offered for one.
+    expect(statusStepText('queue_stopped', SPICE).heading).toBe('A copy was found, but its download has stopped');
+    expect(statusStepText('queue_stopped', SPICE).body).not.toContain('Force Search');
+    for (const s of ['has_file', 'on_its_way', 'queue_stopped', 'queue_stuck'] as const) {
       expect(statusStepText(s, SPICE).body).toContain('no hourly media action was used');
     }
   });
@@ -464,7 +476,7 @@ describe('the copy rules', () => {
       TRY_ANOTHER_SITE_NOTE,
       EVERY_SITE_REFUSED_TEXT,
       CONFIRM_HEADING,
-      ...(['has_file', 'on_its_way', 'queue_stuck'] as const).flatMap((s) => [
+      ...(['has_file', 'on_its_way', 'queue_stopped', 'queue_stuck'] as const).flatMap((s) => [
         ...Object.values(statusStepText(s, SPICE)),
         ...Object.values(statusStepText(s, SPICE, false)),
       ]),

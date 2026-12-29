@@ -8,7 +8,7 @@ import {
   readWrongContentPartsForInterlock,
 } from './wrong-content-parts';
 import { createHash, randomUUID } from 'node:crypto';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, isNull, sql } from 'drizzle-orm';
 import {
   fixRequests,
   ledgerEvents,
@@ -681,6 +681,7 @@ async function build(input: WrongContentRetryInput) {
       and(
         eq(fixRequests.mediaItemId, p.item.id),
         inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+        ne(fixRequests.reason, 'missing_subtitles'),
       ),
     );
   const otherRepair = await resolveDb(input.db)

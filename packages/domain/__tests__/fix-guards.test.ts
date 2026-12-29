@@ -20,6 +20,7 @@ import {
   sizeMatches,
   splitSeasonByDownload,
   type CurrentFileIdentity,
+  fileGrab,
 } from '../src/fix-guards';
 
 const arrFixture = (name: string): unknown =>
@@ -256,5 +257,41 @@ describe('the language check (DESIGN-055 D-08 rules 1-2)', () => {
     expect(audioLanguageName('por')).toBe('Portuguese');
     expect(audioLanguageName('FRA')).toBe('French');
     expect(audioLanguageName('xyz')).toBe('XYZ');
+  });
+});
+
+describe('the download behind the current file (DESIGN-005 D-15, OP1559)', () => {
+  const at = (h: number) => `2026-12-01T${String(h).padStart(2, '0')}:00:00Z`;
+  const rec = (id: number, eventType: string, hour: number, downloadId: string | null, fileId?: number, episodeId = 7) =>
+    arrReleaseHistoryRecordSchema.parse({
+      id, episodeId, eventType, date: at(hour), sourceTitle: `Release.${downloadId}`, downloadId,
+      data: fileId === undefined ? {} : { fileId: String(fileId) },
+    });
+  const imported = [rec(1, 'grabbed', 1, 'A'), rec(2, 'downloadFolderImported', 2, 'A', 70)];
+  const read = (history: ReturnType<typeof rec>[], fileId: number | null = 70) => {
+    const r = fileGrab(history, { episodeId: 7, fileId });
+    return [r.state, r.grab?.grabId ?? null];
+  };
+
+  it('is the grab whose download imported the file, never a newer one', () => {
+    expect(read([...imported, rec(3, 'grabbed', 3, 'B')])).toEqual(['known', 1]);
+    expect(read([...imported, rec(3, 'grabbed', 3, 'B'), rec(4, 'downloadFolderImported', 4, 'B', 71)], 71)).toEqual(['known', 3]);
+  });
+
+  it('says so when that download already failed, and not when it was grabbed again since', () => {
+    expect(read([...imported, rec(3, 'downloadFailed', 3, 'A')])).toEqual(['already_failed', 1]);
+    expect(read([...imported, rec(3, 'downloadFailed', 3, 'A'), rec(4, 'grabbed', 4, 'A')])).toEqual(['known', 4]);
+  });
+
+  it('is unknown with no import record for the file, one without a download, or one whose grab is gone', () => {
+    expect(read([rec(1, 'grabbed', 1, 'A')])).toEqual(['unknown', null]);
+    expect(read([rec(1, 'grabbed', 1, 'A'), rec(2, 'downloadFolderImported', 2, null, 70)])).toEqual(['unknown', null]);
+    expect(read([rec(1, 'grabbed', 1, 'A'), rec(2, 'downloadFolderImported', 2, 'B', 70)])).toEqual(['unknown', null]);
+  });
+
+  it('tells no file and no download record apart, and reads only this episode', () => {
+    expect(read(imported, null)).toEqual(['no_file', null]);
+    expect(read([])).toEqual(['no_record', null]);
+    expect(read([rec(1, 'grabbed', 1, 'A', undefined, 8), rec(2, 'downloadFolderImported', 2, 'A', 70, 8)])).toEqual(['no_record', null]);
   });
 });

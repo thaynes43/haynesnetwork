@@ -217,6 +217,52 @@ export function latestGrabsByEpisode(history: readonly ArrReleaseHistoryRecord[]
   return out;
 }
 
+/** The download behind an episode's current file, or why a Fix has none to mark failed. */
+export type FileGrab =
+  | { state: 'known' | 'already_failed'; grab: EpisodeGrab }
+  /** `no_record`: Sonarr never grabbed this episode. `no_file`: nothing is on disk. `unknown`: neither says which. */
+  | { state: 'no_record' | 'no_file' | 'unknown'; grab: null };
+
+/**
+ * DESIGN-005 D-15 (OP1559) — the grab whose download put `fileId` on disk: the file's own import record names the
+ * download, and the episode's newest grab of that download is the record to mark. The newest grab of the episode is never
+ * a stand-in: it can be the good copy that has not been imported yet. `already_failed` when Sonarr recorded a failure of
+ * that download since the grab.
+ */
+export function fileGrab(
+  history: readonly ArrReleaseHistoryRecord[],
+  input: { episodeId: number; fileId: number | null },
+): FileGrab {
+  const mine = history
+    .filter((h) => h.episodeId === input.episodeId)
+    .sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '') || b.id - a.id);
+  if (!mine.some((h) => h.eventType === 'grabbed')) return { state: 'no_record', grab: null };
+  if (input.fileId === null || input.fileId <= 0) return { state: 'no_file', grab: null };
+  const downloadId = mine
+    .find((h) => h.eventType === 'downloadFolderImported' && h.fileId === input.fileId)
+    ?.downloadId?.trim();
+  if (!downloadId) return { state: 'unknown', grab: null };
+  const download = mine.filter((h) => h.downloadId === downloadId);
+  const grab = latestGrabsByEpisode(download).get(input.episodeId);
+  if (!grab) return { state: 'unknown', grab: null };
+  const failed = download.some((h) => h.eventType === 'downloadFailed' && (h.date ?? '') >= (grab.date ?? ''));
+  return { state: failed ? 'already_failed' : 'known', grab };
+}
+
+/** Why a Fix marks no download failed, for its audit trail; null when it marks one. */
+export function noMarkNote(state: FileGrab['state']): string | null {
+  switch (state) {
+    case 'known':
+      return null;
+    case 'already_failed':
+      return 'the download the current file came from is already marked failed, so it is not marked again: search only';
+    case 'no_file':
+      return 'nothing is on disk, so no download is behind a current file: search only';
+    default:
+      return 'the download the current file came from could not be identified, so nothing is marked failed and the file stays: search only';
+  }
+}
+
 /** One download behind on-disk episodes: its first grab record (the one marked), and every on-disk episode it backs. */
 export interface BackingDownload {
   downloadKey: string;

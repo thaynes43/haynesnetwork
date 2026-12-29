@@ -121,6 +121,10 @@ export type FixRefusalReason =
   | 'language_present'
   | 'pack'
   | 'nothing_safe'
+  /** DESIGN-005 D-15 (OP1559): a copy of the episode is already in the download queue. */
+  | 'on_its_way'
+  /** DESIGN-005 D-15 (OP1559): a copy was found, but its download is paused or stalled. Staff can get it going. */
+  | 'download_stopped'
   | 'needs_guide'
   | 'remap_refused'
   /** DESIGN-055 P4 decision 25: the staff second-copy Fix refused (staff tool only). */
@@ -164,9 +168,11 @@ export class InvalidFixTransitionError extends Error {
  * BAD_GATEWAY. The original ArrError rides along as `cause`.
  */
 export class ArrUpstreamError extends Error {
-  readonly code = 'ARR_UPSTREAM_UNAVAILABLE' as const;
-  constructor(message: string, options?: { cause?: unknown }) {
+  readonly code: 'ARR_UPSTREAM_UNAVAILABLE' | 'FIX_RECORDED_FAILED';
+  /** `recorded`: a Fix stopped after its row was written, and that row now says `failed`. Otherwise nothing says so. */
+  constructor(message: string, options?: { cause?: unknown; recorded?: boolean }) {
     super(message, options);
+    this.code = options?.recorded ? 'FIX_RECORDED_FAILED' : 'ARR_UPSTREAM_UNAVAILABLE';
   }
 }
 
@@ -360,7 +366,7 @@ export const RELEASE_IDENTITY_UNAVAILABLE_MESSAGE =
 /**
  * ADR-093 C-07 / DESIGN-052 D-14 / D-25ai / D-25bu: Expedite's identity reads failed three times in a row (Radarr or
  * Sonarr did not answer), so nothing was recorded, blocked or deleted. Its own appCode (never the Fix path's
- * ARR_UPSTREAM_UNAVAILABLE, whose copy says a request "was recorded as failed"); BAD_GATEWAY on the wire.
+ * ARR_UPSTREAM_UNAVAILABLE, whose copy is the media manager's); BAD_GATEWAY on the wire.
  */
 export class ReleaseIdentityUnavailableError extends Error {
   readonly code = 'RELEASE_BLOCK_ARR_UNAVAILABLE' as const;

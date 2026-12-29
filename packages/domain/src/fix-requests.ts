@@ -140,6 +140,21 @@ async function findOpenRepairForFix(
   return open;
 }
 
+/**
+ * DESIGN-005 D-19 (OP1559) — a subtitle request touches no video file, so it and a file repair never hold each other up.
+ * Two subtitle requests on one target do, and so do two file repairs.
+ */
+function sameWork(reason: FixReason | undefined) {
+  return reason === 'missing_subtitles'
+    ? eq(fixRequests.reason, 'missing_subtitles')
+    : ne(fixRequests.reason, 'missing_subtitles');
+}
+
+/** What a refusal calls the target: an id or an "item" means nothing to the person reading it. */
+function targetNoun(scope: FixScope): string {
+  return scope === 'item' ? 'movie' : scope;
+}
+
 export interface CreateFixRequestInput {
   db?: DbClient;
   /**
@@ -268,23 +283,20 @@ export async function createFixRequest(
           sql`${fixRequests.targetArrChildId} IS NOT DISTINCT FROM ${targetArrChildId}`,
           sql`${fixRequests.targetSeason} IS NOT DISTINCT FROM ${seasonNumber}`,
           inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+          sameWork(input.reason),
         ),
       );
     if (open) {
-      throw new FixAlreadyOpenError(
-        `An open fix (${open.id}) already targets this ${scope === 'item' ? 'item' : scope}`,
-      );
+      throw new FixAlreadyOpenError(`A fix for this ${targetNoun(scope)} is already open.`);
     }
-    const openRepair = await findOpenRepairForFix(tx, {
+    const openRepair = input.reason === 'missing_subtitles' ? undefined : await findOpenRepairForFix(tx, {
       mediaItemId: input.mediaItemId,
       scope,
       targetArrChildId,
       seasonNumber,
     });
     if (openRepair) {
-      throw new FixAlreadyOpenError(
-        `An open repair (${openRepair.id}) already targets this ${scope === 'item' ? 'item' : scope}`,
-      );
+      throw new FixAlreadyOpenError(`A repair for this ${targetNoun(scope)} is already open.`);
     }
 
     const createdSnapshot: FixActionEntry = {
@@ -350,6 +362,8 @@ export async function assertFixAllowed(input: {
   scope: FixScope;
   targetArrChildId: number | null;
   seasonNumber: number | null;
+  /** Absent: a file repair (a subtitle request is never planned). */
+  reason?: FixReason;
 }): Promise<void> {
   return inTransaction(input.db, async (tx) => {
     if (input.requesterId !== null && !input.requesterIsAdmin) {
@@ -373,23 +387,20 @@ export async function assertFixAllowed(input: {
           sql`${fixRequests.targetArrChildId} IS NOT DISTINCT FROM ${input.targetArrChildId}`,
           sql`${fixRequests.targetSeason} IS NOT DISTINCT FROM ${input.seasonNumber}`,
           inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+          sameWork(input.reason),
         ),
       );
     if (open) {
-      throw new FixAlreadyOpenError(
-        `An open fix (${open.id}) already targets this ${input.scope === 'item' ? 'item' : input.scope}`,
-      );
+      throw new FixAlreadyOpenError(`A fix for this ${targetNoun(input.scope)} is already open.`);
     }
-    const openRepair = await findOpenRepairForFix(tx, {
+    const openRepair = input.reason === 'missing_subtitles' ? undefined : await findOpenRepairForFix(tx, {
       mediaItemId: input.mediaItemId,
       scope: input.scope,
       targetArrChildId: input.targetArrChildId,
       seasonNumber: input.seasonNumber,
     });
     if (openRepair) {
-      throw new FixAlreadyOpenError(
-        `An open repair (${openRepair.id}) already targets this ${input.scope === 'item' ? 'item' : input.scope}`,
-      );
+      throw new FixAlreadyOpenError(`A repair for this ${targetNoun(input.scope)} is already open.`);
     }
   });
 }

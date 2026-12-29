@@ -2,12 +2,26 @@ import { describe, expect, it } from 'vitest';
 import {
   ARR_KIND_LABELS,
   FIX_REASON_LABELS,
+  fixPathText,
   fixStatusTone,
   formatBytes,
   formatRating,
   onDiskSummary,
   ratingOrNull,
 } from '../media';
+
+describe('OP1559 L3: what a Fix did, for staff', () => {
+  const step = (name: string, o: Record<string, unknown> = {}) => ({ step: name, at: '2026-12-29T00:00:00Z', ok: true, ...o });
+  it('says blocklist or delete only when that was done', () => {
+    expect(fixPathText({ pathTaken: 'blocklist_search', actionsTaken: [step('mark_failed', { status: 200 })] })).toBe('blocklist+search');
+    expect(fixPathText({ pathTaken: 'blocklist_search', actionsTaken: [step('mark_failed', { skipped: true })] })).toBe('search only');
+    expect(fixPathText({ pathTaken: 'delete_search', actionsTaken: [step('delete_file', { status: 200 })] })).toBe('delete+search');
+    expect(fixPathText({ pathTaken: 'delete_search', actionsTaken: [step('delete_file', { skipped: true })] })).toBe('search only');
+    // A Language Replace that could not mark the download still deleted the file.
+    expect(fixPathText({ pathTaken: 'delete_search', actionsTaken: [step('mark_failed', { skipped: true }), step('delete_file')] })).toBe('delete+search');
+    expect(fixPathText({ pathTaken: 'bazarr_subtitle', actionsTaken: [] })).toBe('bazarr subtitles');
+  });
+});
 
 describe('ratingOrNull / formatRating (DESIGN-008 — 0 upstream = unrated, suppress badge)', () => {
   it('collapses null AND 0 to null so no ★ 0.0 / RT 0% badge renders', () => {

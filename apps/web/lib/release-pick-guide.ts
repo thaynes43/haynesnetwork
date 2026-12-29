@@ -29,7 +29,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /**
  * Whether "See every release" is offered for a target: the `release_pick` remedy is on and the target is one episode
  * (Sonarr) or the movie (Radarr). The list is for one missing episode or movie at a time, so a season, a whole show and
- * music never get it.
+ * music never get it, and neither does an episode that has a file: its list only answers that it has one (OP1559).
  */
 export function offersReleasePick(input: {
   arrKind: string;
@@ -38,7 +38,7 @@ export function offersReleasePick(input: {
 }): boolean {
   if (!input.releasePickOn) return false;
   const t = input.target;
-  if (input.arrKind === 'sonarr') return t !== null && t.scope === 'episode' && t.childId !== undefined;
+  if (input.arrKind === 'sonarr') return t !== null && t.scope === 'episode' && t.childId !== undefined && t.hasFile !== true;
   if (input.arrKind === 'radarr') return t === null || t.scope === 'item';
   return false;
 }
@@ -84,6 +84,8 @@ export function statusStepText(
           ? `A download for ${targetLabel} is in the queue, so there is nothing to pick. ${free}`
           : `A release picked for ${targetLabel} is still on its way or being added, so there is nothing to pick. ${free}`,
       };
+    case 'queue_stopped':
+      return { heading: 'A copy was found, but its download has stopped', body: `Nothing can be picked while it is there. ${free}` };
     case 'queue_stuck':
       return {
         heading: `A download for ${targetLabel} is stuck in the queue`,
@@ -400,7 +402,7 @@ export function grabOutcomeText(input: { outcome: ReleaseGrabOutcome; targetLabe
     case 'has_file':
       return `${targetLabel} has a file, so nothing was grabbed.`;
     case 'on_its_way':
-      return `Something for ${targetLabel} is already downloading, so nothing was grabbed.`;
+      return `There is already a download for ${targetLabel}, so nothing was grabbed.`;
     case 'not_allowed':
       return 'That release can’t be picked, so nothing was grabbed. Choose another one, or ask staff.';
   }

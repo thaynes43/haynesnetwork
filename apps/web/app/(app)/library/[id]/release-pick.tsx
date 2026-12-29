@@ -16,7 +16,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { MediaAction, ProgressMeter } from '@hnet/ui';
 import { trpc } from '@/lib/trpc-client';
-import { appCodeOf, describeMutationError } from '@/lib/app-error';
+import { appCodeOf, describeGuideError } from '@/lib/app-error';
 import { progressPercent } from '@/lib/force-search-guide';
 import {
   ASK_STAFF_LABEL,
@@ -63,6 +63,7 @@ import {
 } from '@/lib/release-pick-guide';
 import { ticketComposeHref } from '@/lib/ticket-compose-link';
 import { ActionProgressBlock, useActionProgress } from '@/components/action-progress';
+import { AskStaffAboutDownload } from './queued-download';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
 export interface ReleasePickProps {
@@ -94,7 +95,7 @@ function errorText(err: unknown): string {
   if (appCodeOf(err) === 'FIX_ALREADY_OPEN') {
     return 'Another repair for this is still open. Give it a little while to finish, then try again.';
   }
-  return describeMutationError(err);
+  return describeGuideError(err);
 }
 
 export function ReleasePick({
@@ -282,6 +283,16 @@ export function ReleasePick({
           </div>
         ) : null}
         <p>{text.body}</p>
+        {list.status === 'queue_stopped' ? (
+          <p>
+            <AskStaffAboutDownload
+              input={{ mediaItemId: item.id, ...(kind === 'sonarr' && episodeId !== null ? { scope: 'episode', targetChildId: episodeId } : {}) }}
+              label={label}
+              download={d}
+            />{' '}
+            to get it going again.
+          </p>
+        ) : null}
         {list.status === 'queue_stuck' ? forceSearchControl : null}
         <div className="form-actions">
           {backButton}
