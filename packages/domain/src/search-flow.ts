@@ -62,6 +62,8 @@ export interface RunForceSearchInput {
   searchOnly?: boolean;
   /** With `searchOnly`: the show's copies in a queue read once for the whole collection. They are left out (OP1571). */
   copies?: QueuedCopies;
+  /** Called once the search is on record (`search_requested`, one unit of the budget), before it is sent (OP1571). */
+  onRecorded?: () => void;
   /** How long a queue-aware import waits for the ManualImport command (tests shorten it). */
   commandWait?: { timeoutMs: number; intervalMs: number };
 }
@@ -240,6 +242,7 @@ async function searchOnce(
     queueRemoval: opts.queueRemoval ?? null,
     rollup: opts.rollup ?? null,
   });
+  input.onRecorded?.();
 
   // DESIGN-055 D-07: a failed or defective download is removed (with blocklist, skipRedownload) before the one search.
   if (opts.beforeSearch) await opts.beforeSearch();

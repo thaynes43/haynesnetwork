@@ -234,6 +234,35 @@ export async function openSeasonFixEpisodes(input: { db?: DbClient; mediaItemId:
   return new Set(open.flatMap((f) => actedOnEpisodeIds(f.actionsTaken)));
 }
 
+/**
+ * Whether an open season Fix of the title still holds one of these episodes (OP1571). A download is removed or imported
+ * whole, so a caller about to do either asks for every episode in it. An episode, or a season, that is not known counts as
+ * held.
+ */
+export async function openSeasonFixHolds(input: {
+  db?: DbClient;
+  mediaItemId: string;
+  episodes: ReadonlyArray<{ episodeId: number | null; seasonNumber: number | null }>;
+}): Promise<boolean> {
+  const open = await resolveDb(input.db)
+    .select({ season: fixRequests.targetSeason, actionsTaken: fixRequests.actionsTaken })
+    .from(fixRequests)
+    .where(
+      and(
+        eq(fixRequests.mediaItemId, input.mediaItemId),
+        eq(fixRequests.targetScope, 'season'),
+        inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+        sameWork(undefined),
+      ),
+    );
+  return open.some((fix) => {
+    const leftOut = leftOutEpisodeIds(fix.actionsTaken);
+    return input.episodes.some(
+      (e) => (e.seasonNumber === null || e.seasonNumber === fix.season) && (e.episodeId === null || !leftOut.includes(e.episodeId)),
+    );
+  });
+}
+
 function refuseOverlap(open: readonly FixGrain[], grain: FixGrain, seasons: EpisodeSeasons | undefined): void {
   const other = open.find((o) => fixesOverlap(o, grain, seasons));
   if (!other) return;

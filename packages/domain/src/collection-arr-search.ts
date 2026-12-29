@@ -20,8 +20,8 @@
 //
 // OP1571: it reads the *arr's queue first, for 100 titles at a time. A movie with a copy on its way or stopped is left out,
 // and so are such episodes of a show (rollup-search.ts). Nothing queued for a title sends exactly the search above. A title
-// left out whole does not count towards the cap, and the router puts the titles searched longest ago last, so pressing
-// again goes on with the ones a press did not get to.
+// left out whole does not count towards the cap. The router puts the titles never searched first and the most recently
+// searched last, so pressing again goes on with the ones a press did not get to.
 import { mediaItems, type DbClient } from '@hnet/db';
 import { and, inArray, isNull } from 'drizzle-orm';
 import { resolveDb } from './db-client';
@@ -50,7 +50,7 @@ export interface ForceSearchArrCollectionInput {
   /** The collection's resolved MISSING member ids (monitored, not on disk, live) — access-gated by
    *  the caller. Search order is the caller's: never searched first, then searched longest ago. */
   mediaItemIds: readonly string[];
-  /** Per-call cap on the titles searched or failed (default ARR_COLLECTION_FORCE_SEARCH_CAP). */
+  /** Per-call cap on the searches put on record, sent or failed (default ARR_COLLECTION_FORCE_SEARCH_CAP). */
   cap?: number;
 }
 
@@ -159,7 +159,12 @@ export async function forceSearchArrCollection(
   const members = input.mediaItemIds;
   let queue: CollectionQueue = { shows: new Map(), movies: new Map() };
   let looked = 0;
-  for (; looked < members.length && report.searched + report.failed < cap; looked += 1) {
+  // Searches on record, sent or not. A title that fails before that keeps its place at the front of the next press, so it
+  // uses no slot: otherwise a few such titles would keep the rest out of reach. `cap` of them in a row stop the press: the
+  // *arr is not answering.
+  let used = 0;
+  let unrecorded = 0;
+  for (; looked < members.length && used < cap && unrecorded < cap; looked += 1) {
     if (looked % QUEUE_BATCH === 0) {
       try {
         queue = await readCollectionQueue({ db: input.db, arr: input.arr, mediaItemIds: members.slice(looked, looked + QUEUE_BATCH) });
@@ -177,6 +182,7 @@ export async function forceSearchArrCollection(
       continue;
     }
     const show = queue.shows.get(mediaItemId);
+    const usedBefore = used;
     try {
       const result = await runForceSearch({
         db: input.db,
@@ -187,7 +193,11 @@ export async function forceSearchArrCollection(
         // DESIGN-055 D-07 (PLAN-077 P2): the bulk search confirms "search these", never an import or a removal.
         searchOnly: true,
         copies: show?.copies,
+        onRecorded: () => {
+          used += 1;
+        },
       });
+      unrecorded = 0;
       if (result.outcome === 'searched') report.searched += 1;
       const { leftOut = [], unplaced = [], failed = [] } = result;
       if (show && leftOut.length + unplaced.length + failed.length > 0) {
@@ -208,13 +218,14 @@ export async function forceSearchArrCollection(
       }
       // A single member's *arr/tombstone error must not abort the whole collection run.
       report.failed += 1;
+      unrecorded = used > usedBefore ? 0 : unrecorded + 1;
     }
   }
   report.notLookedAt = members.length - looked;
   if (report.notLookedAt === 0 || report.queueUnread) return report;
   // The cap stopped it. With the budget used up too, another press is refused: that is the reason to give.
   report.rateLimited ||= !input.requesterIsAdmin && (await mediaActionBudgetSpent({ db: input.db, requesterId: input.requesterId }));
-  // Each search goes on record, which puts its title behind these. With none sent, the same titles may come first again.
-  report.searchAgain = !report.rateLimited && report.searched > 0;
+  // Each search on record puts its title behind these. A press stopped by titles that fail before that meets them again.
+  report.searchAgain = !report.rateLimited && used > 0 && unrecorded < cap;
   return report;
 }

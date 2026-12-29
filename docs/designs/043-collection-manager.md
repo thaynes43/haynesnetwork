@@ -393,8 +393,8 @@ Force Search OUT of the `/collections` manager and onto the Library walls:
      `wantedCount > 0` (a fully-held collection stays undecorated — the gamification cue).
      **2026-12-29 (OP1571):** it first reads the *arr's queue (100 titles a read), leaves out the movies and episodes that
      have a copy on its way or stopped, and lists how much per title. When the queue cannot be read it sends nothing more and
-     says so. The cap counts searched and failed titles only, the titles searched longest ago go last, and the dialog says how
-     many titles the press did not get to. The rules are DESIGN-005 D-15's.
+     says so. The cap counts the searches put on record only, the titles never searched go first and the most recently
+     searched last, and the dialog says how many titles the press did not get to. The rules are DESIGN-005 D-15's.
 
 Registry-rendered throughout (`<MediaAction action="forceSearch">` in both looks — the action-anatomy
 guard holds), tokens only, reflow-safe (ADR-015). See the ADR-071 companion note (2026-07-19) for the

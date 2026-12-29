@@ -228,6 +228,67 @@ describe('queue-aware Force Search (DESIGN-055 D-07)', () => {
     }
   });
 
+  // OP1571: a removal or an import acts on the whole download, so every episode in it counts, not only the one asked for.
+  describe('a download that also holds an episode an open season Fix acts on', () => {
+    const E5 = 85214;
+    const E6 = 85215;
+    const DOUBLE = 'The.Paper.2025.S02E05E06.1080p.WEB.H264-GRP';
+    const FAILED = { status: 'failed', trackedDownloadStatus: 'error', trackedDownloadState: 'failed', statusMessages: [] };
+    const both = (o: Record<string, unknown> = {}) => [blockedRecord(o), blockedRecord({ id: 4402, episodeId: E5, ...o })];
+    /** One file; Sonarr maps it to these episodes. */
+    const oneFile = (ids: number[], reason = FOLDER_MSG) => [
+      paperCandidate({
+        path: `/downloads/tv/${DOUBLE}/${DOUBLE}.mkv`, relativePath: `${DOUBLE}.mkv`, folderName: DOUBLE, name: DOUBLE,
+        episodes: ids.map((id) => ({ id, seriesId: 864, seasonNumber: 2, episodeNumber: id - 85209, title: 'T', hasFile: false })),
+        rejections: [{ reason, type: 'permanent' }],
+      }),
+    ];
+    const cases = [
+      { what: 'a failed download with a record for each', queue: both(FAILED), candidates: [], state: 'remove_and_search' },
+      { what: 'a failed download whose other record names no episode', queue: [blockedRecord(FAILED), blockedRecord({ id: 4402, episodeId: null, seasonNumber: null, ...FAILED })], candidates: [], state: 'remove_and_search' },
+      { what: 'a defective download with a record for each', queue: both(), candidates: [paperCandidate({ rejections: [{ reason: 'Password protected', type: 'permanent' }] })], state: 'remove_and_search' },
+      { what: 'a sample for both, with one record', queue: [blockedRecord()], candidates: oneFile([E5, E6], 'Sample'), state: 'remove_and_search' },
+      { what: 'one good file for both', queue: both({ title: DOUBLE }), candidates: oneFile([E5, E6]), state: 'import' },
+    ];
+
+    it.each(cases)('$what goes to staff, and a press writes nothing', async ({ queue, candidates, state }) => {
+      const arr = stubArr();
+      Object.assign(arr.state, { queue, candidates });
+      const { fixRequestId } = await createFixRequest({
+        db: t.db, requesterId: memberId, requesterIsAdmin: true, mediaItemId: paperItemId, scope: 'season', seasonNumber: 2, reason: 'wont_play_corrupt', leftOutEpisodeIds: [E5, E6],
+      });
+      const leaveOut = (ids: number[]) =>
+        t.db.update(fixRequests).set({
+          status: 'search_triggered',
+          actionsTaken: [{ step: 'left_out', at: new Date().toISOString(), ok: true, episodes: ids.map((episodeId) => ({ episodeId, label: 'E', state: 'on_its_way' })) }],
+        }).where(eq(fixRequests.id, fixRequestId));
+      try {
+        const asked = { db: t.db, arr: arr.bundle, requesterId: memberId, requesterIsAdmin: true, ...target() };
+        // Every episode in it left out: the Fix has no part in this download.
+        if (!queue.some((r) => r.episodeId === null)) {
+          await leaveOut([E5, E6]);
+          expect(await planForceSearch(asked)).toMatchObject({ state });
+        }
+        const before = await planForceSearch(asked);
+        await leaveOut([E6]);
+        const plan = await planForceSearch(asked);
+        expect(plan).toMatchObject({ state: 'staff', activeRequest: true, removeWhy: null, ontoChoices: [], download: { downloadId: 'SABnzbd_nzo_paper' } });
+        if (before.state !== 'staff') {
+          await expect(runForceSearch({ ...asked, confirm: { digest: before.digest } })).rejects.toBeInstanceOf(FixPlanChangedError);
+        }
+        await expect(runForceSearch({ ...asked, confirm: { digest: plan.digest } })).rejects.toThrow('A download for this is stuck and needs staff to look at it.');
+        expect(arr.state.calls.filter((c) => c.method !== 'GET')).toEqual([]);
+        // A Fix of another season holds none of it.
+        if (!queue.some((r) => r.episodeId === null)) {
+          await t.db.update(fixRequests).set({ targetSeason: 1 }).where(eq(fixRequests.id, fixRequestId));
+          expect(await planForceSearch(asked)).toMatchObject({ state });
+        }
+      } finally {
+        await t.db.update(fixRequests).set({ status: 'closed_manually' }).where(eq(fixRequests.id, fixRequestId));
+      }
+    });
+  });
+
   it('an import over a file on disk names that file as gone afterwards (D-01 preview contract)', async () => {
     const arr = stubArr();
     arr.state.queue = [blockedRecord()];

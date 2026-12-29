@@ -236,8 +236,25 @@ describe('Search Missing on a collection longer than one press', () => {
     expect(t.sentMovies()).toEqual([3, 5]);
 
     const broken = await collection('radarr', 3, [], { routes: [{ method: 'POST', path: '/api/v3/command', status: 500, body: {} }] });
-    // Nothing went out, so it does not promise that another press gets further.
-    expect(await broken.run({ cap: 2 })).toMatchObject({ searched: 0, failed: 2, notLookedAt: 1, searchAgain: false });
+    // Both tries are on record, so the next press starts with the third.
+    expect(await broken.run({ cap: 2 })).toMatchObject({ searched: 0, failed: 2, notLookedAt: 1, searchAgain: true });
+  });
+
+  it('gives no slot to a title that fails before its search is on record, which stays first in line', async () => {
+    const t = await collection('sonarr', 6, [{ of: 1, at: [1, 1] }, { of: 2, at: [1, 1] }]);
+    const { sonarr } = t.stub.bundle.read;
+    sonarr.listEpisodes = () => Promise.reject(new TypeError('fetch failed'));
+    expect(await t.run({ cap: 3 })).toMatchObject({ searched: 3, failed: 2, notLookedAt: 1, searchAgain: true });
+    expect(t.sent()).toEqual([3, 4, 5].map((i) => ({ name: 'SeriesSearch', seriesId: t.arrId(i) })));
+    expect(await t.events()).toHaveLength(3);
+  });
+
+  it('stops when as many in a row as it may search fail that way: the *arr is not answering', async () => {
+    const t = await collection('sonarr', 5, [1, 2, 3, 4].map((of) => ({ of, at: [1, 1] as [number, number] })));
+    let reads = 0;
+    t.stub.bundle.read.sonarr.listEpisodes = () => ((reads += 1), Promise.reject(new TypeError('fetch failed')));
+    expect(await t.run({ cap: 3 })).toMatchObject({ searched: 0, failed: 3, notLookedAt: 2, searchAgain: false });
+    expect(reads).toBe(3);
   });
 
   it('reads the queue 100 titles at a time, and only as far as it gets', async () => {
