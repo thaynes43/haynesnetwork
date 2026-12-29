@@ -56,6 +56,24 @@ describe('forms of a key that are found', () => {
     ['a key in a link inside HTML', `<a href="http://p/dl?id=1&amp;apikey=${KEY}&amp;x=1">SAB</a>`, `<a href="http://p/dl?id=1&amp;apikey=${REDACTED}&amp;x=1">SAB</a>`],
     ['two keys, one behind an ordinary word', `token: apikey: ${KEY}`, `token: apikey: ${REDACTED}`],
     ['a name and password in the address', `Request cannot be constructed from a URL that includes credentials: http://me:${KEY}@sab:8080/`, `Request cannot be constructed from a URL that includes credentials: http://me:${REDACTED}@sab:8080/`],
+    ['a name with a word before it', `?jackett_apikey=${KEY}&access_token=${KEY}&auth_token=${KEY}&rss_token=${KEY}&x_api_key=${KEY}&torrent_passkey=${KEY}&id=1`, `?jackett_apikey=${REDACTED}&access_token=${REDACTED}&auth_token=${REDACTED}&rss_token=${REDACTED}&x_api_key=${REDACTED}&torrent_passkey=${REDACTED}&id=1`],
+    ['an environment line and a flag', `SONARR_API_KEY=${KEY} run --apikey=${KEY} --x`, `SONARR_API_KEY=${REDACTED} run --apikey=${REDACTED} --x`],
+    ['a name with a word before it, url-encoded', `u=a%26jackett_apikey%3D${KEY}%26id%3D1`, `u=a%26jackett_apikey%3D${REDACTED}%26id%3D1`],
+    ['a comma in the key', `http://p/dl?apikey=FAKE,${KEY}&id=1`, `http://p/dl?apikey=${REDACTED}&id=1`],
+    ['a semicolon or a brace in the key', `http://p/dl?apikey=FAKE;${KEY} http://p/dl?token=FAKE}${KEY}`, `http://p/dl?apikey=${REDACTED} http://p/dl?token=${REDACTED}`],
+    ['a comma in a key that ends in equals signs', `http://p/dl?apikey=FAKE,${KEY}== x`, `http://p/dl?apikey=${REDACTED} x`],
+    ['an encoded comma in an encoded key', `u=a%26apikey%3DFAKE%2C${KEY}%26id%3D1`, `u=a%26apikey%3D${REDACTED}%26id%3D1`],
+    ['a list of pairs keeps the next pair', `id=1,token=${KEY},page=2; apikey=${KEY};size=3`, `id=1,token=${REDACTED},page=2; apikey=${REDACTED};size=3`],
+    ['a list of pairs keeps the next name, whatever joins it', `token=${KEY};password: ${KEY},apikey="${KEY}"`, `token=${REDACTED};password: ${REDACTED},apikey="${REDACTED}"`],
+    ['a comma in a key before a quote or a colon', `"/dl?apikey=FAKE,${KEY}=" /dl?token=FAKE,${KEY}: refused`, `"/dl?apikey=${REDACTED}" /dl?token=${REDACTED} refused`],
+    ['a pair at the end of a clause', `failed token=${KEY}, {apikey=${KEY}}, retry`, `failed token=${REDACTED}, {apikey=${REDACTED}}, retry`],
+    ['refreshToken and accessToken', `{"accessToken":"${KEY}","refreshToken":"${KEY}","id":1} accessToken=${KEY}&refresh_token=${KEY}`, `{"accessToken":"${REDACTED}","refreshToken":"${REDACTED}","id":1} accessToken=${REDACTED}&refresh_token=${REDACTED}`],
+    ['access_token in JSON', `{"access_token":"${KEY}","token_type":"bearer"}`, `{"access_token":"${REDACTED}","token_type":"bearer"}`],
+    ['password', `{"username":"me","password":"FAKE pass"} username=me&password=FAKEpass1`, `{"username":"me","password":"${REDACTED}"} username=me&password=${REDACTED}`],
+    ['password as a printed line', `Password: ${KEY}`, `Password: ${REDACTED}`],
+    ['mamId', `{"mamId":"${KEY}"} mam_id=${KEY}; mamid=${KEY}`, `{"mamId":"${REDACTED}"} mam_id=${REDACTED}; mamid=${REDACTED}`],
+    ['the bytes of a Python client', `{b'X-Api-Key': b'${KEY}', 'a': b'x'} {"token": [b"${KEY}"]}`, `{b'X-Api-Key': b'${REDACTED}', 'a': b'x'} {"token": [b"${REDACTED}"]}`],
+    ['a bearer key with a hyphen, a UUID or three parts', `Bearer FAKEKEY0123456789-FAKE_KEY; Bearer 00000000-1111-2222-3333-444444444444, Bearer FAKEheader01.FAKEpayload02.FAKEsignature3.`, `Bearer ${REDACTED}; Bearer ${REDACTED}, Bearer ${REDACTED}.`],
     ['a header value fetch refused', `Headers.append: "Bearer ${KEY}\n${KEY}" is an invalid header value.`, `Headers.append: "${REDACTED}" is an invalid header value.`],
   ]);
 
@@ -105,6 +123,46 @@ describe('ordinary text stays as it is', () => {
     'time 12:30, ratio 16:9, user@example.test, http://host:8080/a@b',
     'missing required environment variables: SONARR_API_KEY, TAUTULLI_API_KEY',
     '50% off, 100%26 more, %, %2, %zz',
+    // Words after the names: a form that says what it wants, a title, a sentence.
+    'Password: required',
+    'password: Required; mamId: Required; refreshToken: Invalid input: expected string, received undefined',
+    'x-api-key: Required',
+    'X-Api-Key: Missing or invalid',
+    'Forgot your password? Password reset: check your mail',
+    'The archive needs a password, or the password is wrong',
+    'Password.Protected.2023.1080p.WEB-DL.DDP5.1.H.264-FAKE',
+    'The Password: Swordfish',
+    '{"password":null,"mamId":false}',
+    // The word Bearer in titles and release names.
+    'The Ring Bearer 2024.1080p.WEB-DL',
+    'The.Ring.Bearer.2024.1080p.WEB-DL.DDP5.1-FAKE',
+    'The Bearer S01E02.1080p.WEB-DL.DDP5.1.H.264-GRP',
+    'Bearer 2024-WEBDL-1080p-FAKEGROUP',
+    'Pall Bearer Heavy.Metal.Anthology.1987.FLAC',
+    'The Standard Bearer (2019) [1080p]',
+    'Bearer token expired, sign in again',
+    'cup bearer responsibilities',
+    // What the services really write.
+    'Sent to SABNZBD, never finished',
+    'Rejecting torrent name Some Book, contains und',
+    'Unable to locate a valid filetype (ebook) in /data/usenet/books/Some Author - The Token, leaving for manual processing',
+    'Repair failed, not enough repair blocks (112 short)',
+    'Aborted, cannot be completed - https://sabnzbd.org/not-complete',
+    'Unpacking failed, archive requires a password',
+    'One or more episodes expected in this release were not imported or missing from the release',
+    'Episode 2x06 was not found in the grabbed release: The.Paper.2025.S02E06.1080p.WEB-DL-FAKE',
+    'Series title mismatch; automatic import is not possible. Manual Import required.',
+    'Found matching series via grab history, but release was matched to series by ID. Automatic import is not possible.',
+    'Has unmatched tracks: 01 - Token, 02 - The Key; 03 - Password',
+    'Album match is not close enough: 74.8% vs 80% [track_title=0.2, album_id=1, media_count=0.1]',
+    'Request timed out after 30000 ms: GET http://ll.test:5299/api?cmd=getHistory&limit=50',
+    'duplicate key value violates unique constraint "users_token_key"',
+    'SyntaxError: Unexpected token < in JSON at position 0',
+    'invalid_grant: the refresh token is expired',
+    'csrf_token=1; xsrf-token=2',
+    'tokens=5, max_tokens: 4096, token_type: bearer',
+    '[SubsPlease] Token - 03 (1080p) [0123ABCD].mkv',
+    'Key: The Metal Idol (1994)',
   ])('%s', (text) => {
     expect(redactSecrets(text)).toBe(text);
   });
@@ -141,6 +199,16 @@ describe('a long text', () => {
     ['question marks and ampersands', '?&'],
     ['open settings', '"name":"apikey",'],
     ['open settings with a value', '"name":"apikey","value":"'],
+    ['names with a word before', 'a_b_c_d_token'],
+    ['hyphens', '-'],
+    ['short words with a hyphen', 'a-'],
+    ['commas', ','],
+    ['commas with a letter', ',a'],
+    ['pairs in a list', 'token=a,'],
+    ['encoded commas', '%2Ca'],
+    ['encoded names with words before', '%26a_b_c_d_'],
+    ['bearers with a dotted value', 'Bearer aaaaaaaaaa.'],
+    ['byte strings', "b'token': b'"],
     ['open tags', '<apikey>'],
     ['open tags with a value', '<apikey>a'],
   ])('%s', (_name, unit) => {
@@ -192,6 +260,33 @@ describe('redactError', () => {
     expect(clean).toBeInstanceOf(TypeError);
     expect(clean.message).toBe('fetch failed');
     expect(inspect(clean)).not.toContain(KEY);
+  });
+
+  it('cleans the errors an AggregateError holds', () => {
+    const plain = new AggregateError([new Error('connect ECONNREFUSED')], 'all failed');
+    expect(redactError(plain)).toBe(plain);
+    const error = new TypeError('fetch failed', { cause: new AggregateError([new Error('first'), new Error(`?apikey=${KEY}`)], 'all failed') });
+    const clean = redactError(error) as Error & { cause: AggregateError };
+    expect(inspect(clean, { depth: 5, showHidden: true })).not.toContain(KEY);
+    expect(clean).toBeInstanceOf(TypeError);
+    expect(clean.cause.message).toBe('all failed');
+    expect(clean.cause.errors.map((e: Error) => e.message)).toEqual(['first', `?apikey=${REDACTED}`]);
+  });
+
+  it('cleans a cause that is a plain object, a list or a URL', () => {
+    const cause = (value: unknown) => (redactError(new Error('failed', { cause: value })) as Error).cause;
+    expect(cause({ code: 7, url: `http://x/?apikey=${KEY}`, headers: { 'X-Api-Key': KEY, authorization: [KEY], accept: 'x' } })).toEqual({
+      code: 7, url: `http://x/?apikey=${REDACTED}`, headers: { 'X-Api-Key': REDACTED, authorization: REDACTED, accept: 'x' },
+    });
+    expect(cause([`token=${KEY}`, 1])).toEqual([`token=${REDACTED}`, 1]);
+    expect(cause(new URL(`http://x/?apikey=${KEY}`))).toBe(`http://x/?apikey=${REDACTED}`);
+    for (const value of [{ code: 7, token: null, inner: { a: ['b'] } }, new URL('http://x/?a=1'), new Date(0), null, 5]) {
+      const error = new Error('failed', { cause: value });
+      expect(redactError(error)).toBe(error);
+    }
+    const loop: Record<string, unknown> = { url: `?apikey=${KEY}` };
+    loop.self = loop;
+    expect(inspect(cause(loop), { depth: 20 })).not.toContain(KEY);
   });
 
   it('ends on an error that is its own cause', () => {

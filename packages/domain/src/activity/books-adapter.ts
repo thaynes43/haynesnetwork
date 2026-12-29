@@ -5,6 +5,7 @@
 // The client wiring (constructing the LL/SAB read clients) lives in activity/clients.ts; this file is I/O-free
 // so it is exhaustively unit-tested against fixtures (incl. the stranded-download scenario — the OPS-013 §11
 // 42-book incident — and real getHistory samples).
+import { redactSecrets } from '@hnet/arr';
 import type { LlHistoryEntry, LlWantedBook } from '@hnet/lazylibrarian/read';
 import type { SabHistorySlot, SabQueueSlot } from '@hnet/downloads/read';
 import type { ActivityFailureKind, ActivityItem, ActivityStage } from './contract';
@@ -177,7 +178,8 @@ export function buildBooksActivity(
           stage = 'failed';
           sourceApp = 'sabnzbd';
           failureKind = 'download_failed';
-          failureReason = done.failMessage ?? 'The usenet download failed (dead post / par2 repair failed).';
+          // SABnzbd quotes the address it could not fetch, with the indexer's key.
+          failureReason = redactSecrets(done.failMessage ?? 'The usenet download failed (dead post / par2 repair failed).');
           downstreamUrl = opts.sabBaseUrl ?? downstreamUrl;
         } else if (strandedNow) {
           stage = 'failed';

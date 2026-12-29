@@ -13,9 +13,15 @@
 // Titles, release names, paths and error sentences come through here too, so a name counts only as a whole word followed
 // by `=` or `:`, and the ambiguous form (`Token: A Story`, `token: Required`) only when the value looks like a key.
 //
-// Known limits, chosen. After `token: `, `passkey: ` or `Authorization: ` (a colon and a space, no quotes, no scheme) one
-// plain word of up to 16 letters stays, as titles and validation messages need: a real key of letters alone would stay
-// too. Not looked for: `["X-Api-Key","…"]`, `--apikey=…`, `SOME_API_KEY=…` and a url-encoded `Authorization` header.
+// Known limits, chosen. After `token: `, `password: `, `mamId: ` or `Authorization: ` (a colon and a space, no quotes, no
+// scheme) one plain word of up to 16 letters or a number of up to 4 digits stays, as titles and validation messages need:
+// a real key or password of that shape would stay too. A name with a word before it (`rss_token`) counts only before `=`,
+// and never as `csrf_token`. After `=` a `,`, `;` or `}` belongs to the value, unless a space, the end or the next
+// `name=` follows. `Bearer <x>` without its header's name counts only when <x> looks like a key and not like a release.
+//
+// Not looked for: `["X-Api-Key","…"]`, a name glued to a word (`jackettApiKey=`), a url-encoded `Authorization` header, a
+// setting with its `value` before its `name`, an indexer's `&r=<key>`, the `attemptedValue` of a validation error, and
+// any other name that is not in the list.
 
 /** Query-parameter names whose VALUES are credentials — lower-case; matched case-insensitively. */
 export const SECRET_QUERY_PARAMS: readonly string[] = [
@@ -25,7 +31,14 @@ export const SECRET_QUERY_PARAMS: readonly string[] = [
   'x-api-key', // the *arrs' header
   'token', // the webhook receivers' `?token=`
   'x-plex-token', // Plex takes its token as a parameter too; this app sends it only as a header
+  'accesstoken', // `accessToken`: OAuth answers and stored settings
+  'access_token',
+  'refreshtoken',
+  'refresh_token',
   'passkey', // torrent trackers
+  'mamid', // `mamId`: the MyAnonamouse session, as Prowlarr and LazyLibrarian name it
+  'mam_id',
+  'password', // download clients
   'ma_password', // SABnzbd's own login
 ];
 
@@ -33,6 +46,9 @@ export const SECRET_QUERY_PARAMS: readonly string[] = [
 export const REDACTED = 'REDACTED';
 
 const SECRET_NAMES = new Set(SECRET_QUERY_PARAMS);
+
+/** Whether a field or a header of this name holds a credential. */
+export const isSecretName = (name: string): boolean => /^(?:proxy-)?authorization$/i.test(name) || SECRET_NAMES.has(name.toLowerCase());
 
 function decodeName(raw: string): string {
   try {
@@ -70,21 +86,35 @@ export function redactUrl(url: string): string {
 // and no faster (the tests hold 1 MB of the worst shapes against it).
 
 const NAMES = SECRET_QUERY_PARAMS.join('|');
+/** Words before a name, as in `jackett_apikey`, `X_API_KEY` or `--token`. A form's `csrf_token` is no credential. */
+const PREFIX = String.raw`[_-]{0,2}(?:(?!csrf|xsrf)[A-Za-z0-9]{1,40}[_-]){0,6}`;
 /** A quote, plain or as a string inside a string writes it: `"`, `\"`, `\\\"`, `\u0022`, `&quot;`. */
 const QUOTE = String.raw`(?:\\{0,8}["']|\\{1,8}u002[27]|&quot;|&#3[49];)`;
 /**
  * What may stand before a name: the start, a character no name is made of, or an escape that writes one (`\n`, `\u0026`).
- * A word character or '-' may not, so `csrf_token=` and the `token` in `x-plex-token` are never taken as the name.
+ * A word character or '-' may not, so the `token` in `x-plex-token` or `csrf_token` is never taken as the name.
  */
 const BEFORE = String.raw`^|[^A-Za-z0-9_-]|\\u[0-9a-f]{4}|\\x[0-9a-f]{2}|\\[nrtbf]`;
-/** Boundary, name, closing quote, `=` or `:` (or `=>`, `%3D`), an opening `[`, opening quote. The value starts where this ends. */
+/**
+ * Boundary, name, closing quote, `=` or `:` (or `=>`, `%3D`), an opening `[` and Python's `b` before a quote, opening
+ * quote. The value starts where this ends.
+ */
 const PAIR = new RegExp(
-  String.raw`(${BEFORE})(${NAMES}|(?:proxy-)?authorization)(${QUOTE}?)(\s*(?:=>|[=:])\s*(?:\[\s*(?=${QUOTE}))?|%(?:25){0,4}3d)(${QUOTE}?)`,
+  String.raw`(${BEFORE})(${PREFIX}(?:${NAMES})(?==)|${NAMES}|(?:proxy-)?authorization)(${QUOTE}?)(\s*(?:=>|[=:])\s*(?:(?:\[\s*)?[bu]?(?=${QUOTE}))?|%(?:25){0,4}3d)(${QUOTE}?)`,
   'gi',
 );
 
+const BARE = String.raw`[^&\s#"'<>,;}\\]+|\\(?!\\{0,8}(?:["'nrt]|u00(?:2[267]|3[ce])))`;
 /** A value without quotes ends at the first delimiter of a URL or a text, plain or escaped. */
-const BARE_VALUE = /(?:[^&\s#"'<>,;}\\]+|\\(?!\\{0,8}(?:["'nrt]|u00(?:2[267]|3[ce]))))*/iy;
+const BARE_VALUE = new RegExp(`(?:${BARE})*`, 'iy');
+/**
+ * The start of the next pair of a list: `b=2`, or one of the names. A key may end in `=`, so another pair needs a value
+ * behind the sign.
+ */
+const nextPair = (equals: string) =>
+  String.raw`(?:${PREFIX}(?:${NAMES}|(?:proxy-)?authorization)\s{0,5}(?:[:=]|${equals})|[a-z_][\w.-]{0,40}${equals}(?![=&"'<>\s]|$))`;
+/** After `=`, as a URL has it, the signs a URL allows belong to the value while it goes on. */
+const URL_VALUE = new RegExp(String.raw`(?:${BARE}|[,;}]{1,8}(?=[a-z0-9])(?!${nextPair('=')}))*`, 'iy');
 const SCHEME = /(?:bearer|basic|token|apikey)\s+/iy;
 
 const quotedValues = new Map<string, RegExp>();
@@ -117,8 +147,8 @@ function isOrdinary(name: string, nameQuote: string, sep: string, value: string)
   if (nameQuote && /^(?:null|true|false|\{+)$/.test(value)) return true; // JSON that holds no text here
   if (sep.startsWith('%')) return /^token$/i.test(name); // `query=token%3Dx` is what somebody searched for
   if (!/:\s+$/.test(sep)) return false; // `name=value` and `name:value` are never prose
-  if (/^(?:token|passkey|(?:proxy-)?authorization)$/i.test(name)) return WORD.test(value);
-  return /^api[_-]?key$/i.test(name) && VALIDATION.test(value);
+  if (/^(?:(?:access_?|refresh_?)?token|passkey|password|mam_?id|(?:proxy-)?authorization)$/i.test(name)) return WORD.test(value);
+  return /^(?:x-)?api[_-]?key$/i.test(name) && VALIDATION.test(value);
 }
 
 function redactPairs(text: string): string {
@@ -130,7 +160,8 @@ function redactPairs(text: string): string {
     let start = PAIR.lastIndex;
     const scheme = /authorization$/i.test(name) ? matchAt(SCHEME, text, start).length : 0;
     start += scheme;
-    const value = matchAt(open ? quotedValue(open.toLowerCase()) : BARE_VALUE, text, start);
+    const bare = /[=%]/.test(sep) ? URL_VALUE : BARE_VALUE;
+    const value = matchAt(open ? quotedValue(open.toLowerCase()) : bare, text, start);
     const empty = value === '' && !sep.includes('='); // `Enter your token:`, `Authorization: Bearer <token>`
     if (!open && (empty || (!scheme && isOrdinary(name, nameQuote, sep, value)))) {
       PAIR.lastIndex = start - 1; // the value may itself be a name: `token: apikey: …`
@@ -149,9 +180,10 @@ function redactPairs(text: string): string {
  * is not one. The value ends at a sign of the same encoding depth: `%2B` inside a key belongs to it.
  */
 const ENCODED_PAIR = new RegExp(
-  String.raw`(%((?:25){0,4})(?:0[9ad]|2[0-46-9a-cef]|3[a-f]|40|5[bd]|7[bd])(?:${NAMES})` +
+  String.raw`(%((?:25){0,4})(?:0[9ad]|2[0-46-9a-cef]|3[a-f]|40|5[bd]|7[bd])${PREFIX}(?:${NAMES})` +
     String.raw`(?:=|%\2(?:3d)|%\2(?:22)%\2(?:3a)(?:%\2(?:20))?%\2(?:22)))` +
-    String.raw`(?:[^&\s#"'<>,;}\\%]+|%(?!\2(?:0[ad]|2[0236c]|3[bce]|7d)))*`,
+    String.raw`(?:[^&\s#"'<>,;}\\%]+|%(?!\2(?:0[ad]|2[0236c]|3[bce]|7d))` +
+    String.raw`|(?:[,;}]|%\2(?:2c|3b|7d))(?=[a-z0-9])(?!${nextPair(String.raw`(?:=|%\2(?:3d))`)}))*`,
   'gi',
 );
 
@@ -178,8 +210,21 @@ function redactSettings(text: string): string {
   return out + text.slice(done);
 }
 
-/** A key sent as `Bearer`, without its header's name. In a sentence the next word is short and has no digit. */
-const BEARER = /\b(bearer\s+)([A-Za-z0-9._~+/=-]{12,})/gi;
+/** A key sent as `Bearer`, without its header's name. `Bearer` is also a word of titles, so what follows must look like one. */
+const BEARER = /\b(bearer\s+)([A-Za-z0-9_~+/=-][A-Za-z0-9._~+/=-]{10,}[A-Za-z0-9_~+/=-])/gi;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** A year, a resolution or an episode between separators: the name of a release. */
+const RELEASE_MARK = /(?:^|[._-])(?:(?:19|20)\d\d|\d{3,4}[pi]|s\d{1,2}(?:e\d{1,3})?)(?=[._-]|$)/i;
+
+function looksLikeKey(value: string): boolean {
+  if (UUID.test(value)) return true;
+  if (RELEASE_MARK.test(value)) return false;
+  if (/[a-z0-9]{20}/i.test(value)) return true;
+  if (!/\d/.test(value)) return false;
+  if (value.includes('.')) return /^[\w-]{10,}(?:\.[\w-]{10,}){1,4}$/.test(value); // a signed token has three long parts
+  return value.length >= 32 || /[a-z0-9]{12}/i.test(value);
+}
+
 /** `http://name:password@host`: `fetch` refuses such an address and quotes it. */
 const USER_INFO = /(:\/\/[^\s/:@?#"']{0,256}:)[^\s/@?#"']{1,1024}@/g;
 /** `fetch` refuses a header value with a line break in it, and quotes the value without the header's name. */
@@ -193,5 +238,5 @@ export function redactSecrets(text: string): string {
       .replace(REFUSED_HEADER, (_m, lead: string) => lead + REDACTED)
       .replace(USER_INFO, (_m, lead: string) => `${lead}${REDACTED}@`)
       .replace(ENCODED_PAIR, (_m, lead: string) => lead + REDACTED),
-  ).replace(BEARER, (m, lead: string, value: string) => (value.length >= 20 || /\d/.test(value) ? lead + REDACTED : m));
+  ).replace(BEARER, (m, lead: string, value: string) => (looksLikeKey(value) ? lead + REDACTED : m));
 }

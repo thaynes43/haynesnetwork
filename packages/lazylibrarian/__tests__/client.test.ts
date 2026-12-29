@@ -256,4 +256,13 @@ describe('sanitizeLlResult', () => {
     expect(sanitizeLlResult(null)).toBeNull();
     expect(sanitizeLlResult('x'.repeat(500))).toHaveLength(300);
   });
+
+  it('finds every name and the whole value its own rule found before the shared one', () => {
+    for (const name of ['jackett_apikey', 'access_token', 'auth_token', 'rss_token', 'x_api_key', 'torrent_passkey']) {
+      expect(sanitizeLlResult(`GET http://p/dl?${name}=FAKEKEY0123&file=x failed`)).toBe(`GET http://p/dl?${name}=REDACTED&file=x failed`);
+    }
+    for (const sign of [',', ';', '}']) {
+      expect(sanitizeLlResult(`GET http://p/dl?apikey=FAKE${sign}FAKEKEY0123&file=x failed`)).toBe('GET http://p/dl?apikey=REDACTED&file=x failed');
+    }
+  });
 });

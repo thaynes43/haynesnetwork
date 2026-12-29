@@ -44,6 +44,7 @@ import {
   type LidarrQueueRecord,
   type RadarrQueueRecord,
   type SonarrQueueRecord,
+  redactSecrets,
 } from '@hnet/arr';
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 import { setAppSetting } from './app-settings';
@@ -1321,6 +1322,27 @@ interface QueueCleanupLogger {
   info?: (msg: string, meta?: Record<string, unknown>) => void;
   warn?: (msg: string, meta?: Record<string, unknown>) => void;
   error?: (msg: string, meta?: Record<string, unknown>) => void;
+}
+
+/**
+ * DESIGN-049 D-01 — a row as it is stored: what a service said, and a title that is an address, without the key of an
+ * indexer. Every row passes here on its way to the table, and nowhere else, so the classes, the decisions and the
+ * searches work on the texts as they came.
+ */
+export function readableRow(row: ArrQueueCleanupActionInsert): ArrQueueCleanupActionInsert {
+  const clean = <T extends string | null | undefined>(text: T) => (text ? redactSecrets(text) : text);
+  return { ...row, title: clean(row.title), reason: row.reason ? truncate(redactSecrets(row.reason)) : row.reason, error: clean(row.error) };
+}
+
+/** The same for the lines of the log, which carry titles and reasons too. */
+function readableLogger(logger: QueueCleanupLogger): QueueCleanupLogger {
+  const clean = (meta?: Record<string, unknown>) =>
+    meta && Object.fromEntries(Object.entries(meta).map(([key, value]) => [key, typeof value === 'string' ? redactSecrets(value) : value]));
+  return {
+    info: (msg, meta) => logger.info?.(msg, clean(meta)),
+    warn: (msg, meta) => logger.warn?.(msg, clean(meta)),
+    error: (msg, meta) => logger.error?.(msg, clean(meta)),
+  };
 }
 
 function emptyByClass(): Record<QueueCleanupActionClass, { observed: number; enforced: number }> {
@@ -2682,13 +2704,14 @@ async function retryFailedDownloads(ctx: {
  * the *arr answers with 404 is `skipped_gone`, not an error. The table is the single writer's whole audit
  * trail — no permission_audit / ledger coupling (append-only). Never throws for a per-instance failure.
  */
-export async function evaluateQueueCleanup(input: {
+export async function evaluateQueueCleanup(given: {
   db?: DbClient;
   clients: QueueCleanupClients;
   config: ArrQueueCleanupConfig;
   now?: Date;
   logger?: QueueCleanupLogger;
 }): Promise<QueueCleanupReport> {
+  const input = { ...given, logger: given.logger && readableLogger(given.logger) };
   const db = resolveDb(input.db);
   const now = input.now ?? new Date();
   const { config } = input;
@@ -3320,7 +3343,7 @@ export async function evaluateQueueCleanup(input: {
   // Append the *arr census + action rows — the single writer's whole trail (append-only, no audit coupling). Written
   // BEFORE the suite sources run, so nothing a source does can cost the *arrs their trail (D-15 rule 4).
   let rowsWritten = rows.length;
-  if (rows.length > 0) await db.insert(arrQueueCleanupActions).values(rows);
+  if (rows.length > 0) await db.insert(arrQueueCleanupActions).values(rows.map(readableRow));
   // `totalFailure` (the CLI's nonzero exit) keeps its pre-ADR-095 meaning: every *arr failed to read. A suite source
   // that cannot be read reports `read: false` and never fails the job on its own (D-15 rule 4).
   const totalFailure = instances.length > 0 && !anyRead;
@@ -3334,7 +3357,7 @@ export async function evaluateQueueCleanup(input: {
     try {
       const report = await evaluateSourceInstance({ db, adapter, config, now, logger: input.logger, rows: sourceRows });
       instances.push(report);
-      if (sourceRows.length > 0) await db.insert(arrQueueCleanupActions).values(sourceRows);
+      if (sourceRows.length > 0) await db.insert(arrQueueCleanupActions).values(sourceRows.map(readableRow));
       rowsWritten += sourceRows.length;
     } catch (err) {
       input.logger?.error?.('queue-cleanup: source evaluation failed', { instance, error: errMsg(err) });
