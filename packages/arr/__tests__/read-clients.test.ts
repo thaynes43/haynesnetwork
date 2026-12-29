@@ -69,6 +69,8 @@ describe('SonarrClient (v3)', () => {
     expect(series.id).toBe(1);
     expect(series.rootFolderPath).toBe('/data/haynestower/Media/TV Shows');
     expect(calls[0]?.url.pathname).toBe('/api/v3/series/1');
+    // OP1563: which seasons it monitors, from the same resource.
+    expect((await client.getSeasonMonitoring(1))[0]).toEqual({ seasonNumber: 1, monitored: true });
   });
 
   it('parses quality profiles, root folders, and tags', async () => {

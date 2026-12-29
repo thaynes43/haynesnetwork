@@ -27,7 +27,7 @@ import { seerrIssueLinkFor } from './seerr-issue-link';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
 import { resolveFixTarget, type FixScope, type SearchScope } from './action-scope';
 import type { ArrClientBundle } from './arr-clients';
-import { leftOutEpisodeIds } from './fix-guards';
+import { actedOnEpisodeIds, leftOutEpisodeIds } from './fix-guards';
 import { guardArrCall } from './media-children';
 import { leftOutStates, readQueuedCopies } from './queued-copies';
 import {
@@ -198,6 +198,25 @@ async function openFixesOfOtherGrain(tx: Transaction, mediaItemId: string, grain
       ),
     );
   return open.map(({ actionsTaken, ...o }) => ({ ...o, leftOutEpisodeIds: leftOutEpisodeIds(actionsTaken) }));
+}
+
+/**
+ * D-15 (OP1563): the episodes the title's open season Fixes act on, from each Fix's own record. Their files are still on
+ * disk after a mark, so a search has to be told they are looked for. A subtitle request looks for no new file.
+ */
+export async function openSeasonFixEpisodes(input: { db?: DbClient; mediaItemId: string }): Promise<ReadonlySet<number>> {
+  const open = await resolveDb(input.db)
+    .select({ actionsTaken: fixRequests.actionsTaken })
+    .from(fixRequests)
+    .where(
+      and(
+        eq(fixRequests.mediaItemId, input.mediaItemId),
+        eq(fixRequests.targetScope, 'season'),
+        inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+        sameWork(undefined),
+      ),
+    );
+  return new Set(open.flatMap((f) => actedOnEpisodeIds(f.actionsTaken)));
 }
 
 function refuseOverlap(open: readonly FixGrain[], grain: FixGrain, seasons: EpisodeSeasons | undefined): void {

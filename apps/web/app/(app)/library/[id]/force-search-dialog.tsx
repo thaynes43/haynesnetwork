@@ -757,7 +757,7 @@ function ClassicForceSearchDialog({
       {done && (done.result.outcome === 'on_its_way' || done.result.outcome === 'stopped') ? (
         <div className="fix-done">
           <FoundInQueue
-            found={{ ...done.result, state: done.result.outcome, download: done.result.download ?? null, at: done.at }}
+            found={{ state: done.result.outcome, download: null, at: done.at, searched: done.result }}
             label={what}
             input={done.input}
             onLeft={() => {}}

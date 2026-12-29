@@ -11,10 +11,10 @@ import { trpc } from '@/lib/trpc-client';
 import {
   downloadStatusText,
   followQueuedDownload,
-  nothingSearchedText,
   progressDetail,
   progressPercent,
   searchLeftOutLines,
+  searchNotes,
   stoppedTicketText,
   type FoundDownload,
   type SearchLeftOut,
@@ -74,7 +74,16 @@ export function LeftOutEpisodes({ mediaItemId, leftOut }: { mediaItemId: string;
 
 /** The same for a Force Search on a season or a whole show (DESIGN-005 D-17, OP1563). */
 export function SearchLeftOutEpisodes({ mediaItemId, found, label }: { mediaItemId: string; found: SearchLeftOut; label: string }) {
-  return <LeftOutLines mediaItemId={mediaItemId} lines={searchLeftOutLines(found, label)} testId="search-left-out" />;
+  return (
+    <>
+      <LeftOutLines mediaItemId={mediaItemId} lines={searchLeftOutLines(found, label)} testId="search-left-out" />
+      {searchNotes(found).map((note) => (
+        <p key={note} className="muted">
+          {note}
+        </p>
+      ))}
+    </>
+  );
 }
 
 function LeftOutLines({
@@ -183,13 +192,13 @@ interface FoundInQueueProps {
 /** A press found what it was for in the queue, so nothing was sent: one download to follow, or a season's or show's list. */
 export function FoundInQueue(props: FoundInQueueProps) {
   const { found, label, input } = props;
-  if (!found.leftOut && !found.unplaced) return <FollowedDownload {...props} />;
+  if (!found.searched) return <FollowedDownload {...props} />;
   return (
     <div>
       <p role="status">
-        <strong>{nothingSearchedText(found, label)}</strong>
+        <strong>Nothing was searched.</strong>
       </p>
-      <SearchLeftOutEpisodes mediaItemId={input.mediaItemId} found={found} label={label} />
+      <SearchLeftOutEpisodes mediaItemId={input.mediaItemId} found={found.searched} label={label} />
     </div>
   );
 }

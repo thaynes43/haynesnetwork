@@ -3,6 +3,7 @@
 // other missing ones are, and nothing is ever marked failed or deleted.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
+import { ArrHttpError } from '@hnet/arr';
 import * as schema from '@hnet/db/schema';
 import { bootMigratedDb, caller, createUser, makeCtx, seedMediaItem, sessionUser, wireShape, type TestDb } from './helpers';
 import { episodeJson, historyPage, stubArrBundle } from './arr-stubs';
@@ -20,9 +21,9 @@ let nextSeries = 98_000;
 
 /**
  * Season 1: E1 on disk, E2 to E4 missing, E5 missing and not monitored, E6 not aired. Season 2: E1 and E2 missing.
- * Season 3: E1 on disk. `queue` places a record on [season, episode], or on no episode at all.
+ * Season 3: E1 on disk. Specials are not monitored. `queue` places a record on [season, episode], or on no episode at all.
  */
-async function show(queue: Queued[] = [], queueStatus = 200) {
+async function show(queue: Queued[] = [], queueStatus = 200, monitoredSeasons = [1, 2, 3]) {
   const series = (nextSeries += 1000);
   const id = (s: number, e: number) => series + s * 100 + e;
   const episode = (s: number, e: number, o: Record<string, unknown> = {}) => episodeJson(id(s, e), s, e, { seriesId: series, hasFile: false, episodeFileId: 0, ...o });
@@ -47,6 +48,10 @@ async function show(queue: Queued[] = [], queueStatus = 200) {
         })),
       ),
     },
+    {
+      path: `/api/v3/series/${series}`,
+      body: { id: series, seasons: [0, 1, 2, 3].map((seasonNumber) => ({ seasonNumber, monitored: monitoredSeasons.includes(seasonNumber) })) },
+    },
     { method: 'POST', path: '/api/v3/command', status: 201, body: { id: 1, name: 'Search' } },
   ]);
   const member = await createUser(tdb.db);
@@ -58,7 +63,7 @@ async function show(queue: Queued[] = [], queueStatus = 200) {
     api, stub, item, series, id, season, whole,
     searched: () => stub.callsFor('POST', '/api/v3/command').map((c) => c.body),
     writes: () => stub.calls.filter((c) => c.method !== 'GET' && c.url.pathname !== '/api/v3/command'),
-    reads: () => stub.calls.filter((c) => c.method === 'GET').map((c) => c.url.pathname.split('/').pop()),
+    reads: () => stub.calls.filter((c) => c.method === 'GET').map((c) => c.url.pathname.split('/')[3]),
     events: () => tdb.db.select().from(schema.ledgerEvents).where(eq(schema.ledgerEvents.mediaItemId, item.id)),
   };
 }
@@ -132,34 +137,76 @@ describe('Force Search on a whole show', () => {
     expect(t.reads()).toEqual(['queue']);
   });
 
-  it('searches a season with a copy by id and every other season with something missing as a whole', async () => {
+  it('searches a season with a copy by id and every other monitored season as a whole, complete ones too', async () => {
     const t = await show([{ at: [1, 2] }]);
     const result = await t.api.fix.forceSearch(t.whole);
     expect(t.searched()).toEqual([
       { name: 'EpisodeSearch', episodeIds: [t.id(1, 3), t.id(1, 4)] },
       { name: 'SeasonSearch', seriesId: t.series, seasonNumber: 2 },
+      { name: 'SeasonSearch', seriesId: t.series, seasonNumber: 3 },
     ]);
     expect(result).toMatchObject({ outcome: 'searched', leftOut: [left(1, 2)] });
-    expect(t.reads()).toEqual(['queue', 'episode']);
+    expect(result.failed).toBeUndefined();
+    expect(result.missingOnly).toEqual(['Season 1']);
+    expect(t.reads()).toEqual(['queue', 'episode', 'series']);
     // One press is one entry, and the copy that was left out is not this search's progress.
-    expect(await t.events()).toHaveLength(1);
+    const events = await t.events();
+    expect(events).toHaveLength(1);
+    expect(events[0]!.payload).toMatchObject({ searchedEpisodeIds: [t.id(1, 3), t.id(1, 4)], searchedSeasons: [2, 3], failedSeasons: [] });
     expect(await t.api.fix.searchProgress(t.whole)).toMatchObject({ phase: 'searching' });
+  });
+
+  it('searches what the show search would: no season that is not monitored, or with none monitored the missing episodes', async () => {
+    const some = await show([{ at: [1, 2] }], 200, [2]);
+    expect((await some.api.fix.forceSearch(some.whole)).missingOnly).toBeUndefined();
+    expect(some.searched()).toEqual([{ name: 'SeasonSearch', seriesId: some.series, seasonNumber: 2 }]);
+    const none = await show([{ at: [1, 2] }], 200, []);
+    await none.api.fix.forceSearch(none.whole);
+    expect(none.searched()).toEqual([{ name: 'EpisodeSearch', episodeIds: [none.id(1, 3), none.id(1, 4), none.id(2, 1), none.id(2, 2)] }]);
+  });
+
+  /** Sonarr refuses the commands `fails` picks. */
+  const refusing = async (t: Awaited<ReturnType<typeof show>>, fails: (command: { name: string; seasonNumber?: number }) => boolean) => {
+    const sonarr = t.stub.bundle.write.sonarr;
+    const [bySeason, byId] = [sonarr.searchSeason.bind(sonarr), sonarr.searchEpisodes.bind(sonarr)];
+    const refuse = () => Promise.reject(new ArrHttpError(500, 'POST', 'http://sonarr.test/api/v3/command'));
+    sonarr.searchSeason = (series, seasonNumber) => (fails({ name: 'SeasonSearch', seasonNumber }) ? refuse() : bySeason(series, seasonNumber));
+    sonarr.searchEpisodes = (ids) => (fails({ name: 'EpisodeSearch' }) ? refuse() : byId(ids));
+    return t.api.fix.forceSearch(t.whole);
+  };
+
+  it('carries on when one search fails, names its season, and records what was really sent', async () => {
+    const season = await show([{ at: [1, 2] }]);
+    expect(await refusing(season, (c) => c.seasonNumber === 2)).toMatchObject({ outcome: 'searched', failed: ['Season 2'] });
+    expect(season.searched()).toHaveLength(2);
+    expect((await season.events())[0]!.payload).toMatchObject({ searchedEpisodeIds: [season.id(1, 3), season.id(1, 4)], searchedSeasons: [3], failedSeasons: [2] });
+
+    const byId = await show([{ at: [1, 2] }]);
+    expect(await refusing(byId, (c) => c.name === 'EpisodeSearch')).toMatchObject({ outcome: 'searched', failed: ['Season 1'] });
+    expect((await byId.events())[0]!.payload).toMatchObject({ searchedEpisodeIds: [], searchedSeasons: [2, 3], failedSeasons: [1] });
+  });
+
+  it('is an error only when nothing could be sent', async () => {
+    const t = await show([{ at: [1, 2] }]);
+    const err = await refusing(t, () => true).catch((e: unknown) => e);
+    expect(wireShape(err, 'fix.forceSearch').data).toMatchObject({ appCode: 'ARR_UPSTREAM_UNAVAILABLE' });
+    expect((await t.events())[0]!.payload).toMatchObject({ searchedEpisodeIds: [], searchedSeasons: [], failedSeasons: [1, 2, 3] });
   });
 
   it('skips only the season whose download does not say which episodes it holds', async () => {
     const t = await show([{ at: null, season: 1, status: 'paused' }]);
     const result = await t.api.fix.forceSearch(t.whole);
-    expect(t.searched()).toEqual([{ name: 'SeasonSearch', seriesId: t.series, seasonNumber: 2 }]);
+    expect(t.searched()).toEqual([2, 3].map((seasonNumber) => ({ name: 'SeasonSearch', seriesId: t.series, seasonNumber })));
     expect(result).toMatchObject({ outcome: 'searched', unplaced: [{ label: 'Season 1', state: 'stopped' }] });
   });
 
-  it('searches nothing when a download names no season either, or when every missing episode has a copy', async () => {
+  it('searches nothing when a download names no season either, or when every season has only copies to wait for', async () => {
     const unknown = await show([{ at: null }]);
     expect(await unknown.api.fix.forceSearch(unknown.whole)).toMatchObject({
       outcome: 'on_its_way', unplaced: [{ label: unknown.item.title, state: 'on_its_way' }],
     });
-    const covered = await show([{ at: [1, 2] }, { at: [1, 3] }, { at: [1, 4] }, { at: [2, 1] }, { at: [2, 2] }]);
-    expect((await covered.api.fix.forceSearch(covered.whole)).leftOut).toHaveLength(5);
+    const covered = await show([{ at: [1, 2] }, { at: [1, 3] }, { at: [1, 4] }, { at: [2, 1] }, { at: [2, 2] }, { at: [3, 1] }]);
+    expect((await covered.api.fix.forceSearch(covered.whole)).leftOut).toHaveLength(6);
     expect([unknown.searched(), covered.searched(), await covered.events()]).toEqual([[], [], []]);
   });
 });

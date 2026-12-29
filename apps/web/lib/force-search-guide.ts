@@ -397,15 +397,14 @@ export interface FoundDownload {
   /** When the press answered (epoch ms). It names this press's own readings, so none from before it is ever shown. */
   at: number;
   /** A season or show: there is no one download to follow, only what was not searched (OP1563). */
-  leftOut?: SearchLeftOut['leftOut'];
-  unplaced?: SearchLeftOut['unplaced'];
+  searched?: SearchLeftOut;
 }
 
 // ---------------------------------------------------------------------------
 // DESIGN-005 D-17 (OP1563): what a season or show search left out
 // ---------------------------------------------------------------------------
 
-export type SearchLeftOut = Pick<RouterOutputs['fix']['forceSearch'], 'leftOut' | 'unplaced'>;
+export type SearchLeftOut = Pick<RouterOutputs['fix']['forceSearch'], 'leftOut' | 'unplaced' | 'missingOnly' | 'fixing' | 'failed'>;
 
 /** Above this many, the episodes of a list are counted by season instead of named. */
 const NAMED_AT_MOST = 6;
@@ -460,9 +459,18 @@ export function searchLeftOutLines(
   ];
 }
 
-/** The line above those when the press searched nothing at all. */
-export function nothingSearchedText(found: SearchLeftOut, label: string): string {
-  return (found.unplaced ?? []).length > 0 ? 'Nothing was searched.' : `Nothing was searched. There was nothing else to look for in ${label}.`;
+/** What the press searched beside those, and which seasons' searches failed (one that timed out may still have started). */
+export function searchNotes({ missingOnly = [], fixing, failed = [] }: SearchLeftOut): string[] {
+  return [
+    ...(missingOnly.length > 0
+      ? [`While a copy is in the queue, only missing episodes ${fixing ? 'and the ones being fixed ' : ''}are searched for in ${andList(missingOnly)}.`]
+      : []),
+    ...(failed.length > 0
+      ? [
+          `The ${failed.length === 1 ? 'search' : 'searches'} for ${andList(failed)} may not have started. Use Force Search on ${failed.length === 1 ? 'that season' : 'each of those seasons'} to try again.`,
+        ]
+      : []),
+  ];
 }
 
 /**

@@ -207,15 +207,15 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, onSearched
       if (result.outcome === 'on_its_way' || result.outcome === 'stopped') {
         // Nothing was searched, so there is no new search to follow: follow what is already there.
         if (here) {
-          const { leftOut, unplaced } = result;
-          setOnItsWay({ state: result.outcome, download: result.download ?? null, at: Date.now(), leftOut, unplaced });
+          const searched = result.leftOut ? result : undefined;
+          setOnItsWay({ state: result.outcome, download: result.download ?? null, at: Date.now(), searched });
         }
         onSubmitted();
         return;
       }
       if (here) {
         setRetried(true);
-        setDone((d) => d && { ...d, searchedAgain: { leftOut: result.leftOut, unplaced: result.unplaced } });
+        setDone((d) => d && { ...d, searchedAgain: result });
       }
       // The retry may reuse a search query that already stopped on a terminal —
       // invalidate so the fresh anchor is fetched and polling re-arms.
@@ -328,7 +328,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, onSearched
             {fixDoneLead({ ...done, language: null, foundInQueue: onItsWay !== null })}
           </p>
           {done.targetLabel ? <p className="muted">Target: {done.targetLabel}</p> : null}
-          <SeasonLeftOut mediaItemId={item.id} leftOut={done.leftOut} packKept={done.packKept} />
+          <SeasonLeftOut mediaItemId={item.id} leftOut={retried || onItsWay ? undefined : done.leftOut} packKept={done.packKept} />
           {isSubtitlePath ? (
             <p className="muted">
               Subtitle downloads finish on their own — nothing else to watch here.

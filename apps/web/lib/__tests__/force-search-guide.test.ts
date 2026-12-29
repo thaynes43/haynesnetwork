@@ -13,9 +13,9 @@ import {
   importTargetLabels,
   joinLabels,
   outcomeSearched,
-  nothingSearchedText,
   outcomeText,
   searchLeftOutLines,
+  searchNotes,
   progressDetail,
   progressPercent,
   readsQueueFirst,
@@ -356,11 +356,21 @@ describe('the outcome line (D-07)', () => {
     });
   });
 
-  it('OP1563: says why nothing was searched', () => {
-    expect(nothingSearchedText({ leftOut: [{ episodeId: 1, label: 'S01E01', state: 'on_its_way', seasonNumber: 1 }] }, 'Season 1')).toBe(
-      'Nothing was searched. There was nothing else to look for in Season 1.',
-    );
-    expect(nothingSearchedText({ unplaced: [{ label: 'Season 1', state: 'on_its_way' }] }, 'Season 1')).toBe('Nothing was searched.');
+  it('OP1563: says what is searched in a season with a copy, and which seasons failed', () => {
+    expect(searchNotes({})).toEqual([]);
+    expect(searchNotes({ unplaced: [{ label: 'Season 1', state: 'on_its_way' }] })).toEqual([]);
+    expect(searchNotes({ missingOnly: ['Season 1', 'Season 3'] })).toEqual([
+      'While a copy is in the queue, only missing episodes are searched for in Season 1 and Season 3.',
+    ]);
+    expect(searchNotes({ missingOnly: ['Season 1'], fixing: true })).toEqual([
+      'While a copy is in the queue, only missing episodes and the ones being fixed are searched for in Season 1.',
+    ]);
+    expect(searchNotes({ failed: ['Season 2'] })).toEqual([
+      'The search for Season 2 may not have started. Use Force Search on that season to try again.',
+    ]);
+    expect(searchNotes({ failed: ['Season 2', 'Season 4'] })).toEqual([
+      'The searches for Season 2 and Season 4 may not have started. Use Force Search on each of those seasons to try again.',
+    ]);
   });
 
   it('only a search hands over to the live progress view', () => {

@@ -41,11 +41,13 @@ import {
   sonarrLookupSchema,
   sonarrQueueRecordSchema,
   sonarrSeriesSchema,
+  sonarrSeriesSeasonsSchema,
   type SonarrEpisode,
   type SonarrEpisodeFile,
   type SonarrHistoryRecord,
   type SonarrLookup,
   type SonarrQueueRecord,
+  type SonarrSeasonMonitoring,
   type SonarrSeries,
 } from './schemas/sonarr';
 import {
@@ -344,6 +346,11 @@ export class SonarrClient extends ArrReadClientBase {
 
   getSeriesById(id: number): Promise<SonarrSeries> {
     return this.http.requestJson('GET', `series/${id}`, sonarrSeriesSchema);
+  }
+
+  /** DESIGN-005 D-15 (OP1563): the show's seasons and whether each is monitored. */
+  async getSeasonMonitoring(seriesId: number): Promise<SonarrSeasonMonitoring[]> {
+    return (await this.http.requestJson('GET', `series/${seriesId}`, sonarrSeriesSeasonsSchema)).seasons;
   }
 
   /**

@@ -877,7 +877,11 @@ export async function computeSearchProgress(
   const now = new Date();
   const anchorAt = match.occurredAt;
   // OP1563: a season or show search that left episodes out follows only what it searched, not the copies it found there.
-  const part = (match.payload ?? {}) as { leftOut?: SearchLeftOutEpisode[]; searchedEpisodeIds?: number[] };
+  const part = (match.payload ?? {}) as {
+    leftOut?: SearchLeftOutEpisode[];
+    planned?: { episodeIds: number[] };
+    searchedEpisodeIds?: number[];
+  };
   const mine = (childId: number | null) => !part.leftOut || (childId !== null && !part.leftOut.some((e) => e.episodeId === childId));
   const queue = (await readNormalizedQueue(input.arr, kind, item.arrItemId)).filter((r) => mine(r.childId));
   const events = (await loadMilestones(db, input.mediaItemId, anchorAt)).filter((e) => mine(e.childId));
@@ -889,7 +893,7 @@ export async function computeSearchProgress(
       arr: input.arr,
       mediaItemId: input.mediaItemId,
     });
-    const searched = part.searchedEpisodeIds;
+    const searched = part.searchedEpisodeIds ?? part.planned?.episodeIds;
     const seasonChildren = children.filter(
       (c) => c.seasonNumber === resolved.seasonNumber && (!searched || searched.includes(c.arrChildId)),
     );

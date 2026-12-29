@@ -22,11 +22,11 @@ import { eq } from 'drizzle-orm';
 import { ArrError } from '@hnet/arr';
 import { ArrUpstreamError, LedgerItemTombstonedError, NotFoundError } from './errors';
 import { resolveDb } from './db-client';
-import { recordSearchRequest } from './search-requests';
+import { recordRollupSent, recordSearchRequest } from './search-requests';
 import { type ArrClientBundle } from './arr-clients';
 import { listMediaChildren } from './media-children';
 import { resolveSearchTarget, type SearchScope } from './action-scope';
-import { planRollupSearch, type RollupSearch, type SearchLeftOutEpisode, type UnplacedDownload } from './rollup-search';
+import { planRollupSearch, sendRollupSearch, type RollupSearch, type SearchLeftOutEpisode, type UnplacedDownload } from './rollup-search';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 import { queueAwareEligible, runQueueAwareForceSearch, type ForceSearchDownload, type ForceSearchOutcome } from './queue-aware-search';
 
@@ -82,6 +82,12 @@ export interface RunForceSearchResult {
   download?: ForceSearchDownload | null;
   /** Season or show: the episodes with a copy in the queue, which were not searched (OP1563). */
   leftOut?: SearchLeftOutEpisode[];
+  /** Season or show: the seasons with a copy, by label, where only missing episodes are searched for (OP1563). */
+  missingOnly?: string[];
+  /** Season or show: in those, the episodes an open season Fix is for are searched too, on disk or not (OP1563). */
+  fixing?: boolean;
+  /** Season or show: the seasons whose search failed, by label, when another one was sent (OP1563). */
+  failed?: string[];
   /** Season or show: what was not searched because a queued download there names no episode (OP1563). */
   unplaced?: UnplacedDownload[];
 }
@@ -120,7 +126,7 @@ export async function runForceSearch(input: RunForceSearchInput): Promise<RunFor
       if (row.arrKind === 'sonarr' && row.deletedFromArrAt === null && (resolved.scope === 'season' || resolved.scope === 'show')) {
         rollup = await planRollupSearch({ db: input.db, arr: input.arr, item: row, seasonNumber: resolved.seasonNumber });
       }
-      if (rollup && rollup.episodeIds.length === 0 && rollup.seasons.length === 0) {
+      if (rollup && rollup.episodes.length === 0 && rollup.seasons.length === 0) {
         // Nothing left to search: nothing is sent, so nothing is recorded and no budget is used.
         const { leftOut, unplaced } = rollup;
         return {
@@ -130,8 +136,7 @@ export async function runForceSearch(input: RunForceSearchInput): Promise<RunFor
           fixRequestId: null,
           targetLabel: resolved.seasonNumber === null ? row.title : `Season ${resolved.seasonNumber}`,
           commandName: null,
-          leftOut,
-          unplaced,
+          ...foundThere(rollup),
         };
       }
     }
@@ -144,9 +149,22 @@ export async function runForceSearch(input: RunForceSearchInput): Promise<RunFor
     fixRequestId: null,
     targetLabel: r.targetLabel,
     commandName: r.commandName,
-    ...(rollup ? { leftOut: rollup.leftOut, unplaced: rollup.unplaced } : {}),
+    ...(rollup
+      ? {
+          ...foundThere(rollup),
+          ...(r.failedSeasons?.length ? { failed: r.failedSeasons.map((n) => `Season ${n}`) } : {}),
+        }
+      : {}),
   };
 }
+
+/** What a season's or show's plan tells the person, whether or not anything was sent. */
+const foundThere = (rollup: RollupSearch): Pick<RunForceSearchResult, 'leftOut' | 'unplaced' | 'missingOnly' | 'fixing'> => ({
+  leftOut: rollup.leftOut,
+  unplaced: rollup.unplaced,
+  ...(rollup.missingOnly.length ? { missingOnly: rollup.missingOnly.map((n) => `Season ${n}`) } : {}),
+  ...(rollup.fixing ? { fixing: true } : {}),
+});
 
 /**
  * Today's Force Search (DESIGN-005 D-17): the audited `search_requested` event, then the search command. A queue-aware
@@ -159,7 +177,7 @@ async function searchOnce(
     beforeSearch?: () => Promise<void>;
     rollup?: RollupSearch | null;
   },
-): Promise<{ eventId: string; targetLabel: string | null; commandName: string }> {
+): Promise<{ eventId: string; targetLabel: string | null; commandName: string; failedSeasons?: number[] }> {
   const db = resolveDb(input.db);
   const [item] = await db
     .select({
@@ -226,10 +244,10 @@ async function searchOnce(
   try {
     const write = input.arr.write;
     if (opts.rollup) {
-      const { episodeIds, seasons } = opts.rollup;
-      let sent = episodeIds.length > 0 ? await write.sonarr.searchEpisodes(episodeIds) : null;
-      for (const season of seasons) sent = await write.sonarr.searchSeason(item.arrItemId, season);
-      return { eventId, targetLabel, commandName: sent!.name };
+      const { sent, commandName, error } = await sendRollupSearch(write.sonarr, item.arrItemId, opts.rollup);
+      await recordRollupSent({ db: input.db, eventId, sent });
+      if (commandName === null) throw error;
+      return { eventId, targetLabel, commandName, failedSeasons: sent.failedSeasons };
     }
     const command =
       scope === 'episode'

@@ -16,6 +16,9 @@ const ID = '00000000-0000-4000-8000-000000000001';
 const TARGET = { scope: 'season' as const, seasonNumber: 2, label: 'Season 2', hasFile: true };
 const ep = (n: number, state: 'on_its_way' | 'stopped') => ({ episodeId: n, label: `S02E0${n}`, state, seasonNumber: 2 });
 
+const FIXED = { id: ID, pathTaken: 'blocklist_search', targetLabel: 'Season 2', grabBlocked: true, fileRemoved: false };
+const links = () => [...host.querySelectorAll('[data-testid$="left-out"] a')].map((a) => a.textContent);
+
 let root: Root;
 let host: HTMLElement;
 let client: QueryClient;
@@ -87,10 +90,11 @@ describe('Force Search on a season', () => {
   });
 
   it('says when nothing was searched, and follows nothing', async () => {
-    answers['fix.forceSearch'] = { outcome: 'on_its_way', leftOut: [ep(1, 'on_its_way')] };
+    answers['fix.forceSearch'] = { outcome: 'on_its_way', missingOnly: ['Season 2'], leftOut: [ep(1, 'on_its_way')] };
     await show(ForceSearchDialog);
     await press('Force search');
-    expect(host.querySelector('[role="status"]')!.textContent).toContain('Nothing was searched');
+    expect(host.querySelector('[role="status"]')!.textContent).toBe('Nothing was searched.');
+    expect(host.textContent).toContain('While a copy is in the queue, only missing episodes are searched for in Season 2.');
     expect(host.textContent).toContain('S02E01 already has a new copy on its way');
     expect(host.textContent).not.toContain('Force Search asked for');
     expect(asked).not.toContain('fix.searchProgress');
@@ -100,27 +104,38 @@ describe('Force Search on a season', () => {
 
 describe('"Search again" on a finished season Fix', () => {
   beforeEach(() => {
-    answers['fix.create'] = { id: ID, pathTaken: 'blocklist_search', targetLabel: 'Season 2', grabBlocked: true, fileRemoved: false };
+    answers['fix.create'] = FIXED;
     answers['fix.progress'] = { phase: 'nothing_found' };
   });
 
   it('says when nothing was searched, instead of following one download', async () => {
-    answers['fix.forceSearch'] = { outcome: 'on_its_way', leftOut: [ep(1, 'on_its_way')] };
+    // The Fix blocked E1's download and left out E3. E1 has its new copy on the way by now, so nothing is left to search.
+    answers['fix.create'] = { ...FIXED, leftOut: [ep(3, 'stopped')] };
+    answers['fix.forceSearch'] = { outcome: 'stopped', missingOnly: ['Season 2'], fixing: true, leftOut: [ep(1, 'on_its_way'), ep(3, 'stopped')] };
     await show(FixDialog);
     await press('Submit fix');
     await press('Search again');
     expect(host.textContent).toContain('Nothing was searched');
     expect(host.textContent).toContain('S02E01 already has a new copy on its way');
+    expect(links()).toEqual(['Ask staff']);
     expect(asked).not.toContain('fix.searchPlan');
     expect(onSearched).not.toHaveBeenCalled();
   });
 
-  it('names what the new search left out', async () => {
-    answers['fix.forceSearch'] = { outcome: 'searched', leftOut: [ep(1, 'on_its_way')] };
+  it.each([['the classic dialog', false], ['the Repair Guide', true]])('%s names what the new search left out in place of what the Fix did', async (_name, guideOn) => {
+    answers['fix.guideConfig'] = { ...(answers['fix.guideConfig'] as object), guideOn };
+    answers['fix.create'] = { ...FIXED, leftOut: [ep(3, 'stopped')] };
+    answers['fix.forceSearch'] = { outcome: 'searched', missingOnly: ['Season 2'], fixing: true, leftOut: [ep(3, 'stopped')] };
     await show(FixDialog);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    for (let i = 0; i < 4 && !host.textContent!.includes('Submit fix'); i += 1) await press('Next');
     await press('Submit fix');
+    expect(host.querySelectorAll('[data-testid="fix-left-out"]')).toHaveLength(1);
     await press('Search again');
-    expect(host.textContent).toContain('S02E01 already has a new copy on its way, so it was not searched again.');
+    expect(host.querySelectorAll('[data-testid="fix-left-out"]')).toHaveLength(0);
+    expect(links()).toEqual(['Ask staff']);
+    expect(host.textContent).toContain('its download has stopped, so it was not searched again.');
+    expect(host.textContent).toContain('only missing episodes and the ones being fixed are searched for in Season 2.');
     expect(onSearched).toHaveBeenCalled();
   });
 });

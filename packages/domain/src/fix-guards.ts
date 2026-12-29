@@ -279,6 +279,17 @@ export function leftOutEpisodeIds(actions: readonly FixActionEntry[]): number[] 
     .map((e) => e.episodeId);
 }
 
+/** The steps that name the episodes on disk a season Fix acts on: those it looked up, marked or deleted a file of. */
+const ACTED_ON_STEPS = new Set(['resolve_grab', 'mark_failed', 'delete_file']);
+
+/** The episodes on disk a season Fix's audit trail says it acts on (OP1563). */
+export function actedOnEpisodeIds(actions: readonly FixActionEntry[]): number[] {
+  return actions
+    .filter((a) => ACTED_ON_STEPS.has(a.step))
+    .flatMap((a) => [a.episodeId, ...(Array.isArray(a.episodeIds) ? (a.episodeIds as unknown[]) : [])])
+    .filter((id): id is number => typeof id === 'number');
+}
+
 /** One download behind on-disk episodes: its first grab record (the one marked), and every on-disk episode it backs. */
 export interface BackingDownload {
   downloadKey: string;
