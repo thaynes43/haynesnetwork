@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.132.0](https://github.com/thaynes43/haynesnetwork/compare/v0.131.0...v0.132.0) (2026-12-29)
+
+
+### Features
+
+* read-only plan for a one-press episode fix, with its design ([#1119](https://github.com/thaynes43/haynesnetwork/issues/1119)) ([b754578](https://github.com/thaynes43/haynesnetwork/commit/b754578ddfc6538e107bf92611ea5f3999c0c5c4))
+
+
+### Bug Fixes
+
+* a season fix leaves alone what is already downloading, and never overlaps an episode fix ([#1121](https://github.com/thaynes43/haynesnetwork/issues/1121)) ([0a9b464](https://github.com/thaynes43/haynesnetwork/commit/0a9b46414f6010dd1f36c8c513971ad16d612429))
+* force search on a season or show leaves out what is already downloading ([#1122](https://github.com/thaynes43/haynesnetwork/issues/1122)) ([c28b3cb](https://github.com/thaynes43/haynesnetwork/commit/c28b3cbc92f37da4b455b56abe4cba399447039d))
+
 ## [0.131.0](https://github.com/thaynes43/haynesnetwork/compare/v0.130.1...v0.131.0) (2026-12-29)
 
 
