@@ -398,6 +398,76 @@ test('a book with one format in the library looks for the other only, and says s
   }
 });
 
+for (const [format, other, work, title] of [
+  ['ebook', 'audiobook', 'OL600W', 'The Quiet Orchard'],
+  ['audiobook', 'ebook', 'OL700W', 'The Long Harbour'],
+] as const) {
+  test(`an older ${format}-only request offers Request book for the ${other}, and one press adds it`, async ({
+    page,
+  }) => {
+    const env = readRuntimeEnv();
+    const Name = (f: string) => f[0]!.toUpperCase() + f.slice(1);
+    await post(`${env.OPENLIBRARY_BASE_URL}/_stub/state`, {
+      docs: [
+        ...STUB_OPENLIBRARY_DOCS,
+        {
+          key: `/works/${work}`,
+          title,
+          author_name: ['Alex Example'],
+          language: ['eng'],
+          editions: { docs: [] },
+        },
+      ],
+    });
+    try {
+      await signIn(page, 'admin');
+      run(
+        'e2e/support/seed-list-request.ts',
+        STUB_USERS.admin.email,
+        work,
+        format,
+        title,
+        'Alex Example',
+      );
+      // My requests: the older format reads its request; the landed placeholder never reads as the other.
+      await open(page, '/integrations/book-lists?tab=requests');
+      await expect(row(page, work).getByTestId(`format-${format}`)).toHaveText(
+        `${Name(format)}: Looking for it`,
+      );
+      await expect(row(page, work).getByTestId(`format-${other}`)).toHaveText(
+        `${Name(other)}: not requested yet`,
+      );
+      await expect(row(page, work).getByRole('button')).toHaveCount(0);
+
+      await tab(page, 'find');
+      await search(page, title);
+      const book = row(page, work);
+      await expect(book.getByTestId(`format-${format}`)).toHaveText(
+        `${Name(format)}: Looking for it`,
+      );
+      await expect(book.getByTestId(`format-${other}`)).toHaveCount(0);
+      const button = book.getByTestId('request-book');
+      await expect(button).toHaveAttribute('data-formats', other);
+      await expect(note(book)).toHaveText(
+        `The ${format} is already requested, so Request book adds the ${other}.`,
+      );
+      await button.scrollIntoViewIfNeeded();
+      const before = await boxOf(button);
+      await button.click();
+      const added = book.getByTestId(`format-${other}`);
+      await expect(added).toHaveText(`${Name(other)}: Looking for it`);
+      expectSameBox(await boxOf(added), before);
+      await expect(note(book)).toHaveText(`Requested. We’ll look for the ${other}.`);
+      await tab(page, 'requests');
+      await expect(row(page, work).getByTestId(`format-${other}`)).toHaveText(
+        `${Name(other)}: Looking for it`,
+      );
+    } finally {
+      await post(`${env.OPENLIBRARY_BASE_URL}/_stub/reset`);
+    }
+  });
+}
+
 test('fits a phone and a desktop in every tab', async ({ page }) => {
   await signIn(page, 'reader');
   for (const size of [

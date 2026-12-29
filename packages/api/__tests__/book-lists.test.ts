@@ -358,6 +358,51 @@ describe('bookLists.request', () => {
     }
   });
 
+  it.each(['ebook', 'audiobook'] as const)(
+    'an older %s-only request leaves its other format open to request, then a press fills it',
+    async (format) => {
+      const other = format === 'ebook' ? 'audiobook' : 'ebook';
+      const { listId } = await one.bookLists.addItem({ book });
+      await t.db.transaction((tx) =>
+        insertBookRequest(
+          tx,
+          { writer: 'fixture', reason: 'list_want_minted', actor: 'user', actorUserId: oneId },
+          {
+            origin: 'list',
+            listUserId: oneId,
+            listWorkKey: book.workKey,
+            listFormat: format,
+            title: book.title,
+            author: book.authors.join(', '),
+            ebookStatus: format === 'ebook' ? 'requested' : 'landed',
+            audioStatus: format === 'audiobook' ? 'requested' : 'landed',
+          },
+        ),
+      );
+      const open = { label: null, libraryItemId: null };
+      // The landed placeholder is not availability: the other slot carries no state, so the page offers the button.
+      expect((await one.bookLists.requests())[0]!.formats).toEqual({
+        [format]: { requested: true, ...both },
+        [other]: { requested: false, ...open },
+      });
+      expect((await one.bookLists.list({ listId })).items[0]!.states).toEqual({
+        [format]: both,
+        [other]: open,
+      });
+      const found = await one.bookLists.search({ mode: 'title', title: 'paper moon' });
+      expect(found.outcome === 'ok' && found.books[0]!.states).toEqual({
+        [format]: both,
+        [other]: open,
+      });
+      await one.bookLists.request({ workKey: book.workKey });
+      expect((await one.bookLists.requests())[0]!.formats).toEqual({
+        [format]: { requested: true, ...both },
+        [other]: { requested: true, ...both },
+      });
+      expect(await rowsOf(oneId)).toHaveLength(2);
+    },
+  );
+
   it('a one-format request from before ADR-128 shows its other format from the library, linked only for Books', async () => {
     await syncBooks({
       db: t.db,

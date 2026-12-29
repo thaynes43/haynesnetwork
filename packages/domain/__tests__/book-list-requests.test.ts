@@ -176,6 +176,20 @@ async function legacyRequest(
     ),
   ))!;
 }
+const otherOf = (format: Format): Format => (format === 'ebook' ? 'audiobook' : 'ebook');
+const statusKey = (format: Format) => (format === 'ebook' ? 'ebookStatus' : 'audioStatus');
+/** The mirror holding this one format of the book: an Audiobookshelf audiobook, or a Kavita series that holds it. */
+async function holdInLibrary(format: Format) {
+  return library(
+    format === 'audiobook'
+      ? {}
+      : {
+          source: 'kavita',
+          mediaKind: 'book',
+          attrs: { heldBooks: [{ title: book.title, author: book.authors[0], isbn: null }] },
+        },
+  );
+}
 async function library(overrides: Partial<typeof booksItems.$inferInsert> = {}) {
   const [item] = await t.db
     .insert(booksItems)
@@ -270,14 +284,36 @@ describe('native lists and request boundary (D-03/D-04)', () => {
     expect(a.ebook).toMatchObject({ ebookStatus: 'requested', audioStatus: 'landed' });
     expect(a.audiobook).toMatchObject({ ebookStatus: 'landed', audioStatus: 'requested' });
   });
-  it('a press on a one-format request adds only the missing format and leaves the old row alone', async () => {
-    const old = await legacyRequest('ebook');
-    await addBookListItem({ db: t.db, userId, book });
-    const rows = await requestListBook({ db: t.db, userId, workKey: book.workKey });
-    expect(rows.ebook).toEqual(old);
-    expect(rows.audiobook).toMatchObject({ listFormat: 'audiobook', audioStatus: 'requested' });
-    expect(await getListRequests({ db: t.db, userId })).toHaveLength(2);
-  });
+  it.each(['ebook', 'audiobook'] as const)(
+    'a press on an older %s-only request adds only the missing format and leaves the old row alone',
+    async (format) => {
+      const other = otherOf(format);
+      const old = await legacyRequest(format);
+      await addBookListItem({ db: t.db, userId, book });
+      const press = () => requestListBook({ db: t.db, userId, workKey: book.workKey });
+      const rows = await press();
+      expect(rows[format]).toEqual(old);
+      expect(await request(format)).toEqual(old);
+      expect(rows[other]).toMatchObject({
+        listFormat: other,
+        [statusKey(other)]: 'requested',
+        [statusKey(format)]: 'landed',
+      });
+      const looking = { label: 'Looking for it', libraryItemId: null };
+      expect((await getListBookStates({ db: t.db, userId, works: [book] }))[book.workKey]).toEqual({
+        [format]: { ...looking, requestId: old.id },
+        [other]: { ...looking, requestId: rows[other].id },
+      });
+      expect((await getListRequestViews({ db: t.db, userId }))[0]!.formats).toMatchObject({
+        [format]: { requestId: old.id, state: looking },
+        [other]: { requestId: rows[other].id, state: looking },
+      });
+      // A second press adds nothing: the same two rows, and one mint each.
+      expect(await press()).toEqual(rows);
+      expect(await getListRequests({ db: t.db, userId })).toHaveLength(2);
+      expect(await t.db.select().from(bookRequestEvents)).toHaveLength(2);
+    },
+  );
   it('requires membership and refuses known non-English works without a request', async () => {
     await expect(
       requestListBook({ db: t.db, userId, workKey: book.workKey }),
@@ -419,6 +455,16 @@ describe('hand-off, push and reconcile (D-05)', () => {
       expect(await request(format === 'ebook' ? 'audiobook' : 'ebook')).toMatchObject({
         llBookId: null,
         [format === 'ebook' ? 'audioStatus' : 'ebookStatus']: 'landed',
+      });
+      // The held format reads the mirror; the one looked for reads its request.
+      const [item] = await t.db.select().from(booksItems);
+      const held = otherOf(format);
+      const states = (await getListBookStates({ db: t.db, userId, works: [book] }))[book.workKey]!;
+      expect(states[held]).toMatchObject({ label: 'In your library', libraryItemId: item!.id });
+      expect(states[format]).toMatchObject({ label: 'Looking for it', libraryItemId: null });
+      expect((await getListRequestViews({ db: t.db, userId }))[0]!.formats).toMatchObject({
+        [held]: { state: { label: 'In your library', libraryItemId: item!.id } },
+        [format]: { state: { label: 'Looking for it' } },
       });
     },
   );
@@ -1069,28 +1115,44 @@ describe('getListRequestViews', () => {
       },
     ]);
   });
-  it('a request from before ADR-128 shows its one format; the other reads the library or nothing', async () => {
-    const old = await legacyRequest('ebook');
-    const view = async () => (await getListRequestViews({ db: t.db, userId }))[0]!;
-    expect((await view()).formats).toEqual({
-      ebook: {
-        requestId: old.id,
-        requestedAt: old.createdAt,
-        state: { label: 'Looking for it', libraryItemId: null, requestId: old.id },
-      },
-      audiobook: {
+  it.each(['ebook', 'audiobook'] as const)(
+    'an older %s-only request shows its one format; the landed placeholder never reads as the other',
+    async (format) => {
+      const other = otherOf(format);
+      const old = await legacyRequest(format);
+      expect(old[statusKey(other)]).toBe('landed');
+      const view = async () => (await getListRequestViews({ db: t.db, userId }))[0]!;
+      const states = async () =>
+        (await getListBookStates({ db: t.db, userId, works: [book] }))[book.workKey]!;
+      const nothing = { label: null, libraryItemId: null, requestId: null };
+      expect((await view()).formats).toEqual({
+        [format]: {
+          requestId: old.id,
+          requestedAt: old.createdAt,
+          state: { label: 'Looking for it', libraryItemId: null, requestId: old.id },
+        },
+        [other]: { requestId: null, requestedAt: null, state: nothing },
+      });
+      expect(await states()).toEqual({
+        [format]: { label: 'Looking for it', libraryItemId: null, requestId: old.id },
+        [other]: nothing,
+      });
+      // Its own format moving on, with a LazyLibrarian book, changes only its own slot: never "Arriving" for the other.
+      await setStatus(old.id, { [statusKey(format)]: 'grabbed', llBookId: volume.volumeId });
+      expect((await view()).formats[other]).toEqual({
         requestId: null,
         requestedAt: null,
-        state: { label: null, libraryItemId: null, requestId: null },
-      },
-    });
-    const held = await library();
-    expect((await view()).formats.audiobook.state).toEqual({
-      label: 'In your library',
-      libraryItemId: held.id,
-      requestId: null,
-    });
-  });
+        state: nothing,
+      });
+      expect((await states())[other]).toEqual(nothing);
+      expect((await states())[format]).toMatchObject({ label: 'Downloading' });
+      // Only the mirror can fill the other slot, and then it says so, still with no request.
+      const held = await holdInLibrary(other);
+      const inLibrary = { label: 'In your library', libraryItemId: held.id, requestId: null };
+      expect((await view()).formats[other].state).toEqual(inLibrary);
+      expect((await states())[other]).toEqual(inLibrary);
+    },
+  );
   it('two people asking for the same work never see each other', async () => {
     const mine = await press();
     const theirs = await legacyRequest('audiobook', otherId);
@@ -1149,61 +1211,101 @@ describe('getListRequestViews', () => {
 });
 
 describe('ADR-128: every list request looks for both formats', () => {
-  it('the pass adds the other format to a one-format request once, copied from it, without changing it', async () => {
-    const work = { ...book, authors: ['Sarah J. Maas', 'Another Writer'], coverId: 7 };
-    const old = await legacyRequest('ebook', userId, work);
-    const before = await request('ebook');
-    expect(await fillListRequestTwins({ db: t.db, rows: [before] })).toBe(1);
-    expect(await fillListRequestTwins({ db: t.db, rows: [before] })).toBe(0);
-    expect(await request('ebook')).toEqual(before);
-    const twin = await request('audiobook');
-    expect(twin).toMatchObject({
-      origin: 'list',
-      listUserId: userId,
-      listWorkKey: work.workKey,
-      listFormat: 'audiobook',
-      listIsbn13: old.listIsbn13,
-      title: old.title,
-      author: old.author,
-      ebookStatus: 'landed',
-      audioStatus: 'requested',
-      llBookId: null,
-    });
-    const [mint] = await t.db
-      .select()
-      .from(bookRequestEvents)
-      .where(eq(bookRequestEvents.requestId, twin.id));
-    expect(mint).toMatchObject({
-      kind: 'mint',
-      reason: 'list_twin_minted',
-      actor: 'sync',
-      actorUserId: null,
-      detail: { authors: work.authors, coverId: 7, twinOf: old.id },
-    });
-    // Two runs, still two rows and one twin mint.
-    const f = fixture();
-    const first = await runListBookRequests({ db: t.db, ...f, now });
-    const second = await runListBookRequests({ db: t.db, ...f, now });
-    expect([first.twins, second.twins]).toEqual([0, 0]);
-    expect(await getListRequests({ db: t.db, userId })).toHaveLength(2);
-    expect(
-      await t.db
+  it.each(['ebook', 'audiobook'] as const)(
+    'the pass adds the other format to an older %s-only request once, copied from it, without changing it',
+    async (format) => {
+      const other = otherOf(format);
+      const work = { ...book, authors: ['Sarah J. Maas', 'Another Writer'], coverId: 7 };
+      const old = await legacyRequest(format, userId, work);
+      const before = await request(format);
+      expect(await fillListRequestTwins({ db: t.db, rows: [before] })).toBe(1);
+      expect(await fillListRequestTwins({ db: t.db, rows: [before] })).toBe(0);
+      expect(await request(format)).toEqual(before);
+      const twin = await request(other);
+      expect(twin).toMatchObject({
+        origin: 'list',
+        listUserId: userId,
+        listWorkKey: work.workKey,
+        listFormat: other,
+        listIsbn13: old.listIsbn13,
+        title: old.title,
+        author: old.author,
+        [statusKey(format)]: 'landed',
+        [statusKey(other)]: 'requested',
+        llBookId: null,
+      });
+      const [mint] = await t.db
         .select()
         .from(bookRequestEvents)
-        .where(eq(bookRequestEvents.reason, 'list_twin_minted')),
-    ).toHaveLength(1);
-  });
-  it('a run fills a one-format request and then looks for both, with one search', async () => {
-    await legacyRequest('ebook');
-    const f = fixture([]);
-    const report = await runListBookRequests({ db: t.db, ...f, now });
-    await runListBookRequests({ db: t.db, ...f, now });
-    expect(report).toMatchObject({ twins: 1, examined: 2, pushed: 2, failed: 0 });
-    expect(f.add).toHaveBeenCalledTimes(1);
-    expect(f.queue.mock.calls.map(([, format]) => format).sort()).toEqual(['audiobook', 'ebook']);
-    expect(f.search).toHaveBeenCalledTimes(1);
-    expect(await getListRequests({ db: t.db, userId })).toHaveLength(2);
-  });
+        .where(eq(bookRequestEvents.requestId, twin.id));
+      expect(mint).toMatchObject({
+        kind: 'mint',
+        reason: 'list_twin_minted',
+        actor: 'sync',
+        actorUserId: null,
+        detail: { authors: work.authors, coverId: 7, twinOf: old.id },
+      });
+      // Two runs, still two rows and one twin mint.
+      const f = fixture();
+      const first = await runListBookRequests({ db: t.db, ...f, now });
+      const second = await runListBookRequests({ db: t.db, ...f, now });
+      expect([first.twins, second.twins]).toEqual([0, 0]);
+      expect(await getListRequests({ db: t.db, userId })).toHaveLength(2);
+      expect(
+        await t.db
+          .select()
+          .from(bookRequestEvents)
+          .where(eq(bookRequestEvents.reason, 'list_twin_minted')),
+      ).toHaveLength(1);
+    },
+  );
+  it.each(['ebook', 'audiobook'] as const)(
+    'a run fills an older %s-only request and then looks for both, with one search, once over two runs',
+    async (format) => {
+      const old = await legacyRequest(format);
+      const f = fixture([]);
+      const first = await runListBookRequests({ db: t.db, ...f, now });
+      const second = await runListBookRequests({ db: t.db, ...f, now });
+      expect(first).toMatchObject({ twins: 1, examined: 2, pushed: 2, failed: 0 });
+      expect(second.twins).toBe(0);
+      const rows = await getListRequests({ db: t.db, userId });
+      expect(rows.map((r) => r.listFormat).sort()).toEqual(['audiobook', 'ebook']);
+      expect(rows.find((r) => r.listFormat === format)!.id).toBe(old.id);
+      const twins = await t.db
+        .select()
+        .from(bookRequestEvents)
+        .where(eq(bookRequestEvents.reason, 'list_twin_minted'));
+      expect(twins).toHaveLength(1);
+      expect(twins[0]!.requestId).toBe(rows.find((r) => r.listFormat === otherOf(format))!.id);
+      expect(f.add).toHaveBeenCalledTimes(1);
+      expect(f.queue.mock.calls.map(([, queued]) => queued).sort()).toEqual(['audiobook', 'ebook']);
+      expect(f.search).toHaveBeenCalledTimes(1);
+    },
+  );
+  it.each(['ebook', 'audiobook'] as const)(
+    'a press and the pass adding the twin at the same moment on an older %s-only request leave two rows',
+    async (format) => {
+      const other = otherOf(format);
+      const old = await legacyRequest(format);
+      await addBookListItem({ db: t.db, userId, book });
+      const [pressed, added] = await Promise.all([
+        requestListBook({ db: t.db, userId, workKey: book.workKey }),
+        fillListRequestTwins({ db: t.db, rows: [old] }),
+      ]);
+      const rows = await getListRequests({ db: t.db, userId });
+      expect(rows.map((r) => r.listFormat).sort()).toEqual(['audiobook', 'ebook']);
+      expect(pressed[format]).toEqual(old);
+      expect(pressed[other].id).toBe(rows.find((r) => r.listFormat === other)!.id);
+      // Whichever won, the missing format was minted exactly once.
+      expect([0, 1]).toContain(added);
+      expect(
+        await t.db
+          .select()
+          .from(bookRequestEvents)
+          .where(eq(bookRequestEvents.requestId, pressed[other].id)),
+      ).toHaveLength(1);
+    },
+  );
   it('a parked one-format request spawns no twin', async () => {
     await legacyRequest('ebook', userId, book, { unroutableReason: 'wrong_volume' });
     const f = fixture([]);
