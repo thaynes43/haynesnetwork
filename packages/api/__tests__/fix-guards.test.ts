@@ -35,7 +35,7 @@ import {
   wireShape,
   type TestDb,
 } from './helpers';
-import { episodeJson, historyPage, stubArrBundle, type ArrStubRoute } from './arr-stubs';
+import { episodeJson, historyPage, importHistoryJson, stubArrBundle, type ArrStubRoute } from './arr-stubs';
 
 const arrFixture = (name: string): unknown =>
   JSON.parse(readFileSync(new URL(`../../arr/__fixtures__/${name}.json`, import.meta.url), 'utf8'));
@@ -247,6 +247,9 @@ function seasonHistory() {
     { id: 801, eventType: 'grabbed', date: '2026-09-01T00:00:00Z', downloadId: 'PACK', episodeId: E(1), sourceTitle: 'Show.S01.1080p.WEB-DL-PK' },
     { id: 802, eventType: 'grabbed', date: '2026-09-01T00:00:00Z', downloadId: 'PACK', episodeId: E(2), sourceTitle: 'Show.S01.1080p.WEB-DL-PK' },
     { id: 803, eventType: 'grabbed', date: '2026-09-02T00:00:00Z', downloadId: 'SOLO3', episodeId: E(3), sourceTitle: 'Show.S01E03.1080p.WEB-DL-AB' },
+    ...[1, 2, 3].map((n) =>
+      importHistoryJson(810 + n, '2026-09-03T00:00:00Z', { episodeId: E(n), fileId: 9000 + n, downloadId: n === 3 ? 'SOLO3' : 'PACK' }),
+    ),
   ];
 }
 

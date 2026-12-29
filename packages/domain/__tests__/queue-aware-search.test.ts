@@ -244,6 +244,8 @@ describe('queue-aware Force Search (DESIGN-055 D-07)', () => {
     expect(plan).toMatchObject({ state: 'on_its_way', download: { progress: 0.5 } });
     const result = await runForceSearch({ db: t.db, arr: arr.bundle, requesterId: memberId, ...target() });
     expect(result).toMatchObject({ outcome: 'on_its_way', eventId: null, repairRequestId: null });
+    // OP1559: the answer carries the download, so "Search again" can show it.
+    expect(result.download).toEqual(plan.download);
     expect(arr.commands()).toEqual([]);
   });
 

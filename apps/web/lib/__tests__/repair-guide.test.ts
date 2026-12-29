@@ -8,6 +8,7 @@ import {
   GUIDE_REASON_LABELS,
   confirmFieldsFor,
   confirmLabelFor,
+  fixDoneLead,
   episodeReplacementChoice,
   filesLacking,
   firstGuideStep,
@@ -79,6 +80,11 @@ const blocklistPlan = (packCost: number): GuidePlan => ({
   digest: 'def456def456',
 });
 
+const searchOnlyPlan = (): GuidePlan => ({
+  ...(blocklistPlan(0) as Extract<GuidePlan, { kind: 'blocklist' }>),
+  grab: null,
+  grabState: 'unknown',
+});
 const seasonPlan = (marks: number, actionable = marks > 0): GuidePlan => ({
   kind: 'season',
   seasonNumber: 1,
@@ -203,6 +209,7 @@ describe('the preview: refusals, gone lines and the confirm', () => {
     expect(goneLinesFor(blocklistPlan(2)).map((l) => l.key)).toEqual(['block:801', 'pack:801']);
     expect(goneLinesFor(blocklistPlan(1))[1]!.text).toMatch(/the 1 other episode it holds too/);
     expect(goneLinesFor(seasonPlan(2)).map((l) => l.key)).toEqual(['block:900', 'block:901']);
+    expect(goneLinesFor(searchOnlyPlan())).toEqual([]); // no download to mark, so nothing is gone
     expect(goneLinesFor(null)).toEqual([]);
   });
 
@@ -210,6 +217,7 @@ describe('the preview: refusals, gone lines and the confirm', () => {
     expect(confirmLabelFor(deletePlan('ok'))).toBe('Delete it and search again');
     expect(confirmLabelFor(deletePlan('ok', false))).toBe('Search again');
     expect(confirmLabelFor(blocklistPlan(0))).toBe('Block it and search again');
+    expect(confirmLabelFor(searchOnlyPlan())).toBe('Search again');
     expect(confirmLabelFor(seasonPlan(3))).toBe('Block 3 downloads and search again');
     expect(confirmLabelFor(null)).toBe('Submit fix');
   });
@@ -343,5 +351,38 @@ describe('Wrong language, language-aware (DESIGN-055 D-08, PLAN-077 P6)', () => 
     const none = languagePlan('no_language_release');
     expect(refusalFor(none, P6)).toBe('no_language_release');
     expect(goneLinesFor(none)).toEqual([]);
+  });
+});
+
+describe('OP1559: what a finished Fix says it did', () => {
+  const lead = (o: Partial<Parameters<typeof fixDoneLead>[0]>) =>
+    fixDoneLead({ pathTaken: 'blocklist_search', grabbedRelease: null, language: null, ...o });
+
+  it('names only what was done', () => {
+    expect(lead({ grabBlocked: true, fileRemoved: false })).toBe('The bad release is blocked. The status below shows how the search for a replacement is going.');
+    expect(lead({ pathTaken: 'delete_search', grabBlocked: false, fileRemoved: true })).toMatch(/^The old file was removed\. /);
+    expect(lead({ pathTaken: 'delete_search', grabBlocked: true, fileRemoved: true })).toMatch(/^The bad release is blocked and the old file was removed\. /);
+    expect(lead({ grabBlocked: false, fileRemoved: false })).toMatch(/^Nothing was removed or blocked\. /);
+  });
+
+  it('a season Fix carries no detail, so its path speaks', () => {
+    expect(lead({})).toMatch(/^The bad release is blocked\. /);
+    expect(lead({ pathTaken: 'delete_search' })).toMatch(/^The old file was removed\. /);
+  });
+
+  it('a release that was grabbed, and subtitles', () => {
+    expect(lead({ pathTaken: 'delete_search', grabBlocked: true, fileRemoved: true, grabbedRelease: 'X', language: 'English' })).toBe(
+      'The old file was removed, and the release with English audio was sent to download.',
+    );
+    expect(lead({ pathTaken: 'delete_search', grabBlocked: false, fileRemoved: false, grabbedRelease: 'X', language: 'English' })).toBe(
+      'The release with English audio was sent to download.',
+    );
+    expect(lead({ pathTaken: 'bazarr_subtitle' })).toBe('Bazarr is searching for subtitles. The video file is untouched.');
+  });
+
+  it('never says a search is still running, since the result may already be known', () => {
+    for (const o of [{ grabBlocked: true }, { fileRemoved: true }, { grabBlocked: false, fileRemoved: false }]) {
+      expect(lead(o)).not.toMatch(/is running|on its way|—/);
+    }
   });
 });

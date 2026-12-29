@@ -25,7 +25,9 @@ import { assertFixAllowed } from './fix-requests';
 import { guardArrCall, listMediaChildren } from './media-children';
 import { resolveFixTarget } from './action-scope';
 import {
+  assertNoCopyOnItsWay,
   fileIdentity,
+  grabsBehindFiles,
   planDigest,
   planFile,
   planRelease,
@@ -43,6 +45,7 @@ import {
   arrSearchesAfterMarkFailed,
   audioLanguageName,
   canonicalLanguageCode,
+  fileGrab,
   latestGrabsByEpisode,
   packCost,
   releaseHasLanguage,
@@ -231,11 +234,12 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
     }
     const latest = latestGrabsByEpisode(history);
     const onDisk = children.filter((c) => c.hasFile).map((c) => c.arrChildId);
-    const last = latest.get(target.episodeId);
-    const cost = packCost(latest, onDisk, target.episodeId);
-    if (last && cost.length === 0) {
-      grab = { grabId: last.grabId, sourceTitle: last.sourceTitle, releaseSource: last.releaseSource };
-    } else if (last) {
+    // DESIGN-005 D-15 (OP1559): only the download the current file came from, and not twice.
+    const own = fileGrab(history, { episodeId: target.episodeId, fileId: child?.episodeFileId ?? null });
+    const cost = own.grab ? packCost(grabsBehindFiles(history, latest, children), onDisk, target.episodeId) : [];
+    if (own.state === 'known' && cost.length === 0) {
+      grab = { grabId: own.grab.grabId, sourceTitle: own.grab.sourceTitle, releaseSource: own.grab.releaseSource };
+    } else if (cost.length > 0) {
       packKept = cost.map((id) => ({ episodeId: id, label: children.find((c) => c.arrChildId === id)?.label ?? `Episode ${id}` }));
     }
     if (file) current = fileIdentity(file, history);
@@ -349,13 +353,19 @@ export async function previewRepairPlan(
     !languagePlanApplies({ wantedLanguage: input.wantedLanguage, remedies: input.remedies })
   ) return previewFix(input);
   const db = resolveDb(input.db);
-  const [item] = await db.select({ id: mediaItems.id, arrKind: mediaItems.arrKind }).from(mediaItems).where(eq(mediaItems.id, input.mediaItemId));
+  const [item] = await db.select({ id: mediaItems.id, arrKind: mediaItems.arrKind, arrItemId: mediaItems.arrItemId }).from(mediaItems).where(eq(mediaItems.id, input.mediaItemId));
   if (!item) throw new NotFoundError(`Media item ${input.mediaItemId} not found`);
   if (item.arrKind !== 'sonarr' && item.arrKind !== 'radarr') return previewFix(input);
   const resolved = resolveFixTarget(item.arrKind, {
     scope: input.scope,
     targetChildId: input.targetChildId,
     seasonNumber: input.seasonNumber,
+  });
+  await assertNoCopyOnItsWay(input.arr, {
+    arrKind: item.arrKind,
+    arrItemId: item.arrItemId,
+    scope: resolved.scope,
+    episodeId: resolved.targetChildId,
   });
   await assertFixAllowed({
     db: input.db,

@@ -300,8 +300,9 @@ describe('the outcome line (D-07)', () => {
     expect(outcomeText({ outcome: 'on_its_way', removeWhy: null, targetLabel: t })).toBe(
       'Already on its way.',
     );
-    expect(outcomeText({ outcome: 'searched', removeWhy: null, targetLabel: t })).toContain(
-      'search is running',
+    expect(outcomeText({ outcome: 'searched', removeWhy: null, targetLabel: t })).toBe(
+      // OP1559: true before and after the result is known, because the live status under it says the rest.
+      `Force Search asked for ${t}. The status below shows what it finds.`,
     );
   });
 

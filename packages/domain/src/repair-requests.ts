@@ -21,7 +21,7 @@ import {
   type RepairRequestStatus,
   type Transaction,
 } from '@hnet/db';
-import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, notInArray, sql } from 'drizzle-orm';
 import {
   FixAlreadyOpenError,
   FixRateLimitError,
@@ -158,6 +158,8 @@ async function findOpenFixForRepair(
       and(
         eq(fixRequests.mediaItemId, grain.mediaItemId),
         inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+        // DESIGN-005 D-19 (OP1559): a subtitle request touches no file, so it never holds up a repair.
+        ne(fixRequests.reason, 'missing_subtitles'),
         grainMatch,
       ),
     )
@@ -216,15 +218,11 @@ export async function createRepairRequest(input: CreateRepairRequestInput): Prom
       openCheckOptions(input.kind, input.scope),
     );
     if (openRepair) {
-      throw new FixAlreadyOpenError(
-        `An open repair (${openRepair.id}) already targets this ${input.scope === 'item' ? 'item' : 'season'}`,
-      );
+      throw new FixAlreadyOpenError(`A repair for this ${input.scope === 'item' ? 'movie' : 'season'} is already open.`);
     }
     const openFix = input.kind === 'audio_preference' ? undefined : await findOpenFixForRepair(tx, grain);
     if (openFix) {
-      throw new FixAlreadyOpenError(
-        `An open fix (${openFix.id}) already targets this ${input.scope === 'item' ? 'item' : 'season'}`,
-      );
+      throw new FixAlreadyOpenError(`A fix for this ${input.scope === 'item' ? 'movie' : 'season'} is already open.`);
     }
 
     const created: FixActionEntry = {

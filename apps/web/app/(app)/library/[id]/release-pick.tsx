@@ -16,7 +16,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { MediaAction, ProgressMeter } from '@hnet/ui';
 import { trpc } from '@/lib/trpc-client';
-import { appCodeOf, describeMutationError } from '@/lib/app-error';
+import { appCodeOf, describeGuideError } from '@/lib/app-error';
 import { progressPercent } from '@/lib/force-search-guide';
 import {
   ASK_STAFF_LABEL,
@@ -94,7 +94,7 @@ function errorText(err: unknown): string {
   if (appCodeOf(err) === 'FIX_ALREADY_OPEN') {
     return 'Another repair for this is still open. Give it a little while to finish, then try again.';
   }
-  return describeMutationError(err);
+  return describeGuideError(err);
 }
 
 export function ReleasePick({

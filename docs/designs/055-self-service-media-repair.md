@@ -4,7 +4,7 @@
   approved in PLAN-077's order, one phase per release, each verified live before the next)
 - **Implementation amendment, 2026-10-14:** driving-agent design review authorized P4 decision 40 implementation
   at 09:36Z. This is not a new owner ADR ruling or approval for live execution. Accepted ADRs stay unchanged.
-- **Last updated:** 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
+- **Last updated:** 2026-12-29 (OP1559, the small dead ends: D-02, D-06, D-07, D-09 and D-15). Before that 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
   missing, is a pick for all of them). Before that 2026-10-13 (P4 decision 25, issue #928: the staff Second-Copy Fix). Before that 2026-10-13 (P5 decision 15: another movie's release is refused; P5 decisions 1-14 after D-06: the Release Pick as built, the season list narrowed to the episode, Q-07's override half resolved, the Release List, the open check per episode, the follow-through). Before that 2026-10-13 (P4 decisions 18 to 24, the owner's ruling on Q-11: staff's Season Re-map puts every file of a season where its own name says, passing cycles through a parking episode, after a Plex check, a watch-state check and an evidence spot-check). Before that 2026-10-13 (Q-10 ruled A, ADR-113: the Mislabel Block's mislabelled-name terms, D-05 "Q-10 ruling decisions"). Before that 2026-10-13 (P4 decisions after D-05: the Episode Re-map as built, no discard, the Title Check and the Mislabel Block as built; decisions 15 to 17: a flag the person cannot act on goes to staff, a library's own names are no evidence, staff run the re-map from the cluster). Before that 2026-10-12 (P3 decisions after D-11: the Seerr Issue mirror, the title page reports, the `/r/seerr/<id>` link, the admin list and Activity's Import Check row; P2 decisions in D-02, D-05 and D-07; P1 decisions in D-08 and D-09; D-12 and Q-04 and Q-09 amended: the readiness gate is the owner's judgment, ADR-112)
 - **Satisfies:** PRD-001 R-262..R-271, US-18, US-19, AC-40..AC-45; governed by ADR-109 (repair in place), ADR-110
   (episode-title evidence; amended by ADR-113, mislabelled-name terms), ADR-111 (Seerr issue bridge and readiness gate). Extends DESIGN-005 (Fix D-15, Force Search
@@ -91,6 +91,9 @@ at L2. App usage: 2 Fix requests in 90 days (one person), 1 Helpdesk ticket ever
   replacement on S01E02 would otherwise block importing S01E10 for up to 48 hours). The writer can also take the
   season's episode ids, for a remedy that moves files across the season (P4's re-map). `release_list_requested` arrives
   with P5 (P5 decision 8), and P5 narrows the open check for an episode remedy to its episode (P5 decision 6). The `refused` status exists but P2 never writes it: every refusal is thrown before the row, as in P1.
+- **Amended 2026-12-29 (OP1559).** The open check ignores a `missing_subtitles` Fix, both ways: it touches no file
+  (DESIGN-005 D-09). The staff continuations and the owned-import lookup (P4 decisions 38 to 40) ignore it too. The
+  refusal names the target in plain words ("A repair for this season is already open."), never an id.
 
 ### D-03 The write surface (hard rule 4)
 
@@ -1036,6 +1039,13 @@ Force Search reads the queue for its target before it searches:
 | finished, import blocked or pending | the **Import Check** below | per outcome |
 | download failed | removes it with blocklist (`skipRedownload: true`) and searches once | "Removed a failed download and searched again" |
 
+**Amended 2026-12-29 (OP1559).** "See every release" is not offered on an episode that has a file, where the list could
+only answer that it has one; a movie is unchanged. When a press finds a download on its way, the answer carries that
+download, and "Search again" on a finished Fix or Force Search shows it (name, state, progress) instead of following a
+search that was never sent. The line above the live status says only what the press did, so it stays true once the
+result is known. Errors are plain sentences with no id and no API path, and "Try again" is offered only where it can
+work: not while a repair is open, after a refusal, over the hourly limit, or for a title that is gone.
+
 **Import Check** (T-306), shared by Force Search, the Release Pick's follow-through and the janitor:
 
 1. Read the download's candidates: `GET /api/v3/manualimport?downloadId=<id>&seriesId=<id>` (or the movie's).
@@ -1356,6 +1366,11 @@ Error trigger.
    (`audio`), reading only; `settings` prints the switch and writes it, audited, with `--set` and `--known-issue`. It is
    how the live checks run: the app's sign-in cannot be driven from inside the cluster.
 
+**Amended 2026-12-29 (OP1559), one episode only.** The plan reads the queue first and marks only the download the current
+file came from, or none (DESIGN-005 D-15 has the rules). A plan with nothing to mark says so, asks for no tick and
+confirms with "Search again". A pack's cost counts each on-disk episode by the download its own file came from, falling
+back to its latest grab. The season guard's split is unchanged and still goes by the latest grab.
+
 ### D-10 The Seerr Issue mirror, its surfaces and its writes (ADR-111)
 
 **Table `seerr_issues`** (BC-05), guard-listed: `seerr_issue_id` int PK · `issue_type` smallint (1 video, 2 audio, 3
@@ -1663,6 +1678,10 @@ Replace). A Fix is observed only when it recorded its search. As with "Something
 import: its own search's download when that was recorded, otherwise the rule for a held Fix above. A copy a person grabs
 by hand does not complete it. Season, movie and music Fixes are
 unchanged. Nothing new is searched, downloaded or deleted, and Q-13 stays open.
+
+**A copy already on its way (2026-12-29, OP1559).** Before any of the rules above, a Fix on one episode, whatever its
+reason (subtitles aside), stops when a copy of that episode is in the download queue: nothing is written and the guide
+says a new copy is on its way (DESIGN-005 D-15).
 
 ## Alternatives considered
 

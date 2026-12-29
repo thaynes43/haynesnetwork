@@ -1,0 +1,286 @@
+// OP1559 / DESIGN-005 D-15, D-19 and DESIGN-055 D-02, D-09, D-15 — an episode Fix that must not harm a repair already
+// under way, end to end: router → domain → embedded Postgres 16 → fetch-stubbed Sonarr (ADR-010, offline).
+//   • it reads the queue before it writes: a copy on its way, or a queue that cannot be read, writes nothing;
+//   • it marks failed only the download that put the current file there, never merely the newest one, and never twice;
+//   • a subtitle request and a file repair of one episode do not hold each other up;
+//   • a refusal names no internal id, and only a Fix that was recorded says so.
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import * as schema from '@hnet/db/schema';
+import {
+  allRemediesOff,
+  createFixRequest,
+  createRepairRequest,
+  recordFixAction,
+  resetReleaseSearchState,
+  setRepairGuideRemedies,
+} from '@hnet/domain';
+import { bootMigratedDb, caller, createUser, makeCtx, seedMediaItem, sessionUser, wireShape, type TestDb } from './helpers';
+import { episodeJson, grabHistoryJson, historyPage, importHistoryJson, stubArrBundle, type ArrStubRoute } from './arr-stubs';
+
+let tdb: TestDb;
+beforeAll(async () => {
+  tdb = await bootMigratedDb();
+}, 120_000);
+afterAll(async () => {
+  await tdb.stop();
+});
+
+const GUARDS_ON = { ...allRemediesOff(), replacement_preview: true, season_guard: true } as const;
+beforeEach(async () => {
+  await setRepairGuideRemedies({ db: tdb.db, remedies: allRemediesOff(), actorId: null });
+  resetReleaseSearchState();
+});
+
+let nextSeries = 88_000;
+const OLD = 501; // the grab the file came from
+const NEWEST = 502; // a later grab of the same episode
+const NEWEST_DOWNLOAD = `dl-${NEWEST}`;
+
+const queueRecord = (series: number, episode: number, overrides: Record<string, unknown> = {}) => ({
+  id: 1,
+  seriesId: series,
+  episodeId: episode,
+  seasonNumber: 1,
+  downloadId: NEWEST_DOWNLOAD,
+  title: 'Show.S01E01.1080p.WEB-DL-NEW',
+  status: 'downloading',
+  trackedDownloadState: 'downloading',
+  trackedDownloadStatus: 'ok',
+  size: 100,
+  sizeleft: 40,
+  ...overrides,
+});
+
+/** One episode on disk from OLD, with a later grab NEWEST. Every history route tells the same story. */
+async function episode(input: {
+  queue?: (series: number, ep: number) => unknown[];
+  queueStatus?: number;
+  history?: (series: number, ep: number, fileId: number) => Array<Record<string, unknown>>;
+  episode?: Record<string, unknown>;
+  routes?: ArrStubRoute[];
+} = {}) {
+  const series = (nextSeries += 100);
+  const ep = series + 1;
+  const fileId = ep * 10;
+  const history =
+    input.history?.(series, ep, fileId) ??
+    [
+      grabHistoryJson(OLD, '2026-07-01T10:00:00Z', { episodeId: ep, seriesId: series }),
+      importHistoryJson(OLD + 100, '2026-07-01T11:00:00Z', { episodeId: ep, fileId, downloadId: `dl-${OLD}` }),
+      grabHistoryJson(NEWEST, '2026-08-01T10:00:00Z', { episodeId: ep, seriesId: series }),
+    ];
+  const member = await createUser(tdb.db);
+  const item = await seedMediaItem(tdb.db, 'sonarr', { title: `Show ${series}`, arrItemId: series });
+  const stub = stubArrBundle([
+    ...(input.routes ?? []),
+    { path: '/api/v3/episode', body: [episodeJson(ep, 1, 1, { seriesId: series, ...input.episode })] },
+    { path: '/api/v3/queue', status: input.queueStatus ?? 200, body: historyPage(input.queue?.(series, ep) ?? []) },
+    { path: '/api/v3/history/series', body: history },
+    {
+      path: '/api/v3/history',
+      body: historyPage(history.filter((h) => h.eventType === 'grabbed').sort((a, b) => String(b.date).localeCompare(String(a.date)))),
+    },
+    { path: '/api/v3/episodefile', body: [{ id: fileId, seriesId: series, seasonNumber: 1, relativePath: 'Show - S01E01.mkv', size: 1 }] },
+    { method: 'POST', path: /^\/api\/v3\/history\/failed\/\d+$/, body: {} },
+    { method: 'DELETE', path: /^\/api\/v3\/episodefile\/\d+$/, body: {} },
+    { method: 'POST', path: '/api/v3/command', status: 201, body: { id: 9001, name: 'EpisodeSearch' } },
+  ]);
+  const api = caller(makeCtx(tdb.db, sessionUser(member), stub.bundle));
+  const target = { mediaItemId: item.id, scope: 'episode' as const, targetChildId: ep };
+  return {
+    api,
+    stub,
+    item,
+    member,
+    target,
+    ep,
+    writes: () => stub.calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${c.url.pathname.replace('/api/v3', '')}`),
+    fixes: () => tdb.db.select().from(schema.fixRequests).where(eq(schema.fixRequests.mediaItemId, item.id)),
+  };
+}
+
+const ON_ITS_WAY = 'A new copy of this episode is already on its way, so nothing was changed. If it is still wrong once the new copy is in, use Fix again.';
+
+describe.each([
+  { guards: 'on', remedies: GUARDS_ON },
+  { guards: 'off', remedies: allRemediesOff() },
+])('an episode Fix with the guards $guards', ({ guards, remedies }) => {
+  beforeEach(async () => {
+    await setRepairGuideRemedies({ db: tdb.db, remedies, actorId: null });
+  });
+
+  it.each(['wont_play_corrupt', 'wrong_version_quality', 'wrong_content'] as const)(
+    'writes nothing for %s while a copy is on its way, and says so',
+    async (reason) => {
+      const t = await episode({ queue: (s, e) => [queueRecord(s, e)] });
+      const err = await t.api.fix.create({ ...t.target, reason }).catch((e: unknown) => e);
+      expect(wireShape(err, 'fix.create')).toMatchObject({ message: ON_ITS_WAY, data: { appCode: 'FIX_REFUSED' } });
+      if (guards === 'on') {
+        const preview = await t.api.fix.preview({ ...t.target, reason }).catch((e: unknown) => e);
+        expect(wireShape(preview, 'fix.preview')).toMatchObject({ message: ON_ITS_WAY, data: { appCode: 'FIX_REFUSED' } });
+      }
+      expect(t.writes()).toEqual([]);
+      expect(await t.fixes()).toEqual([]);
+    },
+  );
+
+  it('does not wait for a copy of another episode', async () => {
+    const t = await episode({ queue: (s, e) => [queueRecord(s, e + 1)] });
+    await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' });
+    expect(t.writes()).toEqual([`POST /history/failed/${OLD}`, 'POST /command']);
+  });
+
+  it('writes nothing when the queue cannot be read', async () => {
+    const t = await episode({ queueStatus: 500 });
+    const err = await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' }).catch((e: unknown) => e);
+    expect(wireShape(err, 'fix.create').data).toMatchObject({ code: 'BAD_GATEWAY', appCode: 'ARR_UPSTREAM_UNAVAILABLE' });
+    expect(t.writes()).toEqual([]);
+    expect(await t.fixes()).toEqual([]);
+  });
+
+  it('marks the download the file came from, not the newer one whose import is blocked', async () => {
+    const t = await episode({
+      queue: (s, e) => [queueRecord(s, e, { status: 'completed', trackedDownloadState: 'importBlocked', trackedDownloadStatus: 'warning', sizeleft: 0 })],
+    });
+    const result = await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' });
+    expect(result).toMatchObject({ pathTaken: 'blocklist_search', grabBlocked: true, fileRemoved: false });
+    expect(t.writes()).toEqual([`POST /history/failed/${OLD}`, 'POST /command']);
+  });
+
+  it.each([
+    {
+      why: 'no import record names the file',
+      history: (s: number, e: number) => [
+        grabHistoryJson(OLD, '2026-07-01T10:00:00Z', { episodeId: e, seriesId: s }),
+        importHistoryJson(601, '2026-07-01T11:00:00Z', { episodeId: e, fileId: 1, downloadId: `dl-${OLD}` }),
+      ],
+    },
+    {
+      why: 'the file was imported by hand',
+      history: (s: number, e: number, fileId: number) => [
+        grabHistoryJson(OLD, '2026-07-01T10:00:00Z', { episodeId: e, seriesId: s }),
+        importHistoryJson(601, '2026-07-01T11:00:00Z', { episodeId: e, fileId, downloadId: null }),
+      ],
+    },
+  ])('marks nothing and removes nothing when $why: it only searches', async ({ history }) => {
+    const t = await episode({ history });
+    const result = await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' });
+    expect(result).toMatchObject({ pathTaken: 'blocklist_search', grabBlocked: false, fileRemoved: false });
+    expect(t.writes()).toEqual(['POST /command']);
+    const [row] = await t.fixes();
+    expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'resolve_grab', grabHistoryId: null, hadFile: true }));
+    expect(row!.actionsTaken).toContainEqual(
+      expect.objectContaining({ step: 'mark_failed', skipped: true, note: expect.stringContaining('could not be identified') }),
+    );
+  });
+
+  it('marks nothing for an episode with no file, and searches', async () => {
+    const t = await episode({ episode: { hasFile: false, episodeFileId: 0 } });
+    const result = await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' });
+    expect(result).toMatchObject({ grabBlocked: false, fileRemoved: false });
+    expect(t.writes()).toEqual(['POST /command']);
+  });
+
+  it('does not mark a download that is already marked failed', async () => {
+    const t = await episode({
+      history: (s, e, fileId) => [
+        grabHistoryJson(OLD, '2026-07-01T10:00:00Z', { episodeId: e, seriesId: s }),
+        importHistoryJson(601, '2026-07-01T11:00:00Z', { episodeId: e, fileId, downloadId: `dl-${OLD}` }),
+        { ...grabHistoryJson(602, '2026-07-02T10:00:00Z', { episodeId: e, seriesId: s, downloadId: `dl-${OLD}` }), eventType: 'downloadFailed' },
+      ],
+    });
+    await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' });
+    expect(t.writes()).toEqual(['POST /command']);
+    const [row] = await t.fixes();
+    expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'mark_failed', skipped: true, note: expect.stringContaining('already marked failed') }));
+  });
+
+  it('marks a download again when it was grabbed again after it failed', async () => {
+    const t = await episode({
+      history: (s, e, fileId) => [
+        { ...grabHistoryJson(600, '2026-06-02T10:00:00Z', { episodeId: e, seriesId: s, downloadId: `dl-${OLD}` }), eventType: 'downloadFailed' },
+        grabHistoryJson(OLD, '2026-07-01T10:00:00Z', { episodeId: e, seriesId: s }),
+        importHistoryJson(601, '2026-07-01T11:00:00Z', { episodeId: e, fileId, downloadId: `dl-${OLD}` }),
+      ],
+    });
+    await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' });
+    expect(t.writes()).toEqual([`POST /history/failed/${OLD}`, 'POST /command']);
+  });
+
+  it('still removes the file of an episode with no download record at all', async () => {
+    const t = await episode({
+      history: () => [],
+      routes: [
+        {
+          path: '/api/v3/release',
+          body: [{ guid: 'g', indexerId: 1, title: 'Show.S01E01.1080p.WEB-DL-NEW', releaseGroup: 'NEW', approved: true, rejections: [], seasonNumber: 1, episodeNumbers: [1], size: 2 }],
+        },
+      ],
+    });
+    const result = await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' });
+    expect(result).toMatchObject({ pathTaken: 'delete_search', grabBlocked: false, fileRemoved: true });
+    expect(t.writes()).toEqual([`DELETE /episodefile/${t.ep * 10}`, 'POST /command']);
+  });
+
+  it('is not held up by a subtitle request on the episode, but is by another file repair, in plain words', async () => {
+    const t = await episode();
+    await createFixRequest({ db: tdb.db, requesterId: t.member.id, ...t.target, targetArrChildId: t.ep, reason: 'missing_subtitles' });
+    await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' });
+    expect(t.writes()).toEqual([`POST /history/failed/${OLD}`, 'POST /command']);
+
+    const err = await t.api.fix.create({ ...t.target, reason: 'wrong_version_quality' }).catch((e: unknown) => e);
+    const shape = wireShape(err, 'fix.create');
+    expect(shape.data.appCode).toBe('FIX_ALREADY_OPEN');
+    expect(shape.message).toBe('A fix for this episode is already open.');
+  });
+
+  it('says a Fix that stopped after it was recorded was recorded', async () => {
+    const t = await episode({ routes: [{ method: 'POST', path: '/api/v3/command', status: 503, body: {} }] });
+    const err = await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' }).catch((e: unknown) => e);
+    expect(wireShape(err, 'fix.create').data).toMatchObject({ code: 'BAD_GATEWAY', appCode: 'FIX_RECORDED_FAILED' });
+    expect(await t.fixes()).toMatchObject([{ status: 'failed' }]);
+  });
+});
+
+describe('subtitles and file repairs of one episode (DESIGN-005 D-19)', () => {
+  const open = (t: Awaited<ReturnType<typeof episode>>, reason: 'missing_subtitles' | 'wont_play_corrupt') =>
+    createFixRequest({ db: tdb.db, requesterId: t.member.id, mediaItemId: t.item.id, scope: 'episode', targetArrChildId: t.ep, reason });
+  const repair = (t: Awaited<ReturnType<typeof episode>>) =>
+    createRepairRequest({
+      db: tdb.db,
+      requesterId: t.member.id,
+      mediaItemId: t.item.id,
+      kind: 'release_pick',
+      scope: 'episode',
+      seasonNumber: 1,
+      targetChildIds: [t.ep],
+      preview: {},
+    });
+
+  it('a file repair does not hold up a subtitle request; a second subtitle request waits', async () => {
+    const t = await episode();
+    await open(t, 'wont_play_corrupt');
+    await open(t, 'missing_subtitles');
+    await expect(open(t, 'missing_subtitles')).rejects.toMatchObject({ code: 'FIX_ALREADY_OPEN' });
+  });
+
+  it('a Repair Request and a subtitle request do not hold each other up', async () => {
+    const first = await episode();
+    await open(first, 'missing_subtitles');
+    await expect(repair(first)).resolves.toMatchObject({ repairRequestId: expect.any(String) });
+    const second = await episode();
+    await repair(second);
+    await expect(open(second, 'missing_subtitles')).resolves.toMatchObject({ status: 'pending' });
+    await expect(open(second, 'wont_play_corrupt')).rejects.toThrow(/^A repair for this episode is already open\.$/);
+  });
+
+  it('Force Search searches an episode whose subtitles are being looked for, instead of sending it to staff', async () => {
+    await setRepairGuideRemedies({ db: tdb.db, remedies: { ...allRemediesOff(), import_check: true }, actorId: null });
+    const t = await episode();
+    const { fixRequestId } = await open(t, 'missing_subtitles');
+    await recordFixAction({ db: tdb.db, fixRequestId, transition: 'actioned', pathTaken: 'bazarr_subtitle' });
+    expect(await t.api.fix.searchPlan(t.target)).toMatchObject({ state: 'search' });
+    await expect(t.api.fix.forceSearch(t.target)).resolves.toMatchObject({ outcome: 'searched' });
+  });
+});

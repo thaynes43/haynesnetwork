@@ -244,6 +244,7 @@ export function goneLinesFor(plan: GuidePlan | null): Array<{ key: string; text:
   const lines: Array<{ key: string; text: string }> = [];
   if (!plan) return lines;
   if (plan.kind === 'blocklist') {
+    if (!plan.grab) return lines; // nothing is marked, so nothing is gone
     lines.push({
       key: `block:${plan.grab.grabId}`,
       text: `${plan.grab.sourceTitle ?? 'This download'} is blocked, so it is not downloaded again.`,
@@ -312,7 +313,7 @@ export function refusalFor(plan: GuidePlan | null, remedies: GuideRemedies): Gui
 /** The confirm button names the action (D-01). */
 export function confirmLabelFor(plan: GuidePlan | null): string {
   if (!plan) return 'Submit fix';
-  if (plan.kind === 'blocklist') return 'Block it and search again';
+  if (plan.kind === 'blocklist') return plan.grab ? 'Block it and search again' : 'Search again';
   if (plan.kind === 'delete') return plan.file ? 'Delete it and search again' : 'Search again';
   if (plan.kind === 'language') return `Replace it with the ${plan.wanted.name} release`;
   if (plan.mode === 'blocklist') {
@@ -321,6 +322,38 @@ export function confirmLabelFor(plan: GuidePlan | null): string {
       : `Block ${plan.marks.length} downloads and search again`;
   }
   return plan.deletes.length === 1 ? 'Delete it and search again' : `Delete ${plan.deletes.length} files and search again`;
+}
+
+/**
+ * DESIGN-005 D-15 (OP1559) — what a finished Fix did, and only that. The line stays on screen after the search has ended,
+ * so it never says a search is running; the live status under it says how that went. A season Fix reports no detail, so
+ * its path speaks for it.
+ */
+export function fixDoneLead(done: {
+  pathTaken: string;
+  grabBlocked?: boolean;
+  fileRemoved?: boolean;
+  grabbedRelease?: string | null;
+  /** The wanted language's name, for a Language Replace. */
+  language: string | null;
+}): string {
+  if (done.pathTaken === 'bazarr_subtitle') return 'Bazarr is searching for subtitles. The video file is untouched.';
+  const detailed = done.grabBlocked !== undefined || done.fileRemoved !== undefined;
+  const blocked = detailed ? done.grabBlocked === true : done.pathTaken === 'blocklist_search';
+  const removed = detailed ? done.fileRemoved === true : done.pathTaken === 'delete_search';
+  if (done.grabbedRelease) {
+    const release = `release with ${done.language ?? 'the wanted'} audio was sent to download.`;
+    return removed ? `The old file was removed, and the ${release}` : `The ${release}`;
+  }
+  const did =
+    blocked && removed
+      ? 'The bad release is blocked and the old file was removed.'
+      : blocked
+        ? 'The bad release is blocked.'
+        : removed
+          ? 'The old file was removed.'
+          : 'Nothing was removed or blocked.';
+  return `${did} The status below shows how the search for a replacement is going.`;
 }
 
 /** The create call's guide fields for a confirmed plan: the digest, and the choices the plan was built on. */

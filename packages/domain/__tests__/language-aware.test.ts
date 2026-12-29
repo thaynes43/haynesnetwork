@@ -267,6 +267,7 @@ function stubArr(
     if (sonarr && method === 'GET' && p === '/api/v3/history/series') {
       return json([
         { id: 501, episodeId: first.id, eventType: 'grabbed', date: '2026-10-01T00:00:00Z', sourceTitle: sceneName, downloadId: 'dl-pt', data: { releaseSource: 'Rss' } },
+        { id: 502, episodeId: first.id, eventType: 'downloadFolderImported', date: '2026-10-01T01:00:00Z', sourceTitle: sceneName, downloadId: 'dl-pt', data: { fileId: String(first.fileId) } },
       ]);
     }
     if (method === 'GET' && p === '/api/v3/queue') return json({ page: 1, pageSize: 200, totalRecords: 0, records: [] });

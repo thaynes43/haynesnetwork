@@ -21,7 +21,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { MediaAction, ReservedActionSlot } from '@hnet/ui';
 import { trpc } from '@/lib/trpc-client';
-import { appCodeOf, describeMutationError } from '@/lib/app-error';
+import { appCodeOf, describeGuideError } from '@/lib/app-error';
 import {
   REMAP_FIX_REASON,
   REMAP_NOTHING_LOST,
@@ -143,7 +143,7 @@ export function EpisodeRemap({
         void plan.refetch();
         return;
       }
-      setError(describeMutationError(err));
+      setError(describeGuideError(err));
     },
     onSuccess: (r) => {
       setError(null);
@@ -195,7 +195,7 @@ export function EpisodeRemap({
         <div className="repair-guide__step">
           {targetLine}
           <p className="alert">
-            Couldn&rsquo;t load the season{failure ? `: ${failure.message}` : '.'}
+            Couldn&rsquo;t load the season. {failure ? describeGuideError(failure) : ''}
           </p>
           <p className="muted">Nothing was changed.</p>
           <div className="form-actions">
@@ -371,7 +371,7 @@ export function EpisodeRemap({
           </p>
         ) : plan.error || !p ? (
           <>
-            <p className="alert">Couldn&rsquo;t work out the moves{plan.error ? `: ${plan.error.message}` : '.'}</p>
+            <p className="alert">Couldn&rsquo;t work out the moves. {plan.error ? describeGuideError(plan.error) : ''}</p>
             <p className="muted">Nothing was changed.</p>
             <div className="form-actions">
               <button type="button" className="btn" onClick={backToAsk}>
@@ -572,7 +572,7 @@ function VacatedEpisode({
   const [input, setInput] = useState<SearchProgressInput | null>(null);
   const [note, setNote] = useState<string>('');
   const search = trpc.fix.forceSearch.useMutation({
-    onError: (err) => setNote(describeMutationError(err)),
+    onError: (err) => setNote(describeGuideError(err)),
     onSuccess: (r, variables) => {
       if (r.outcome === 'searched' || r.outcome === 'removed_and_searched') {
         setNote('');
@@ -620,7 +620,7 @@ function MislabelOffer({
 }) {
   const [answer, setAnswer] = useState<{ saved: boolean; text: string } | null>(null);
   const block = trpc.fix.mislabelBlock.useMutation({
-    onError: (err) => setAnswer({ saved: false, text: mislabelNotSavedText(describeMutationError(err)) }),
+    onError: (err) => setAnswer({ saved: false, text: mislabelNotSavedText(describeGuideError(err)) }),
     onSuccess: (r) =>
       setAnswer(
         r.saved

@@ -25,6 +25,7 @@ import { resolveSearchTarget, type SearchScope } from './action-scope';
 import { episodeLabel } from './media-children';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 import { createRepairRequest, recordRepairTransition } from './repair-requests';
+import { queueRecordState } from './queue-state';
 import {
   findOwnedSonarrImport,
   planOwnedSonarrImport,
@@ -45,6 +46,8 @@ import {
   type SonarrImportCheck,
   type SonarrImportCheckInput,
 } from './import-check';
+
+export { queueRecordState };
 
 /** What a Force Search press will do (D-07 table). */
 export type ForceSearchPlanState =
@@ -160,23 +163,6 @@ interface InternalPlan extends ForceSearchPlan {
 }
 
 type QueueRecord = SonarrQueueRecord | RadarrQueueRecord;
-
-const FAILED_STATES = new Set(['failed', 'failedpending']);
-const STUCK_STATES = new Set(['importblocked', 'importpending', 'importfailed']);
-
-/** One queue record's place in the D-07 table. */
-export function queueRecordState(r: {
-  status?: string | null;
-  trackedDownloadState?: string | null;
-  trackedDownloadStatus?: string | null;
-}): 'failed' | 'stuck' | 'on_its_way' {
-  const state = (r.trackedDownloadState ?? '').toLowerCase();
-  const status = (r.status ?? '').toLowerCase();
-  const tracked = (r.trackedDownloadStatus ?? '').toLowerCase();
-  if (FAILED_STATES.has(state) || status === 'failed' || tracked === 'error') return 'failed';
-  if (STUCK_STATES.has(state)) return 'stuck';
-  return 'on_its_way';
-}
 
 function planDigest(parts: unknown): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24);
@@ -541,6 +527,8 @@ export interface QueueAwareSearchResult {
   fixRequestId: string | null;
   targetLabel: string | null;
   commandName: string | null;
+  /** On its way: the download that is already there (OP1559), so a "Search again" can show it. */
+  download?: ForceSearchDownload | null;
 }
 
 /** The search half, supplied by search-flow.ts (it records the event and sends the *arr command). */
@@ -620,6 +608,7 @@ export async function runQueueAwareForceSearch(
         plan.ownedImport?.plan.parent.kind === 'fix' ? plan.ownedImport.plan.parent.id : null,
       targetLabel: label,
       commandName: null,
+      download: plan.download,
     };
   }
   if (!input.confirm || plan.state === 'staff') {
@@ -726,7 +715,7 @@ export async function runQueueAwareForceSearch(
       transition: 'failed',
       actions: [{ step: 'manual_import', at: new Date().toISOString(), ok: false, error: errText(err) }],
     });
-    if (err instanceof ArrError) throw new ArrUpstreamError(`manual import: ${errText(err)}`, { cause: err });
+    if (err instanceof ArrError) throw new ArrUpstreamError(`manual import: ${errText(err)}`, { cause: err, recorded: true });
     throw err;
   }
   await recordRepairTransition({

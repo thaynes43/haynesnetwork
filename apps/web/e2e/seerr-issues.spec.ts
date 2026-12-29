@@ -118,7 +118,7 @@ test.describe('Seerr issues (ADR-111 / DESIGN-055 D-10..D-12, PLAN-077 P3)', () 
 
     // Press it: one EpisodeSearch on the missing episode (the linked repair the admin view reads below).
     await dialog.getByRole('button', { name: 'Force search' }).click();
-    await expect(dialog).toContainText('A fresh search is running');
+    await expect(dialog).toContainText('Force Search asked for');
     await dialog.getByRole('button', { name: 'Close' }).click();
 
     const banner = page.getByTestId('seerr-report').first();

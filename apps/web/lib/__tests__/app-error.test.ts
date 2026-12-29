@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appCodeOf, describeMutationError } from '../app-error';
+import { appCodeOf, canTryAgain, describeGuideError, describeMutationError } from '../app-error';
 import { expediteErrorAction } from '../trash';
 
 describe('appCode error surfacing (DESIGN-003 D-13)', () => {
@@ -51,6 +51,38 @@ describe('appCode error surfacing (DESIGN-003 D-13)', () => {
       'Deleting from Trash is on hold while watchlist protection is being verified. Nothing was deleted.',
     );
     expect(shown.message).not.toMatch(/—/);
+  });
+
+  it('OP1559: an upstream failure says it was recorded only when it was', () => {
+    const upstream = { message: 'GET http://sonarr.test/api/v3/queue → HTTP 500', data: { appCode: 'ARR_UPSTREAM_UNAVAILABLE' } };
+    const recorded = { message: 'POST /api/v3/history/failed/77 → HTTP 500', data: { appCode: 'FIX_RECORDED_FAILED' } };
+    expect(describeMutationError(upstream)).toBe('The media manager did not respond. Try again in a little while.');
+    expect(describeMutationError(recorded)).toMatch(/recorded as failed/);
+    expect(describeMutationError(recorded)).not.toMatch(/api|http|77/i);
+  });
+
+  it('OP1559: an open fix is described without pointing at a status that is not there', () => {
+    const open = { message: 'A fix for this episode is already open.', data: { appCode: 'FIX_ALREADY_OPEN' } };
+    expect(describeMutationError(open)).toBe('A fix or repair for this is already open, so nothing was changed.');
+  });
+
+  it('OP1559: the guides never show an internal id or an API path', () => {
+    const notFound = { message: 'sonarr episode 5012 not found on live item 88', data: { code: 'NOT_FOUND' } };
+    expect(describeGuideError(notFound)).toBe('This is no longer in the media manager. Reload the page to see what is there now.');
+    const raw = { message: 'GET http://sonarr.test/api/v3/episode → HTTP 500', data: { code: 'INTERNAL_SERVER_ERROR' } };
+    expect(describeGuideError(raw)).toBe('Something went wrong. Try again in a little while.');
+    expect(describeGuideError(null)).toBe('Something went wrong. Try again in a little while.');
+    const refused = { message: 'A new copy of this episode is already on its way, so nothing was changed.', data: { appCode: 'FIX_REFUSED' } };
+    expect(describeGuideError(refused)).toBe(refused.message);
+  });
+
+  it('OP1559: "Try again" is offered only where it can work', () => {
+    for (const appCode of ['FIX_ALREADY_OPEN', 'FIX_RATE_LIMIT_EXCEEDED', 'FIX_REFUSED', 'LEDGER_ITEM_TOMBSTONED']) {
+      expect(canTryAgain({ data: { appCode } })).toBe(false);
+    }
+    expect(canTryAgain({ data: { code: 'NOT_FOUND' } })).toBe(false);
+    expect(canTryAgain({ data: { appCode: 'ARR_UPSTREAM_UNAVAILABLE', code: 'BAD_GATEWAY' } })).toBe(true);
+    expect(canTryAgain({ message: 'network' })).toBe(true);
   });
 
   it('falls back to the message, then to generic copy', () => {

@@ -164,6 +164,12 @@ describe('where "See every release" is offered', () => {
     expect(offersReleasePick({ arrKind: 'lidarr', target: null, releasePickOn: true })).toBe(false);
   });
 
+  it('OP1559: never on an episode that has a file, where the list only answers that it has one', () => {
+    const episode = { scope: 'episode' as const, childId: 50505, label: SPICE };
+    expect(offersReleasePick({ arrKind: 'sonarr', target: { ...episode, hasFile: true }, releasePickOn: true })).toBe(false);
+    expect(offersReleasePick({ arrKind: 'sonarr', target: { ...episode, hasFile: false }, releasePickOn: true })).toBe(true);
+  });
+
   it('says what it lists and what it costs before anyone presses it', () => {
     expect(PICK_ENTRY_NOTE).toContain('including ones the library would not normally take');
     expect(PICK_ENTRY_NOTE).toContain('one hourly media action');

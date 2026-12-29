@@ -223,6 +223,32 @@ test.describe('live *arr action feedback (ADR-028 / PLAN-015)', () => {
     expect(calls).toHaveLength(2);
   });
 
+  // OP1559 (rank 4) — a copy that is already downloading is never put at risk by a second report of the same episode.
+  test('Fix on an episode whose new copy is downloading writes nothing and says it is on its way', async ({ page }) => {
+    await resetStubArr();
+    await signIn(page, 'admin');
+    await openSeries(page);
+    await expandSeason(page, 'Season 1');
+    await stageQueue([
+      episodeQueueRecord({ id: 97, episodeId: 50107, title: 'Breaking.Prod.S01E07.REPACK.1080p.WEB-DL', downloadId: 'e2e-on-its-way-50107' }),
+    ]);
+
+    const row = page.locator('.child-row').filter({ hasText: 'S01E07 · Chapter 7' });
+    await row.getByRole('button', { name: 'Fix' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Fix Breaking Prod' });
+    await dialog.getByRole('radio', { name: "Won't play / corrupt" }).check();
+    await dialog.getByRole('button', { name: 'Submit fix' }).click();
+    await expect(dialog).toContainText('A new copy of this episode is already on its way, so nothing was changed.', { timeout: 15_000 });
+    await expect(dialog.locator('.action-progress')).toHaveCount(0);
+
+    // Nothing was marked, deleted or searched, and no request holds the episode.
+    expect(await stubArrCalls()).toEqual([]);
+    await page.reload();
+    await expandSeason(page, 'Season 1');
+    await expect(row.getByRole('button', { name: 'Fix' })).toBeVisible();
+    await resetStubArr();
+  });
+
   // OP1559 (Ghosts S06E03) — a search that brought nothing says so and lets the viewer try again; one whose result is
   // not known says that instead, and neither the page nor the server starts a second search for the episode.
   for (const search of [

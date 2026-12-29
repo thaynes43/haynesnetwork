@@ -10,11 +10,13 @@
 // the item's action slot (D-21).
 import { useState, type ReactNode } from 'react';
 import { trpc } from '@/lib/trpc-client';
-import { describeMutationError } from '@/lib/app-error';
+import { describeGuideError } from '@/lib/app-error';
+import type { SearchPlanDownload } from '@/lib/force-search-guide';
 import {
   EPISODE_REPLACEMENT_FAILED,
   EPISODE_REPLACEMENT_REASON,
   episodeReplacementChoice,
+  fixDoneLead,
 } from '@/lib/repair-guide';
 import {
   FIX_REASON_LABELS,
@@ -31,6 +33,7 @@ import {
   type ProgressSource,
   type SearchProgressInput,
 } from '@/components/action-progress';
+import { RetryOnItsWay } from './queued-download';
 import { RepairGuide, type GuidePlayTarget, type GuideRemapStart } from './repair-guide';
 import { titleFlagText } from '@/lib/remap-guide';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
@@ -103,6 +106,9 @@ interface DoneState {
   fixRequestId: string;
   pathTaken: string;
   targetLabel: string | null;
+  /** What was done before the search (absent on a season Fix). */
+  grabBlocked?: boolean;
+  fileRemoved?: boolean;
   /** The grain submitted — the "Search again" retry re-issues a search on it. */
   searchInput: SearchProgressInput;
 }
@@ -141,6 +147,8 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
   // After a retry the live anchor is the NEW search event, not the old fix row
   // (whose found-nothing window already elapsed) — so the poll source swaps.
   const [retried, setRetried] = useState(false);
+  /** "Search again" found a download that was already there. */
+  const [onItsWay, setOnItsWay] = useState<{ download: SearchPlanDownload | null } | null>(null);
 
   // Only fetch the live picker when we need a target AND one wasn't handed in.
   const children = trpc.ledger.children.useQuery(
@@ -148,13 +156,15 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
     { enabled: open && needsTarget && preselected === null },
   );
   const create = trpc.fix.create.useMutation({
-    onError: (err) => setError(describeMutationError(err)),
+    onError: (err) => setError(describeGuideError(err)),
     onSuccess: (result, variables) => {
       setError(null);
       setDone({
         fixRequestId: result.id,
         pathTaken: result.pathTaken,
         targetLabel: result.targetLabel,
+        grabBlocked: result.grabBlocked,
+        fileRemoved: result.fileRemoved,
         searchInput: {
           mediaItemId: variables.mediaItemId,
           scope: variables.scope,
@@ -167,9 +177,15 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
   });
   const utils = trpc.useUtils();
   const retrySearch = trpc.fix.forceSearch.useMutation({
-    onError: (err) => setError(describeMutationError(err)),
-    onSuccess: () => {
+    onError: (err) => setError(describeGuideError(err)),
+    onSuccess: (result) => {
       setError(null);
+      if (result.outcome === 'on_its_way') {
+        // Nothing was searched, so there is no new search to follow: show what is already coming.
+        setOnItsWay({ download: result.download ?? null });
+        onSubmitted();
+        return;
+      }
       setRetried(true);
       // The retry may reuse a search query that already stopped on a terminal —
       // invalidate so the fresh anchor is fetched and polling re-arms.
@@ -197,6 +213,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
     setError(null);
     setDone(null);
     setRetried(false);
+    setOnItsWay(null);
   }
 
   function close() {
@@ -257,11 +274,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
       {done ? (
         <div className="fix-done">
           <p className="fix-done__lead">
-            {done.pathTaken === 'bazarr_subtitle'
-              ? 'Bazarr is searching for and downloading subtitles — the media file itself is untouched.'
-              : done.pathTaken === 'blocklist_search'
-                ? 'The bad release was blocklisted and a search for a replacement is running.'
-                : 'The file was removed and a search for a replacement is running.'}
+            {fixDoneLead({ ...done, language: null })}
           </p>
           {done.targetLabel ? <p className="muted">Target: {done.targetLabel}</p> : null}
           {isSubtitlePath ? (
@@ -270,15 +283,19 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
             </p>
           ) : (
             <>
-              <ActionProgressBlock
-                progress={live.progress}
-                pending={live.pending}
-                checkFailed={live.checkFailed}
-                kind={item.arrKind as ArrKindName}
-                onRetry={() => retrySearch.mutate({ ...done.searchInput })}
-                retryLabel="Search again"
-                retryPending={retrySearch.isPending}
-              />
+              {onItsWay ? (
+                <RetryOnItsWay download={onItsWay.download} label={done.targetLabel ?? item.title} />
+              ) : (
+                <ActionProgressBlock
+                  progress={live.progress}
+                  pending={live.pending}
+                  checkFailed={live.checkFailed}
+                  kind={item.arrKind as ArrKindName}
+                  onRetry={() => retrySearch.mutate({ ...done.searchInput })}
+                  retryLabel="Search again"
+                  retryPending={retrySearch.isPending}
+                />
+              )}
               <p className="muted">
                 You can close this — the live status stays on the item and under Library → My
                 Fixes.
@@ -312,7 +329,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, initialRea
                 <span className="muted">Loading {targetNoun}s…</span>
               ) : children.error ? (
                 <span className="field-error">
-                  Could not load the {targetNoun} list: {children.error.message}
+                  Could not load the {targetNoun} list. {describeGuideError(children.error)}
                 </span>
               ) : (
                 <select

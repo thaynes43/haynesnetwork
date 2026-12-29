@@ -111,8 +111,8 @@ test.describe('media ledger + fix flow', () => {
     await dialog.getByRole('radio', { name: 'Wrong language' }).check();
     await dialog.getByRole('button', { name: 'Submit fix' }).click();
 
-    // Status feedback: blocklist path confirmed to the user.
-    await expect(dialog).toContainText('blocklisted', { timeout: 15_000 });
+    // Status feedback: what was done, confirmed to the user.
+    await expect(dialog).toContainText('The bad release is blocked.', { timeout: 15_000 });
     await expect(dialog).toContainText('S01E02 · Chapter 2');
     await dialog.getByRole('button', { name: 'Done' }).click();
 
@@ -187,7 +187,7 @@ test.describe('media ledger + fix flow', () => {
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText('S01E10 · Chapter 10');
     await dialog.getByRole('button', { name: 'Force search' }).click();
-    await expect(dialog).toContainText('search is running', { timeout: 15_000 });
+    await expect(dialog).toContainText('Force Search asked for', { timeout: 15_000 });
     await dialog.getByRole('button', { name: 'Done' }).click();
 
     // D-17 proof: EpisodeSearch fired for the missing episode, and NOTHING was
@@ -216,7 +216,7 @@ test.describe('media ledger + fix flow', () => {
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText('Season 2');
     await dialog.getByRole('button', { name: 'Force search' }).click();
-    await expect(dialog).toContainText('search is running', { timeout: 15_000 });
+    await expect(dialog).toContainText('Force Search asked for', { timeout: 15_000 });
     await dialog.getByRole('button', { name: 'Done' }).click();
 
     // SeasonSearch fired for the whole season with the right payload; nothing blocklisted.
@@ -260,7 +260,7 @@ test.describe('media ledger + fix flow', () => {
     const dialog = page.getByRole('dialog', { name: 'Force search The Fixture' });
     await expect(dialog).toBeVisible();
     await dialog.getByRole('button', { name: 'Force search' }).click();
-    await expect(dialog).toContainText('search is running', { timeout: 15_000 });
+    await expect(dialog).toContainText('Force Search asked for', { timeout: 15_000 });
     await dialog.getByRole('button', { name: 'Done' }).click();
 
     const calls = await stubArrCalls();

@@ -316,7 +316,8 @@ export function outcomeText(input: {
     case 'on_its_way':
       return 'Already on its way.';
     case 'searched':
-      return `A fresh search is running, and the manager will grab ${input.targetLabel} as soon as a release is found.`;
+      // OP1559: it stays on screen once the result is known, so it says only what the press did.
+      return `Force Search asked for ${input.targetLabel}. The status below shows what it finds.`;
   }
 }
 

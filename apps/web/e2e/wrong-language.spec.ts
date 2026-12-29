@@ -234,7 +234,7 @@ test.describe('the language-aware Wrong language (ADR-109 C-07 / DESIGN-055 D-08
     expect((await arrCalls()).filter((c) => c.method !== 'GET')).toEqual([]);
     for (const box of await gone.all()) await box.check();
     await confirm.click();
-    await expect(dialog).toContainText('The old file was removed, and the release with English audio is on its way.');
+    await expect(dialog).toContainText('The old file was removed, and the release with English audio was sent to download.');
 
     // Block the Portuguese download, delete the file, grab the English release with the plain body; no blind search.
     const writes = (await arrCalls()).filter((c) => c.method !== 'GET');

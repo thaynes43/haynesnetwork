@@ -31,7 +31,6 @@ import {
   ArrError,
   ArrHttpError,
   LIDARR_GRABBED_EVENT_TYPE,
-  SONARR_GRABBED_EVENT_TYPE,
 } from '@hnet/arr';
 import {
   ArrUpstreamError,
@@ -42,10 +41,10 @@ import {
   SubtitleFixUnsupportedError,
 } from './errors';
 import { getRepairGuideRemedies, type RepairGuideRemedies } from './repair-guide-settings';
-import { assertEpisodeFixSafe, forgetReleaseLists, planApplies, planFix, type FixPlan, type PlanReplacement } from './fix-plan';
+import { assertEpisodeFixSafe, assertNoCopyOnItsWay, forgetReleaseLists, planApplies, planFix, type FixPlan, type PlanReplacement } from './fix-plan';
 import { languagePlanApplies, readLanguagePlan } from './language-replace';
 import { languageVerdict, readFileAudio } from './language-check';
-import { arrSearchesAfterMarkFailed, audioLanguageName } from './fix-guards';
+import { arrSearchesAfterMarkFailed, audioLanguageName, fileGrab, noMarkNote, type FileGrab } from './fix-guards';
 import { resolveDb } from './db-client';
 import { assertFixAllowed, createFixRequest, recordFixAction } from './fix-requests';
 import { arrApiBasePath, type ArrClientBundle } from './arr-clients';
@@ -97,6 +96,9 @@ export interface RunFixRequestResult {
   status: FixStatus;
   pathTaken: FixPath;
   targetLabel: string | null;
+  /** What the Fix did before it searched, for the result's first line. Absent on a subtitle request and a season Fix. */
+  grabBlocked?: boolean;
+  fileRemoved?: boolean;
   /**
    * DESIGN-055 D-08 rule 4 (PLAN-077 P6) — the Language Replace sent this release to download (its name). Absent on every
    * other path, and null when the grab failed and the Fix fell back to a search.
@@ -149,6 +151,11 @@ function searchLeftToArr(base: string, kind: ArrKind): FixActionEntry {
   });
 }
 
+/** D-15 (OP1559) — the audit step for a Fix that marks no download failed, and why. */
+function nothingMarked(base: string, state: FileGrab['state']): FixActionEntry {
+  return stepOk('mark_failed', `POST ${base}/history/failed`, { skipped: true, note: noMarkNote(state) });
+}
+
 export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRequestResult> {
   const db = resolveDb(input.db);
   const [item] = await db
@@ -177,6 +184,11 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
     targetChildId: input.targetChildId,
     seasonNumber: input.seasonNumber,
   });
+
+  // D-15 (OP1559): read the queue before anything is written. Subtitles touch no file, so they do not wait.
+  if (input.reason !== 'missing_subtitles') {
+    await assertNoCopyOnItsWay(input.arr, { arrKind: kind, arrItemId: item.arrItemId, scope, episodeId: targetChildId });
+  }
 
   await assertEpisodeFixSafe({
     ...input,
@@ -285,21 +297,23 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
     });
     throw new ArrUpstreamError(
       err instanceof Error ? err.message : `fix step ${entry.step} failed`,
-      { cause: err },
+      { cause: err, recorded: true },
     );
   };
 
-  // ---- Step 1: latest grab from LIVE history (D-15 / ADR-008 C-04). ----
+  // ---- Step 1: the grab to mark, from LIVE history (D-15 / ADR-008 C-04). An episode's is the one its current file came
+  // from (OP1559), so it reads the series history, which also holds the import that names the download. ----
   // The paged `/history` grab lookups filter by the INTEGER eventType enum (a lowercase
   // string 400s upstream — D-03/D-15); Radarr's separate `/history/movie` path is
   // tolerant and keeps the string form.
   const grabEndpoint =
     kind === 'sonarr'
-      ? `GET ${base}/history?episodeId=${targetChildId}&eventType=${SONARR_GRABBED_EVENT_TYPE}`
+      ? `GET ${base}/history/series?seriesId=${item.arrItemId}`
       : kind === 'radarr'
         ? `GET ${base}/history/movie?movieId=${item.arrItemId}&eventType=grabbed`
         : `GET ${base}/history?albumId=${targetChildId}&eventType=${LIDARR_GRABBED_EVENT_TYPE}`;
   let grab: { id: number; sourceTitle: string | null; data?: Record<string, unknown> } | null = null;
+  let episodeGrab: FileGrab | null = null;
   const asGrab = (r: { id: number; sourceTitle?: string | null; data?: Record<string, unknown> }) => ({
     id: r.id,
     sourceTitle: r.sourceTitle ?? null,
@@ -307,8 +321,12 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
   });
   try {
     if (kind === 'sonarr') {
-      const page = await input.arr.read.sonarr.getEpisodeGrabHistory(targetChildId!);
-      grab = page.records[0] ? asGrab(page.records[0]) : null;
+      const history = await input.arr.read.sonarr.getSeriesReleaseHistory(item.arrItemId);
+      episodeGrab = fileGrab(history, { episodeId: targetChildId!, fileId: episodeFileId });
+      if (episodeGrab.state === 'known') {
+        const { grabId, sourceTitle, releaseSource } = episodeGrab.grab;
+        grab = { id: grabId, sourceTitle, data: releaseSource ? { releaseSource } : {} };
+      }
     } else if (kind === 'radarr') {
       const records = await input.arr.read.radarr.getMovieGrabHistory(item.arrItemId);
       const newest = records.slice().sort((a, b) => b.date.localeCompare(a.date))[0];
@@ -330,6 +348,7 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
   let pathTaken: FixPath;
   /** D-25: the *arr's own Redownload Failed searches after the mark, so the Fix does not. */
   let arrSearches = false;
+  let fileRemoved = false;
   if (grab !== null) {
     // ---- Primary path (AC-07): blocklist via POST history/failed/{id}. ----
     pathTaken = 'blocklist_search';
@@ -363,6 +382,16 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
         }),
         stepOk('mark_failed', endpoint, { status: 200 }),
       ],
+    });
+  } else if (episodeGrab !== null && episodeGrab.state !== 'no_record') {
+    // ---- Sonarr grabbed this episode, but there is no download to mark: search only, and the file stays. ----
+    pathTaken = 'blocklist_search';
+    await recordFixAction({
+      db: input.db,
+      fixRequestId,
+      transition: 'actioned',
+      pathTaken,
+      actions: [resolveEntry, nothingMarked(base, episodeGrab.state)],
     });
   } else {
     // ---- Fallback path (AC-08): no grab history — delete the file(s) + search. The
@@ -398,6 +427,7 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
       }
       throw err;
     }
+    fileRemoved = deleteEntries.length > 0;
     if (deleteEntries.length === 0) {
       deleteEntries.push(
         stepOk('delete_file', `${base} (fix fallback)`, {
@@ -415,6 +445,8 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
     });
   }
 
+  const did = { grabBlocked: grab !== null, fileRemoved };
+
   // ---- Step 3: trigger the search command (D-03 command names) — unless the *arr's own
   // Redownload Failed already searches after the mark (D-25): one search per Fix, never two.
   if (arrSearches) {
@@ -424,7 +456,7 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
       transition: 'search_triggered',
       actions: [searchLeftToArr(base, kind)],
     });
-    return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel };
+    return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, ...did };
   }
   const commandEndpoint = `POST ${base}/command`;
   try {
@@ -452,7 +484,7 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
       await fail(stepFailed('trigger_search', commandEndpoint, err), err);
     throw err;
   }
-  return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel };
+  return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, ...did };
 }
 
 /**
@@ -527,7 +559,7 @@ async function runSubtitleFix(
     await recordFixAction({ db: input.db, fixRequestId, transition: 'failed', actions: [entry] });
     throw new ArrUpstreamError(
       err instanceof Error ? err.message : `subtitle fix step ${entry.step} failed`,
-      { cause: err },
+      { cause: err, recorded: true },
     );
   };
 
@@ -640,7 +672,7 @@ async function runSeasonFix(
     await recordFixAction({ db: input.db, fixRequestId, transition: 'failed', actions: [entry] });
     throw new ArrUpstreamError(
       err instanceof Error ? err.message : `season fix step ${entry.step} failed`,
-      { cause: err },
+      { cause: err, recorded: true },
     );
   };
 
@@ -879,7 +911,7 @@ async function runGuardedFix(
 
   const fail = async (entry: FixActionEntry, err: unknown): Promise<never> => {
     await recordFixAction({ db: input.db, fixRequestId, transition: 'failed', actions: [entry] });
-    throw new ArrUpstreamError(err instanceof Error ? err.message : `fix step ${entry.step} failed`, { cause: err });
+    throw new ArrUpstreamError(err instanceof Error ? err.message : `fix step ${entry.step} failed`, { cause: err, recorded: true });
   };
   const planEntry = stepOk('guard_plan', `${base} (read-only plan)`, {
     ...planSummary(plan),
@@ -921,6 +953,31 @@ async function runGuardedFix(
       : input.arr.write.radarr.searchMovies([item.arrItemId]);
 
   if (plan.kind === 'blocklist') {
+    if (plan.grab === null) {
+      await recordFixAction({
+        db: input.db,
+        fixRequestId,
+        transition: 'actioned',
+        pathTaken: 'blocklist_search',
+        actions: [
+          planEntry,
+          stepOk('resolve_grab', `GET ${base}/history (plan)`, {
+            grabHistoryId: null,
+            ...(plan.hadFile !== undefined ? { hadFile: plan.hadFile } : {}),
+          }),
+          nothingMarked(base, plan.grabState ?? 'unknown'),
+        ],
+      });
+      await search(searchTarget);
+      return {
+        id: fixRequestId,
+        status: 'search_triggered',
+        pathTaken: 'blocklist_search',
+        targetLabel,
+        grabBlocked: false,
+        fileRemoved: false,
+      };
+    }
     const config = await readConfig();
     const arrSearches = arrSearchesAfterMarkFailed(config, { data: { releaseSource: plan.grab.releaseSource } });
     const endpoint = `POST ${base}/history/failed/${plan.grab.grabId}`;
@@ -951,7 +1008,7 @@ async function runGuardedFix(
     });
     if (arrSearches) await leaveSearchToArr();
     else await search(searchTarget);
-    return { id: fixRequestId, status: 'search_triggered', pathTaken: 'blocklist_search', targetLabel };
+    return { id: fixRequestId, status: 'search_triggered', pathTaken: 'blocklist_search', targetLabel, grabBlocked: true, fileRemoved: false };
   }
 
   if (plan.kind === 'delete') {
@@ -983,7 +1040,7 @@ async function runGuardedFix(
       actions: [planEntry, ...deleteEntries],
     });
     await search(searchTarget);
-    return { id: fixRequestId, status: 'search_triggered', pathTaken: 'delete_search', targetLabel };
+    return { id: fixRequestId, status: 'search_triggered', pathTaken: 'delete_search', targetLabel, grabBlocked: false, fileRemoved: plan.file !== null };
   }
 
   // ---- season ----
@@ -1127,7 +1184,7 @@ async function runLanguageFix(
   // A step that fails after an earlier write keeps the whole trail, so the record shows what was already done.
   const fail = async (entry: FixActionEntry, err: unknown): Promise<never> => {
     await recordFixAction({ db: input.db, fixRequestId, transition: 'failed', actions: [...actions, entry] });
-    throw new ArrUpstreamError(err instanceof Error ? err.message : `fix step ${entry.step} failed`, { cause: err });
+    throw new ArrUpstreamError(err instanceof Error ? err.message : `fix step ${entry.step} failed`, { cause: err, recorded: true });
   };
   if (plan.grab) {
     const endpoint = `POST ${base}/history/failed/${plan.grab.grabId}`;
@@ -1152,6 +1209,7 @@ async function runLanguageFix(
     actions.push(stepOk('delete_file', endpoint, { status: 200 }));
   }
   const pathTaken: FixPath = plan.file || !plan.grab ? 'delete_search' : 'blocklist_search';
+  const did = { grabBlocked: plan.grab !== null, fileRemoved: plan.file !== null };
   await recordFixAction({ db: input.db, fixRequestId, transition: 'actioned', pathTaken, actions });
 
   const grabEndpoint = `POST ${base}/release`;
@@ -1177,7 +1235,7 @@ async function runLanguageFix(
         }),
       ],
     });
-    return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, grabbedRelease: release.title };
+    return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, ...did, grabbedRelease: release.title };
   }
 
   // A 4xx: the *arr refused the grab (the row left its 30-minute cache, the site refused the file). Anything else, a
@@ -1198,7 +1256,7 @@ async function runLanguageFix(
         : await input.arr.write.radarr.searchMovies([item.arrItemId]);
   } catch (searchErr) {
     await recordFixAction({ db: input.db, fixRequestId, transition: 'failed', actions: [grabFailed, stepFailed('trigger_search', searchEndpoint, searchErr)] });
-    throw new ArrUpstreamError(searchErr instanceof Error ? searchErr.message : 'fix step trigger_search failed', { cause: searchErr });
+    throw new ArrUpstreamError(searchErr instanceof Error ? searchErr.message : 'fix step trigger_search failed', { cause: searchErr, recorded: true });
   }
   await recordFixAction({
     db: input.db,
@@ -1206,7 +1264,7 @@ async function runLanguageFix(
     transition: 'search_triggered',
     actions: [grabFailed, stepOk('trigger_search', searchEndpoint, { commandId: command.id, commandName: command.name })],
   });
-  return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, grabbedRelease: null };
+  return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, ...did, grabbedRelease: null };
 }
 
 function replacementRefused(replacement: PlanReplacement): 'same_release' | 'no_replacement' | null {
@@ -1250,7 +1308,8 @@ function planSummary(plan: Exclude<FixPlan, { kind: 'language' }>): Record<strin
     return {
       plan: 'blocklist',
       digest: plan.digest,
-      grabHistoryId: plan.grab.grabId,
+      grabHistoryId: plan.grab?.grabId ?? null,
+      ...(plan.grabState ? { grabState: plan.grabState } : {}),
       packCost: plan.packCost.map((e) => e.label),
     };
   }

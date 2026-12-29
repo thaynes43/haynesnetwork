@@ -17,6 +17,8 @@ export interface ActionTarget {
   childId?: number;
   /** Sonarr season number — for 'season'. */
   seasonNumber?: number;
+  /** One episode: it has a file on disk (never sent; "See every release" is for a missing episode). */
+  hasFile?: boolean;
 }
 
 /** The tRPC fix.create / fix.forceSearch scope fields for a chosen target (null ⇒ legacy default). */

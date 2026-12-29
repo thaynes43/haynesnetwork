@@ -7,7 +7,7 @@ import {
 // DESIGN-055 P4 decision 38: explicitly confirmed import follows the request that owns the grab.
 // No public parent IDs, parallel repair, library remap, rejection stripping or uncertain-command replay.
 import { createHash, randomUUID } from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, ne } from 'drizzle-orm';
 import {
   fixRequests,
   mediaItems,
@@ -395,6 +395,7 @@ async function assertNoOtherParent(
       and(
         eq(fixRequests.mediaItemId, p.mediaItemId),
         inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+        ne(fixRequests.reason, 'missing_subtitles'),
       ),
     );
   if (
@@ -1174,6 +1175,8 @@ export async function findOwnedSonarrImport(input: {
       and(
         eq(fixRequests.mediaItemId, item.id),
         inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+        // A subtitle request downloads no video, so nothing in the queue can be its (DESIGN-005 D-19, OP1559).
+        ne(fixRequests.reason, 'missing_subtitles'),
       ),
     );
   const rs = await db
