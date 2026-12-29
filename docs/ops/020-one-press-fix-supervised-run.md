@@ -283,7 +283,11 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | The run waits for the download to leave the client | Leave the job. SABnzbd ignores a delete while it verifies, repairs or unpacks, so the engine keeps asking until the job is gone. An hour after the run's 24 hours are over its report names the job once. Only then remove it by hand, by that id. |
 | `superseded`, with "this Fix's own download" | Sonarr imported the engine's download before it could be removed. The old file is gone from the episode and nobody checked the new one. Play it. Put the safe copy back when it is wrong (section 4, after the delete). |
 | `Left on the download disk: ...` | The engine removed a finished job in SABnzbd itself, and SABnzbd keeps its folder. The line names the video itself when the folder holds only that. Nothing imports it. A person may delete that one folder later. |
-| A copy failed because `the download client refused the release as a duplicate` | SABnzbd has completed that release before, so it did not download it again. The run took the next one. Sonarr put the release on its blocklist. If it is wanted, a person can take it off there (Activity, Blocklist). |
+| A copy failed because `the download client refused the release as a duplicate` | SABnzbd has completed that release before, so it did not download it again. The run took the next one. Sonarr put the release on its blocklist. If it is wanted, a person can take it off there (Activity, Blocklist). It is none of the 3 copies of a run. |
+| `an hour to pass after 3 refused releases in a row, until ...` | Sonarr or the indexer refused three grabs. Nothing was downloaded. The run tries one more each hour, up to 8 releases in all. Look at the indexer in Sonarr (System, Status, and its limit for the day), or stop the run. A new run may ask for the same releases again. |
+| `an hour to pass after a refused release, until ..., for one more search` | The indexer refused a grab, and Sonarr leaves it out of its searches for a while, so nothing else was found. The run searches once more at that time. Look at the indexer in Sonarr (System, Status), or stop the run. |
+| `Sonarr could not hand the release to the download client` | SABnzbd was away or answered with an error. Nothing was downloaded. Look at SABnzbd before the next run. |
+| `Sonarr no longer knew the release from its search` | Sonarr was restarted, or more than 30 minutes went by between the search and the grab. The run searches again by itself. |
 | A step ends with an error of the app | Nothing is lost by it. Take no other step. `fix-show` says where the run is. Report the error; if it stays, the run's report names it once, an hour after its 24 hours. |
 | The run waits for `a search of Sonarr's` | Someone searches for this show, or Sonarr does. It goes on by itself when that search has ended. Look at System, Tasks in Sonarr. |
 | `Another download for this episode appeared`, or `for the spare episode` | Somebody else's download. Before the exchange the run ends and the old file is in place. Leave that download or remove it by hand; it is not ours. |
@@ -296,14 +300,18 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 ## 6. What the engine cannot see
 
 - **The other SABnzbd.** The app has a key for one client. Jobs in the other one show only in Sonarr's queue, about once a minute, and not at all while that client is down or once they fall outside its 60 newest finished jobs. A Retry pressed there can be imported before the engine sees it.
-- **A job that is being unpacked and that nothing holds.** SABnzbd ignores the delete until it is done. The engine asks every 6 seconds, but Sonarr imports in its first round after the unpacking. When that round comes in those last seconds, Sonarr wins and the old file is gone. The run then says that it was its own download. This needs a grab that went wrong first.
+- **A job that is being unpacked and that nothing holds.** SABnzbd ignores the delete until it is done. That holds also for a job that is being unpacked when Sonarr comes back. The engine asks every 6 seconds, but Sonarr imports in its first round after the unpacking. When that round comes in those last seconds, Sonarr wins and the old file is gone. The run then says that it was its own download. This needs a grab that went wrong first.
 - **A worker that dies right after the grab** together with a Sonarr that did not write the grab down. If the download finishes before the next step, Sonarr imports it over the episode. The run then ends as `superseded` and says so. This is why the first steps run back to back, and why the safe copy comes first.
+
+- **A Sonarr whose first round comes within 6 seconds of its start**, after it stopped in the moment it took our download. A step that is running needs that long to see it and take the job out. By itself Sonarr waits 30 seconds. A grab or an import by somebody else right after the start brings the round forward.
 
 ## 7. Before this runs on a schedule
 
 - **A restart of Sonarr can cost an old file while no pass runs, and no schedule closes that.** Sonarr needs 30 seconds. The gap
-  between two passes of a run is one interval of the job, 5 minutes more when the pod was lost, or about 30 more when four other
-  runs are slow. DESIGN-055 D-16, "How long nobody looks", says what has to meet for it. There is no safe copy on a schedule, so
+  between two passes of a run is one interval of the job with the start of its pod, 5 minutes more when the pod was lost, or about
+  30 more when four other runs are slow. When the node was lost there is no bound: the old pod can stay `Terminating`, and no other
+  one starts until it is gone. A pass that is running is nearly always in time, but not when Sonarr's round comes within 6 seconds
+  of its start (section 6). DESIGN-055 D-16, "How long nobody looks", says what has to meet for it. There is no safe copy on a schedule, so
   the owner decides whether that is acceptable.
 - **Nothing refuses a rollout by itself.** `fix-open` says whether a run is open, and a person has to ask it (section 1, step 2,
   and OPS-004 section 2). haynes-ops does not run it, and Flux does not wait for it.

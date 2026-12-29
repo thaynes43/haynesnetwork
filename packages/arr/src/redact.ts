@@ -57,10 +57,11 @@ const NAMES = 'apikey|api_key|token|x-plex-token';
 const JSON_PATTERN = new RegExp(`("(?:${NAMES})"\\s*:\\s*")((?:[^"\\\\]|\\\\.)*)("|$)`, 'gi');
 // `name=value`, `name: value`, `'name': 'value'` anywhere in free text — a query pair, an echoed request
 // URL or header, a Python/YAML dump. The left boundary refuses word characters and '-', so `csrf_token=` or
-// the `token` inside `x-plex-token` are never taken as the name; a value ends at the first URL/text
+// the `token` inside `x-plex-token` are never taken as the name. An escaped character (`\u0026`, as Sonarr writes the
+// `&` of a URL it quotes in a JSON error) is a boundary too. A value ends at the first URL/text
 // delimiter (or the end of the text, when a snippet limit cut it).
 const PAIR_PATTERN = new RegExp(
-  `(^|[^A-Za-z0-9_-])(${NAMES})(['"]?\\s*[=:]\\s*['"]?)([^&\\s#"'<>,;}]*)`,
+  `(^|[^A-Za-z0-9_-]|\\\\u[0-9a-f]{4})(${NAMES})(['"]?\\s*[=:]\\s*['"]?)([^&\\s#"'<>,;}]*)`,
   'gi',
 );
 

@@ -2594,6 +2594,34 @@ describe('requests that take their time around a grab', () => {
     untouched();
   });
 
+  it('gives the history no more than 8 seconds when it asks once more whether the grab was written down', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    let from = 0;
+    let removed = 0;
+    let reads = 0;
+    via(async (path, init, go) => {
+      // The two reads that look for the grab are answered. The ones after them take longer than any limit.
+      if (from > 0 && path === '/history/series' && (reads += 1) > 2) takes(100, init.signal);
+      return go();
+    });
+    const downloadClient: FixDownloadClient = { ...s.client, remove: async (id) => {
+      removed ||= clock;
+      return s.client.remove(id);
+    } };
+    await pass({ maxSteps: 1, downloadClient, ...waiting(() => {
+      if (from > 0) return;
+      s.finish();
+      s.restart();
+      from = clock;
+    }) });
+    expect(reads).toBeGreaterThan(2);
+    // The first round of Sonarr comes after 30.
+    expect(removed - from).toBeGreaterThanOrEqual(20_000);
+    expect(removed - from).toBeLessThan(28_000);
+  });
+
   it('starts the 10 minutes in which nothing showed the grab again when a slow read failed too', async () => {
     const runId = await press();
     await before(runId, 'grabbing');
@@ -3847,6 +3875,17 @@ describe('a job that had finished and stays in the archive of the client', () =>
     const why = 'The download client refused the release as a duplicate, because it has downloaded it before. Nothing was downloaded, and nothing is known against the release.';
     expect(attempts[0]!.outcomeReason).toBe(recorded ? `${why} Sonarr has put it on its blocklist all the same, where staff can take it off.` : why);
     expect(s.blocked).toEqual(recorded ? [s.releases[0]!.title] : []);
+    // It is no copy, but nobody asks for it again: the client would refuse it again.
+    expect(await recentEpisodeFixAttempts({ db: t.db, seriesId: 77, episodeIds: [E], now: new Date(clock) })).toEqual({ titles: [s.releases[0]!.title, s.releases[1]!.title], guids: ['g1', 'g2'], downloads: 1 });
+  });
+
+  it('is not one of the 3 copies of a press, however many are refused, and the reason counts the real ones', async () => {
+    s.releases = Array.from({ length: 8 }, (_, i) => release(i + 1, i < 3 ? {} : { content: content(`BAD${i + 1}`, 2_000_000 + i, '02:00') }));
+    for (const r of s.releases.slice(0, 3)) s.archived.add(r.title);
+    const { run, attempts } = await toEnd(await press());
+    expect(attempts.map((a) => a.outcome)).toEqual(['failed', 'failed', 'failed', 'rejected', 'rejected', 'rejected']);
+    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: '3 copies were tried and none could be used.' });
+    untouched();
   });
 });
 
@@ -3925,6 +3964,29 @@ describe('a client that refuses every connection for a while', () => {
     expect(clock - from).toBeLessThan(5 * MIN);
     s.restart();
     expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  // The nth read of the client after the grab is refused, and the 19 after it. One of them is the read that takes back what was not seen.
+  it.each([1, 2, 3, 4, 5, 6, 7])('takes the job out in the same pass when the client restarts at its read %i after the grab', async (first) => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    s.fetching = () => ({ mb: 100, left: 5, speed: 10 });
+    let reads = 0;
+    let refused = 0;
+    const downloadClient: FixDownloadClient = {
+      ...s.client,
+      jobs: async (signal) => {
+        if (s.crash === null && (reads += 1) >= first && refused < 20) {
+          refused += 1;
+          throw new TypeError('fetch failed');
+        }
+        return s.client.jobs(signal);
+      },
+    };
+    await pass({ maxSteps: 1, downloadClient });
+    expect(refused).toBe(20);
+    expect(s.removed).toEqual([nzo('g1')]);
   });
 
   it('asks on when both are away while it looks for a download that nothing holds', async () => {
@@ -4112,5 +4174,377 @@ describe('a download that Sonarr never wrote down, with Sonarr back at once (rig
     expect(sent('POST /release')).toHaveLength(1);
     expect(run.state).toBe('superseded');
     expect(run.outcomeReason).toContain(`this Fix's own download (${nzo('g1')})`);
+  });
+
+  /** Another command of Sonarr's is under way at every look: a new one each time. */
+  const alwaysBusy = (name: string) => {
+    let id = 70_000;
+    return () => {
+      s.commands = s.commands.filter((c) => c.id < 70_000);
+      s.commands.push({ id: id++, name, status: 'started', body: {} } as (typeof s.commands)[number]);
+    };
+  };
+
+  it.each(['RefreshMonitoredDownloads', 'ProcessMonitoredDownloads', 'RefreshSeries', 'DownloadedEpisodesScan'])('goes on while Sonarr is always busy with a new %s', async (name) => {
+    const busy = alwaysBusy(name);
+    const { runId } = await backAtOnce({}, busy);
+    expect(await read(runId)).toMatchObject({ run: { state: 'choosing' }, attempts: [{ outcome: 'failed' }] });
+    s.commands = [];
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it('waits for the import that such a round queues at its end, also while later rounds come and go', async () => {
+    promise = false;
+    let from = 0;
+    let job: (typeof s.jobs)[number] | null = null;
+    const round = { id: 9_001, name: 'RefreshMonitoredDownloads', status: 'started', body: {} } as (typeof s.commands)[number];
+    const queued = { id: 9_002, name: 'ProcessMonitoredDownloads', status: 'started', body: {} } as (typeof s.commands)[number];
+    const busy = alwaysBusy('RefreshMonitoredDownloads');
+    const first: Hook = () => {
+      from = clock;
+      job = s.jobs[0]!;
+      s.commands.push(round);
+    };
+    const { runId } = await backAtOnce({ downloadClient: watched([], first) }, () => {
+      if (from === 0) return;
+      if (round.status === 'started' && clock - from >= 30_000) {
+        round.status = 'completed';
+        s.commands.push(queued);
+      } else if (round.status === 'completed' && queued.status !== 'completed') {
+        busy();
+        if (clock - from < 60_000) return;
+        s.jobs.push(job!);
+        s.round();
+        s.jobs = s.jobs.filter((j) => j !== job);
+        queued.status = 'completed';
+      }
+    });
+    expect(queued.status).toBe('completed');
+    s.commands = [];
+    const { run } = await toEnd(runId);
+    expect(sent('POST /release')).toHaveLength(1);
+    expect(run.state).toBe('superseded');
+  });
+
+  it('a stop waits for such a round too, and says that the episode holds a copy that nobody has checked', async () => {
+    promise = false;
+    const runId = await press();
+    await before(runId, 'grabbing');
+    // The worker is lost with its grab, so the clean-up after the stop is what finds and removes the job.
+    s.crash = 'unwritten';
+    const dead = s.kill('POST /release', true);
+    void advanceEpisodeFixRuns(deps());
+    await dead;
+    s.finish();
+    s.restart();
+    await requestEpisodeFixStop({ db: t.db, runId, actorId: null, now: new Date(clock) });
+    await lapse();
+    let from = 0;
+    let job: (typeof s.jobs)[number] | null = null;
+    const round = { id: 9_001, name: 'RefreshMonitoredDownloads', status: 'started', body: {} } as (typeof s.commands)[number];
+    const downloadClient = watched([], () => {
+      from = clock;
+      job = s.jobs[0]!;
+      s.commands.push(round);
+    });
+    const sleep = async (ms: number) => {
+      clock += ms;
+      if (from === 0 || clock - from < 30_000 || round.status === 'completed') return;
+      s.jobs.push(job!);
+      s.round();
+      s.jobs = s.jobs.filter((j) => j !== job);
+      round.status = 'completed';
+    };
+    for (let i = 0; i < 6 && !(await read(runId)).run.finishedAt; i += 1) {
+      await advanceEpisodeFixRuns(deps({ downloadClient, sleep }));
+      clock += 5_000;
+    }
+    expect(round.status).toBe('completed');
+    expect(s.holds(E)).toBe('NEW1');
+    const { run } = await read(runId);
+    expect(run.state).toBe('superseded');
+    expect(run.outcomeReason).toContain('Stopped by a person.');
+    expect(run.outcomeReason).toContain(`this Fix's own download (${nzo('g1')})`);
+  });
+});
+
+describe('grabs that Sonarr refuses (D-16, bounds)', () => {
+  const HOUR = 60 * MIN;
+  /** Every request for the list of releases, and every grab, with its time. `how` can answer a grab itself. */
+  const recorded = (how: (n: number, pass: () => Promise<Response>) => Promise<Response> = (_, go) => go()) => {
+    const seen = { searches: 0, grabs: [] as number[] };
+    const real = s.fetch;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const go = () => real(input as never, init);
+      if (!new URL(String(input)).pathname.endsWith('/release')) return go();
+      if (init.method !== 'POST') {
+        seen.searches += 1;
+        return go();
+      }
+      seen.grabs.push(clock);
+      return how(seen.grabs.length, go);
+    }) as typeof fetch;
+    return seen;
+  };
+  const no = async () => new Response(JSON.stringify({ message: 'Getting release from indexer failed' }), { status: 409 });
+  const REFUSED_LAST = (found: number) => `Sonarr or the indexer refused the last release that was asked for, and a search after that found no other one that can be used (${found} were found). A new Fix can ask again when the indexer works.`;
+  const tried = (runId?: string) => recentEpisodeFixAttempts({ db: t.db, seriesId: 77, episodeIds: [E], runId, now: new Date(clock) });
+  const many = (n = 12) => void (s.releases = Array.from({ length: n }, (_, i) => release(i + 1)));
+
+  it('waits an hour after three in a row, and again after each one more, without a search in between', async () => {
+    many();
+    const seen = recorded(no);
+    const { run } = await toEnd(await press());
+    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: '8 releases were tried and none could be used.' });
+    expect(seen.searches).toBe(8);
+    const gaps = seen.grabs.slice(1).map((at, i) => at - seen.grabs[i]!);
+    expect(gaps).toHaveLength(7);
+    for (const gap of gaps.slice(0, 2)) expect(gap).toBeLessThan(5 * MIN);
+    for (const gap of gaps.slice(2)) {
+      expect(gap).toBeGreaterThanOrEqual(HOUR);
+      expect(gap).toBeLessThan(HOUR + 5 * MIN);
+    }
+    untouched();
+  });
+
+  it('says what it waits for, and hears a stop meanwhile', async () => {
+    many();
+    recorded(no);
+    const runId = await press();
+    await pass();
+    expect(await pass()).toMatchObject({ state: 'choosing', ended: false, waiting: expect.stringMatching(/^an hour to pass after 3 refused releases in a row, until 2026-12-29T1\d:.*Z$/) });
+    await requestEpisodeFixStop({ db: t.db, runId, actorId: null, now: new Date(clock) });
+    await pass();
+    expect((await read(runId)).run.state).toBe('stopped');
+    untouched();
+  });
+
+  it('replaces the file when the indexer works again after the hour', async () => {
+    many();
+    recorded((n, go) => (n <= 3 ? no() : go()));
+    const { run, attempts } = await toEnd(await press());
+    expect(run.state).toBe('completed');
+    expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([['NEW1', 'failed'], ['NEW2', 'failed'], ['NEW3', 'failed'], ['NEW4', 'used']]);
+  });
+
+  it('counts only those in a row', async () => {
+    many();
+    const from = clock;
+    recorded((n, go) => (n === 3 || n > 5 ? go() : no()));
+    // The third is taken, and it is a bad copy.
+    s.releases[2]!.content = content('BAD', 2_000_003, '02:00');
+    const { run, attempts } = await toEnd(await press());
+    expect(run.state).toBe('completed');
+    expect(attempts.map((a) => a.outcome)).toEqual(['failed', 'failed', 'rejected', 'failed', 'failed', 'used']);
+    expect(clock - from).toBeLessThan(HOUR);
+  });
+
+  it('leaves them out for the rest of the run, and not for a later press. One that Sonarr never answered stays out', async () => {
+    many(3);
+    recorded((n) => (n === 1 ? Promise.reject(new TypeError('fetch failed')) : no()));
+    const runId = await press();
+    expect((await toEnd(runId)).run).toMatchObject({ state: 'not_fixed', outcomeReason: REFUSED_LAST(3) });
+    expect((await tried(runId)).guids).toEqual(['g1', 'g2', 'g3']);
+    expect(await tried()).toEqual({ titles: [s.releases[0]!.title], guids: ['g1'], downloads: 0 });
+    fresh();
+    const { run, attempts } = await toEnd(await press());
+    expect(run.state).toBe('completed');
+    expect(attempts.map((a) => a.releaseTitle.slice(-4))).toEqual(['NEW2']);
+  });
+
+  it('searches again at once for a release that Sonarr has forgotten, and takes the same one', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    // The app was away for longer than Sonarr keeps what a search found.
+    clock += 31 * MIN;
+    const from = clock;
+    const { run, attempts } = await toEnd(runId);
+    expect(run.state).toBe('completed');
+    expect(clock - from).toBeLessThan(HOUR);
+    expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome, a.outcomeReason])).toEqual([
+      ['NEW1', 'failed', 'Sonarr no longer knew the release from its search, so it is searched for again.'],
+      ['NEW1', 'used', expect.any(String)],
+    ]);
+  });
+
+  it('does not take a forgotten release for a sign that the indexer works again', async () => {
+    many();
+    const seen = recorded((n, go) => {
+      if (n !== 3) return no();
+      s.restart();
+      return go();
+    });
+    await press();
+    await pass();
+    expect(await pass()).toMatchObject({ waiting: expect.stringMatching(/^an hour to pass after 3 refused releases in a row, until 2026-12-29T1\d:.*Z$/) });
+    expect(seen.grabs).toHaveLength(4);
+  });
+
+  it('gives up after 8 when Sonarr forgets each one at once', async () => {
+    const seen = recorded(async (_, go) => {
+      s.restart();
+      return go();
+    });
+    const { run } = await toEnd(await press());
+    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: '8 releases were tried and none could be used.' });
+    expect(seen.grabs).toHaveLength(8);
+    expect(await tried()).toEqual({ titles: [], guids: [], downloads: 0 });
+    untouched();
+  });
+
+  it('treats any other 404 as a refusal', async () => {
+    many();
+    const seen = recorded(async () => new Response(JSON.stringify({ message: 'Unable to parse episodes in the release, will need to be manually provided' }), { status: 404 }));
+    const runId = await press();
+    await pass();
+    await pass();
+    expect(seen.grabs).toHaveLength(3);
+    expect((await read(runId)).attempts.map((a) => a.releaseTitle.slice(-4))).toEqual(['NEW1', 'NEW2', 'NEW3']);
+  });
+
+  describe('when nothing is left after a refusal, as when Sonarr leaves the indexer out of its next search', () => {
+    /** Sonarr leaves the only indexer out of its searches for so long after a refused grab (rig case refused_503). */
+    const alone = (how: Parameters<typeof recorded>[0], minutes = 1) => {
+      let until = 0;
+      const all = s.releases;
+      const seen = recorded(async (n, go) => {
+        const answer = await how!(n, go);
+        if (!answer.ok) until = clock + minutes * MIN;
+        return answer;
+      });
+      const next = s.fetch;
+      s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+        s.releases = clock < until ? [] : all;
+        return next(input as never, init);
+      }) as typeof fetch;
+      return seen;
+    };
+    /** The first passes, until the run waits. */
+    const waits = async () => {
+      const runId = await press();
+      expect(await pass()).toMatchObject({ state: 'choosing', ended: false, waiting: expect.stringMatching(/^an hour to pass after a refused release, until .*Z, for one more search$/) });
+      return runId;
+    };
+
+    it('waits an hour, searches once more, and takes what it finds', async () => {
+      const seen = alone((n, go) => (n === 1 ? no() : go()));
+      const runId = await waits();
+      const { run, attempts } = await toEnd(runId);
+      expect(run.state).toBe('completed');
+      expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([['NEW1', 'failed'], ['NEW2', 'used']]);
+      expect(seen.searches).toBe(3);
+      expect(seen.grabs[1]! - seen.grabs[0]!).toBeGreaterThanOrEqual(HOUR);
+      expect(seen.grabs[1]! - seen.grabs[0]!).toBeLessThan(HOUR + 5 * MIN);
+    });
+
+    it('says for fix-show until when, and keeps what it had found out about the file', async () => {
+      alone(no);
+      const from = clock;
+      const runId = await waits();
+      const rec = await read(runId);
+      const until = new Date(from + HOUR).toISOString();
+      expect(rec.run.diagnosis).toMatchObject({ cause: expect.any(String), evidence: expect.any(Array), searchAgainAt: until });
+      expect(episodeFixNextStep(rec, new Date(clock))).toBe(`wait for an hour to pass after a refused release, until ${until}, for one more search`);
+      expect(episodeFixNextStep(rec, new Date(from + HOUR))).toBe('search for a release and choose one');
+    });
+
+    it('ends when the second search finds nothing either, and says that the indexer refused', async () => {
+      const seen = alone(no, 600);
+      const { run } = await toEnd(await waits());
+      expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: REFUSED_LAST(0) });
+      expect(seen.searches).toBe(3);
+      untouched();
+    });
+
+    it('does that once in a run, not once for each refusal', async () => {
+      const seen = alone(no);
+      const from = clock;
+      const { run, attempts } = await toEnd(await waits());
+      expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: REFUSED_LAST(0) });
+      expect(attempts).toHaveLength(2);
+      expect(seen.searches).toBe(4);
+      expect(clock - from).toBeLessThan(HOUR + 10 * MIN);
+    });
+
+    it('neither forgets it nor searches again when the pod is lost meanwhile', async () => {
+      const seen = alone(no);
+      const runId = await waits();
+      for (const owner of ['second', 'third']) {
+        await lapse();
+        expect(await pass({ owner })).toMatchObject({ state: 'choosing', waiting: expect.stringContaining('for one more search') });
+      }
+      expect(seen.searches).toBe(2);
+      expect((await read(runId)).run.finishedAt).toBeNull();
+    });
+
+    it('hears a stop at the next pass, without a search', async () => {
+      const seen = alone(no);
+      const runId = await waits();
+      await requestEpisodeFixStop({ db: t.db, runId, actorId: null, now: new Date(clock) });
+      await pass();
+      expect((await read(runId)).run).toMatchObject({ state: 'stopped', outcomeReason: 'Stopped by a person.' });
+      expect(seen.searches).toBe(2);
+    });
+
+    it('ends with its 24 hours, also in the middle of that hour', async () => {
+      const seen = alone(no);
+      const runId = await waits();
+      await t.db.update(episodeFixRuns).set({ deadlineAt: new Date(clock + 10 * MIN) });
+      clock += 11 * MIN;
+      await pass();
+      expect((await read(runId)).run).toMatchObject({ state: 'not_fixed', outcomeReason: 'It did not finish in its 24 hours.' });
+      expect(seen.searches).toBe(2);
+    });
+
+    it('ends as before when nothing was refused: with a first search that is empty, and after a bad copy', async () => {
+      s.releases = [];
+      const none = await toEnd(await press());
+      expect(none.run).toMatchObject({ state: 'not_fixed', outcomeReason: 'No other release can be used (0 were found).' });
+      s.releases = [release(1, { content: content('BAD', 2_000_001, '02:00') })];
+      const from = clock;
+      const bad = await toEnd(await press());
+      expect(bad.attempts.map((a) => a.outcome)).toEqual(['rejected']);
+      expect(bad.run.outcomeReason).toBe('No other release can be used (1 were found).');
+      expect(clock - from).toBeLessThan(HOUR);
+    });
+
+    // Sonarr answers 500 to what its ReleaseController does not catch. The description starts with the kind of the error.
+    const error = (kind: string, message: string) => async () => new Response(JSON.stringify({ message, description: `NzbDrone.Core.${kind}: ${message}\n   at ...` }, null, 2), { status: 500 });
+
+    it('takes a 500 for a refusal too, once the 10 minutes have shown that nothing was sent', async () => {
+      const refused = error('Download.InvalidNzbException', 'Invalid NZB: Contains indexer error: 910 - API limit reached');
+      const seen = alone((n, go) => (n === 1 ? refused() : go()), 30);
+      const runId = await press();
+      for (let i = 0; i < 10 && (await read(runId)).run.state !== 'choosing'; i += 1) await pass();
+      const { run, attempts } = await toEnd(runId);
+      expect(attempts.map((a) => [a.outcome, a.outcomeReason])).toEqual([['failed', 'Sonarr or the indexer refused the release.'], ['used', expect.any(String)]]);
+      expect(run.state).toBe('completed');
+      expect(seen.grabs[1]! - seen.grabs[0]!).toBeGreaterThanOrEqual(HOUR);
+    });
+
+    it.each([
+      ['is not there', 'Download.Clients.DownloadClientUnavailableException', 'Unable to connect to SABnzbd, HTTP request failed at [http://sab:8080/api?mode=addfile&apikey=a-secret-key&output=json]'],
+      ['answers with an error', 'Download.Clients.DownloadClientException', 'Error response received from SABnzbd: API Key Incorrect'],
+    ])('does not blame the indexer when Sonarr says that its download client %s', async (_, kind, message) => {
+      const seen = alone(error(kind, message), 600);
+      const runId = await press();
+      const { run, attempts } = await toEnd(runId);
+      expect(attempts.map((a) => a.outcomeReason)).toEqual(['Sonarr could not hand the release to the download client.']);
+      expect(run.outcomeReason).toBe('No other release can be used (0 were found).');
+      expect(seen.searches).toBe(2);
+      expect(attempts[0]!.checks).toEqual({ grabError: { status: 500, client: true } });
+      // As before: it stays out for 30 days.
+      expect((await tried()).guids).toEqual(['g1']);
+    });
+
+    it('still finds and holds a download that was sent although Sonarr answered 500', async () => {
+      recorded(async (_, go) => {
+        await go();
+        return error('Datastore.ModelNotFoundException', 'x')();
+      });
+      const { run, attempts } = await toEnd(await press());
+      expect(run.state).toBe('completed');
+      expect(attempts.map((a) => a.outcome)).toEqual(['used']);
+    });
   });
 });

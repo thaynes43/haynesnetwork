@@ -2141,13 +2141,50 @@ history only archives the job. With duplicate detection on (`no_dupes` 3, live),
 it is taken again, as "Duplicate NZB". Sonarr itself archives a completed job that it removes, and other
 people's jobs stay too: such a release is refused when a run takes it, and the run goes to the next one. The reason then says that the
 client refused it as a duplicate, that nothing is known against it, and that Sonarr put it on its blocklist, where staff can take
-it off. The app does not write to the blocklist.
+it off. The app does not write to the blocklist. **A release refused that way is no copy:** it counts for neither the three nor
+the five, and not in "3 copies were tried". It is one of the 8, and stays out for 30 days, because the client would refuse it again.
 
-**After such a removal the engine waits until no round of Sonarr's is under way** (`RefreshMonitoredDownloads`,
-`ProcessMonitoredDownloads`, and every command that works on the show's files), and only then reads what the episode holds. A
-round that saw the job before the removal still imports it. The first command queues the second before it ends, so there is no
-moment between them. When the episode has the download by then, the run takes no other release. It ends `superseded` and says
-that it was this Fix's own download.
+**After such a removal the engine waits for the rounds of Sonarr's that can have seen the job**, and only then reads what the
+episode holds: a round that read the client before the removal still imports it. Those are the `RefreshMonitoredDownloads` that
+is running right after the removal, every import that is queued or running then (`ProcessMonitoredDownloads`, `ManualImport`,
+`DownloadedEpisodesScan`), and the import that the refresh queues. A refresh queues it before it ends, or, when one is queued or
+running already, leaves it to that one (`DownloadMonitoringService.Refresh`, `CommandQueueManager.Push`), so there is no moment
+between them. A round that begins later does not find the job, so a Sonarr that is always busy does not keep the run waiting.
+When the episode has the download by then, the run takes no other release. It ends `superseded` and says that it was this Fix's
+own download. A stopped run waits the same way and says the same.
+
+**A refused grab.** Sonarr answered with an error, and neither Sonarr nor the client shows a download. That says little about the
+release: when an indexer is down or its limit is reached, it refuses every one. After a 4xx nothing was sent, so one look is
+enough. After a 5xx something may have been, so it is looked for like a grab without an answer, for 10 minutes. What Sonarr
+4.0.20.3012 answers (its source, and the rig, runs 035 to 039):
+
+| At fault | Sonarr's answer | Counts as refused |
+|---|---|---|
+| The indexer: no longer has the release, is down, or its limit is reached | 409, "Getting release from indexer failed" | Yes |
+| The indexer sends an error text, or nothing usable, in place of the .nzb | 500, "Invalid NZB: ...", or the error of the XML reader | Yes |
+| The download client is away or answers with an error | 500. The message or the kind of the error names it ("Unable to connect to SABnzbd", `DownloadClientUnavailableException`) | No. The reason says so. The release stays out for 30 days, as before |
+| The download client answers without an error, and gives no job id | 409, word for word as for the indexer | Yes: it cannot be told apart. Not seen with the live settings |
+
+Of a 500 only the number and who was at fault are kept. Its text quotes the address of the download client with its API key.
+
+What a run does then:
+
+- a refused release stays out for the rest of the run, and not for a later press;
+- after three refusals in a row the run waits an hour after the last one, tries one more, and waits an hour again after each
+  further refusal. It searches nothing in that hour, and hears a stop. The 8 releases and the 24 hours stay, so a run that is
+  refused each time ends after about 5 hours;
+- **when a search finds nothing usable and the last grab was refused, the run waits until an hour after that refusal and searches
+  once more** (coordinator, 2026-12-29). Sonarr leaves an indexer out of its searches after any failure but a 404: for 1 minute
+  after the first, then 5, 15, 30 and 60 (`ProviderStatusServiceBase`, `EscalationBackOff`). With one usable indexer the first
+  refusal used to end the run, "0 were found". This is done once in a run. The time is saved in the run's `diagnosis`
+  (`searchAgainAt`) before the wait starts, so a lost worker neither forgets it nor searches again. A stop is heard at the next
+  pass, and the 24 hours win. `fix-show` says until when. When the second search finds nothing either, the reason says that Sonarr
+  or the indexer refused, and not that there is no other release;
+- **Sonarr has forgotten the search** when it answers 404 with "Couldn't find requested release in cache, try searching again".
+  It keeps what a search found in memory for 30 minutes, and not beyond a restart (`ReleaseController`). The indexer was not
+  asked then. The run searches again at once and may take the same release. That is one of the 8, and neither counts as a refusal
+  nor ends a row of them. Its other 404s are refusals;
+- a grab without an answer keeps its rule: looked for, and never taken after 10 minutes. It ends a row of refusals.
 
 When Sonarr imports our own download onto the episode before it could be removed, the run ends as `superseded`, and its reason
 and report say that it was this Fix's own download, with its id. They never call it a change by someone else.
@@ -2307,7 +2344,7 @@ is why the release list is judged as if the current file were gone.
 Row 10 is the coordinator's default, kept. A viewer who presses Fix knows something the server cannot read, such as wrong
 pictures, bad sound or a cut ending. A different release is the only remedy that covers all of them, and the current
 file is kept until the new one is in. The cost of a needless press is one download. Two limits stop it from churning: a
-release is never tried twice in 30 days, and an episode gets at most 5 downloads in 30 days.
+release that was downloaded is never tried twice in 30 days, and an episode gets at most 5 downloads in 30 days.
 
 When row 6 names an episode that has no file, the old file may be the only copy of that episode. Step 5 of the split
 moves it there instead of deleting it. Until then such a run ends with staff before anything is downloaded.
@@ -2317,7 +2354,8 @@ moves it there instead of deleting it. Until then such a run ends with staff bef
 The list is D-09's: Sonarr's own decisions with the current file ignored (P1 decision 2). A release is dropped when it is:
 
 - the current release, or the same group and quality as it (D-09 decision 4);
-- already tried for this episode in 30 days, by normalized name or guid;
+- already tried for this episode in 30 days, by normalized name or guid. One that Sonarr or the indexer refused only for the rest
+  of that run (decision 11);
 - a season pack, or a release that covers other episodes;
 - on D-06's hard-refusal list;
 - a torrent, or without a stated protocol. **Usenet only for now**: a torrent keeps its id, goes on seeding, and may be linked
@@ -2330,8 +2368,11 @@ back to D-06's overridable rows, under the owner's Q-01 limits, with the server 
 
 | Bound (starting values, revisited from the run records) | Value |
 |---|---|
-| Downloads per press | 3 |
-| Downloads per episode in 30 days | 5 |
+| Downloads per press | 3, without those the client refused as a duplicate |
+| Downloads per episode in 30 days | 5, counted the same way |
+| Releases per press, those that were never downloaded included | 8 |
+| Refused grabs in a row | 3, then one an hour (decision 11) |
+| A search that finds nothing after a refused grab | One more, an hour after the refusal, once in a run |
 | Time per press | 24 hours |
 | A download with no progress | 6 hours, then the next release |
 | Hourly budget | One unit per press, as today; live release searches keep D-06's limit and wait for it |
@@ -2397,7 +2438,10 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | The show's folder is missing | No scan (decision 13). Tests: describe `the low points of the second review` |
 | A person puts the old file back after the exchange and stops the run | The run ends `stopped`, also while the switch is off, and removes its own copy. Test: `ends as stopped when a person put the old file back after the exchange and asked for a stop` |
 | The download fails | Sonarr records it, blocks the release and removes the job, all in one round. The run takes the next release at its next pass (decision 3). Tests: describe `a download that Sonarr took out because it failed (decision 3)` |
-| The client refuses the release because it has completed it before | A failed download with its own reason (decision 11). Tests: describe `a job that had finished and stays in the archive of the client` |
+| The client refuses the release because it has completed it before | A failed download with its own reason, and no copy that counts (decision 11). Tests: describe `a job that had finished and stays in the archive of the client` |
+| Sonarr or the indexer refuses one grab after the other | An hour's wait after the third, then one an hour (decision 11). Tests: describe `grabs that Sonarr refuses (D-16, bounds)` |
+| The only indexer refuses a grab, and Sonarr then leaves it out of the next search | One more search an hour after the refusal (decision 11). Tests: describe `when nothing is left after a refusal, as when Sonarr leaves the indexer out of its next search` |
+| Sonarr is busy without a pause while the run waits for a round to end | It waits only for the rounds that can have seen its download (decision 11). Tests: `goes on while Sonarr is always busy with a new …`, `waits for the import that such a round queues at its end, also while later rounds come and go`, `a stop waits for such a round too, and says that the episode holds a copy that nobody has checked` |
 | Sonarr's own Redownload Failed is on | A run does not start, and an open run takes no new copy: a copy that is marked failed would make Sonarr search for P. Tests: `does not start while Sonarr searches after a failure by itself, takes no new copy once that is on, and blocks nothing` |
 | The stuck download of E also holds other episodes, or Sonarr does not say which | Staff, and it is not touched. Test: `never removes a stuck download that …` |
 | The download client answers our grab with a download it already had (a torrent keeps its id) | It is not ours to remove. The run ends for staff and names it. Test: `never removes a download that was in the client before its own grab` |
@@ -2549,8 +2593,8 @@ shorter hold.
 
 | What | Why it stays | What it can cost |
 |---|---|---|
-| Sonarr stops, or gives up on a client that takes more than 100 seconds to answer, between its download client taking our grab and its history recording it | Nothing holds that download, and Sonarr's first round imports it. A live worker takes it out within the same pass, in the client itself when Sonarr is away and the client will soon have fetched it. **Known limit: that needs a pass that is running.** Sonarr's first round comes 30 seconds after its start, or 5 seconds after any other grab. When the worker dies as well, as when the node of both restarts, or when a pass ends after its 30 minutes with the job still there, the next pass can come too late. See "How long nobody looks" below | The old file, replaced by a copy no one checked. It is the release the run had chosen. The run ends `superseded` and staff are told |
-| A download that nothing holds is being unpacked, so the client ignores its delete, and Sonarr's round comes in the last seconds before the next request | The client has no other way to stop it | The same as above. The run then says that it was its own download |
+| Sonarr stops, or gives up on a client that takes more than 100 seconds to answer, between its download client taking our grab and its history recording it | Nothing holds that download, and Sonarr's first round imports it. A live worker takes it out within the same pass, in the client itself when Sonarr is away and the client will soon have fetched it. **Known limit: that needs a pass that is running, and some seconds between Sonarr's start and its first round.** That round comes 30 seconds after the start, or 5 seconds after any other grab. When it comes within 6 seconds, a running pass can be too late too. When the worker dies as well, as when the node of both restarts, or when a pass ends after its 30 minutes with the job still there, the next pass can come too late. See "How long nobody looks" below | The old file, replaced by a copy no one checked. It is the release the run had chosen. The run ends `superseded` and staff are told |
+| A download that nothing holds is being unpacked, also when Sonarr comes back just then, so the client ignores its delete until it is done, and Sonarr's round comes before the next request | The client has no other way to stop it | The same as above. The run then says that it was its own download |
 | An older image of this app runs while a run is open | It does not know the hold | The old file. OPS-020 forbids a rollout or rollback with a run open |
 | The finished job, or an older one of the episode, is retried in either SABnzbd, or the same release is grabbed for E, just before Sonarr's next round | Sonarr imports within about a minute, and the worker looks about every two | The old file, replaced by a copy no one checked. It is the same release the run had chosen |
 | A script or a person sends a path-only `DownloadedEpisodesScan` | Sonarr then has no download id to compare | The same |
@@ -2567,9 +2611,25 @@ the most often, so **no schedule closes this gap**:
 |---|---|
 | The run is the only one open | N |
 | The worker's pod was lost in the middle of a pass | 5 minutes (the lease) + N |
+| The worker's node was lost | No bound. The old pod can stay `Terminating`, and the job starts no other one until that is gone |
 | Four other runs are slow at the same time | About 30 minutes + N, also when the pod was lost |
 
-The gap costs a file only when three things meet: Sonarr did not write the grab down, the job is not taken out in the pass that
+N is the time from one start to the next until the new pod is at work, so the pod's own start is part of it.
+
+**A pass that is running is not always in time either.** Sonarr did not write the grab down and is back at once, and the small
+job is finished. Against the test stand-in, 25 moments of Sonarr's return for each time between its start and its first round
+(review, 2026-12-29):
+
+| Seconds from Sonarr's start to its round | 1 to 3 | 4 | 5 | 6 | 7 and more |
+|---|---|---|---|---|---|
+| Old file lost, of 25 | 25 each | 17 | 9 | 1 | 0 |
+
+By itself Sonarr has its first round after 30 seconds. An earlier one needs a grab or an import by somebody else right after the
+start. And a job that is being unpacked when Sonarr returns cannot be taken out before that is done, because SABnzbd ignores the
+delete. Then it is a race between the next request, 6 seconds at the most, and Sonarr's round. That one was read in the
+sources and not run.
+
+The gap between passes costs a file only when three things meet: Sonarr did not write the grab down, the job is not taken out in the pass that
 sent it, and Sonarr has a round before the next pass. A download that Sonarr did write down is held by Sonarr itself, and no gap
 matters to it. Whether that is acceptable for a schedule is decided before there is one (OPS-020 section 7).
 

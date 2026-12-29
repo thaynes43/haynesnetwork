@@ -321,8 +321,11 @@ export class StubSonarr {
   }
   /** Right after a start Sonarr lists no download and offers none to import, until its first round (rig run 011). */
   private forgets = false;
+  /** What a search found is kept in memory for 30 minutes, and a grab needs it (ReleaseController). When each was found. */
+  private found = new Map<string, number>();
   restart(): void {
     this.forgets = true;
+    this.found.clear();
     this.commands = this.commands.filter((c) => c.status === 'queued');
     this.down = false;
   }
@@ -492,7 +495,10 @@ export class StubSonarr {
       if (path === '/health') return json(this.avoidsAClient ? [{ source: 'DownloadClientStatusCheck', type: 'warning', message: 'Download clients unavailable due to failures: SABnzbd' }] : []);
       if (path === '/config/downloadclient') return json({ autoRedownloadFailed: this.redownloadFailed });
       if (path === '/queue') return page([...this.jobs, ...this.stale].filter((j) => this.lists(j)).flatMap((j) => this.queueRecords(j)).filter((r) => !q.get('seriesIds') || r.seriesId === Number(q.get('seriesIds'))));
-      if (path === '/release') return json(this.releases.map((r) => this.release(r)));
+      if (path === '/release') {
+        for (const r of this.releases) this.found.set(r.guid, this.now().getTime());
+        return json(this.releases.map((r) => this.release(r)));
+      }
       if (path === '/rename') {
         return json(this.records.filter((r) => r.seasonNumber === Number(q.get('seasonNumber')) && this.proper(r) !== r.path).map((r) => ({ seriesId: 77, seasonNumber: r.seasonNumber, episodeNumbers: [], episodeFileId: r.id, existingPath: r.path, newPath: this.proper(r) })));
       }
@@ -511,7 +517,11 @@ export class StubSonarr {
     const label = `${method} ${path}${body.name ? ` ${String(body.name)}` : ''}`;
     this.sent.push({ what: label, body: method === 'DELETE' ? Object.fromEntries(q) : body });
     if (method === 'POST' && path === '/release') {
-      if (this.refuse.has('grab')) return json({ message: 'refused' }, 409);
+      if (this.now().getTime() - (this.found.get(String(body.guid)) ?? -Infinity) >= 30 * 60_000) {
+        // System.Text.Json writes the apostrophe as an escape.
+        return new Response('{\n  "message": "Couldn\\u0027t find requested release in cache, try searching again"\n}', { status: 404, headers: { 'content-type': 'application/json' } });
+      }
+      if (this.refuse.has('grab')) return json({ message: 'Getting release from indexer failed' }, 409);
       const r = this.releases.find((x) => x.guid === body.guid)!;
       this.grab(r.title, r.content, this.recordGrabOn ?? (body.episodeIds as number[]), this.idOf(r.guid), r.inner, this.ignoresClient ? 2 : ((body.downloadClientId as number | null) ?? (this.showTags.includes(5) ? 2 : 1)));
       this.jobs.at(-1)!.unlisted = true;
