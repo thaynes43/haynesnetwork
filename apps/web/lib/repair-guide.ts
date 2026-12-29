@@ -301,7 +301,8 @@ export type GuideRefusal = 'same_release' | 'no_replacement' | 'nothing_safe' | 
 /** When the preview itself is the answer: the Fix would refuse, so the guide offers no confirm (D-09). */
 export function refusalFor(plan: GuidePlan | null, remedies: GuideRemedies): GuideRefusal | null {
   if (!plan) return null;
-  if (plan.kind === 'delete' && plan.file && remedies.replacement_preview) {
+  // An episode whose download still holds another one in the queue is checked whichever remedies are on (OP1572).
+  if (plan.kind === 'delete' && plan.file && (remedies.replacement_preview || plan.packQueued)) {
     if (plan.replacement.verdict === 'same_release') return 'same_release';
     if (plan.replacement.verdict === 'no_replacement') return 'no_replacement';
   }
@@ -323,6 +324,50 @@ export function confirmLabelFor(plan: GuidePlan | null): string {
       : `Block ${plan.marks.length} downloads and search again`;
   }
   return plan.deletes.length === 1 ? 'Delete it and search again' : `Delete ${plan.deletes.length} files and search again`;
+}
+
+/** Why nothing is offered for a file whose download still has another episode coming (OP1572). */
+export function packQueuedText(labels: readonly string[]): string {
+  return `The download this file came from still has ${andList(labels)} in the download queue, so it cannot be blocked, and this file cannot be replaced safely. Nothing was changed.`;
+}
+
+const inSameDownload = (labels: readonly string[]) =>
+  `${andList(labels)} ${plural(labels.length, 'is in the same download and has no file yet', 'are in the same download and have no files yet')}`;
+
+const MAY_FIND_NOTHING = 'That may find nothing while the old download is still in the queue.';
+const whyNotSearched = (n: number) => plural(n, 'because it is not monitored or has not aired', 'because they are not monitored or have not aired');
+
+/** The missing episodes of a blocked download: those a Fix will search for too, and those it will not (OP1572). */
+export function packStuckLines(stuck: ReadonlyArray<{ label: string; search: boolean }> | undefined): string[] {
+  const labels = (search: boolean) => (stuck ?? []).filter((e) => e.search === search).map((e) => e.label);
+  const [searched, left] = [labels(true), labels(false)];
+  return [
+    ...(searched.length > 0 ? [`${inSameDownload(searched)}, so ${plural(searched.length, 'it is', 'they are')} searched for too. ${MAY_FIND_NOTHING}`] : []),
+    ...(left.length > 0 ? [`${inSameDownload(left)}, but ${plural(left.length, 'it is', 'they are')} not searched for, ${whyNotSearched(left.length)}.`] : []),
+  ];
+}
+
+/** What a finished Fix did about them. It stays on screen after the searches end, so it says only what was sent. */
+export function alsoSearchedLines(done: {
+  alsoSearched?: readonly string[];
+  notAlsoSearched?: readonly string[];
+  packNotSearched?: readonly string[];
+}): string[] {
+  const { alsoSearched = [], notAlsoSearched = [], packNotSearched = [] } = done;
+  return [
+    ...(alsoSearched.length > 0 ? [`${inSameDownload(alsoSearched)}, so ${plural(alsoSearched.length, 'it was', 'they were')} searched for too. ${MAY_FIND_NOTHING}`] : []),
+    ...(notAlsoSearched.length > 0
+      ? [`${inSameDownload(notAlsoSearched)}, but the search for ${plural(notAlsoSearched.length, 'it', 'them')} could not be started. Use Force Search on ${plural(notAlsoSearched.length, 'it', 'each of them')}.`]
+      : []),
+    ...(packNotSearched.length > 0
+      ? [`${inSameDownload(packNotSearched)}, but ${plural(packNotSearched.length, 'it was', 'they were')} not searched for, ${whyNotSearched(packNotSearched.length)}.`]
+      : []),
+  ];
+}
+
+/** The other episodes of the pack a Language Replace leaves alone: on disk, or still in the queue (OP1572). */
+export function packStaysWith(plan: { packKept: ReadonlyArray<{ label: string }>; packQueued?: readonly string[] }): string | null {
+  return [...plan.packKept.map((e) => e.label), ...(plan.packQueued ?? [])].join(', ') || null;
 }
 
 /** DESIGN-055 D-08 (OP1559) — why a Language Replace blocks nothing, when no pack and no Redownload Failed explains it. */

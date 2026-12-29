@@ -4,13 +4,16 @@
 //   • it marks failed only the download that put the current file there, never merely the newest one, and never twice;
 //   • a subtitle request and a file repair of one episode do not hold each other up;
 //   • a refusal names no internal id, and only a Fix that was recorded says so.
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import * as schema from '@hnet/db/schema';
 import {
   allRemediesOff,
+  completeFixRequests,
   createFixRequest,
   createRepairRequest,
+  ingestLedgerEvents,
   recordFixAction,
   resetReleaseSearchState,
   setRepairGuideRemedies,
@@ -33,6 +36,7 @@ beforeEach(async () => {
 });
 
 let nextSeries = 88_000;
+const SERIES = JSON.parse(readFileSync(new URL('../../arr/__fixtures__/sonarr.series-byid.json', import.meta.url), 'utf8')) as Record<string, unknown>;
 const OLD = 501; // the grab the file came from
 const NEWEST = 502; // a later grab of the same episode
 const NEWEST_DOWNLOAD = `dl-${NEWEST}`;
@@ -281,6 +285,263 @@ describe.each([
     const err = await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' }).catch((e: unknown) => e);
     expect(wireShape(err, 'fix.create').data).toMatchObject({ code: 'BAD_GATEWAY', appCode: 'FIX_RECORDED_FAILED' });
     expect(await t.fixes()).toMatchObject([{ status: 'failed' }]);
+  });
+});
+
+describe.each([
+  { guards: 'on', remedies: GUARDS_ON },
+  { guards: 'season guard only', remedies: { ...allRemediesOff(), season_guard: true } },
+  { guards: 'off', remedies: allRemediesOff() },
+])("an episode whose own download still holds another episode's copy, guards $guards (OP1572)", ({ guards, remedies }) => {
+  beforeEach(async () => {
+    await setRepairGuideRemedies({ db: tdb.db, remedies, actorId: null });
+  });
+  type Rec = Record<string, unknown>;
+  const PACK = 'Show.S01E01E02.1080p.WEB-DL-OLD';
+  const DONE: Rec = { status: 'completed', sizeleft: 0 };
+  const OTHER = { guid: 'g', indexerId: 1, title: 'Show.S01E01.1080p.WEB-DL-NEW', releaseGroup: 'NEW', approved: true, rejections: [], seasonNumber: 1, episodeNumbers: [1], size: 2 };
+  const SAME = { ...OTHER, title: PACK, releaseGroup: 'OLD', episodeNumbers: [1, 2] };
+  const STUCK: Rec = { ...DONE, trackedDownloadState: 'importBlocked', trackedDownloadStatus: 'warning' };
+
+  /** Episode 1 is on disk from a download of both; `other` is what the queue says of episode 2's half. */
+  const shared = (o: {
+    other: Rec | Rec[]; reads?: (n: number) => boolean; releases?: unknown[]; oneFile?: boolean; second?: Rec; redownload?: boolean; commandStatus?: (n: number) => number;
+  }) => {
+    let commands = 0;
+    let reads = 0;
+    return episode({
+      history: (s, e, fileId) => [
+        ...[e, e + 1].map((id, i) => grabHistoryJson(OLD + i, '2026-07-01T10:00:00Z', { episodeId: id, seriesId: s, downloadId: 'dl-pack', sourceTitle: PACK })),
+        importHistoryJson(601, '2026-07-01T11:00:00Z', { episodeId: e, fileId, downloadId: 'dl-pack' }),
+      ],
+      routes: [
+        {
+          path: '/api/v3/episode',
+          body: () => [1, 2].map((n) => episodeJson(nextSeries + n, 1, n, {
+            seriesId: nextSeries, ...(n === 1 || o.oneFile ? { episodeFileId: (nextSeries + 1) * 10 } : { hasFile: false, episodeFileId: 0, ...o.second }),
+          })),
+        },
+        {
+          path: '/api/v3/queue',
+          body: () => historyPage((o.reads ?? (() => true))((reads += 1)) ? [o.other].flat().map((r, i) => queueRecord(nextSeries, nextSeries + 2, { id: i + 1, downloadId: 'dl-pack', title: PACK, ...r })) : []),
+        },
+        { path: '/api/v3/release', body: o.releases ?? [OTHER] },
+        {
+          path: '/api/v3/manualimport',
+          body: () => [{
+            id: 1, path: '/d/x.mkv', relativePath: 'x.mkv', name: 'x', size: 1, series: { id: nextSeries, title: 'Show' }, seasonNumber: 1,
+            episodes: [{ id: nextSeries + 2, seriesId: nextSeries, seasonNumber: 1, episodeNumber: 2, title: 'E2' }], downloadId: 'dl-pack',
+            quality: { quality: { id: 3, name: 'WEBDL-1080p' }, revision: { version: 1 } }, languages: [], rejections: [{ reason: 'Password protected', type: 'permanent' }],
+          }],
+        },
+        { path: /^\/api\/v3\/series\/\d+$/, body: () => ({ ...SERIES, id: nextSeries, title: 'Show', year: 2020 }) },
+        { method: 'DELETE', path: /^\/api\/v3\/queue\/\d+$/, body: {} },
+        ...(o.redownload ? [{ path: '/api/v3/config/downloadclient', body: { autoRedownloadFailed: true, autoRedownloadFailedFromInteractiveSearch: true } }] : []),
+        // `n` counts the search commands.
+        ...(o.commandStatus ? [{ method: 'POST', path: '/api/v3/command', get status() { return o.commandStatus!((commands += 1)); }, body: { id: 9001, name: 'EpisodeSearch' } }] : []),
+      ],
+    });
+  };
+  const second = (t: { ep: number }) => ({ episodeId: t.ep + 1, label: expect.stringMatching(/^S01E02/) });
+  const searches = (t: Awaited<ReturnType<typeof episode>>) =>
+    t.stub.callsFor('POST', '/api/v3/command').map((c) => (c.body as { episodeIds: number[] }).episodeIds.map((id) => id - t.ep + 1));
+  const fix = (t: Awaited<ReturnType<typeof episode>>) => t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt' });
+
+  it.each([
+    { what: 'on its way', other: {} },
+    { what: 'stopped', other: { status: 'paused' } },
+    { what: 'stuck in one record and on its way in another', other: [STUCK, {}] },
+    { what: 'stopped in one record and stuck in another', other: [{ status: 'paused' }, STUCK] },
+    { what: 'on its way in a record that names no episode', other: { episodeId: null } },
+    { what: 'stopped in a record that names no episode', other: { status: 'paused', episodeId: null } },
+  ])('$what: replaces only the bad file, leaves the download alone, and records why', async ({ other }) => {
+    const t = await shared({ other });
+    if (guards !== 'off') {
+      const { plan } = await t.api.fix.preview({ ...t.target, reason: 'wont_play_corrupt' });
+      expect(plan).toMatchObject({ kind: 'delete', insteadOfPack: false, packCost: [], packQueued: ['episodeId' in other ? 'another episode' : expect.stringMatching(/^S01E02/)] });
+    }
+    expect(await fix(t)).toMatchObject({ status: 'search_triggered', pathTaken: 'delete_search', grabBlocked: false, fileRemoved: true });
+    expect(t.writes()).toEqual([`DELETE /episodefile/${t.ep * 10}`, 'POST /command']);
+    expect(t.stub.callsFor('POST', '/api/v3/command')[0]!.body).toEqual({ name: 'EpisodeSearch', episodeIds: [t.ep] });
+    const [row] = await t.fixes();
+    expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'resolve_grab', grabHistoryId: OLD }));
+    expect(row!.actionsTaken).toContainEqual(
+      expect.objectContaining({ step: 'mark_failed', skipped: true, episodes: [expect.any(String)], note: expect.stringContaining('still in the download queue') }),
+    );
+  });
+
+  it('sees a copy the queue shows only just before the Fix would write', async () => {
+    // Every reading up to the last one before the row finds nothing.
+    let last = 0;
+    const probe = await shared({ other: {}, reads: (n) => ((last = n), false) });
+    await fix(probe);
+    expect(probe.writes()).toEqual([`POST /history/failed/${OLD}`, 'POST /command']);
+    const before = last;
+    const t = await shared({ other: {}, reads: (n) => n >= before });
+    await fix(t);
+    expect(t.writes()).toEqual([`DELETE /episodefile/${t.ep * 10}`, 'POST /command']);
+  });
+
+  it.each([
+    { what: 'the same release again', releases: [SAME, OTHER], refusal: 'same_release' },
+    { what: 'nothing', releases: [{ ...OTHER, approved: false, rejections: ['Release in queue is of equal or higher preference: WEBDL-1080p'] }], refusal: 'no_replacement' },
+  ])('changes nothing when Sonarr would take $what: staff', async ({ releases, refusal }) => {
+    const t = await shared({ other: {}, releases });
+    if (guards !== 'off') {
+      expect((await t.api.fix.preview({ ...t.target, reason: 'wont_play_corrupt' })).plan).toMatchObject({ kind: 'delete', replacement: { verdict: refusal } });
+    }
+    const err = await fix(t).catch((e: unknown) => e);
+    const shape = wireShape(err, 'fix.create');
+    expect(shape.data).toMatchObject({ appCode: 'FIX_REFUSED', refusal });
+    expect(shape.message).toMatch(/nothing was changed\. Staff can /);
+    expect(t.writes()).toEqual([]);
+    expect(await t.fixes()).toEqual([]);
+  });
+
+  it('changes nothing when the bad file holds the other episode too: staff', async () => {
+    const t = await shared({ other: {}, oneFile: true });
+    const err = await fix(t).catch((e: unknown) => e);
+    expect(wireShape(err, 'fix.create').data).toMatchObject({ appCode: 'FIX_REFUSED', refusal: 'nothing_safe' });
+    expect(t.writes()).toEqual([]);
+    expect(await t.fixes()).toEqual([]);
+  });
+
+  it.each([
+    { what: 'has a file from elsewhere', second: { hasFile: true, episodeFileId: 7 }, other: STUCK },
+    { what: 'has another copy on its way', second: {}, other: [STUCK, { downloadId: 'dl-other' }] },
+    { what: 'is in the same file', oneFile: true, other: STUCK },
+    { what: 'its record does not name', other: { ...STUCK, episodeId: null } },
+    { what: 'Sonarr does not list', other: { ...STUCK, episodeId: 7 } },
+  ])('a stuck copy of an episode that $what does not count: marks and searches as before', async ({ what: _what, ...o }) => {
+    const t = await shared(o);
+    // With the season guard, another episode on disk from the same download still needs the person's word, as before.
+    const result = await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt', blockWholePack: true });
+    expect(result).toMatchObject({ pathTaken: 'blocklist_search', grabBlocked: true, fileRemoved: false });
+    expect(result).not.toHaveProperty('alsoSearched');
+    expect(t.writes()).toEqual([`POST /history/failed/${OLD}`, 'POST /command']);
+    expect(searches(t)).toEqual([[1]]);
+  });
+
+  it('a stuck copy of a missing episode: marks the download and searches for that episode too, by a search of its own', async () => {
+    const t = await shared({ other: [STUCK, { ...STUCK, id: 9 }] });
+    if (guards !== 'off') {
+      expect((await t.api.fix.preview({ ...t.target, reason: 'wont_play_corrupt' })).plan).toMatchObject({ kind: 'blocklist', packStuck: [{ ...second(t), search: true }] });
+    }
+    expect(await fix(t)).toMatchObject({
+      status: 'search_triggered', pathTaken: 'blocklist_search', grabBlocked: true, fileRemoved: false, alsoSearched: [second(t).label],
+    });
+    // The asked episode's search goes first and stays the one the Fix follows.
+    expect(t.writes()).toEqual([`POST /history/failed/${OLD}`, 'POST /command', 'POST /command']);
+    expect(searches(t)).toEqual([[1], [2]]);
+    const [row] = await t.fixes();
+    expect(row!.targetArrChildId).toBe(t.ep);
+    expect(row!.actionsTaken.filter((a) => a.step === 'trigger_search')).toHaveLength(1);
+    expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'search_others', ok: true, episodes: [second(t)] }));
+    // Which download it was, so that Force Search on the other episode can remove it.
+    expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'mark_failed', ok: true, downloadId: 'dl-pack' }));
+  });
+
+  it('Force Search on the other episode then removes the download, instead of sending it to staff', async () => {
+    await setRepairGuideRemedies({ db: tdb.db, remedies: { ...remedies, import_check: true }, actorId: null });
+    const t = await shared({ other: [{ ...STUCK, id: 8, episodeId: undefined }, STUCK] });
+    await fix(t);
+    const asked = { ...t.target, targetChildId: t.ep + 1 };
+    const plan = await t.api.fix.searchPlan(asked);
+    expect(plan).toMatchObject({ state: 'remove_and_search' });
+    expect(await t.api.fix.forceSearch({ ...asked, planDigest: plan.digest })).toMatchObject({ outcome: 'removed_and_searched' });
+    expect(t.writes().slice(3)).toEqual(['DELETE /queue/2', 'POST /command']);
+    expect(await t.fixes()).toMatchObject([{ status: 'search_triggered' }]);
+  });
+
+  it("the other episode's import does not complete the Fix", async () => {
+    const t = await shared({ other: STUCK });
+    await fix(t);
+    await ingestLedgerEvents({
+      db: tdb.db, source: 'sonarr',
+      events: [{
+        mediaItemId: t.item.id, eventType: 'imported', source: 'sonarr', occurredAt: new Date(Date.now() + 1000), sourceEventId: `imp-${t.ep}`,
+        payload: { episodeId: t.ep + 1, seriesId: t.ep - 1, arrInstanceId: 'main', rawEventType: 'downloadFolderImported', downloadClient: 'sab', downloadId: 'x', episodeFileId: 5, size: 5 },
+      }],
+    });
+    await completeFixRequests({ db: tdb.db, sonarr: t.stub.bundle.read.sonarr });
+    await completeFixRequests({ db: tdb.db });
+    expect(await t.fixes()).toMatchObject([{ status: 'search_triggered' }]);
+  });
+
+  it.each([
+    { what: 'not monitored', second: { monitored: false } },
+    { what: 'not aired', second: { airDateUtc: '2999-01-01T00:00:00Z' } },
+  ])('a stuck copy of a missing episode that is $what: named in the record, not searched', async ({ second: over }) => {
+    const t = await shared({ other: STUCK, second: over });
+    const result = await fix(t);
+    expect(result).toMatchObject({ packNotSearched: [second(t).label] });
+    expect(result).not.toHaveProperty('alsoSearched');
+    expect(searches(t)).toEqual([[1]]);
+    const [row] = await t.fixes();
+    expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'search_others', skipped: true, notSearched: [second(t)] }));
+  });
+
+  it('sees a stuck copy the queue shows only just before the Fix would write', async () => {
+    let last = 0;
+    await fix(await shared({ other: STUCK, reads: (n) => ((last = n), false) }));
+    const before = last;
+    const t = await shared({ other: STUCK, reads: (n) => n >= before });
+    expect(await fix(t)).toMatchObject({ grabBlocked: true, alsoSearched: [second(t).label] });
+    expect(searches(t)).toEqual([[1], [2]]);
+  });
+
+  it("leaves both searches to Sonarr when it searches by itself after the mark, and still names the other one", async () => {
+    const t = await shared({ other: STUCK, redownload: true });
+    expect(await fix(t)).toMatchObject({ grabBlocked: true, alsoSearched: [second(t).label] });
+    expect(t.writes()).toEqual([`POST /history/failed/${OLD}`]);
+    const [row] = await t.fixes();
+    expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'search_others', skipped: true, searchedBy: 'sonarr', episodes: [second(t)] }));
+  });
+
+  it.each([
+    { what: "the other episode's search", fails: 2, status: 'search_triggered' },
+    { what: "the asked episode's search", fails: 1, status: 'failed' },
+  ])('records what was sent when $what fails', async ({ fails, status }) => {
+    const t = await shared({ other: STUCK, commandStatus: (n) => (n === fails ? 503 : 201) });
+    const result = await fix(t).catch((e: unknown) => e);
+    if (fails === 2) {
+      expect(result).toMatchObject({ status, notAlsoSearched: [second(t).label] });
+      expect(result).not.toHaveProperty('alsoSearched');
+    } else expect(wireShape(result, 'fix.create').data).toMatchObject({ appCode: 'FIX_RECORDED_FAILED' });
+    // Each is tried, whatever became of the other: the mark is behind both.
+    expect(searches(t)).toEqual([[1], [2]]);
+    const [row] = await t.fixes();
+    expect(row!.status).toBe(status);
+    expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'search_others', ok: fails !== 2, episodes: [second(t)] }));
+  });
+
+  it.each(['Fix', 'repair'])('leaves the download to staff while another open %s waits for that missing episode', async (kind) => {
+    const t = await shared({ other: STUCK });
+    const other = await createUser(tdb.db);
+    if (kind === 'Fix') {
+      await createFixRequest({ db: tdb.db, requesterId: other.id, mediaItemId: t.item.id, scope: 'episode', targetArrChildId: t.ep + 1, reason: 'wont_play_corrupt' });
+    } else {
+      await createRepairRequest({
+        db: tdb.db, requesterId: other.id, mediaItemId: t.item.id, kind: 'release_pick', scope: 'episode', seasonNumber: 1, targetChildIds: [t.ep + 1], targetLabel: 'S01E02', reason: null, preview: {},
+      });
+    }
+    const before = (await t.fixes()).length;
+    const errors = [await fix(t).catch((e: unknown) => e)];
+    if (guards !== 'off') errors.push(await t.api.fix.preview({ ...t.target, reason: 'wont_play_corrupt' }).catch((e: unknown) => e));
+    for (const err of errors) {
+      expect(wireShape(err, 'fix.create')).toMatchObject({
+        message: expect.stringMatching(/also holds S01E02.*, which is being repaired, so nothing was changed\. Staff can take a look\.$/),
+        data: { appCode: 'FIX_REFUSED', refusal: 'nothing_safe' },
+      });
+    }
+    expect(t.writes()).toEqual([]);
+    expect(await t.fixes()).toHaveLength(before);
+  });
+
+  it('still marks the download when the other half has failed: nothing of it is coming', async () => {
+    const t = await shared({ other: { status: 'failed', trackedDownloadState: 'failed', trackedDownloadStatus: 'error' } });
+    expect(await fix(t)).toMatchObject({ pathTaken: 'blocklist_search', grabBlocked: true, fileRemoved: false });
+    expect(t.writes()).toEqual([`POST /history/failed/${OLD}`, 'POST /command']);
   });
 });
 

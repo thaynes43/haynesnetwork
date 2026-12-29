@@ -30,7 +30,7 @@ import { seerrIssueLinkFor } from './seerr-issue-link';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
 import { resolveFixTarget, type FixScope, type SearchScope } from './action-scope';
 import type { ArrClientBundle } from './arr-clients';
-import { actedOnEpisodeIds, leftOutEpisodeIds } from './fix-guards';
+import { actedOnEpisodeIds, leftOutEpisodeIds, markedDownloadIds, otherEpisodeIds } from './fix-guards';
 import { guardArrCall } from './media-children';
 import { leftOutStates, readQueuedCopies } from './queued-copies';
 import {
@@ -254,33 +254,152 @@ export async function openSeasonFixEpisodes(input: { db?: DbClient; mediaItemId:
   return new Set(open.flatMap((f) => actedOnEpisodeIds(f.actionsTaken)));
 }
 
+/** The episodes whose wrong files a Fix's wrong-content replacement removed, from its Watch Carry's detail; else none. */
+export function wrongContentSlot(carries: ReadonlyArray<{ detail: unknown }>, fixRequestId: string): number[] {
+  type Detail = { fixRequestId?: unknown; wrongContentDeletion?: { files?: unknown } | null } | null;
+  const detail = carries.map((c) => c.detail as Detail).find((d) => d?.fixRequestId === fixRequestId);
+  const files = detail?.wrongContentDeletion?.files;
+  const ids = (Array.isArray(files) ? files : []).flatMap((f: { episodeIds?: unknown } | null) => (Array.isArray(f?.episodeIds) ? f.episodeIds : []));
+  return [...new Set(ids.filter((id): id is number => Number.isInteger(id) && id > 0))].sort((a, b) => a - b);
+}
+
 /**
- * Whether an open season Fix of the title still holds one of these episodes (OP1571). A download is removed or imported
- * whole, so a caller about to do either asks for every episode in it. An episode, or a season, that is not known counts as
- * held.
+ * Whether an open file Fix of the title still waits for one of these episodes (OP1571, OP1572): what a Force Search on
+ * `askedEpisodeId` would touch when it removes or imports a download. The asked episode's own Fix does not count for that
+ * episode: a removal searches for it again, and an import brings its file. A Fix of one episode also waits for the others
+ * its wrong-content replacement removed. An episode, or a season, that is not known counts as waited for. A Fix does not
+ * wait for a download it marked failed itself, so `removing` that one is not held up by it.
  */
-export async function openSeasonFixHolds(input: {
+export async function openFixWaitsFor(input: {
   db?: DbClient;
   mediaItemId: string;
+  /** null: every open Fix counts (OP1572, a Fix that is not on record yet). */
+  askedEpisodeId: number | null;
   episodes: ReadonlyArray<{ episodeId: number | null; seasonNumber: number | null }>;
+  seasons: EpisodeSeasons;
+  /** The download a removal takes out of the queue. An import never passes it: that would put the marked copy back. */
+  removing?: string | null;
 }): Promise<boolean> {
-  const open = await resolveDb(input.db)
-    .select({ season: fixRequests.targetSeason, actionsTaken: fixRequests.actionsTaken })
+  const db = resolveDb(input.db);
+  const open = await db
+    .select({
+      id: fixRequests.id,
+      scope: fixRequests.targetScope,
+      episodeId: fixRequests.targetArrChildId,
+      season: fixRequests.targetSeason,
+      reason: fixRequests.reason,
+      actionsTaken: fixRequests.actionsTaken,
+    })
     .from(fixRequests)
     .where(
       and(
         eq(fixRequests.mediaItemId, input.mediaItemId),
-        eq(fixRequests.targetScope, 'season'),
         inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
         sameWork(undefined),
       ),
     );
+  const carries = open.some((f) => f.scope === 'episode' && f.reason === 'wrong_content')
+    ? await db
+        .select({ detail: watchCarries.detail })
+        .from(watchCarries)
+        .where(and(eq(watchCarries.mediaItemId, input.mediaItemId), eq(watchCarries.kind, 'wrong_content')))
+    : [];
   return open.some((fix) => {
-    const leftOut = leftOutEpisodeIds(fix.actionsTaken);
-    return input.episodes.some(
-      (e) => (e.seasonNumber === null || e.seasonNumber === fix.season) && (e.episodeId === null || !leftOut.includes(e.episodeId)),
-    );
+    if (input.removing && markedDownloadIds(fix.actionsTaken).includes(input.removing)) return false;
+    if (fix.scope === 'season') {
+      const leftOut = leftOutEpisodeIds(fix.actionsTaken);
+      return input.episodes.some(
+        (e) => (e.seasonNumber === null || e.seasonNumber === fix.season) && (e.episodeId === null || !leftOut.includes(e.episodeId)),
+      );
+    }
+    if (fix.scope !== 'episode' || fix.episodeId === null) return true;
+    const waited = [...new Set([fix.episodeId, ...wrongContentSlot(carries, fix.id)])].filter((id) => id !== input.askedEpisodeId);
+    return input.episodes.some((e) => {
+      if (e.episodeId !== null) return waited.includes(e.episodeId);
+      return waited.some((id) => e.seasonNumber === null || (input.seasons.get(id) ?? e.seasonNumber) === e.seasonNumber);
+    });
   });
+}
+
+/**
+ * D-15 (OP1572) — the open Fixes that marked this download failed and still have nothing for an episode in it. While it
+ * was in the queue, Sonarr turned down what was no better, and nothing else looks again: whoever removes it searches for
+ * these too. `episodes`: what the download holds in the queue, without the asked episode. An episode's Fix counts only
+ * once its own search has ended without an answer: before that a second search would blur the result it is read from, and
+ * a Fix whose search found nothing closes and offers another. One that has its release does not count.
+ */
+export async function fixesFreedByRemoval(input: {
+  db?: DbClient;
+  mediaItemId: string;
+  downloadId: string;
+  episodes: ReadonlyArray<{ episodeId: number; seasonNumber: number; hasFile: boolean; wanted: boolean }>;
+}): Promise<Array<{ fixRequestId: string; createdAt: Date; episodeIds: number[] }>> {
+  if (input.episodes.length === 0) return [];
+  const open = await resolveDb(input.db)
+    .select({
+      id: fixRequests.id,
+      targetScope: fixRequests.targetScope,
+      targetArrChildId: fixRequests.targetArrChildId,
+      targetSeason: fixRequests.targetSeason,
+      reason: fixRequests.reason,
+      pathTaken: fixRequests.pathTaken,
+      createdAt: fixRequests.createdAt,
+      actionsTaken: fixRequests.actionsTaken,
+      arrKind: mediaItems.arrKind,
+      arrItemId: mediaItems.arrItemId,
+    })
+    .from(fixRequests)
+    .innerJoin(mediaItems, eq(mediaItems.id, fixRequests.mediaItemId))
+    .where(and(eq(fixRequests.mediaItemId, input.mediaItemId), eq(fixRequests.status, 'search_triggered'), sameWork(undefined)));
+  return open.flatMap((fix) => {
+    const actions = fix.actionsTaken;
+    if (!markedDownloadIds(actions).includes(input.downloadId)) return [];
+    let episodeIds: number[] = [];
+    if (fix.targetScope === 'season') {
+      const [own, leftOut] = [actedOnEpisodeIds(actions), leftOutEpisodeIds(actions)];
+      episodeIds = input.episodes
+        .filter((e) => e.seasonNumber === fix.targetSeason && !leftOut.includes(e.episodeId) && (e.hasFile ? own.includes(e.episodeId) : e.wanted))
+        .map((e) => e.episodeId);
+    } else if (isObservedEpisodeFix(fix)) {
+      const byArr = actions.some((a) => a.step === 'trigger_search' && a.searchedBy === 'sonarr');
+      const ended = endLeavesFixOpen(savedEpisodeFixSearchOutcome(actions));
+      if (ended || (byArr && !savedEpisodeSearchGrab(actions))) {
+        episodeIds = input.episodes.filter((e) => e.episodeId === fix.targetArrChildId).map((e) => e.episodeId);
+      }
+    }
+    return episodeIds.length > 0 ? [{ fixRequestId: fix.id, createdAt: fix.createdAt, episodeIds }] : [];
+  });
+}
+
+/**
+ * D-15 (OP1572) — which of a marked download's other missing episodes another open Fix or Repair Request waits for. An
+ * audio preference touches no file, so it does not count. A repair that names no episode counts for its whole season.
+ */
+export async function openWorkWaitsFor(input: {
+  db?: DbClient;
+  mediaItemId: string;
+  episodes: ReadonlyArray<{ episodeId: number; seasonNumber: number | null }>;
+}): Promise<ReadonlySet<number>> {
+  if (input.episodes.length === 0) return new Set();
+  const repairs = await resolveDb(input.db)
+    .select({ seasonNumber: repairRequests.seasonNumber, targetChildIds: repairRequests.targetChildIds })
+    .from(repairRequests)
+    .where(
+      and(
+        eq(repairRequests.mediaItemId, input.mediaItemId),
+        inArray(repairRequests.status, ['pending', 'actioned']),
+        ne(repairRequests.kind, 'audio_preference'),
+      ),
+    );
+  const seasons: EpisodeSeasons = new Map(input.episodes.flatMap((e) => (e.seasonNumber === null ? [] : [[e.episodeId, e.seasonNumber] as const])));
+  const waited = new Set<number>();
+  for (const e of input.episodes) {
+    const repair = repairs.some((r) =>
+      r.targetChildIds.length > 0 ? r.targetChildIds.includes(e.episodeId) : r.seasonNumber === null || e.seasonNumber === null || r.seasonNumber === e.seasonNumber,
+    );
+    if (repair || (await openFixWaitsFor({ db: input.db, mediaItemId: input.mediaItemId, askedEpisodeId: null, episodes: [e], seasons }))) waited.add(e.episodeId);
+  }
+  return waited;
 }
 
 function refuseOverlap(open: readonly FixGrain[], grain: FixGrain, seasons: EpisodeSeasons | undefined): void {
@@ -990,7 +1109,8 @@ export async function completeFixRequests(
         if (matchedEventIds.length !== replacementIds.length) continue;
       }
       // A season Fix's own work never includes an episode it left out, whose copy was already coming (OP1563).
-      const leftOut = leftOutEpisodeIds(fix.actionsTaken).map(String);
+      // Nor does it include another episode of a download it marked, searched for too or not (OP1572).
+      const leftOut = [...leftOutEpisodeIds(fix.actionsTaken), ...otherEpisodeIds(fix.actionsTaken)].map(String);
       const childMatch =
         fix.targetArrChildId === null
           ? leftOut.length > 0

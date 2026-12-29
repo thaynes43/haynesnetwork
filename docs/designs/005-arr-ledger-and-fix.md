@@ -1,7 +1,11 @@
 # DESIGN-005: *arr media ledger, Fix, and failsafe Restore — Phase 2
 
 - **Status:** Accepted
-- **Last updated:** 2026-12-29 (**D-09/D-15**, OP1571: a Fix and a Repair Request take the same title lock, and a season
+- **Last updated:** 2026-12-29 (**D-09/D-15**, OP1572: a Fix on one episode leaves its file's download alone while
+  another episode's copy in it is still coming, and searches for the missing episodes too when their copy in it is stuck;
+  Force Search leaves a download to staff while any open Fix waits for another episode in it, but not for the Fix that
+  marked that download failed itself).
+  Before that 2026-12-29 (**D-09/D-15**, OP1571: a Fix and a Repair Request take the same title lock, and a season
   Fix does not hold up a repair of an episode it left out; a collection's Search Missing leaves out what has a copy in the
   queue, and the next press goes on with the titles the last one did not get to).
   Before that 2026-12-29 (**D-15/D-17/D-20**, OP1563: Force Search on a season or a show leaves out the episodes
@@ -539,8 +543,12 @@ are blocked. The refusal says that a fix that covers this, or part of it, is ope
   Importing a left-out episode's copy neither completes nor fails the season Fix, whose completion skips the episodes it
   left out. An Episode Re-map or Season Re-map moves files across the season, so it and a season Fix still hold each other
   up.
-- *A download counts whole* (OP1571). Force Search removes or imports a whole download, so it goes to staff when an open
-  season Fix holds any episode in it, not only the one asked for (`openSeasonFixHolds`, DESIGN-055 D-07).
+- *What a Force Search would touch* (OP1571, OP1572). A removal takes a whole download, and an import takes one file, which
+  can hold several episodes. Either goes to staff when an open file Fix still waits for one of the other episodes it would
+  touch (`openFixWaitsFor`, DESIGN-055 D-07). A Fix does not wait for a download it marked failed itself: each
+  `mark_failed` step records the `downloadId`, and a removal of that download is not held up by it. A Fix from before that
+  was recorded is waited for as before. A Fix that would mark a download with a stuck copy of a missing episode asks
+  the same, of open Repair Requests too (`openWorkWaitsFor`, D-15 rule 5).
 - *Two people at once.* The requester lock does not order two people, so `createFixRequest` takes a second
   `pg_advisory_xact_lock` per title (`fix_titles`, media item id), always straight after the requester lock.
   `createRepairRequest` takes the same two (`lockForNewRequest`, OP1571), so a Fix and a Repair Request also take turns, and
@@ -806,6 +814,53 @@ path that can mark or delete (the flow above, the guarded plan and the Language 
    cannot be grabbed, the fallback search is an ordinary one: unless the old download is blocked it can pick the old
    release again, and the result (`mayFindOldRelease`) and the guide say so.
 4. The result carries `grabBlocked` and `fileRemoved`, so the guide says only what was done.
+5. **What another episode in the same download means (OP1572).** A mark goes by download, and this Fix searches for its
+   own episode only. The Fix asks nothing: it reads the download's queue records and works it out (`restOfDownload`). A
+   failed record never counts.
+
+   | The other episode's record in that download | What the Fix does |
+   | --- | --- |
+   | Moving, paused or stalled, also when it names no episode | The download is neither marked nor removed. The bad file is deleted and the episode searched for by id; a skipped `mark_failed` step names the others (`path_taken = delete_search`). |
+   | Stuck (finished, not added), and the episode has a file, or another copy moving or stopped in the queue; or the record names no episode, or one Sonarr does not list | It does not count. The download is marked and the episode searched for, as without it. |
+   | Stuck, and the episode has no file | The download is marked and the episode searched for, and the other episode is searched for too, if it is monitored and has aired. |
+
+   An episode with several records in the download takes the first row that fits one of them, and one episode in the first
+   row decides for the whole download. The queue is read for this in the plan and again right before the row is written.
+   When it shows more by then, the plan is made again, or refused if the person had confirmed a preview
+   (`FIX_PLAN_CHANGED`); after three times it is refused too.
+   - **The search for the others** is a command of its own, sent right after the Fix's search whether or not that one
+     went out. One command for all would lose the asked episode's result: Sonarr reports a command by its last episode,
+     and an error on one episode skips the rest (4.0.20.3012). It is recorded as the step `search_others`, with the
+     episodes by id and label, and those not searched because they are not monitored or have not aired (`notSearched`).
+     When Sonarr's Redownload Failed searches for them after the mark (D-25), the step says so and nothing is sent. The
+     result names them (`alsoSearched`), or says their search could not be started (`notAlsoSearched`), which does not
+     fail the Fix. It also names those not searched for (`packNotSearched`), and the preview and the result say why. Their import does not complete the Fix: `completeFixRequests` leaves them out for a season Fix, and an
+     episode's Fix goes by its own episode.
+   - **When someone else waits for one of them, staff.** While another open file Fix, or an open Repair Request that
+     touches files, waits for such a missing episode, nothing is written (`nothing_safe`), and the answer names it.
+   - **What a mark does to the queue.** Marking a grab failed blocks the release and records the failure, but leaves the
+     download in Sonarr's queue (`FailedDownloadService.MarkAsFailed` publishes no tracked download, 4.0.20.3012). While
+     it is there, Sonarr turns down any release that is no better than it, for every episode in it (`QueueSpecification`).
+     For the asked episode that is as it was before OP1572. For the others it means that their search finds only something
+     better than the stuck copy, until the download leaves the queue. The preview and the result say that it may find
+     nothing. Force Search on such an episode removes the download (DESIGN-055 D-07), also while this Fix is open.
+   - **A season Fix** marks by the same rule for a stuck copy: a missing episode of another season, or one that was not
+     chosen, is searched for too (its own season search covers the rest), and the pack goes to staff while someone else
+     waits for it.
+
+   What follows is for the first row only.
+   - **What stops a loop.** The old release is not blocked, so the Replacement Preview (DESIGN-055 D-09) always runs here,
+     with the guards off too. The file goes only when Sonarr would take a different release; the same one is told by the
+     file's names, by its group, quality and size, and by the name the download was grabbed under. Sonarr's own check
+     agrees: while the download is in its queue, it turns down any release for its episodes that is no better
+     (`QueueSpecification`, 4.0.20.3012; only `failedPending` is passed over). Each Fix sends one search. A next Fix finds
+     the new file's own download and blocks that one as usual.
+   - **When nothing safe is left, staff.** The same release again (`same_release`), nothing to replace the file
+     (`no_replacement`), or a file that holds another episode as well (`nothing_safe`): nothing is written.
+   - **A torrent keeps its files,** so Sonarr can add the old file once more when it next processes that download. The
+     replacement was chosen as better than it, so it takes its place when it comes in.
+   - **The Language Replace** does the same: the file goes, and the named release takes its place. If that grab fails, the
+     fallback search can pick the old release, and the result says so (rule 3).
 
 A failure after the Fix's row was written answers `FIX_RECORDED_FAILED`; `ARR_UPSTREAM_UNAVAILABLE` no longer claims a
 record. Season, movie and music Fixes still use the latest grab, and movie and music Fixes do not read the queue.
@@ -894,18 +949,20 @@ page, then each title's own search. The next 100 are read only when the press ge
 - The queue cannot be read (an error, a timeout, a dropped connection): nothing is sent from there on, the result says so
   (`queueUnread`) and one warning goes to the server log. What an earlier 100 sent stays sent.
 
-*No title stays out of reach.* A press sends at most 25 searches (`ARR_COLLECTION_FORCE_SEARCH_CAP`).
+*The next press goes on where this one stopped.* A press sends at most 25 searches (`ARR_COLLECTION_FORCE_SEARCH_CAP`).
 
 - The cap counts the searches put on record, sent or failed. A title left out whole does not count, and nor does one that
   fails before its search is on record (its episode list cannot be read): that one stays first in line, so it may not use a
-  slot each press. As many of those in a row as the cap stop the press, because the *arr is not answering.
+  slot each press. As many of those in a row as the cap stop the press, because the *arr is not answering. So the titles
+  behind them are out of reach while there are that many: every press meets those first, one after another.
 - The titles go in the order of their last `search_requested` event, by anyone, on any part of the title: never searched
   first, then searched longest ago, then by sort title and id. So the next press starts with the ones the last press did not
   get to. The order is one lookup per title on the ledger's own indexes (measured on 376,500 events: 6 ms for 40 titles,
   76 ms for 800), with no migration.
 - The result counts those titles (`notLookedAt`). The dialog says so, and adds "Search again to go on with them" only when
-  that is so (`searchAgain`): a search went on record, the queue could be read, the *arr answered and the hourly budget is
-  not used up. A budget the press used up exactly is reported as the hourly limit, because another press would be refused.
+  that is so (`searchAgain`): a search went on record, the queue could be read, fewer titles than the cap failed before
+  their search was on record, in a row or not (OP1572), and the hourly budget is not used up. A budget the press
+  used up exactly is reported as the hourly limit, because another press would be refused.
 
 For 25 titles with nothing queued that is 26 requests where it was 25. The budget, one event per searched title and
 "one title's failure does not stop the rest" are unchanged. The result counts per title what was not searched (`notSearched`:

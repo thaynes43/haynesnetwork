@@ -16,13 +16,14 @@
 // (`import_download`), a removal one search event: each press costs one unit of the shared hourly budget.
 import { createHash } from 'node:crypto';
 import { mediaItems, type DbClient } from '@hnet/db';
-import { ArrError, type RadarrQueueRecord, type SonarrQueueRecord } from '@hnet/arr';
+import { ArrError, type RadarrQueueRecord, type SonarrEpisode, type SonarrQueueRecord } from '@hnet/arr';
 import { eq } from 'drizzle-orm';
 import { type ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
 import { ArrUpstreamError, FixPlanChangedError, FixRefusedError, LedgerItemTombstonedError, NotFoundError } from './errors';
 import { resolveSearchTarget, type SearchScope } from './action-scope';
-import { episodeLabel } from './media-children';
+import { consoleDomainLogger } from './domain-logger';
+import { episodeLabel, hasAired } from './media-children';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 import { createRepairRequest, recordRepairTransition } from './repair-requests';
 import { leadQueueState, queueRecordState, QUEUE_STATE_ORDER, type QueueRecordState } from './queue-state';
@@ -33,7 +34,7 @@ import {
   type OwnedSonarrImportInput,
   type OwnedSonarrImportPlan,
 } from './owned-sonarr-import';
-import { openSeasonFixHolds } from './fix-requests';
+import { appendFixActions, fixesFreedByRemoval, openFixWaitsFor, type EpisodeSeasons } from './fix-requests';
 import {
   checkRadarrImport,
   checkSonarrImport,
@@ -136,6 +137,8 @@ export interface ForceSearchPlan {
   intendedImportTargetIds?: number[];
   /** An open request is being observed; this plan grants no new import or search and reveals no parent identity. */
   activeRequest?: boolean;
+  /** Staff only because an open Fix waits for another episode in this download; the asked one has none (OP1572). */
+  otherRepair?: boolean;
 }
 
 export interface ForceSearchPlanInput {
@@ -164,6 +167,8 @@ interface InternalPlan extends ForceSearchPlan {
   sonarrCheck: SonarrImportCheck | null;
   sonarrCheckInput: SonarrImportCheckInput | null;
   radarrCheck: RadarrImportCheck | null;
+  /** A removal: the other episodes the download holds in the queue. */
+  alongside?: QueuedEpisode[];
   ownedImport: { input: OwnedSonarrImportInput; plan: OwnedSonarrImportPlan } | null;
 }
 
@@ -231,6 +236,7 @@ export function publicPlan(plan: ForceSearchPlan): ForceSearchPlan {
       ? { intendedImportTargetIds: plan.intendedImportTargetIds }
       : {}),
     ...(plan.activeRequest ? { activeRequest: true } : {}),
+    ...(plan.otherRepair ? { otherRepair: true } : {}),
   };
 }
 
@@ -442,21 +448,28 @@ async function buildPlan(input: ForceSearchPlanInput): Promise<InternalPlan> {
   const downloadId = picked.records[0]!.downloadId;
   // Every record of the download (a pack tracks other episodes too): the queue's own mapping.
   const downloadRecords = queue.filter((r) => (downloadId ? r.downloadId === downloadId : r.id === picked.records[0]!.id));
-  // What follows removes or imports the whole download. An open season Fix may still wait for another episode in it, which
-  // nothing would look for afterwards, so staff decide then (DESIGN-055 D-07, OP1571).
-  const act = async (next: InternalPlan, fileEpisodeIds: readonly number[] = []): Promise<InternalPlan> => {
-    const seasonOf = (id: number | null) => episodes.find((e) => e.id === id)?.seasonNumber ?? null;
-    const held = await openSeasonFixHolds({
-      db: input.db,
-      mediaItemId: item.id,
-      episodes: [
-        ...downloadRecords.map((r) => ({ episodeId: r.episodeId ?? null, seasonNumber: seasonOf(r.episodeId ?? null) ?? r.seasonNumber ?? null })),
-        ...fileEpisodeIds.map((episodeId) => ({ episodeId, seasonNumber: seasonOf(episodeId) })),
-      ],
-    });
-    return finish(held ? { ...next, state: 'staff', removeWhy: null, ontoChoices: [], replaces: [], activeRequest: true } : next);
+  // A removal takes the whole download, and the one search after it looks for the asked episode only. An import takes one
+  // file and leaves the rest of the download where it is. When an open Fix still waits for an episode that either would
+  // touch, staff decide (DESIGN-055 D-07, OP1571, OP1572).
+  const seasons: EpisodeSeasons = new Map(episodes.map((e) => [e.id, e.seasonNumber]));
+  const act = async (next: InternalPlan, fileEpisodeIds: readonly number[]): Promise<InternalPlan> => {
+    const records = next.state === 'remove_and_search' ? downloadRecords : [];
+    const waits = (episodes: Parameters<typeof openFixWaitsFor>[0]['episodes']) =>
+      openFixWaitsFor({
+        db: input.db, mediaItemId: item.id, askedEpisodeId: target.id, seasons, episodes,
+        removing: next.state === 'remove_and_search' ? downloadId : null,
+      });
+    if (next.state === 'remove_and_search') next.alongside = queuedBeside(downloadRecords, episodes, target.id);
+    const held = await waits([
+      ...records.map((r) => ({ episodeId: r.episodeId ?? null, seasonNumber: seasons.get(r.episodeId ?? 0) ?? r.seasonNumber ?? null })),
+      ...fileEpisodeIds.map((episodeId) => ({ episodeId, seasonNumber: seasons.get(episodeId) ?? null })),
+    ]);
+    if (!held) return finish(next);
+    // A season Fix can cover the asked episode too: then the repair that is open is this one's.
+    const own = await waits([{ episodeId: target.id, seasonNumber: target.seasonNumber }]);
+    return finish({ ...next, state: 'staff', removeWhy: null, ontoChoices: [], replaces: [], ...(own ? { activeRequest: true } : { otherRepair: true }) });
   };
-  if (picked.state === 'failed') return act({ ...plan, state: 'remove_and_search', removeWhy: 'failed' });
+  if (picked.state === 'failed') return act({ ...plan, state: 'remove_and_search', removeWhy: 'failed' }, []);
   if (!downloadId) return finish({ ...plan, state: 'staff' });
   const [candidates, series] = await guarded('manual import read', () =>
     Promise.all([input.arr.read.sonarr.getManualImport(downloadId), input.arr.read.sonarr.getSeriesById(seriesId)]),
@@ -499,7 +512,7 @@ async function buildPlan(input: ForceSearchPlanInput): Promise<InternalPlan> {
     }
   }
   const next = stateFor(check);
-  // An import takes the one file, on the episodes the check settled on. A removal takes every file, as Sonarr maps them.
+  // The episodes the check settled on for the one file, and those of every file, as Sonarr maps them.
   const checkedIds = check.file?.targetIds ?? [];
   const everyFileIds = candidates.flatMap((c) => (c.episodes ?? []).map((e) => e.id));
   if (check.verdict === 'title_mismatch' && check.reason === 'title_disagrees') {
@@ -517,6 +530,16 @@ async function buildPlan(input: ForceSearchPlanInput): Promise<InternalPlan> {
     }
   }
   return next.state === 'staff' ? finish({ ...plan, ...next }) : act({ ...plan, ...next }, next.state === 'import' ? checkedIds : [...checkedIds, ...everyFileIds]);
+}
+
+type QueuedEpisode = Parameters<typeof fixesFreedByRemoval>[0]['episodes'][number];
+
+/** The other episodes a download's queue records name. `wanted`: monitored and aired, so a missing one can be searched for. */
+function queuedBeside(records: readonly SonarrQueueRecord[], episodes: readonly SonarrEpisode[], askedId: number): QueuedEpisode[] {
+  const ids = new Set(records.map((r) => r.episodeId));
+  return episodes
+    .filter((e) => e.id !== askedId && ids.has(e.id))
+    .map((e) => ({ episodeId: e.id, seasonNumber: e.seasonNumber, hasFile: e.hasFile, wanted: e.monitored && hasAired({ airDateUtc: e.airDateUtc ?? null }) }));
 }
 
 /** The D-07 outcome for an Import Check verdict. */
@@ -546,6 +569,7 @@ function finish(plan: InternalPlan): InternalPlan {
       reason: plan.check?.reason ?? null,
       ...(plan.ownedImport ? { ownedImport: plan.ownedImport.plan.digest } : {}),
       ...(plan.activeRequest ? { activeRequest: true } : {}),
+      ...(plan.otherRepair ? { otherRepair: true } : {}),
     }),
   };
 }
@@ -593,14 +617,19 @@ export interface QueueAwareSearchResult {
   download?: ForceSearchDownload | null;
 }
 
+/** The episodes of open Fixes that a removal frees, and searches for again (DESIGN-055 D-07, OP1572). */
+export type FreedFix = { fixRequestId: string; episodeIds: number[] };
+
 /** The search half, supplied by search-flow.ts (it records the event and sends the *arr command). */
 export type SearchOnce = (opts: {
   queueRemoval?: {
     downloadId: string | null;
     title: string | null;
     why: 'failed' | 'defect';
+    alsoSearch?: FreedFix[];
   } | null;
-  beforeSearch?: () => Promise<void>;
+  /** Runs once the search is on record, with that event's id. */
+  beforeSearch?: (eventId: string) => Promise<void>;
 }) => Promise<{ eventId: string; targetLabel: string | null; commandName: string }>;
 
 /** Whether a press goes through the queue-aware path: the remedy is on and the target is one episode or one movie. */
@@ -619,6 +648,50 @@ export function queueAwareEligible(input: {
 
 const DEFAULT_COMMAND_WAIT = { timeoutMs: 20_000, intervalMs: 1_000 };
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * OP1572 — what the open Fixes that marked this download still wait for. An episode Sonarr has grabbed since its Fix was
+ * opened has its new copy, unless that grab failed: a grab shows in the history before it shows in the queue.
+ */
+async function searchesFreed(input: QueueAwareSearchInput, plan: InternalPlan): Promise<FreedFix[]> {
+  const downloadId = plan.download?.downloadId;
+  if (plan.kind !== 'sonarr' || !downloadId || !plan.alongside) return [];
+  const fixes = await fixesFreedByRemoval({ db: input.db, mediaItemId: plan.mediaItemId, downloadId, episodes: plan.alongside });
+  if (fixes.length === 0) return [];
+  const history = await guarded('history read', () => input.arr.read.sonarr.getSeriesReleaseHistory(plan.arrItemId));
+  const failed = new Set(history.filter((h) => h.eventType === 'downloadFailed').map((h) => h.downloadId));
+  return fixes.flatMap(({ fixRequestId, createdAt, episodeIds }) => {
+    // Sonarr reports whole seconds.
+    const since = Math.floor(createdAt.getTime() / 1000) * 1000;
+    const left = episodeIds.filter(
+      (id) =>
+        !history.some(
+          (h) => h.eventType === 'grabbed' && h.episodeId === id && h.downloadId !== downloadId && !(h.downloadId && failed.has(h.downloadId)) && Date.parse(h.date ?? '') >= since,
+        ),
+    );
+    return left.length > 0 ? [{ fixRequestId, episodeIds: left }] : [];
+  });
+}
+
+/** Sends those searches, one command for each Fix, and records each on its Fix. A failure never fails the press. */
+async function searchForFreed(input: QueueAwareSearchInput, downloadId: string | null, eventId: string | null, freed: readonly FreedFix[]): Promise<void> {
+  for (const { fixRequestId, episodeIds } of freed) {
+    const about = {
+      step: 'search_again', at: new Date().toISOString(), endpoint: 'POST /api/v3/command', episodeIds, downloadId, eventId,
+      note: 'a Force Search on another episode removed the download this fix had blocked',
+    };
+    try {
+      const outcome = await input.arr.write.sonarr.searchEpisodes(episodeIds).then(
+        (command) => ({ ok: true, commandId: command.id, commandName: command.name }),
+        (err: unknown) => ({ ok: false, error: errText(err) }),
+      );
+      await appendFixActions({ db: input.db, fixRequestId, actions: [{ ...about, ...outcome }] });
+    } catch (err) {
+      // The Fix closed in the meantime; the search is on record in the Force Search's own event.
+      consoleDomainLogger.warn('[force-search] search_again_unrecorded', { fixRequestId, eventId, error: errText(err) });
+    }
+  }
+}
 
 const REFUSAL_COPY: Partial<Record<ForceSearchPlanState, string>> = {
   import: 'A finished download for this is waiting to be added. Open Force Search again to review it.',
@@ -679,7 +752,9 @@ export async function runQueueAwareForceSearch(
       'needs_guide',
       plan.state === 'staff' && plan.activeRequest && plan.download === null
         ? 'A repair of this is still open, and no download for it is in the queue. Staff can check what happened to it.'
-        : (REFUSAL_COPY[plan.state] ?? 'Open Force Search again to review it.'),
+        : plan.otherRepair
+          ? 'This download also holds an episode that is being repaired, so staff need to look at it.'
+          : (REFUSAL_COPY[plan.state] ?? 'Open Force Search again to review it.'),
     );
   }
 
@@ -701,10 +776,19 @@ export async function runQueueAwareForceSearch(
   }
 
   if (plan.state === 'remove_and_search') {
-    const removal = { downloadId: plan.download?.downloadId ?? null, title: plan.download?.title ?? null, why: plan.removeWhy ?? 'failed' };
-    const r = await search({
+    const freed = await searchesFreed(input, plan);
+    const removal = {
+      downloadId: plan.download?.downloadId ?? null,
+      title: plan.download?.title ?? null,
+      why: plan.removeWhy ?? 'failed',
+      ...(freed.length > 0 ? { alsoSearch: freed } : {}),
+    };
+    let removed = false;
+    let eventId: string | null = null;
+    const sent = search({
       queueRemoval: removal,
-      beforeSearch: async () => {
+      beforeSearch: async (recorded) => {
+        eventId = recorded;
         const id = plan.queueItemId!;
         const opts = { removeFromClient: true, blocklist: true, skipRedownload: true };
         await guarded('queue removal', () =>
@@ -712,8 +796,13 @@ export async function runQueueAwareForceSearch(
             ? input.arr.write.sonarr.deleteQueueItem(id, opts)
             : input.arr.write.radarr.deleteQueueItem(id, opts),
         );
+        removed = true;
       },
     });
+    // Whatever became of the asked episode's search: the removal is behind both.
+    await sent.catch(() => undefined);
+    if (removed) await searchForFreed(input, removal.downloadId, eventId, freed);
+    const r = await sent;
     return {
       outcome: 'removed_and_searched',
       eventId: r.eventId,

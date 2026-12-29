@@ -29,6 +29,11 @@ export function isExistingFileRejection(reason: string): boolean {
   return /\bexisting file\b/i.test(reason);
 }
 
+/** A rejection the *arr gives only because of what is in its download queue ("Release in queue ...", 4.0.20). */
+export function isQueueRejection(reason: string): boolean {
+  return /\brelease in queue\b/i.test(reason);
+}
+
 /** A release the *arr would take with the file gone: approved, or rejected only for the existing file. */
 export function wouldTakeWithoutFile(release: ArrRelease): boolean {
   if (release.approved) return true;
@@ -276,6 +281,21 @@ export function leftOutEpisodeIds(actions: readonly FixActionEntry[]): number[] 
   return actions
     .filter((a) => a.step === 'left_out')
     .flatMap((a) => (Array.isArray(a.episodes) ? (a.episodes as LeftOutEpisode[]) : []))
+    .map((e) => e.episodeId);
+}
+
+/** The downloads a Fix's audit trail says it marked failed (OP1572). A Fix from before that was recorded names none. */
+export function markedDownloadIds(actions: readonly FixActionEntry[]): string[] {
+  return actions.flatMap((a) =>
+    a.step === 'mark_failed' && a.ok === true && a.skipped !== true && typeof a.downloadId === 'string' && a.downloadId ? [a.downloadId] : [],
+  );
+}
+
+/** The other missing episodes of a marked download, searched for too or not (OP1572). Their imports are not the Fix's own. */
+export function otherEpisodeIds(actions: readonly FixActionEntry[]): number[] {
+  return actions
+    .filter((a) => a.step === 'search_others')
+    .flatMap((a) => [a.episodes, a.notSearched].flatMap((list) => (Array.isArray(list) ? (list as Array<{ episodeId: number }>) : [])))
     .map((e) => e.episodeId);
 }
 

@@ -122,6 +122,33 @@ describe('"Search again" on a finished season Fix', () => {
     expect(onSearched).not.toHaveBeenCalled();
   });
 
+  it.each([['the classic dialog', false], ['the Repair Guide', true]])('%s says which other episode of the download was searched for too (OP1572)', async (_name, guideOn) => {
+    answers['fix.guideConfig'] = { ...(answers['fix.guideConfig'] as object), guideOn };
+    answers['fix.create'] = { ...FIXED, alsoSearched: ['S03E01'], packNotSearched: ['S03E02'] };
+    await show(FixDialog);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    for (let i = 0; i < 4 && !host.textContent!.includes('Submit fix'); i += 1) await press('Next');
+    await press('Submit fix');
+    expect(host.textContent).toContain('S03E01 is in the same download and has no file yet, so it was searched for too.');
+    expect(host.textContent).toContain('S03E02 is in the same download and has no file yet, but it was not searched for');
+  });
+
+  it.each(['same_release', 'no_replacement'] as const)('the Repair Guide gives the queued download as the reason for %s (OP1572)', async (verdict) => {
+    answers['fix.guideConfig'] = { ...(answers['fix.guideConfig'] as object), guideOn: true, remedies: { replacement_preview: true } };
+    answers['fix.preview'] = {
+      plan: {
+        kind: 'delete', scope: 'episode', targetLabel: 'S02E01', file: { fileId: 1, name: 'a.mkv', releaseGroup: null, qualityName: null, size: 1 },
+        replacement: { verdict, candidate: null, basis: null }, insteadOfPack: false, packCost: [], packQueued: ['S02E02'], digest: 'd',
+      },
+    };
+    await show(FixDialog);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    for (let i = 0; i < 4 && !host.textContent!.includes('S02E02'); i += 1) await press('Next');
+    expect(host.textContent).toContain('still has S02E02 in the download queue');
+    expect(host.textContent).not.toMatch(/same one you have|same release|No release/);
+    expect([...host.querySelectorAll('a')].filter((a) => a.textContent === 'Ask staff')).toHaveLength(1);
+  });
+
   it.each([['the classic dialog', false], ['the Repair Guide', true]])('%s names what the new search left out in place of what the Fix did', async (_name, guideOn) => {
     answers['fix.guideConfig'] = { ...(answers['fix.guideConfig'] as object), guideOn };
     answers['fix.create'] = { ...FIXED, leftOut: [ep(3, 'stopped')] };

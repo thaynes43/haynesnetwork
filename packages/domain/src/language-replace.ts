@@ -22,7 +22,8 @@ import { eq } from 'drizzle-orm';
 import { resolveDb } from './db-client';
 import { FixRefusedError, LedgerItemTombstonedError, NotFoundError } from './errors';
 import { assertFixAllowed, type EpisodeSeasons } from './fix-requests';
-import { guardArrCall, listMediaChildren } from './media-children';
+import { guardArrCall, listMediaChildren, type MediaChildTarget } from './media-children';
+import { queuedLabels, readQueuedCopies, restOfDownload, type PackStuck, type QueuedCopies } from './queued-copies';
 import { resolveFixTarget } from './action-scope';
 import {
   assertNoCopyOnItsWay,
@@ -33,6 +34,8 @@ import {
   planRelease,
   readReleaseListCached,
   previewFix,
+  refuseStuckForOthers,
+  stuckDigest,
   type FileRecord,
   type FixPlan,
   type PlanEpisode,
@@ -46,6 +49,7 @@ import {
   audioLanguageName,
   canonicalLanguageCode,
   fileGrab,
+  isQueueRejection,
   latestGrabsByEpisode,
   packCost,
   releaseHasLanguage,
@@ -81,6 +85,15 @@ export interface LanguagePlan {
    * with a blind one (P6 decision 7): the download is then not marked, and only the file is replaced.
    */
   redownloadKept: boolean;
+  /**
+   * What the file's own download still holds in the queue besides this episode: the download is not marked then, and only
+   * the file is replaced (DESIGN-005 D-15, OP1572). Absent when it holds nothing.
+   */
+  packQueued?: string[];
+  /** Missing episodes with a stuck copy in the blocked download, searched for too (OP1572). Absent when none. */
+  packStuck?: PackStuck[];
+  /** With `packQueued` and no release: one in the language is there, and only the download queue keeps it out. */
+  queueKeepsOut?: true;
   /** The release that replaces the file, or null (`no_language_release`). */
   candidate: LanguageCandidate | null;
   /** The candidate's opaque key (a hash of its indexer and guid; the guid never leaves the server). */
@@ -131,6 +144,12 @@ export function pickLanguageRelease(input: {
   return null;
 }
 
+/** The release as the *arr would judge it with nothing in its download queue. */
+function besideQueue(release: ArrRelease): ArrRelease {
+  const rejections = release.rejections.filter((r) => !isQueueRejection(r));
+  return { ...release, rejections, approved: release.approved || (release.rejections.length > 0 && rejections.length === 0) };
+}
+
 const sameText = (a: string | null | undefined, b: string | null | undefined) =>
   (a ?? '').trim() !== '' && (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
 
@@ -152,10 +171,14 @@ export interface LanguagePlanRead {
   listKey: string;
   /** The episode's season, from Sonarr (empty for a movie). */
   episodeSeasons: EpisodeSeasons;
+  /** The show's live episode list (empty for a movie). */
+  children: MediaChildTarget[];
 }
 
 export interface PlanLanguageInput extends PlanFixInput {
   wantedLanguage: string;
+  /** What an earlier reading of the queue for the same Fix saw. */
+  known?: QueuedCopies;
 }
 
 /** Throws the guide's refusals: the language is in the file, or the scope is a season. */
@@ -224,13 +247,17 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
   let grab: PlanGrab | null = null;
   let grabState: FileGrab['state'] | undefined;
   let packKept: PlanEpisode[] = [];
+  let packQueued: string[] = [];
+  let packStuck: PackStuck[] = [];
   let current: CurrentFileIdentity | null = null;
+  let children: MediaChildTarget[] = [];
   if (target.kind === 'sonarr') {
     const sonarr = input.arr.read.sonarr;
-    const [children, history] = await Promise.all([
+    const [episodes, history] = await Promise.all([
       listMediaChildren({ db: input.db, arr: input.arr, mediaItemId: item.id }),
       guardArrCall(`sonarr GET /history/series?seriesId=${target.seriesId}`, () => sonarr.getSeriesReleaseHistory(target.seriesId)),
     ]);
+    children = episodes;
     const child = children.find((c) => c.arrChildId === target.episodeId);
     if (child?.episodeFileId) {
       const files = await guardArrCall(`sonarr GET /episodefile?seriesId=${target.seriesId}`, () =>
@@ -246,7 +273,13 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
     grabState = own.state;
     const cost = own.state === 'known' ? packCost(grabsBehindFiles(history, latest, children), onDisk, target.episodeId) : [];
     if (own.state === 'known' && cost.length === 0) {
-      grab = { grabId: own.grab.grabId, sourceTitle: own.grab.sourceTitle, releaseSource: own.grab.releaseSource };
+      const { grabId, sourceTitle, releaseSource, downloadId } = own.grab;
+      if (downloadId) {
+        const { coming, stuck } = restOfDownload(await readQueuedCopies(input.arr, target.seriesId, input.known), downloadId, [target.episodeId], children);
+        packQueued = queuedLabels(coming, children);
+        packStuck = stuck;
+      }
+      if (packQueued.length === 0) grab = { grabId, sourceTitle, releaseSource, downloadId };
     } else if (cost.length > 0) {
       packKept = cost.map((id) => ({ episodeId: id, label: children.find((c) => c.arrChildId === id)?.label ?? `Episode ${id}` }));
     }
@@ -281,6 +314,8 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
       redownloadKept = true;
     }
   }
+  // Nothing is blocked, so no other episode loses anything.
+  if (!grab) packStuck = [];
 
   const read =
     target.kind === 'radarr'
@@ -296,16 +331,18 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
     requesterIsAdmin: input.requesterIsAdmin,
     now: input.now,
   });
-  const classified = classifyReleases(releases, target);
-  const allowed = new Set<string>();
-  for (const row of classified.rows) {
-    if (row.reasons.some((r) => r.class === 'hard')) continue;
-    // A person can inspect an ambiguous named TV release in the Release Pick, but this automatic replacement cannot
-    // prove that story belongs to its episode (Ben 10's approved Lucky Girl post on the 2016 Animo Farm slot).
-    // Silent names still use the existing parsed episode, language, quality and Same Release guards.
-    if (target.kind === 'sonarr' && row.evidence?.verdict === 'ambiguous') continue;
-    for (const key of row.keys) allowed.add(key);
-  }
+  const allowedIn = (list: readonly ArrRelease[]): ReadonlySet<string> => {
+    const allowed = new Set<string>();
+    for (const row of classifyReleases(list, target).rows) {
+      if (row.reasons.some((r) => r.class === 'hard')) continue;
+      // A person can inspect an ambiguous named TV release in the Release Pick, but this automatic replacement cannot
+      // prove that story belongs to its episode (Ben 10's approved Lucky Girl post on the 2016 Animo Farm slot).
+      // Silent names still use the existing parsed episode, language, quality and Same Release guards.
+      if (target.kind === 'sonarr' && row.evidence?.verdict === 'ambiguous') continue;
+      for (const key of row.keys) allowed.add(key);
+    }
+    return allowed;
+  };
   const single =
     target.kind === 'sonarr'
       ? (r: ArrRelease) =>
@@ -314,7 +351,10 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
           r.episodeNumbers.length === 1 &&
           r.episodeNumbers[0] === target.episodeNumber
       : undefined;
-  const release = pickLanguageRelease({ releases, allowed, wanted, current, single });
+  const pick = (list: readonly ArrRelease[]) => pickLanguageRelease({ releases: list, allowed: allowedIn(list), wanted, current, single });
+  const release = pick(releases);
+  if (release) await refuseStuckForOthers(input.db, item.id, packStuck);
+  const queueKeepsOut = !release && packQueued.length > 0 && pick(releases.map(besideQueue)) !== null;
   const languageReleases = releases.filter(
     (r) =>
       releaseHasLanguage(r, wanted) &&
@@ -333,6 +373,9 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
     ...(grabState ? { grabState } : {}),
     packKept,
     redownloadKept,
+    ...(packQueued.length > 0 ? { packQueued } : {}),
+    ...(packStuck.length > 0 ? { packStuck } : {}),
+    ...(queueKeepsOut ? { queueKeepsOut } : {}),
     candidate: release ? { ...planRelease(release), languages: release.languages } : null,
     candidateKey,
     verdict: release ? 'ok' : 'no_language_release',
@@ -344,10 +387,11 @@ export async function readLanguagePlan(input: PlanLanguageInput): Promise<Langua
       grabId: grab?.grabId ?? null,
       redownloadKept,
       candidateKey,
+      ...stuckDigest(packStuck),
     }),
   };
   const episodeSeasons = new Map(target.kind === 'sonarr' ? [[target.episodeId, target.seasonNumber]] : []);
-  return { plan, release, listKey: releaseListKey(target), episodeSeasons };
+  return { plan, release, listKey: releaseListKey(target), episodeSeasons, children };
 }
 
 /**
