@@ -1,14 +1,22 @@
 # HANDOFF — cold-start resume point
 
-## 2026-12-29: OP1559 Ghosts (US) S06E03 replaced; every episode Fix reports how its search ended
+## 2026-12-29: OP1559 Ghosts (US) S06E03 replaced; Fix is becoming one press (OP1562)
 
 - S06E03's file held S06E01 (the full video stream was MD5-identical). Owner ruling 2026-12-29 (phone question): delete that
   one file and download one replacement. Done with `repair-guide.ts replace-run` (staff Fix 9825145e, Watch Carry 16b4092c
   verified). The new file is the Christmas story that S06E04 continues. The ruling covers this file only.
-- Self-service: an episode Fix whose search downloaded nothing kept saying "Searching" and held the episode for 48 hours,
-  for every reason except "Something else". DESIGN-055 D-15 has the amendment. Check OP1559 for its release state.
-- Open: "It's a different episode of this show" still ends in "Couldn't fix this episode" for a file on disk. That needs
-  the protected replacement in DESIGN-055 Q-13 (OP993), which the owner has not ruled on.
+- Owner ruling 2026-12-29: Fix asks nothing. The backend finds out what is wrong and repairs it; anything with a choice
+  becomes an action with another name. ADR-130 (Proposed), DESIGN-055 D-16.
+- Released: v0.130.1 (PR 1108, an episode Fix says how its search ended). v0.131.0 (PRs 1114, 1115, 1118: Fix never blocks
+  a copy on its way, honest messages, readable text, a search that points to the right tab). OP1559, OP1563 and OP1564 say
+  what is deployed and accepted.
+- `fix-plan` and `fix-census` in `repair-guide.ts` only read. Treat a plan as a hint: its review found faults in the
+  diagnosis and in the spare episodes, and those are fixed on the engine branch.
+- The engine (the Checked Swap) is on `agent/op1562-engine`, off by default. Its first review said not ready for a live
+  episode. Before one: every finding on OP1562 fixed, the disposable Sonarr run repeated, the review repeated, and the
+  owner's yes for a named episode.
+- Open for the owner: the names in the top bar (OP1564), DESIGN-055 Q-15 (recycle bin) and Q-16 (a staging show for shows
+  with no spare episode). OP1568 holds the files that may be copies of each other: candidates only, no repair without him.
 
 ## 2026-12-29: OP1504 a book list request looks for both formats (v0.130.0, live)
 
