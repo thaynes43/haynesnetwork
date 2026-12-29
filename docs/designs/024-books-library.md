@@ -96,11 +96,52 @@ and the `sync_runs.run_kind` CHECK (`+books-sync`, parity only), and seeds the t
 > and retries, and requests that meet the expiry together share **one** login, so they open one ABS session,
 > not one each. No refresh-token flow: a fresh login per expiry is enough for a server-side client.
 
-Env contract (`assertBooksEnv`): `KAVITA_URL`/`KAVITA_USERNAME`/`KAVITA_PASSWORD`/`KAVITA_PUBLIC_URL` +
-`AUDIOBOOKSHELF_*` (URLs + usernames default to the in-cluster Service DNS + bootstrap accounts; passwords
-required, never echoed). The clients are zod-validated at the ACL boundary (strip mode). Unit-proven offline
-via an injectable `fetchImpl` (`packages/books/__tests__/read-clients.test.ts` — login, header total,
-401 re-auth, cover apiKey/bearer).
+> **Amendment 2026-12-29 (OP1539 — Kavita signs in with an auth key).** Kavita 0.9.2.0 (live since 2026-12-19)
+> refuses `POST /api/Account/login` for every account once OIDC is on (HTTP 401 "Password authentication has been
+> disabled, login via OpenID Connect"; 0.9.0.2 let admins past `DisablePasswordAuthentication`, 0.9.2 does not), so
+> no Kavita series synced from 2026-12-19. The owner approved on 2026-12-29: the app signs in with a Kavita auth key,
+> and password sign-in stays off.
+>
+> - **The key path.** `KAVITA_API_KEY` set: every Kavita call sends it in the **`x-api-key` request header** and
+>   nothing else. Read in the v0.9.2 source: the default `DynamicHybrid` policy scheme forwards any request that
+>   carries an `apiKey` query or an `x-api-key` header to `AuthKeyAuthenticationHandler`, which authenticates it as the
+>   key's user (Admin or Login role required; an expired key is refused; the user lookup is cached 15 minutes)
+>   on every `[Authorize]` endpoint the app calls, the cover included. `POST /api/Plugin/authenticate?apiKey=&pluginName=`
+>   would trade the key for a JWT too (haynes-ops' epub-convert job does that), but it takes the key **only in the URL
+>   query**, so the app does not use it: with the header there is no sign-in call, no token to expire and the key is
+>   in no URL. A 401 on the key path means the key itself was refused: it is a `BooksAuthError` naming
+>   `KAVITA_API_KEY`, not retried.
+> - **The password path** (only `KAVITA_PASSWORD` set) is today's way, for a Kavita that still allows it: a Bearer JWT
+>   from `Account/login` (3 days on 0.9.2, 10 on 0.9.0.2), the cover by the login answer's `apiKey` query. Requests
+>   that need a session meanwhile share **one** login, and a 401 renews it **once**, shared, like the ABS client.
+> - **Every Kavita call** goes through the one sign-in: `listLibraries`, `listSeriesPage`, `listCollections`,
+>   `listCollectionSeriesPage`, `listReadingListsPage`, `getSeriesMetadata`, `listSeriesVolumes`,
+>   `listReadingListItems` and `fetchSeriesCover` (the app reads no Kavita reading progress; per-user progress is
+>   ABS only). Each route, its parameters, the `Pagination` header, the filter enums (field 19 Library, 7
+>   CollectionTags, Equal 0, And 1) and every field the schemas read are unchanged in v0.9.2, except two:
+>   `ReadingList/items` now checks list access (an admin key passes), and `SeriesDto.coverImage` is gone (see D-03).
+> - **No credential leaks.** The key never rides in a URL, a log line, an error, the database or the browser. Every
+>   error that prints a URL (`BooksHttpError`, `BooksTimeoutError`, `BooksParseError`) redacts credential-named query
+>   values at construction (`redactUrl`: `apiKey`, `token`, `password`, …), and the client scrubs its key (and the
+>   password, token and cover apiKey on the password path) from any response body or fetch failure an error quotes.
+>   `assertBooksEnv` refuses a key that is not Kavita's own shape (8 to 32 letters and digits, or a GUID), naming the
+>   variable, so a pasted line break fails as config. The key path fetches with `redirect: 'manual'`: fetch drops only
+>   `Authorization` on a cross-origin redirect, so the `x-api-key` header never follows one (a 3xx is an HTTP error,
+>   or the fallback tile for a cover).
+>
+> Env contract: `KAVITA_API_KEY` set → the key path, and `KAVITA_USERNAME`/`KAVITA_PASSWORD` are not even
+> carried (the `KavitaAuth` union); only `KAVITA_PASSWORD` → the password path; neither → the one
+> `BooksConfigError` names `KAVITA_API_KEY (or KAVITA_PASSWORD)`. ADR-046 C-02's wording ("Both manage a session
+> token") now describes ABS and Kavita's password path; the key path keeps C-02's rule that a credential travels
+> only in a header, never a URL or an error.
+
+Env contract (`assertBooksEnv`): `KAVITA_URL`/`KAVITA_API_KEY` (or `KAVITA_USERNAME`/`KAVITA_PASSWORD`)/
+`KAVITA_PUBLIC_URL` + `AUDIOBOOKSHELF_*` (URLs + usernames default to the in-cluster Service DNS + bootstrap
+accounts; a Kavita credential and the ABS password required, never echoed). The clients are zod-validated at the
+ACL boundary (strip mode). Unit-proven offline via an injectable `fetchImpl`
+(`packages/books/__tests__/read-clients.test.ts` — login, header total, 401 re-auth, cover apiKey/bearer;
+`kavita-auth.test.ts` — key only, password only, both, neither, every call on the key path, the shared renewal, a
+refused key and the redaction).
 
 ## D-03 — `books-sync` mode + `syncBooks` single-writer
 
@@ -186,6 +227,34 @@ carry-forward, backfill, failure, comics) and end to end through `runSync` in `b
 > writers, so an author edited in Kavita lands within its window. Tested end to end in `books-sync-held-books.test.ts`
 > (three runs over an unchanged flat-layout series: one metadata call, the author stays).
 
+> **Amendment 2026-12-29 (OP1539 — the first good Kavita read after ten days).**
+>
+> - **Cover refs on 0.9.2.** `SeriesDto.coverImage` (the stored cover file name, the Kavita `cover_ref`) is gone in
+>   0.9.2; the list carries `hasCoverImage` instead. Read as before, every Kavita `cover_ref` would turn null and every
+>   Kavita tile would drop to the KindIcon fallback. `kavitaCoverRef`: a listed `coverImage` is used as before; with
+>   `hasCoverImage` true the row keeps the ref it has (its cover URL, ETag and browser caches stay valid), and a series
+>   new to the mirror gets `series<id>`; false is null. The change-gate does not read `cover_ref`, so this adds no
+>   per-series calls. 0.9.2 carries no cover version, so a cover replaced in place keeps its URL (and the browser copy,
+>   up to its `max-age`) until the flag flips.
+> - **A narrower sign-in never tombstones what it cannot see.** A Kavita library the mirror holds live rows for that the
+>   listing no longer shows as a Books or Comics library is a **protected library** for that run: `syncBooks` keeps its
+>   rows (`protectedLibraries`, never tombstoned), every other library syncs and tombstones as usual, and the run logs
+>   `books-sync: kavita libraries the mirror holds are missing from the listing`. A key of an account that sees fewer
+>   libraries than `hnetadmin` would otherwise tombstone every row of the unseen libraries, and format pairing and the
+>   shelf sync would then ask LazyLibrarian or Kapowarr for books the household holds. After a library is deliberately
+>   removed from Kavita, its rows stay and the error repeats every run until they are dealt with (Q-05).
+> - **What the first good run sets off** (books-sync itself is DB only: upserts, revives, and tombstones the series
+>   Kavita no longer lists; no audit rows, no notification). Downstream, in their own hourly modes, it is the ordinary
+>   behaviour that the ten days held back: `format-pairing` pairs the new ebooks and, by the estate-wide pairing rule
+>   (DESIGN-036, owner rulings R1/R1a), mints a want for a missing other format and pushes it to LazyLibrarian (add,
+>   queue, search), at most 25 attempts per run with its back-off and held-coverage guards; wants whose book is now
+>   held land; a pair whose Kavita side was removed breaks and its audiobook may mint an ebook want. `goodreads-sync`
+>   lands shelf and list requests a new Kavita series now satisfies (DB only), and a request whose Kavita match was
+>   removed goes back to requested (a book to LazyLibrarian, a comic to Kapowarr). `books-collections-sync` re-resolves
+>   held members (DB only; a want that is now held drops, with a LazyLibrarian release record). Nothing deletes a
+>   file, and nothing announces anything: no outbox event, email, push or Seerr write is fed by `books_items` or a
+>   request status.
+
 ## D-04 — The Books read contract (`books.search` / `books.filterFacets`)
 
 `packages/api/src/routers/books.ts`, gated by `booksProcedure` (`sectionProcedure('books','read_only')`):
@@ -227,8 +296,9 @@ filter/sort/pagination + the cover-url builder + facets).
 `apps/web/app/api/books/cover/route.ts` (Node runtime) — session-gated AND `books`-section-gated
 (`effectiveSectionLevel(role,'books') === 'disabled'` → 404, the same server-authoritative posture as the
 ytdl-sub proxy). Validates `source` (closed enum) + `id` (numeric for Kavita, uuid-shaped for ABS), answers
-`If-None-Match` with a 304, else serves the upstream via `@hnet/api getBooksCover` (Kavita apiKey /
-ABS bearer applied **server-side** — never the browser). Strong `(source, id, coverVersion)` ETag +
+`If-None-Match` with a 304, else serves the upstream via `@hnet/api getBooksCover` (Kavita key /
+ABS bearer applied **server-side** — never the browser; since OP1539 the Kavita auth key rides in the
+`x-api-key` header, and only the password path still puts the login answer's `apiKey` in the cover query). Strong `(source, id, coverVersion)` ETag +
 `Cache-Control: private, max-age=86400, stale-while-revalidate=604800`; any miss → 404 →
 `MediaPoster` KindIcon fallback tile (`book`/`audiobook`/`comic` glyphs, currentColor). No storage.
 
@@ -325,6 +395,11 @@ remoteRefs from the `kavita`/`audiobookshelf` 1Password items — the `OPENWEBUI
 default in code to the in-cluster Service DNS. The web pod carries the same two passwords (the cover proxy
 authenticates from it). Read-only against both servers.
 
+> **Amendment 2026-12-29 (OP1539).** Both the `sync-books` (and `books-collections-sync`) CronJob and the web pod
+> need **`KAVITA_API_KEY`**, a Kavita auth key of the app's own Kavita account, templated into the app secret from
+> 1Password like the passwords. With it set, `KAVITA_PASSWORD` is ignored and may stay or go. Password sign-in in
+> Kavita stays off.
+
 ## Open decisions (owner, morning)
 
 - **Q-01 (roles):** which role(s) get the `books` section (`read_only`) after the screenshot review, and
@@ -334,6 +409,10 @@ authenticates from it). Read-only against both servers.
 - **Q-03 (genre chips):** whether to add genre filter chips to the walls now (the facets endpoint ships +
   is unit-proven; the chip UI is a deferred follow-up) — mostly relevant to Audiobooks (Kavita carries no
   series genres).
+- **Q-05 (a deliberately removed Kavita library, OP1539):** the missing-library guard (D-03 amendment
+  2026-12-29) keeps the rows of a library that holds mirror rows and is gone from the listing. When staff remove a
+  Kavita library on purpose, how its rows should leave the mirror (a staff step that tombstones that library's rows,
+  or an allow-list setting) is open; until then the guard logs an error each run and those rows stay live.
 
 ## Amendment: 2026-10-07, one Kavita series per book (issue #825, ADR-105)
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.133.5](https://github.com/thaynes43/haynesnetwork/compare/v0.133.4...v0.133.5) (2026-12-29)
+
+
+### Bug Fixes
+
+* book sync signs in to Kavita with an auth key, as Kavita 0.9.2 requires ([#1138](https://github.com/thaynes43/haynesnetwork/issues/1138)) ([b6eba95](https://github.com/thaynes43/haynesnetwork/commit/b6eba95774c353873416a8ddc4a0169fbf1ce6fc))
+
 ## [0.133.4](https://github.com/thaynes43/haynesnetwork/compare/v0.133.3...v0.133.4) (2026-12-29)
 
 

@@ -1,6 +1,7 @@
 // ADR-046 / DESIGN-024 D-05 (PLAN-023, F-06 perf port of the ADR-041 idiom) — the book-cover proxy
 // helper. Mirrors the ADR-019 poster proxy: the app route serves the upstream bytes with the credential
-// in a SERVER-SIDE header/param so the Kavita apiKey / ABS bearer never reaches the browser. Kept out of
+// in a SERVER-SIDE header/param so the Kavita key / ABS bearer never reaches the browser (OP1539: the Kavita
+// auth key rides in the `x-api-key` request header, never a URL). Kept out of
 // the app route so the @hnet/books coupling (login + token caching) stays in @hnet/api (same split as
 // resolvePosterUpstream / resolveYtdlsubThumb).
 //
@@ -64,7 +65,7 @@ export function booksClientsSingleton(): BooksReadClients | null {
     clients = booksReadClients(assertBooksEnv());
     return clients;
   } catch {
-    return null; // KAVITA_PASSWORD/AUDIOBOOKSHELF_PASSWORD absent ⇒ the route 404s → fallback tile
+    return null; // no Kavita credential (KAVITA_API_KEY or KAVITA_PASSWORD) or no AUDIOBOOKSHELF_PASSWORD ⇒ the route 404s → fallback tile
   }
 }
 
