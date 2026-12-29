@@ -3,10 +3,10 @@
 // but two callers must put theirs in the QUERY (Tautulli `apikey`, TMDB v3 `api_key`), so a request
 // URL here can carry a credential: the typed errors redact it at construction (DESIGN-049 D-01) —
 // never log or rethrow a raw URL from this module.
+import { redactError, redactSnippet } from '@hnet/redact';
 import type { ZodType } from 'zod';
 import { ZodError } from 'zod';
 import { ArrHttpError, ArrParseError, ArrTimeoutError } from './errors';
-import { redactSecrets } from './redact';
 
 /** A list is sent as one parameter per value (`?seriesIds=1&seriesIds=2`), which is how the *arrs bind one. */
 export type QueryParams = Record<string, string | number | boolean | readonly number[] | undefined>;
@@ -141,13 +141,13 @@ export class ArrHttp {
         });
       } catch (error) {
         if (controller.signal.aborted) throw new ArrTimeoutError(method, url, this.timeoutMs);
-        throw error;
+        throw redactError(error);
       }
       if (!response.ok) {
         // Redact BEFORE cutting the snippet: a limit that lands inside a credential value would otherwise
         // leave a prefix of it the patterns can no longer recognise.
         const text = await response.text().catch(() => '');
-        const snippet = redactSecrets(text.slice(0, 4000)).slice(0, 300);
+        const snippet = redactSnippet(text);
         throw new ArrHttpError(response.status, method, url, snippet || undefined);
       }
       if (!this.timeoutCoversBody) return response;
@@ -161,7 +161,7 @@ export class ArrHttp {
         });
       } catch (error) {
         if (controller.signal.aborted) throw new ArrTimeoutError(method, url, this.timeoutMs);
-        throw error; // the connection dropped mid-body: a network error (retried like one)
+        throw redactError(error); // the connection dropped mid-body: a network error (retried like one)
       }
     } finally {
       clearTimeout(timer);

@@ -124,6 +124,8 @@ and the `sync_runs.run_kind` CHECK (`+books-sync`, parity only), and seeds the t
 >   error that prints a URL (`BooksHttpError`, `BooksTimeoutError`, `BooksParseError`) redacts credential-named query
 >   values at construction (`redactUrl`: `apiKey`, `token`, `password`, …), and the client scrubs its key (and the
 >   password, token and cover apiKey on the password path) from any response body or fetch failure an error quotes.
+>   Since OP1562 (2026-12-29) the shared rule of `@hnet/redact` (DESIGN-049 D-01) runs beside both, so a fetch failure
+>   that quotes the URL is cleaned on the password path too.
 >   `assertBooksEnv` refuses a key that is not Kavita's own shape (8 to 32 letters and digits, or a GUID), naming the
 >   variable, so a pasted line break fails as config. The key path fetches with `redirect: 'manual'`: fetch drops only
 >   `Authorization` on a cross-origin redirect, so the `x-api-key` header never follows one (a 3xx is an HTTP error,

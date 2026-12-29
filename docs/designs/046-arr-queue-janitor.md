@@ -174,7 +174,8 @@ Append-only; the census record AND the action audit in one table:
 column, migration 0084; D-27 adds `imported`, and the classes `importable` and `title_mismatch`, migration 0099),
 `outcome` (`observed|done|error`), `reason` (the driving or most informative message, ≤500 chars;
 never a release or file name, D-10), `error`,
-`createdAt`. Indexed `(createdAt desc)` and `(instance, downloadId, createdAt desc)` — the
+`createdAt`. Since OP1562 the title, the reason and the error are stored, and logged, without the key of an indexer that a
+service quotes (`readableRow`, DESIGN-049 D-01); the class and every decision are made on the text as it came. Indexed `(createdAt desc)` and `(instance, downloadId, createdAt desc)` — the
 second powers retry-escalation counting and "seen before" dedup. Digest and tuning read this
 table; a retention sweep is Q-02.
 

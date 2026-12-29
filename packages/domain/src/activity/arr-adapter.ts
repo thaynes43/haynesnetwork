@@ -5,7 +5,7 @@
 // tv/music are ungated Library walls — D-01), `wall` is set so the wall-badge join works. The client
 // wiring (constructing the *arr read clients) lives in the API / sync; this file is I/O-free so it is
 // exhaustively unit-tested against fixtures (incl. the import_blocked / manual-import scenario).
-import { ARR_CLUSTER_URL_DEFAULTS } from '@hnet/arr';
+import { ARR_CLUSTER_URL_DEFAULTS, redactSecrets } from '@hnet/arr';
 import type {
   LidarrHistoryRecord,
   LidarrQueueRecord,
@@ -83,15 +83,18 @@ function queueProgress(size: number | null | undefined, sizeleft: number | null 
   return Math.max(0, Math.min(100, Math.round(pct)));
 }
 
-/** The human reason off a queue record: the errorMessage, else the first non-empty statusMessage. */
+/**
+ * The human reason off a queue record: the errorMessage, else the first non-empty statusMessage. It is the *arr's own
+ * text and people read it, so a download address it quotes loses its key (DESIGN-049 D-01).
+ */
 function queueReason(rec: ArrQueueLike): string | null {
-  if (rec.errorMessage && rec.errorMessage.trim() !== '') return rec.errorMessage.trim();
+  if (rec.errorMessage && rec.errorMessage.trim() !== '') return redactSecrets(rec.errorMessage.trim());
   for (const m of rec.statusMessages ?? []) {
     if (!m) continue;
     const parts = [m.title, ...(m.messages ?? [])].filter(
       (p): p is string => typeof p === 'string' && p.trim() !== '',
     );
-    if (parts.length > 0) return parts.join(' — ');
+    if (parts.length > 0) return redactSecrets(parts.join(' — '));
   }
   return null;
 }

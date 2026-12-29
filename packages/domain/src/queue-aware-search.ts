@@ -16,7 +16,7 @@
 // (`import_download`), a removal one search event: each press costs one unit of the shared hourly budget.
 import { createHash } from 'node:crypto';
 import { mediaItems, type DbClient } from '@hnet/db';
-import { ArrError, type RadarrQueueRecord, type SonarrEpisode, type SonarrQueueRecord } from '@hnet/arr';
+import { ArrError, redactSecrets, type RadarrQueueRecord, type SonarrEpisode, type SonarrQueueRecord } from '@hnet/arr';
 import { eq } from 'drizzle-orm';
 import { type ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
@@ -184,12 +184,13 @@ function downloadSummary(records: QueueRecord[]): ForceSearchDownload {
   const left = r.sizeleft ?? null;
   return {
     downloadId: r.downloadId ?? null,
-    title: r.title ?? null,
+    title: r.title ? redactSecrets(r.title) : null,
     status: r.status ?? null,
     trackedState: r.trackedDownloadState ?? null,
     progress: size !== null && size > 0 && left !== null ? Math.max(0, Math.min(1, (size - left) / size)) : null,
     timeLeft: r.timeleft ?? null,
-    messages: queueTexts(records).filter((m, i, all) => all.indexOf(m) === i && m !== r.title),
+    // Cleaned here, where people read them: the Import Check matches on the texts as they came.
+    messages: queueTexts(records).filter((m, i, all) => all.indexOf(m) === i && m !== r.title).map((m) => redactSecrets(m)),
   };
 }
 
@@ -214,7 +215,7 @@ function pickDownload(records: QueueRecord[]): { state: QueueRecordState; record
 const publicCheck = (c: SonarrImportCheck | RadarrImportCheck): ForceSearchCheck => ({
   verdict: c.verdict,
   reason: c.reason,
-  detail: c.detail,
+  detail: c.detail === null ? null : redactSecrets(c.detail),
   file: c.file,
   title: c.title,
 });

@@ -38,6 +38,7 @@ COPY packages/metrics/package.json packages/metrics/package.json
 COPY packages/oauth/package.json packages/oauth/package.json
 COPY packages/openwebui/package.json packages/openwebui/package.json
 COPY packages/plex/package.json packages/plex/package.json
+COPY packages/redact/package.json packages/redact/package.json
 COPY packages/sync/package.json packages/sync/package.json
 COPY packages/test-utils/package.json packages/test-utils/package.json
 COPY packages/ui/package.json packages/ui/package.json

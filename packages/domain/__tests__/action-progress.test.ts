@@ -1080,6 +1080,18 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     expect(progress.phase).toBe('searching');
   });
 
+  it.each([
+    ['a key it quotes goes', 'URL Fetching failed; http://indexer.test/getnzb?id=7&apikey=FAKEKEY0123456789', 'URL Fetching failed; http://indexer.test/getnzb?id=7&apikey=REDACTED'],
+    ['ordinary text stays', 'The Token: A Story S01E01: no files found are eligible for import', 'The Token: A Story S01E01: no files found are eligible for import'],
+  ])('shows the text of the *arr queue: %s', async (_name, text, shown) => {
+    await recordSearchRequest({ db: t.db, requesterId: memberId, requesterIsAdmin: true, mediaItemId: sonarrItemId, scope: 'episode', targetArrChildId: 96011, targetLabel: 'S01E11' });
+    for (const said of [{ errorMessage: text }, { statusMessages: [{ title: 'x', messages: [text] }] }, { statusMessages: [{ title: text, messages: [] }] }]) {
+      const arr = stubBundle([{ path: '/api/v3/queue', body: queuePage([sonarrQueueRec({ episodeId: 96011, trackedDownloadStatus: 'error', ...said })]) }]);
+      const progress = await computeSearchProgress({ db: t.db, arr, mediaItemId: sonarrItemId, scope: 'episode', targetChildId: 96011, requesterId: memberId });
+      expect(progress).toMatchObject({ phase: 'stalled', message: shown });
+    }
+  });
+
   it('computeSearchProgress keys off the latest search_requested event (own/admin auth)', async () => {
     await recordSearchRequest({
       db: t.db,

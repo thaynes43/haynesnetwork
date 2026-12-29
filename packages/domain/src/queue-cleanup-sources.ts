@@ -12,6 +12,7 @@
 // confirmed to hold the folder's own book files (leftover, D-18 rule 5 and D-22); Kapowarr's queue removal with
 // blocklist and its `auto_search`. Never library files, never a qBittorrent torrent (MAM keeps seeding).
 import type { QueueCleanupActionClass, QueueCleanupSourceInstance } from '@hnet/db';
+import { redactSecrets } from '@hnet/arr';
 import {
   LazyLibrarianReadClient,
   sanitizeLlResult,
@@ -203,6 +204,12 @@ export interface LlClassifyInput {
   leftovers: LlLeftoverCandidate[] | null;
 }
 
+/** A SABnzbd job added by its address keeps that address as its name, with the indexer's key. */
+const jobName = (name: string): string | null => {
+  const text = nonEmpty(name);
+  return text === null ? null : redactSecrets(text);
+};
+
 const isFailedSab = (slot: SabJanitorHistorySlot): boolean =>
   slot.status.toLowerCase() === 'failed' || nonEmpty(slot.failMessage) !== null;
 
@@ -309,7 +316,7 @@ export function classifyLazyLibrarian(input: LlClassifyInput): QueueCleanupSourc
         queueItemId: null,
         itemRef: first ? llItemRef(first.bookId, first.format) : null,
         downloadId: slot.nzoId,
-        title: nonEmpty(slot.name),
+        title: jobName(slot.name),
         addedAt: slot.completedAt,
         targetId: null,
         attempts: null,

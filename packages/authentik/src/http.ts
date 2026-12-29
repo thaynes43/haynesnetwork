@@ -2,6 +2,7 @@
 // the Authorization: Bearer header (never in the query string) so URLs — and therefore error messages
 // and logs — stay token-free. JSON only (Authentik's REST API). GET-only retries on transient gateway
 // failures, mirroring @hnet/plex's PlexHttp / @hnet/arr's ArrHttp.
+import { redactSnippet } from '@hnet/redact';
 import type { ZodType } from 'zod';
 import { ZodError } from 'zod';
 import {
@@ -89,7 +90,7 @@ export class AuthentikHttp {
       clearTimeout(timer);
     }
     if (!response.ok) {
-      const snippet = (await response.text().catch(() => '')).slice(0, 300);
+      const snippet = redactSnippet(await response.text().catch(() => ''));
       throw new AuthentikHttpError(response.status, method, url, snippet || undefined);
     }
     return response;

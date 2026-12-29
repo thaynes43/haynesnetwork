@@ -5,6 +5,7 @@
 // manager can degrade honestly (ADR-070 C-09); a 4xx is a real client error (LibrettoHttpError) surfaced
 // as-is (a 400 carries per-path validation issues). `fetchImpl` is injectable so the unit tests + the
 // hermetic e2e stub run offline (ADR-010 — no live-API tests in CI).
+import { redactSnippet } from '@hnet/redact';
 import type { z } from 'zod';
 import { LibrettoHttpError, LibrettoParseError, LibrettoUnreachableError } from './errors';
 
@@ -125,7 +126,7 @@ export class LibrettoHttp {
           response.status,
           req.method,
           req.path,
-          text.slice(0, 300) || undefined,
+          redactSnippet(text) || undefined,
           extractIssues(parsed),
         );
       }

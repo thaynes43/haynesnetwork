@@ -55,6 +55,14 @@ function build(sources: Partial<BooksActivitySources>, opts: { now?: Date; faile
 }
 
 describe('buildBooksActivity — the books stage machine', () => {
+  it("shows SABnzbd's own failure text without the key of an indexer", () => {
+    const [item] = build({
+      llHistory: [hist({ bookId: 'b9', status: 'Snatched', source: 'sabnzbd', downloadId: 'nzo-9', snatchedAt: AGED })],
+      sabHistory: [sabHistory('nzo-9', 'Failed', 'URL Fetching failed; http://indexer.test/getnzb?id=7&apikey=FAKEKEY0123456789')],
+    });
+    expect(item).toMatchObject({ stage: 'failed', failureReason: 'URL Fetching failed; http://indexer.test/getnzb?id=7&apikey=REDACTED' });
+  });
+
   it('maps a wanted book to `searching`, one item per wanted format', () => {
     const items = build({
       llWanted: [

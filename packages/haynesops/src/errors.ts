@@ -4,11 +4,13 @@
 // discipline). A caller that catches HaynesopsUnreachableError renders the honest degrade (the Movies/TV
 // Collections surface stays up, `reachable: false`) — a network/timeout/5xx is unreachable, a 4xx is a real
 // client error surfaced as-is.
+import { redactCause, redactSecrets } from '@hnet/redact';
 
 /** Base class — lets callers `catch (e) { if (e instanceof HaynesopsError) … }`. */
 export class HaynesopsError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
-    super(message, options);
+    // DESIGN-049 D-01 — whatever a subclass puts in, neither the message nor the original error keeps a credential.
+    super(redactSecrets(message), redactCause(options));
     this.name = new.target.name;
   }
 }
@@ -46,13 +48,15 @@ export class HaynesopsUnreachableError extends HaynesopsError {
  */
 export class HaynesopsHttpError extends HaynesopsError {
   readonly code = 'HAYNESOPS_HTTP_ERROR' as const;
+  readonly bodyExcerpt?: string;
   constructor(
     readonly status: number,
     readonly method: string,
     readonly path: string,
-    readonly bodyExcerpt?: string,
+    bodyExcerpt?: string,
   ) {
     super(`haynes-ops ${method} ${path} → HTTP ${status}${bodyExcerpt ? `: ${bodyExcerpt}` : ''}`);
+    this.bodyExcerpt = bodyExcerpt === undefined ? undefined : redactSecrets(bodyExcerpt);
   }
 }
 

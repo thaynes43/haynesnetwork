@@ -134,6 +134,16 @@ describe('buildArrActivity — the *arr queue/import stage machine', () => {
     expect(item.actions).toEqual(['force_research']); // a dead grab can't be retry-imported
   });
 
+  it('shows the *arr\'s own text without a key it quotes, and every other text as it came', () => {
+    const reason = (overrides: Partial<Pick<RadarrQueueRecord, 'errorMessage' | 'statusMessages'>>) =>
+      build({ radarr: { queue: [radarrQueue({ movieId: 605, status: 'failed', trackedDownloadState: 'failed', ...overrides })], history: [] } })[0]!.failureReason;
+    const url = 'http://indexer.test/getnzb?id=7&apikey=';
+    expect(reason({ errorMessage: `URL Fetching failed; ${url}FAKEKEY0123456789` })).toBe(`URL Fetching failed; ${url}REDACTED`);
+    expect(reason({ statusMessages: [{ title: 'The.Token.2019.1080p', messages: [`got ${url}FAKEKEY0123456789`] }] })).toBe(`The.Token.2019.1080p — got ${url}REDACTED`);
+    const plain = 'Not an upgrade for existing movie file. Existing quality: WEBDL-1080p v1. New Quality: WEBDL-720p v1.';
+    expect(reason({ statusMessages: [{ title: 'The Token: A Story (2019)', messages: [plain] }] })).toBe(`The Token: A Story (2019) — ${plain}`);
+  });
+
   it('maps an importing tv queue item to `importing` and encodes seriesId:episodeId', () => {
     const items = build({
       sonarr: {

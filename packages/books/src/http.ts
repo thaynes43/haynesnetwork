@@ -3,6 +3,7 @@
 // 5xx/network, typed errors) but exposes the raw Response so a client can read a pagination header
 // (Kavita returns totals in the `Pagination` header) or re-auth on 401. `fetchImpl` is injectable
 // so the unit tests run offline (no live-API tests in CI — ADR-010).
+import { redactError, redactSecrets as redactNamed, redactSnippet } from '@hnet/redact';
 import type { z } from 'zod';
 import { BooksHttpError, BooksParseError, BooksTimeoutError, redactSecrets } from './errors';
 
@@ -72,7 +73,7 @@ export async function rawFetch(url: string, options: RawFetchOptions = {}): Prom
         continue;
       }
       const text = await response.text().catch(() => '');
-      const snippet = redactSecrets(text, options.redact ?? []).slice(0, 300);
+      const snippet = redactSnippet(text, (part) => redactNamed(redactSecrets(part, options.redact ?? [])));
       throw new BooksHttpError(response.status, method, url, snippet || undefined);
     }
     return response;
@@ -80,18 +81,12 @@ export async function rawFetch(url: string, options: RawFetchOptions = {}): Prom
 }
 
 /**
- * OP1539 — a network-level failure (fetch's TypeError) passed through as is, unless its message quotes a
- * credential (undici quotes an invalid header value): then a plain Error with the message redacted and
- * no `cause` (which could hold the same value).
+ * OP1539 — an error fetch raised, safe to pass on: the same object unless its text quotes a credential (undici quotes an
+ * invalid header value, and the whole URL of an address it cannot read), then a cleaned copy. `secrets` are the values
+ * the caller knows; the shared rule (DESIGN-049 D-01) finds the ones behind a name.
  */
-function scrubError(error: unknown, secrets: readonly string[]): unknown {
-  if (!(error instanceof Error) || secrets.length === 0) return error;
-  const message = redactSecrets(error.message, secrets);
-  const stack = error.stack ?? '';
-  if (message === error.message && redactSecrets(stack, secrets) === stack) return error;
-  const scrubbed = new Error(message);
-  scrubbed.name = error.name;
-  return scrubbed;
+export function scrubError(error: unknown, secrets: readonly string[]): unknown {
+  return redactError(error, (text) => redactNamed(redactSecrets(text, secrets)));
 }
 
 /** Parse a 2xx JSON body through a zod schema; a ZodError becomes BooksParseError (ACL boundary). */

@@ -727,6 +727,18 @@ describe('queue-aware Force Search (DESIGN-055 D-07)', () => {
     expect(event!.payload).toMatchObject({ queueRemoval: { downloadId: 'SABnzbd_nzo_paper', why: 'failed' } });
   });
 
+  it('what Sonarr says about the download is shown without the key of an indexer', async () => {
+    const arr = stubArr();
+    const bad = 'Failed to fetch http://indexer.test/dl?id=7&apikey=FAKEKEY0123456789';
+    arr.state.queue = [blockedRecord({ errorMessage: bad, title: 'http://indexer.test/dl?id=7&apikey=FAKEKEY0123456789' })];
+    arr.state.candidates = [paperCandidate({ rejections: [{ reason: bad, type: 'permanent' }] })];
+    const plan = await planForceSearch({ db: t.db, arr: arr.bundle, ...target() });
+    expect(plan.download!.messages).toContain('Failed to fetch http://indexer.test/dl?id=7&apikey=REDACTED');
+    expect(plan.download!.title).toBe('http://indexer.test/dl?id=7&apikey=REDACTED');
+    expect(plan.check!.detail).toBe('Failed to fetch http://indexer.test/dl?id=7&apikey=REDACTED');
+    expect(JSON.stringify(plan)).not.toContain('FAKEKEY');
+  });
+
   it('a packed download is for staff: refused, nothing sent', async () => {
     const arr = stubArr();
     arr.state.queue = [blockedRecord({ statusMessages: [{ title: RELEASE, messages: ['Found archive file, might need to be extracted'] }] })];

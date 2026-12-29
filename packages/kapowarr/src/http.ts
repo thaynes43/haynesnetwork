@@ -6,6 +6,7 @@
 // AbortController timeout, RETRIES with BACKOFF on 5xx / network / timeout, and unwraps the envelope.
 // `fetchImpl` is injectable so the unit tests + the hermetic e2e stub run offline (ADR-010 — no live-API
 // tests in CI).
+import { redactSnippet, redactUrl } from '@hnet/redact';
 import type { z } from 'zod';
 import {
   KapowarrHttpError,
@@ -36,11 +37,6 @@ export interface KapowarrHttpOptions {
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
-/** Strip the api_key from a URL so it never lands in an error message or a log line. */
-function redactUrl(url: string): string {
-  return url.replace(/([?&])api_key=[^&]*/i, '$1api_key=REDACTED');
-}
 
 export class KapowarrHttp {
   private readonly baseUrl: string;
@@ -120,7 +116,7 @@ export class KapowarrHttp {
           await this.sleepImpl(this.backoffMs * attempt);
           continue;
         }
-        const snippet = (await response.text().catch(() => '')).slice(0, 300);
+        const snippet = redactSnippet(await response.text().catch(() => ''));
         throw new KapowarrHttpError(response.status, path, redacted, snippet || undefined);
       }
       return { text: await response.text(), url: redacted };

@@ -5,6 +5,7 @@
 // because Google-Books `backendFailed` bursts surface as transient 503s on keyed LL calls too (the F-10
 // field lesson: "GB backendFailed bursts hit keyed calls too"). `fetchImpl` is injectable so the unit
 // tests + the hermetic e2e stub run offline (ADR-010 — no live-API tests in CI).
+import { redactSnippet, redactUrl } from '@hnet/redact';
 import type { z } from 'zod';
 import {
   LazyLibrarianHttpError,
@@ -32,11 +33,6 @@ export interface LazyLibrarianHttpOptions {
 }
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
-/** Strip the apikey from a URL so it never lands in an error message or a log line. */
-function redactUrl(url: string): string {
-  return url.replace(/([?&])apikey=[^&]*/i, '$1apikey=REDACTED');
-}
 
 export class LazyLibrarianHttp {
   private readonly baseUrl: string;
@@ -110,7 +106,7 @@ export class LazyLibrarianHttp {
           await this.sleepImpl(this.backoffMs * attempt);
           continue;
         }
-        const snippet = (await response.text().catch(() => '')).slice(0, 300);
+        const snippet = redactSnippet(await response.text().catch(() => ''));
         throw new LazyLibrarianHttpError(response.status, cmd, redacted, snippet || undefined);
       }
       return response.text();
