@@ -41,6 +41,9 @@ import {
   patchEpisodeFixAttempt,
   patchEpisodeFixRun,
   readEpisodeFixRun,
+  fixCopyTried,
+  fixReleaseForgotten,
+  fixReleaseRefused,
   recentEpisodeFixAttempts,
   releaseEpisodeFixLease,
   renewEpisodeFixLease,
@@ -69,6 +72,10 @@ export const FIX_DOWNLOADS_PER_PRESS = 3;
 export const FIX_DOWNLOADS_PER_EPISODE = 5;
 /** Releases a press may send for, those that never reached the downloader included. */
 export const FIX_ATTEMPTS_PER_PRESS = 8;
+/** So many refused grabs in a row say more about the indexer or the client than about the releases. */
+export const FIX_REFUSALS_IN_A_ROW = 3;
+/** Then the next one waits this long after the last, and so does each one after it. */
+export const FIX_REFUSED_WAIT_MS = HOUR;
 export const FIX_NO_PROGRESS_MS = 6 * HOUR;
 /** A finished download is held at most this long before it is staged. */
 export const FIX_HOLD_MS = 30 * MINUTE;
@@ -220,6 +227,10 @@ type Holds = 'old' | 'new' | 'none' | 'other';
 const RUNNING = new Set(['queued', 'started']);
 const running = (c: ArrCommandStatus) => RUNNING.has(c.status.toLowerCase());
 const imports = (cs: readonly ArrCommandStatus[]) => cs.some((c) => c.name === 'ManualImport' && running(c));
+const REFRESH = 'RefreshMonitoredDownloads';
+const IMPORT_FINISHED = 'ProcessMonitoredDownloads';
+/** Commands that can put a finished download on an episode. */
+const IMPORTS = new Set([IMPORT_FINISHED, 'ManualImport', 'DownloadedEpisodesScan']);
 /** Commands that move, scan or re-link a show's files. */
 const FILE_COMMANDS = new Set(['ManualImport', 'ProcessMonitoredDownloads', 'RescanSeries', 'RefreshSeries', 'RenameFiles', 'RenameSeries', 'MoveSeries', 'BulkMoveSeries', 'DownloadedEpisodesScan']);
 /** Is one of them queued or running for this series, or for every series? */
@@ -238,8 +249,6 @@ const seen = ({ e, p }: Sides) => {
   return { e: what(e), p: what(p) };
 };
 const same = (f: Pick<FileOnDisk, 'path' | 'size'>, k: Known | null) => k !== null && f.path === k.path && f.size === k.size;
-/** Taken out only because Sonarr did not answer. Nothing is known against that release, and nobody downloaded it in full. */
-const unanswered = (a: Pick<EpisodeFixAttemptRow, 'calls'>) => a.calls.some((c) => c.kind === 'grab' && c.result?.unanswered === true);
 const calls = (a: EpisodeFixAttemptRow, kind: string) => a.calls.filter((c) => c.kind === kind);
 const lastCall = (a: EpisodeFixAttemptRow, kind: string): EpisodeFixCall | null => calls(a, kind).at(-1) ?? null;
 /** Will the client be fetching this job for at least so long? No, when that is not certain. */
@@ -591,13 +600,27 @@ class Pass {
     return this.poll(async () => !seriesIsBusy(await this.sonarr.listCommands(), run.seriesId));
   }
   /**
-   * Wait until no round of Sonarr's is under way. One that read the client before our removal still imports the job. The refresh
-   * queues the import before it ends, so there is no moment between the two. What the episode holds is read after this.
+   * Called right after a removal of ours. A round of Sonarr's that read the client before it still imports the job. So wait for
+   * the refresh that is running now, for the imports that are queued or running now, and, once that refresh has ended, for the
+   * import it queued. It does that before it ends, or leaves it to one that is still queued or running, so there is no moment
+   * between the two. A later round does not find the job, so a Sonarr that is always busy holds nobody up. What the episode
+   * holds is read after this.
    */
-  private roundOver(run: EpisodeFixRunRow): Promise<boolean> {
+  private roundOver(): Promise<boolean> {
+    let first: { refresh: boolean } | null = null;
+    let ids = new Set<number>();
     return this.poll(async () => {
-      const commands = await this.sonarr.listCommands();
-      return !seriesIsBusy(commands, run.seriesId) && !commands.some((c) => c.name === 'RefreshMonitoredDownloads' && running(c));
+      const now = (await this.sonarr.listCommands()).filter(running);
+      if (first === null) {
+        const refreshes = now.filter((c) => c.name === REFRESH && c.status.toLowerCase() === 'started');
+        first = { refresh: refreshes.length > 0 };
+        ids = new Set([...refreshes, ...now.filter((c) => IMPORTS.has(c.name))].map((c) => c.id));
+      }
+      if (now.some((c) => ids.has(c.id))) return false;
+      if (!first.refresh) return true;
+      first.refresh = false;
+      ids = new Set(now.filter((c) => c.name === IMPORT_FINISHED).map((c) => c.id));
+      return ids.size === 0;
     });
   }
   /** Wait until no search is queued or running that can take a release for E or for P. What it took is read after this. */
@@ -796,8 +819,8 @@ class Pass {
     const { run } = rec;
     const sides = await this.sides(run);
     if (!this.unchanged(run, sides.e)) return this.decide('superseded', 'The file changed while the next copy was chosen.', rec.attempts.length > 0);
-    const tried = await recentEpisodeFixAttempts({ db: this.deps.db, seriesId: run.seriesId, episodeIds: run.episodeIds, now: this.now() });
-    const copies = rec.attempts.filter((a) => a.grabbed && !unanswered(a));
+    const tried = await recentEpisodeFixAttempts({ db: this.deps.db, seriesId: run.seriesId, episodeIds: run.episodeIds, runId: run.id, now: this.now() });
+    const copies = rec.attempts.filter(fixCopyTried);
     const grabbed = copies.length;
     const allSame = grabbed > 0 && copies.every((a) => (a.checks as Partial<CopyCheckResult>).sameAsCurrent === true);
     const spent =
@@ -810,6 +833,12 @@ class Pass {
             : null;
     const everyCopy = allSame ? ' Every copy was the current file again, so the episode may be right already.' : '';
     if (spent) return this.decide('not_fixed', spent + everyCopy);
+    // One that Sonarr had forgotten says nothing about the indexer, so it neither counts nor ends the row.
+    const lately = rec.attempts.filter((a) => !fixReleaseForgotten(a)).reverse();
+    const other = lately.findIndex((a) => !fixReleaseRefused(a));
+    const row = other < 0 ? lately.length : other;
+    const last = row >= FIX_REFUSALS_IN_A_ROW ? lastCall(lately[0]!, 'grab') : null;
+    if (last && this.since(last.resultAt ?? last.at) < FIX_REFUSED_WAIT_MS) return wait(`an hour to pass after ${row} refused releases in a row`);
 
     const plan = await this.plan(run, true, tried);
     const refusal = this.refusal(plan);
@@ -951,7 +980,11 @@ class Pass {
     } catch (err) {
       if (!isUpstream(err)) throw err;
       // Refused: nothing should have been sent to the downloader. After any other error something may have been.
-      if (err instanceof ArrHttpError && err.status < 500) await this.settle(call, { ok: false, error: episodeFixErrorText(err) });
+      if (err instanceof ArrHttpError && err.status < 500) {
+        // Sonarr keeps what a search found in memory, for 30 minutes and not beyond a restart. The next search finds it again.
+        const forgotten = err.status === 404 && /requested release in cache/i.test(err.bodySnippet ?? '');
+        await this.settle(call, { ok: false, error: episodeFixErrorText(err), ...(forgotten ? { forgotten } : {}) });
+      }
     }
     this.grabBack = this.now().getTime();
     const again = (await readEpisodeFixRun({ db: this.deps.db, runId: run.id })).current!;
@@ -977,7 +1010,7 @@ class Pass {
           return wait('Sonarr or the download client to show the download');
         case 'nowhere':
           await this.settle(grab.id, { ok: false, found: false });
-          return this.nextRelease('failed', grab.result?.ok === false ? 'Sonarr or the indexer refused the release.' : 'Sonarr never took the release.');
+          return this.nextRelease('failed', grab.result?.forgotten === true ? 'Sonarr no longer knew the release from its search, so it is searched for again.' : grab.result?.ok === false ? 'Sonarr or the indexer refused the release.' : 'Sonarr never took the release.');
         case 'not_ours':
           await this.settle(grab.id, { ok: false, notOurs: found.ids });
           return this.decide('not_fixed', found.why);
@@ -997,7 +1030,7 @@ class Pass {
     if (this.elsewhere(lastCall(now, 'grab')!)) return this.decide('not_fixed', `Sonarr sent the download to another download client (${String(result.client)}) than it was told, where this app cannot watch it.`);
     const why = result.listed === false ? 'The download client did not list the download that Sonarr had sent to it.' : result.unanswered === true ? 'Sonarr did not answer after the grab, so its download was taken out again.' : NOT_ON_SPARE;
     if (!(await this.gone(now.downloadId!))) return wait('our download to leave the queue');
-    return (await this.roundOver(run)) ? this.nextRelease('failed', why) : wait('a round of Sonarr that is still running');
+    return (await this.roundOver()) ? this.nextRelease('failed', why) : wait('a round of Sonarr that is still running');
   }
 
   /** Write down what is known of the grab's download. `ok`: it is held, and this app can watch it. */
@@ -1341,7 +1374,6 @@ class Pass {
         return await this.clientJobs();
       } catch (err) {
         if (!isUpstream(err) || this.now().getTime() >= this.until) throw err;
-        await this.startAbsenceAgain();
       }
       await this.nap();
     }
@@ -1378,14 +1410,13 @@ class Pass {
     const [q] = this.queueOf(queue, id);
     if (!q) {
       const failed = this.failureOf(a, history);
-      // In a client this app cannot look into, a job that is not listed can still be there.
-      if (!(await this.lost(id, failed !== null && !this.elsewhere(lastCall(a, 'grab')!)))) return wait('Sonarr to list the download again');
-      return this.nextRelease('failed', failed ? whyFailed(failed.message ?? null, true) : 'The download is gone from the download client.');
+      if (!(await this.lost(id, failed !== null))) return wait('Sonarr to list the download again');
+      return failed ? this.failedDownload(failed.message ?? null, true) : this.nextRelease('failed', 'The download is gone from the download client.');
     }
     if (a.missingSince !== null) await this.patch({ missingSince: null });
     if (queueRecordState(q) === 'failed') {
       const failed = this.failureOf(a, history);
-      return (await this.gone(id)) ? this.nextRelease('failed', whyFailed(failed?.message ?? q.errorMessage ?? null, failed !== null)) : wait('the failed download to leave the queue');
+      return (await this.gone(id)) ? this.failedDownload(failed?.message ?? q.errorMessage ?? null, failed !== null) : wait('the failed download to leave the queue');
     }
     if (finished(q)) {
       if (a.downloadedAt === null) await this.patch({ downloadedAt: this.now() });
@@ -1400,6 +1431,11 @@ class Pass {
     return wait('the download');
   }
 
+  /** The next release after a failed download. One that the client refused as a duplicate was no copy (`fixCopyTried`). */
+  private async failedDownload(said: string | null, recorded: boolean): Promise<Step> {
+    if (isDuplicate(said)) await this.patch({ checks: { duplicate: true } });
+    return this.nextRelease('failed', whyFailed(said, recorded));
+  }
   /** Sonarr's own record that this very download failed, made after our grab. */
   private failureOf(a: EpisodeFixAttemptRow, history: readonly ArrReleaseHistoryRecord[]): ArrReleaseHistoryRecord | null {
     const after = Number(lastCall(a, 'grab')?.intent.historyAfter ?? 0);
@@ -1947,7 +1983,7 @@ class Pass {
     const loose = grab.result !== undefined && grab.result.ok !== true && grab.result.imported !== true;
     if (loose && a.downloadId !== null) {
       if (!(await this.gone(a.downloadId))) return wait('our download to leave the queue');
-      if (!(await this.roundOver(run))) return wait('a round of Sonarr that is still running');
+      if (!(await this.roundOver())) return wait('a round of Sonarr that is still running');
     }
     if (!(await this.importsQuiet())) return wait('an import that is still running');
     const ourCopy = async (): Promise<FileOnDisk | 'unseen' | null> => {
@@ -2008,9 +2044,11 @@ class Pass {
   }
 }
 
-/** Why a download failed. SABnzbd fails a job at once, as "Duplicate NZB", when it has completed one of that name or content before. */
+/** SABnzbd fails a job at once, as "Duplicate NZB", when it has completed one of that name or content before. */
+const isDuplicate = (said: string | null) => /^\s*duplicate nzb\s*$/i.test(said ?? '');
+/** Why a download failed. */
 function whyFailed(said: string | null, recorded: boolean): string {
-  return /^\s*duplicate nzb\s*$/i.test(said ?? '')
+  return isDuplicate(said)
     ? `The download client refused the release as a duplicate, because it has downloaded it before. Nothing was downloaded, and nothing is known against the release.${recorded ? ' Sonarr has put it on its blocklist all the same, where staff can take it off.' : ''}`
     : `The download failed or could not be unpacked.${recorded ? ' Sonarr recorded it as failed, and blocks the release when it does that.' : ''}`;
 }
