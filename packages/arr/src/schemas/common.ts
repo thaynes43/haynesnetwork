@@ -62,6 +62,46 @@ export const downloadClientConfigSchema = z.object({
 });
 export type ArrDownloadClientConfig = z.infer<typeof downloadClientConfigSchema>;
 
+/**
+ * ADR-130 / DESIGN-055 D-16 (OpenProject #1562) — `GET /downloadclient`: the download clients the *arr is set up with. Only
+ * what tells which client is which. The answer also carries keys and passwords (masked or not), so every other setting is
+ * dropped here and never enters the app.
+ */
+export const arrDownloadClientSchema = z
+  .object({
+    id: z.number().int(),
+    name: z.string(),
+    implementation: z.string(),
+    enable: z.boolean(),
+    fields: z.array(z.object({ name: z.string(), value: z.unknown().optional() })).nullish(),
+  })
+  .transform((c) => {
+    const field = (name: string) => c.fields?.find((f) => f.name.toLowerCase() === name)?.value;
+    const host = field('host');
+    const port = Number(field('port') ?? NaN);
+    return {
+      id: c.id,
+      name: c.name,
+      implementation: c.implementation,
+      enabled: c.enable,
+      host: typeof host === 'string' && host.trim() !== '' ? host.trim() : null,
+      port: Number.isInteger(port) ? port : null,
+    };
+  });
+export type ArrDownloadClient = z.infer<typeof arrDownloadClientSchema>;
+
+/**
+ * DESIGN-055 D-16 — `GET /filesystem`: one folder as the *arr itself sees it, not its subfolders. A folder that is not there,
+ * or that it cannot read, answers with both lists empty (FileSystemLookupService, 4.0.20.3012).
+ */
+export const arrFolderSchema = z
+  .object({
+    directories: z.array(z.object({ path: z.string() })).nullish(),
+    files: z.array(z.object({ path: z.string(), size: z.number().nullish() })).nullish(),
+  })
+  .transform((f) => ({ directories: (f.directories ?? []).map((d) => d.path), files: (f.files ?? []).map((x) => ({ path: x.path, size: x.size ?? null })) }));
+export type ArrFolder = z.infer<typeof arrFolderSchema>;
+
 /** Paged *arr envelope (`/history`, `/wanted/missing`, …). */
 export const pagedSchema = <T extends z.ZodType>(record: T) =>
   z.object({
@@ -191,6 +231,8 @@ export const queueRecordBaseSchema = z.object({
   estimatedCompletionTime: z.string().nullish(),
   timeleft: z.string().nullish(),
   downloadId: z.string().nullish(),
+  /** The download client's name in the *arr's settings (DESIGN-055 D-16). */
+  downloadClient: z.string().nullish().catch(undefined),
   title: z.string().nullish(),
   errorMessage: z.string().nullish(),
   statusMessages: z

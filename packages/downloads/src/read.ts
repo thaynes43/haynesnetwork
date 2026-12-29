@@ -214,6 +214,8 @@ const sabQueueSlotSchema = z
     percentage: z.union([z.string(), z.number()]).optional(),
     status: z.string().optional(),
     cat: z.string().optional(),
+    /** When the job was added (unix epoch SECONDS). */
+    time_added: z.number().optional().catch(undefined),
   })
   .passthrough();
 const sabQueueSchema = z
@@ -231,6 +233,7 @@ const sabHistorySlotSchema = z
     fail_message: z.string().optional(),
     /** When the job finished (unix epoch SECONDS). Read by the queue janitor's age rail (DESIGN-046 D-18). */
     completed: z.number().optional(),
+    time_added: z.number().optional().catch(undefined),
   })
   .passthrough();
 const sabHistorySchema = z
@@ -245,6 +248,8 @@ export interface SabQueueSlot {
   /** SAB status (Downloading / Queued / Paused / Verifying / Repairing / Extracting / Fetching). */
   status: string;
   category: string | null;
+  /** When the job was added. Absent when SAB does not say (DESIGN-055 D-16). */
+  addedAt?: Date;
 }
 
 /** A normalized SAB history entry (terminal). `status` is Completed | Failed. */
@@ -262,6 +267,8 @@ export interface SabHistorySlot {
 export interface SabJanitorHistorySlot extends SabHistorySlot {
   /** When the job finished (from SAB's `completed`, epoch seconds), or null when SAB does not say. */
   completedAt: Date | null;
+  /** When the job was added. Absent when SAB does not say (DESIGN-055 D-16). */
+  addedAt?: Date;
 }
 
 /** ADR-095 / DESIGN-046 D-18 — the filters of one `mode=history` read (SAB 5.x `_api_history_default`). */
@@ -285,6 +292,11 @@ export interface SabnzbdReadClientOptions {
   apiKey: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+}
+
+/** SAB's epoch seconds as a date; null when it does not say. */
+function sabTime(v: number | undefined): Date | null {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? new Date(v * 1000) : null;
 }
 
 function toPct(v: string | number | undefined): number {
@@ -353,6 +365,7 @@ export class SabnzbdReadClient {
       percentage: toPct(s.percentage),
       status: s.status ?? 'Downloading',
       category: s.cat ?? null,
+      ...(sabTime(s.time_added) ? { addedAt: sabTime(s.time_added)! } : {}),
     }));
   }
 
@@ -381,10 +394,8 @@ export class SabnzbdReadClient {
       category: s.category ?? null,
       storage: s.storage ?? null,
       failMessage: s.fail_message ?? null,
-      completedAt:
-        typeof s.completed === 'number' && Number.isFinite(s.completed) && s.completed > 0
-          ? new Date(s.completed * 1000)
-          : null,
+      completedAt: sabTime(s.completed),
+      ...(sabTime(s.time_added) ? { addedAt: sabTime(s.time_added)! } : {}),
     }));
   }
 

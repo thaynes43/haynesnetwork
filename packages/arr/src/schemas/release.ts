@@ -132,7 +132,7 @@ function isRenumbered(r: {
 // - the override grab (OverrideMatchModalContent.tsx): Sonarr 4.0.20.3012 sends `{guid, indexerId, seriesId, episodeIds,
 //   quality, languages, downloadClientId, shouldOverride: true}`; Radarr 6.4.4.10685 sends `{indexerId, guid, movieId,
 //   quality, languages, downloadClientId, shouldOverride: true}`. `downloadClientId` is null unless the person picks a
-//   client there (the app never does), and `quality` / `languages` are the row's own objects, echoed unchanged.
+//   client there (of this app only the Checked Swap names one, DESIGN-055 D-16), and `quality` / `languages` are the row's own objects, echoed unchanged.
 // The *arr finds the row in its own release cache by `indexerId` and `guid` (30 minutes after the search that listed
 // it, ReleaseController `_remoteEpisodeCache`), so a grab never searches again: an expired row answers 404 ("Couldn't
 // find requested release in cache, try searching again"), and an indexer that will not hand over the file 409.
@@ -152,7 +152,8 @@ export interface SonarrReleaseOverrideGrab {
   episodeIds: number[];
   quality: ArrReleaseQualityModel;
   languages: ArrReleaseLanguageModel[];
-  downloadClientId: null;
+  /** Null: Sonarr picks one by the show's tags. An id is taken as it is, whatever its tags and recent failures say. */
+  downloadClientId: number | null;
   shouldOverride: true;
 }
 

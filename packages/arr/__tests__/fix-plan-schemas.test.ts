@@ -2,6 +2,7 @@
 // command's body). A value of an unexpected kind reads as absent: it may never fail the whole read for the other jobs.
 import { describe, expect, it } from 'vitest';
 import { arrFileMediaInfoSchema } from '../src/schemas/release-block';
+import { arrDownloadClientSchema, arrFolderSchema } from '../src/schemas/common';
 import { seerrRequestSchema } from '../src/schemas/seerr';
 
 describe('fields the one-press Fix added to shared shapes', () => {
@@ -14,5 +15,19 @@ describe('fields the one-press Fix added to shared shapes', () => {
     const request = { id: 1, type: 'tv', status: 2, createdAt: '2026-01-01', media: { mediaType: 'tv', status: 3 }, requestedBy: { id: 1 } };
     for (const seasons of ['all', [{ seasonNumber: 'one' }], [1]]) expect(seerrRequestSchema.parse({ ...request, seasons }).seasons).toBeUndefined();
     expect(seerrRequestSchema.parse({ ...request, seasons: [{ seasonNumber: 1 }] }).seasons).toEqual([{ seasonNumber: 1 }]);
+  });
+});
+
+describe('what the Checked Swap reads about the download clients and a folder', () => {
+  it('keeps which client is where, and drops its key and password', () => {
+    const fields = [{ name: 'host', value: ' sab.downloads ' }, { name: 'port', value: 8080 }, { name: 'apiKey', value: 'secret' }, { name: 'password' }, { name: 'useSsl', value: false }];
+    const read = arrDownloadClientSchema.parse({ id: 1, name: 'SABnzbd', implementation: 'Sabnzbd', enable: true, protocol: 'usenet', tags: [3], fields });
+    expect(read).toEqual({ id: 1, name: 'SABnzbd', implementation: 'Sabnzbd', enabled: true, host: 'sab.downloads', port: 8080 });
+    expect(arrDownloadClientSchema.parse({ id: 2, name: 'Folder', implementation: 'UsenetBlackhole', enable: false, fields: [] })).toMatchObject({ enabled: false, host: null, port: null });
+  });
+
+  it('reads a folder that is not there as empty', () => {
+    expect(arrFolderSchema.parse({ parent: '/tv/' })).toEqual({ directories: [], files: [] });
+    expect(arrFolderSchema.parse({ parent: '/', directories: [{ type: 'folder', name: 'S', path: '/tv/S/' }], files: [{ path: '/tv/a.mkv', size: 5 }] })).toEqual({ directories: ['/tv/S/'], files: [{ path: '/tv/a.mkv', size: 5 }] });
   });
 });

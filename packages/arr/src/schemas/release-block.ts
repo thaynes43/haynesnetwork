@@ -209,6 +209,8 @@ export const arrReleaseHistoryRecordSchema = z
        * *arr's own Redownload Failed searches after the grab is marked failed.
        */
       releaseSource: str('releaseSource'),
+      /** DESIGN-055 D-16 — the name of the download client a grab went to. Absent when the *arr does not say. */
+      ...(str('downloadClientName') !== null ? { downloadClientName: str('downloadClientName')! } : {}),
     };
   });
 export type ArrReleaseHistoryRecord = z.infer<typeof arrReleaseHistoryRecordSchema>;
