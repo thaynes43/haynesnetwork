@@ -58,20 +58,19 @@ describe('SABnzbd janitor calls', () => {
 
   it('deleteHistoryJob deletes one job (SABnzbd archives it), never del_files; a refusal throws with the key redacted', async () => {
     const calls: URL[] = [];
-    await new SabnzbdWriteClient({ baseUrl: 'http://sab.test', apiKey: 'sab-secret', fetchImpl: sabStub({ status: true }, calls) }).deleteHistoryJob('nzo-1');
+    await new SabnzbdWriteClient({ baseUrl: 'http://sab.test', apiKey: 'sab-secret', fetchImpl: sabStub({ status: true }, calls) }).deleteHistoryJob('SABnzbd_nzo_a1_b2');
     const q = calls[0]!.searchParams;
     expect([q.get('mode'), q.get('name'), q.get('value'), q.get('del_files'), q.get('archive')]).toEqual([
       'history',
       'delete',
-      'nzo-1',
+      'SABnzbd_nzo_a1_b2',
       null,
       null,
     ]);
     const refused = new SabnzbdWriteClient({ baseUrl: 'http://sab.test', apiKey: 'sab-secret', fetchImpl: sabStub({ status: false }) });
-    const err = await refused.deleteHistoryJob('nzo-1').catch((e) => e);
+    const err = await refused.deleteHistoryJob('2bfe0b03-d7a8-4058-a4b4-bc27513e0958').catch((e) => e);
     expect(err).toBeInstanceOf(DownloadsHttpError);
     expect(String(err.message)).not.toContain('sab-secret');
-    await expect(refused.deleteHistoryJob('  ')).rejects.toBeInstanceOf(DownloadsHttpError);
   });
 
   it.each([
@@ -88,7 +87,7 @@ describe('SABnzbd janitor calls', () => {
     ]);
   });
 
-  it('removeJob takes nothing but one whole job id', async () => {
+  it('removeJob and deleteHistoryJob take nothing but one whole job id', async () => {
     const calls: URL[] = [];
     const sab = new SabnzbdWriteClient({ baseUrl: 'http://sab.test', apiKey: 'sab-secret', fetchImpl: sabStub({ status: true }, calls) });
     const id = '2bfe0b03-d7a8-4058-a4b4-bc27513e0958';
@@ -98,7 +97,10 @@ describe('SABnzbd janitor calls', () => {
       `${id},${other}`, `${id},all`, `${id},`, ` ${id}`, `${id} `, `${id}\n`, `${id}\n${other}`, `{${id}}`, `SABnzbd_nzo_${id}`,
       id.slice(0, -1), `${id}0`, id.slice(0, 8), id.replaceAll('-', ''), id.replace('2', 'g'),
       id.toUpperCase(), // SABnzbd compares letter by letter, so this names no job.
-    ]) await expect(sab.removeJob(bad), JSON.stringify(bad)).rejects.toBeInstanceOf(DownloadsHttpError);
+    ]) {
+      await expect(sab.removeJob(bad), JSON.stringify(bad)).rejects.toBeInstanceOf(DownloadsHttpError);
+      await expect(sab.deleteHistoryJob(bad), JSON.stringify(bad)).rejects.toBeInstanceOf(DownloadsHttpError);
+    }
     expect(calls).toEqual([]);
   });
 });

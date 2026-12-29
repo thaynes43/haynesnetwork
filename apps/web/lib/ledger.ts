@@ -14,6 +14,7 @@ export interface RunResultEntry {
   outcome?: unknown;
   searched?: unknown;
   searchError?: unknown;
+  searchNote?: unknown;
   error?: unknown;
   [key: string]: unknown;
 }
@@ -27,6 +28,8 @@ export interface ClassifiedRunItem {
   /** ADR-022 (best-effort search): the item SUCCEEDED but its follow-on search failed —
    *  surfaced as a caution, never as an item failure (DESIGN-009 D-05). */
   searchFailed: boolean;
+  /** What of the show the search left out because it is being repaired (DESIGN-055 D-16). */
+  leftOut: string | null;
   /** The failure or skip reason (skip entries persist as ok:false + a 'skipped: …' error). */
   note: string | null;
 }
@@ -46,6 +49,7 @@ export function classifyRunItem(entry: RunResultEntry): ClassifiedRunItem {
       kind: entry.outcome === 'monitored' ? 'monitored' : 'added',
       searched,
       searchFailed: searchErrorText !== null || (!searched && errorText !== null),
+      leftOut: typeof entry.searchNote === 'string' ? entry.searchNote : null,
       note: searchErrorText ?? errorText,
     };
   }
@@ -54,10 +58,11 @@ export function classifyRunItem(entry: RunResultEntry): ClassifiedRunItem {
       kind: 'skipped',
       searched: false,
       searchFailed: false,
+      leftOut: null,
       note: errorText.replace(/^skipped:\s*/, ''),
     };
   }
-  return { kind: 'failed', searched: false, searchFailed: false, note: errorText };
+  return { kind: 'failed', searched: false, searchFailed: false, leftOut: null, note: errorText };
 }
 
 /** Roll a run's entries up into the report's count summary. */

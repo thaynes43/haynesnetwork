@@ -7,17 +7,25 @@ describe('classifyRunItem', () => {
   it('classifies an added + searched item', () => {
     expect(
       classifyRunItem({ mediaItemId: 'a', ok: true, outcome: 'added', searched: true }),
-    ).toEqual({ kind: 'added', searched: true, searchFailed: false, note: null });
+    ).toEqual({ kind: 'added', searched: true, searchFailed: false, leftOut: null, note: null });
   });
 
   it('classifies a monitored (flip) item', () => {
     expect(
       classifyRunItem({ mediaItemId: 'a', ok: true, outcome: 'monitored', searched: true }),
-    ).toEqual({ kind: 'monitored', searched: true, searchFailed: false, note: null });
+    ).toEqual({ kind: 'monitored', searched: true, searchFailed: false, leftOut: null, note: null });
   });
 
   it('an ok item missing outcome defaults to added (legacy restore rows)', () => {
     expect(classifyRunItem({ mediaItemId: 'a', ok: true }).kind).toBe('added');
+  });
+
+  it('says what a search left out, also when nothing was searched, and calls neither a failure', () => {
+    const searchNote = 'S01E01 is being repaired, so it was not searched.';
+    for (const searched of [true, false]) {
+      expect(classifyRunItem({ mediaItemId: 'a', ok: true, outcome: 'monitored', searched, searchNote })).toMatchObject({ searched, searchFailed: false, leftOut: searchNote, note: null });
+    }
+    expect(classifyRunItem({ mediaItemId: 'a', ok: true, searched: true }).leftOut).toBeNull();
   });
 
   it('ok:true WITH error text stays a success — search failed, item did not (D-05)', () => {

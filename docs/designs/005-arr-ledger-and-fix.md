@@ -946,6 +946,8 @@ season or show, and a collection's Search Missing.
   `being_repaired`, whatever the queue says of them, because the queue lists the one-press Fix's own download as a copy.
 - A season Fix or a search that leaves out everything answers with that: `FIX_REFUSED` with `being_repaired`, or `on_its_way`
   with the episodes in `leftOut`. No event is written and no budget is used. A collection counts them (`beingRepaired`).
+- A Force Search on one of these episodes itself is refused with `being_repaired` while the `import_check` remedy is off. With
+  it on, DESIGN-055 D-07 finds the open request and answers.
 - With no one-press Fix open on the title nothing changes: the same requests to Sonarr, and one more read of our own database
   (one per 100 titles for a collection).
 

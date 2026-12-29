@@ -6,7 +6,7 @@ import { assertSabnzbdEnv } from '@hnet/downloads';
 import { SabnzbdWriteClient } from '@hnet/downloads/write';
 import { arrClientBundleFromEnv } from './arr-clients';
 import { fixClientAddress } from './episode-fix-client';
-import type { EpisodeFixEngineDeps, FixDownloadClient } from './episode-fix-engine';
+import type { EpisodeFixEngineDeps, FixDownloadClient, FixJob } from './episode-fix-engine';
 import { seerrIssueReaderFromEnv } from './seerr-issues';
 
 /**
@@ -17,15 +17,18 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
   return {
     address: fixClientAddress(baseUrl),
     remove: (id) => sab.removeJob(id),
-    async jobs() {
-      // The queue first: a job that finishes between the two reads is then seen twice, never missed.
-      const running = await sab.getQueue();
-      const finished = await sab.listHistory({ archive: false });
-      return [
-        ...running.map((j) => ({ id: j.nzoId, name: j.name })),
-        // The history also lists what is still verified, repaired or unpacked. Only a completed job keeps a folder.
-        ...finished.map((j) => ({ id: j.nzoId, name: j.name, ...(j.status === 'Completed' && j.storage ? { folder: j.storage } : {}) })),
-      ];
+    async jobs(signal) {
+      // The queue first, for a job that finishes in between. The queue once more, for one whose repair needs more blocks: that
+      // goes from the history back to the queue, with its old id. The later answer about a job counts.
+      const jobs = new Map<string, FixJob>();
+      for (const j of await sab.getQueue(signal)) jobs.set(j.nzoId, { id: j.nzoId, name: j.name });
+      // A job leaves the queue when it is fetched. The history also lists what is still verified, repaired or unpacked. Only a completed job keeps a folder.
+      for (const j of await sab.listHistory({ archive: false }, signal)) jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...(j.status === 'Completed' && j.storage ? { folder: j.storage } : {}) });
+      for (const j of await sab.getQueue(signal)) {
+        const sure = j.status === 'Downloading' && j.mb !== undefined && j.mbLeft !== undefined && j.mbPerSecond !== undefined;
+        jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...(sure ? { left: { mb: j.mbLeft!, ofMb: j.mb!, mbPerSecond: j.mbPerSecond! } } : {}) });
+      }
+      return [...jobs.values()];
     },
   };
 }

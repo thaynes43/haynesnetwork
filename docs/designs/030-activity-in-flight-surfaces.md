@@ -118,6 +118,10 @@ fire (the `FormatSearchSlot` idiom — no reflow):
   break-glass `forceProcess`.
 - **Force re-search** (`activity.forceSearch`) — the existing `searchBook` confined write (the same
   write the books "Search again" fires), to fetch a fresh source when the grab is a dead end.
+  *While a one-press Fix is open (2026-12-29, OP1562, DESIGN-055 D-16, proposed):* for an episode it holds, or its spare
+  one, the press is refused before anything is recorded: "This episode is being repaired right now, so it was not
+  searched." For a whole show the rest is searched, and the page names what was left out (`leftOut`). With no such Fix open
+  the same command is sent as before.
 - **Open downstream** — a plain deep link (LL/SAB) shown to Admins only (the operator UIs are
   LAN-only, so it is a best-effort convenience, never load-bearing).
 - **Import Check** (DESIGN-055 D-07 P2 decision 13, built in PLAN-077 P3) — for a stuck Sonarr episode or Radarr movie,

@@ -5,9 +5,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { ArrHttpError, ArrTimeoutError } from '@hnet/arr';
 import * as schema from '@hnet/db/schema';
-import { FOUND_NOTHING_WINDOW_MS } from '@hnet/domain';
+import { evaluateActivityFailures, FOUND_NOTHING_WINDOW_MS } from '@hnet/domain';
 import { bootMigratedDb, caller, createUser, makeCtx, openFixRun, seedMediaItem, sessionUser, wireShape, type TestDb } from './helpers';
-import { episodeJson, historyPage, stubArrBundle } from './arr-stubs';
+import { episodeJson, historyPage, seriesJson, stubArrBundle } from './arr-stubs';
 
 let tdb: TestDb;
 beforeAll(async () => {
@@ -28,7 +28,7 @@ async function show(queue: Queued[] = [], queueStatus = 200, monitoredSeasons = 
   const series = (nextSeries += 1000);
   const id = (s: number, e: number) => series + s * 100 + e;
   const episode = (s: number, e: number, o: Record<string, unknown> = {}) => episodeJson(id(s, e), s, e, { seriesId: series, hasFile: false, episodeFileId: 0, ...o });
-  const stub = stubArrBundle([
+  const routes: Parameters<typeof stubArrBundle>[0] = [
     {
       path: '/api/v3/episode',
       body: [
@@ -54,14 +54,15 @@ async function show(queue: Queued[] = [], queueStatus = 200, monitoredSeasons = 
       body: { id: series, seasons: [0, 1, 2, 3].map((seasonNumber) => ({ seasonNumber, monitored: monitoredSeasons.includes(seasonNumber) })) },
     },
     { method: 'POST', path: '/api/v3/command', status: 201, body: { id: 1, name: 'Search' } },
-  ]);
+  ];
+  const stub = stubArrBundle(routes);
   const member = await createUser(tdb.db);
   const item = await seedMediaItem(tdb.db, 'sonarr', { title: `Show ${series}`, arrItemId: series });
   const api = caller(makeCtx(tdb.db, sessionUser(member), stub.bundle));
   const season = (seasonNumber: number) => ({ mediaItemId: item.id, scope: 'season' as const, seasonNumber });
   const whole = { mediaItemId: item.id, scope: 'show' as const };
   return {
-    api, stub, item, series, id, season, whole,
+    api, stub, routes, item, series, id, season, whole,
     searched: () => stub.callsFor('POST', '/api/v3/command').map((c) => c.body),
     writes: () => stub.calls.filter((c) => c.method !== 'GET' && c.url.pathname !== '/api/v3/command'),
     reads: () => stub.calls.filter((c) => c.method === 'GET').map((c) => c.url.pathname.split('/')[3]),
@@ -82,6 +83,7 @@ describe('Force Search while a one-press Fix is at work on an episode (DESIGN-05
     return { ...t, end };
   };
   const repaired = (s: number, e: number) => left(s, e, 'being_repaired');
+  const refused = async (press: Promise<unknown>) => wireShape(await press.then(() => null, (e: unknown) => e), 'x');
 
   it.each<{ queue: string; records: Queued[] }>([
     { queue: 'does not show', records: [] },
@@ -116,6 +118,96 @@ describe('Force Search while a one-press Fix is at work on an episode (DESIGN-05
     const t = await held([[3, 1]], [1, 2]);
     expect(await t.api.fix.forceSearch(t.season(3))).toMatchObject({ outcome: 'on_its_way', eventId: null, commandName: null, leftOut: [repaired(3, 1)] });
     expect([t.searched(), (await t.events()).filter((e) => e.eventType === 'search_requested')]).toEqual([[], []]);
+  });
+
+  // With the import check on, queue-aware-search.ts refuses it (episode-fix-dead-ends.test.ts).
+  it('one episode of the file, or the spare one, is refused with the import check off', async () => {
+    const t = await held([[1, 1], [1, 2]], [1, 3]);
+    const press = (e: number) => t.api.fix.forceSearch({ mediaItemId: t.item.id, scope: 'episode', targetChildId: t.id(1, e) });
+    for (const e of [1, 2, 3]) expect((await refused(press(e))).data).toMatchObject({ appCode: 'FIX_REFUSED', refusal: 'being_repaired' });
+    expect([t.searched(), (await t.events()).filter((x) => x.eventType === 'search_requested')]).toEqual([[], []]);
+    await press(4);
+    expect(t.searched()).toEqual([{ name: 'EpisodeSearch', episodeIds: [t.id(1, 4)] }]);
+    await t.end();
+    await press(3);
+    expect(t.searched()).toHaveLength(2);
+  });
+
+  /** Force Search on a failed import in Activity, by an admin. */
+  const inActivity = async (t: { series: number; stub: { bundle: Parameters<typeof makeCtx>[2] } }, episodeId: number | null) => {
+    const sourceRef = `arr:sonarr:${t.series}${episodeId === null ? '' : `:${episodeId}`}`;
+    await evaluateActivityFailures({
+      db: tdb.db, scannedSources: ['arr'],
+      failures: [{ source: 'arr', sourceRef, kind: 'tv', section: null, failureKind: 'import_blocked', failureReason: 'x', title: 'Show', year: 2020, sourceApp: 'sonarr', downstreamUrl: null }],
+    });
+    const [row] = await tdb.db.select().from(schema.activityImportFailures).where(eq(schema.activityImportFailures.sourceRef, sourceRef));
+    const admin = await createUser(tdb.db, { admin: true });
+    const press = () => caller(makeCtx(tdb.db, sessionUser(admin), t.stub.bundle)).activity.forceSearch({ failureId: row!.id });
+    const pressed = async () => (await tdb.db.select().from(schema.activityImportFailures).where(eq(schema.activityImportFailures.id, row!.id)))[0]!.lastAction;
+    return { press, pressed };
+  };
+
+  it('Activity refuses for the episode or the spare one, with nothing written down', async () => {
+    const t = await held([[1, 1]], [1, 2]);
+    for (const e of [1, 2]) {
+      const a = await inActivity(t, t.id(1, e));
+      expect(await refused(a.press())).toMatchObject({ message: 'This episode is being repaired right now, so it was not searched.', data: { refusal: 'being_repaired' } });
+      expect(await a.pressed()).toBeNull();
+    }
+    expect(t.searched()).toEqual([]);
+    expect(await (await inActivity(t, t.id(1, 3))).press()).toMatchObject({ ok: true });
+    await t.end();
+    await (await inActivity(t, t.id(1, 1))).press();
+    expect(t.searched()).toEqual([3, 1].map((e) => ({ name: 'EpisodeSearch', episodeIds: [t.id(1, e)] })));
+  });
+
+  it('Activity searches the rest of a show, and says what it left out', async () => {
+    const t = await held([[1, 1]], [2, 1]);
+    const a = await inActivity(t, null);
+    expect(await a.press()).toMatchObject({ ok: true, leftOut: 'S01E01 · Episode 1 and S02E01 · Episode 1 are being repaired, so they were not searched.' });
+    expect(t.searched()).toEqual([
+      { name: 'EpisodeSearch', episodeIds: [t.id(1, 2), t.id(1, 3), t.id(1, 4), t.id(2, 2)] },
+      { name: 'SeasonSearch', seriesId: t.series, seasonNumber: 3 },
+    ]);
+    await t.end();
+    expect(await a.press()).toEqual({ ok: true, failureId: expect.any(String) });
+    expect(t.searched().at(-1)).toEqual({ name: 'SeriesSearch', seriesId: t.series });
+  });
+
+  it('Activity says so when nothing else of the show is left to search for', async () => {
+    const t = await show([], 200, [3]);
+    await openFixRun(tdb.db, { mediaItemId: t.item.id, seriesId: t.series, seasonNumber: 3, episodeIds: [t.id(3, 1)], spare: { episodeId: t.id(1, 2), seasonNumber: 1 } });
+    expect(await refused((await inActivity(t, null)).press())).toMatchObject({
+      message: 'S01E02 · Episode 2 and S03E01 · Episode 1 are being repaired, so they were not searched. There is nothing else to search for.',
+      data: { refusal: 'being_repaired' },
+    });
+    expect(t.searched()).toEqual([]);
+  });
+
+  it('Add and search leaves them out, and the report says so', async () => {
+    const t = await show();
+    const tvdbId = 5_000_000 + t.series;
+    const unmonitored = () => seedMediaItem(tdb.db, 'sonarr', { title: t.item.title, arrItemId: t.series, tvdbId, monitored: false });
+    expect((await unmonitored()).id).toBe(t.item.id);
+    const stub = stubArrBundle([
+      { path: '/api/v3/series', body: [seriesJson(t.series, { tvdbId, monitored: false })] },
+      { method: 'PUT', path: '/api/v3/series/editor', status: 202, body: [] },
+      ...t.routes,
+    ]);
+    const editor = await createUser(tdb.db);
+    const api = caller(makeCtx(tdb.db, sessionUser(editor, { ledger: 'edit' }), stub.bundle));
+    const add = async () => (await api.ledgerAdmin.run({ id: (await api.ledgerAdmin.bulkAddAndSearch({ arrKind: 'sonarr', mediaItemIds: [t.item.id], searchOnAdd: true })).runId })).results[0];
+    const searched = () => stub.callsFor('POST', '/api/v3/command').map((c) => c.body);
+    const end = await openFixRun(tdb.db, { mediaItemId: t.item.id, seriesId: t.series, seasonNumber: 1, episodeIds: [t.id(1, 1)], spare: { episodeId: t.id(2, 1), seasonNumber: 2 } });
+    expect(await add()).toMatchObject({ ok: true, outcome: 'monitored', searched: true, searchNote: 'S01E01 · Episode 1 and S02E01 · Episode 1 are being repaired, so they were not searched.' });
+    expect(searched()).toEqual([
+      { name: 'EpisodeSearch', episodeIds: [t.id(1, 2), t.id(1, 3), t.id(1, 4), t.id(2, 2)] },
+      { name: 'SeasonSearch', seriesId: t.series, seasonNumber: 3 },
+    ]);
+    await end();
+    await unmonitored();
+    expect(await add()).toEqual(expect.not.objectContaining({ searchNote: expect.anything() }));
+    expect(searched().at(-1)).toEqual({ name: 'SeriesSearch', seriesId: t.series });
   });
 });
 

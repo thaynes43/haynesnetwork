@@ -164,10 +164,14 @@ export class SabnzbdWriteClient extends SabnzbdReadClient {
     super(options);
   }
 
+  /** Both deletes also take words and lists, so nothing but one whole id is sent. */
+  private oneJob(nzoId: string): void {
+    if (!SAB_JOB_ID.test(nzoId)) throw new DownloadsHttpError(`${this.base}/api?name=delete`, undefined, 'not the id of one SABnzbd job');
+  }
+
   async deleteHistoryJob(nzoId: string): Promise<void> {
-    const id = nzoId.trim();
-    if (id === '') throw new DownloadsHttpError(`${this.base}/api?mode=history&name=delete`, undefined, 'empty job id');
-    const data = await this.getJson({ mode: 'history', name: 'delete', value: id }, sabStatusSchema);
+    this.oneJob(nzoId);
+    const data = await this.getJson({ mode: 'history', name: 'delete', value: nzoId }, sabStatusSchema);
     if (data.status === false) {
       throw new DownloadsHttpError(`${this.base}/api?mode=history&name=delete`, undefined, 'SABnzbd refused the delete');
     }
@@ -182,7 +186,7 @@ export class SabnzbdWriteClient extends SabnzbdReadClient {
    * the download of its own grab.
    */
   async removeJob(nzoId: string): Promise<void> {
-    if (!SAB_JOB_ID.test(nzoId)) throw new DownloadsHttpError(`${this.base}/api?name=delete`, undefined, 'not the id of one SABnzbd job');
+    this.oneJob(nzoId);
     for (const mode of ['queue', 'history']) await this.getJson({ mode, name: 'delete', del_files: 1, value: nzoId }, sabStatusSchema);
   }
 }

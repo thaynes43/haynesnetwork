@@ -12,12 +12,14 @@
 // - Only two kinds of file are ever deleted: the run's own staged copy, on P; and the recorded old file, on P, after E was
 //   read back with the new one. Both by the id of that read, and only when path and size are the recorded ones.
 // - A run does not end while its own download or staged copy is still in Sonarr or in the download client.
+// - Before the grab, the exchange and the delete it waits for a search of Sonarr's that can reach E or P, and then looks for
+//   another download that may land on either. A lock could not do that: whoever sends a search does so after its own commit.
 // - The grab names the one download client whose own list this app can read, and a list that could not be read proves nothing.
 // - No scan is sent while Sonarr does not see the show's folder: that scan would drop every file record of the show.
 //
 // Hard rule 4: every Sonarr write goes through `@hnet/arr/write`, and only from here. The one write to the download client,
 // the removal of the run's own job (decision 11), goes through `@hnet/downloads/write` in episode-fix-worker.ts.
-import { ArrHttpError, type ArrQueueRecordBase, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrManualImportFile, type SonarrQueueRecord } from '@hnet/arr';
+import { ArrHttpError, ArrTimeoutError, type ArrQueueRecordBase, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrManualImportFile, type SonarrQueueRecord } from '@hnet/arr';
 import { mediaItems, type DbClient, type EpisodeFixAttemptRow, type EpisodeFixCall, type EpisodeFixFinalState, type EpisodeFixRunRow, type EpisodeFixState } from '@hnet/db';
 import { eq } from 'drizzle-orm';
 import { getAppSetting, setAppSetting } from './app-settings';
@@ -25,7 +27,7 @@ import type { ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
 import { checkCopy, LIKENESS_CHECKS, type CopyCheckResult } from './episode-fix-checks';
 import { readFixClient, type FixClientAddress } from './episode-fix-client';
-import { planFileFacts, planEpisodeFix, type EpisodeFixPlan, type SeerrRequestReader } from './episode-fix-plan-read';
+import { planFileFacts, planEpisodeFix, searchReaches, type EpisodeFixPlan, type SeerrRequestReader } from './episode-fix-plan-read';
 import type { FixDiagnosis } from './episode-fix-plan';
 import {
   beginEpisodeFixCall,
@@ -71,10 +73,33 @@ export const FIX_NO_PROGRESS_MS = 6 * HOUR;
 /** A finished download is held at most this long before it is staged. */
 export const FIX_HOLD_MS = 30 * MINUTE;
 export const FIX_GRAB_LOOKUP_MS = 10 * MINUTE;
-/** After a grab, how long Sonarr may be away before its download is taken out of the client without asking it. */
+/** After a grab, how long to ask a Sonarr that is away while the client does not list the download either. */
 export const FIX_GRAB_ANSWER_MS = 2 * MINUTE;
+/** And how long while the client is certainly still fetching it. Then it is taken out of the client without asking Sonarr. */
+export const FIX_GRAB_WAIT_MS = 10 * MINUTE;
+/** One or two errors right after a grab are no reason for that yet. */
+export const FIX_GRAB_BLIP_MS = 10_000;
+/**
+ * So long one read of Sonarr or the client may take while nothing proves that our download is held, second tries included. The
+ * *arr client's own three tries of 30 seconds are longer than a download may need to finish. Under FIX_GRAB_BLIP_MS, so that
+ * one slow answer is no reason yet.
+ */
+export const FIX_GRAB_READ_MS = 8_000;
+/** And so long all the reads of one look for the grab together. A healthy Sonarr that takes 5 seconds for each stays under it. */
+export const FIX_GRAB_LOOK_MS = 20_000;
+/**
+ * So long a download must still take, at the least, to be left alone while Sonarr is away. That is room for the next look (3 and
+ * 20 seconds) and, for a job that Sonarr did not write down, the wait for its queue (20, one more pause and one more read).
+ */
+export const FIX_GRAB_LEFT_MS = MINUTE;
+/** The speed a client may reach at any moment, whatever it says now: 3 GB in two minutes. */
+const FAST_MB_PER_SECOND = 25;
+/** The part of a job that can be repair blocks, which are counted as left and are often never fetched. */
+const REPAIR_PART = 0.2;
 /** Sonarr's queue is empty for a while after a restart, so a download is gone only after this long. */
 export const FIX_QUEUE_GONE_MS = 10 * MINUTE;
+/** When a run ends: a download that Sonarr had recorded and that neither list shows for this long is gone. */
+export const FIX_GONE_SURE_MS = MINUTE;
 /** A download that nothing holds: how long to look for it in Sonarr's queue before the client is asked to remove it. */
 export const FIX_LOOSE_LOOK_MS = 20_000;
 /** And how long one pass looks for it when neither list shows it. While the client lists it, the pass goes on to its limit. */
@@ -84,6 +109,8 @@ const REMOVAL_RETRY_POLLS = 5;
 const LOOSE_RETRY_POLLS = 2;
 /** A run that is past its end and still open for this long is named to staff, once. */
 export const FIX_OVERDUE_TELL_MS = HOUR;
+/** A download that only its grab in Sonarr's history shows holds the delete back this long: the queue may be empty after a restart. */
+export const FIX_RIVAL_UNSEEN_MS = 10 * MINUTE;
 /** The result of a scan that showed the spare episode empty counts for the import that follows it this soon. */
 export const FIX_LOOK_FRESH_MS = 5 * MINUTE;
 export const FIX_STAGE_SENDS = 3;
@@ -105,12 +132,14 @@ export interface FixJob {
   name: string;
   /** Where a completed job put its files. Removing the job in the client leaves this folder on the disk. */
   folder?: string;
+  /** Only while the client says that it is fetching it: what is left of it, of how much, and the client's speed now. */
+  left?: { mb: number; ofMb: number; mbPerSecond: number };
 }
 /** The one download client whose own list this app reads (decision 11). Sonarr may have others, which it cannot look into. */
 export interface FixDownloadClient {
   /** Where this app reads it, to find the same client among Sonarr's. */
   address: FixClientAddress;
-  jobs(): Promise<FixJob[]>;
+  jobs(signal?: AbortSignal): Promise<FixJob[]>;
   /** Remove one job with its files. Only for an id proved to be the run's own; its answer proves nothing. */
   remove(id: string): Promise<void>;
 }
@@ -127,6 +156,8 @@ export interface EpisodeFixEngineDeps {
   sleep?: (ms: number) => Promise<void>;
   pollMs?: number;
   passMs?: number;
+  /** For the tests: `FIX_LOOK_AGAIN_MS`, by the machine's own clock. */
+  lookAgainMs?: number;
   /** Stop after this many steps: a planned stop, for the proof on a live episode. */
   maxSteps?: number;
 }
@@ -164,6 +195,16 @@ interface Sides {
 type Known = { path: string; size: number };
 /** What became of our grab. */
 type Located = { at: 'here'; id: string; on: Array<number | null>; client: string | null } | { at: 'imported'; id: string } | { at: 'not_ours'; ids: string[]; why: string } | { at: 'looking' } | { at: 'nowhere' };
+/** A download of somebody else that Sonarr may put on E or on P. */
+interface Rival {
+  id: string | null;
+  title: string;
+  onE: boolean;
+  onP: boolean;
+  /** False: Sonarr matched it to no episode, so it may be for any of the season or the show. */
+  placed: boolean;
+  from: 'queue' | 'history';
+}
 type Holds = 'old' | 'new' | 'none' | 'other';
 
 const RUNNING = new Set(['queued', 'started']);
@@ -187,8 +228,15 @@ const seen = ({ e, p }: Sides) => {
   return { e: what(e), p: what(p) };
 };
 const same = (f: Pick<FileOnDisk, 'path' | 'size'>, k: Known | null) => k !== null && f.path === k.path && f.size === k.size;
+/** Taken out only because Sonarr did not answer. Nothing is known against that release, and nobody downloaded it in full. */
+const unanswered = (a: Pick<EpisodeFixAttemptRow, 'calls'>) => a.calls.some((c) => c.kind === 'grab' && c.result?.unanswered === true);
 const calls = (a: EpisodeFixAttemptRow, kind: string) => a.calls.filter((c) => c.kind === kind);
 const lastCall = (a: EpisodeFixAttemptRow, kind: string): EpisodeFixCall | null => calls(a, kind).at(-1) ?? null;
+/** Will the client be fetching this job for at least so long? No, when that is not certain. */
+function fetchesFor({ left }: FixJob, ms: number): boolean {
+  if (!left) return false;
+  return ((left.mb - REPAIR_PART * left.ofMb) / Math.max(left.mbPerSecond, FAST_MB_PER_SECOND)) * 1000 >= ms;
+}
 /** An error as it is stored and shown: without the addresses of our own services. */
 export function episodeFixErrorText(e: unknown): string {
   return (e instanceof Error ? e.message : String(e))
@@ -347,6 +395,18 @@ async function advanceSteps(deps: EpisodeFixEngineDeps, runId: string, pass: Pas
 }
 
 /** Sonarr, the download client or Bazarr did not answer, or answered with an error. */
+/** One read of Sonarr or the client that is given up after `ms`, the client's own second tries and the body included. */
+async function within<T>(ms: number, path: string, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const limit = new AbortController();
+  const late = new ArrTimeoutError('GET', path, Math.max(0, ms));
+  if (ms <= 0) throw late;
+  const timer = setTimeout(() => limit.abort(late), ms);
+  try {
+    return await read(limit.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 function isUpstream(err: unknown): boolean {
   // fetch reports a refused or dropped connection as a TypeError, which the *arr client passes on as it is.
   if (err instanceof TypeError && err.message === 'fetch failed') return true;
@@ -364,22 +424,55 @@ export interface EpisodeFixWorkerResult {
   failed: Array<{ runId: string; error: string }>;
 }
 
-/** Every open run once, oldest first; of one series only the oldest. */
+/** So many runs are worked on side by side. Each is of another series, with a lease of its own. */
+export const FIX_RUNS_AT_ONCE = 4;
+/** While a slow pass goes on, the others are looked at again this often. */
+export const FIX_LOOK_AGAIN_MS = MINUTE;
+
+/**
+ * Every open run once, oldest first; of one series only the oldest. One pass can take 30 minutes, so up to four runs are
+ * worked on side by side. For as long as one of them is still at work the others get their next pass here too, and new runs
+ * their first: the next start of the job may be waiting for this one to end. That stops after the time of one pass, so the
+ * job ends. Not so with `maxSteps`: then each run gets just what was asked for.
+ */
 export async function advanceEpisodeFixRuns(deps: EpisodeFixEngineDeps): Promise<EpisodeFixWorkerResult> {
-  const result: EpisodeFixWorkerResult = { off: !(await episodeFixEngineOn(deps.db)), passes: [], failed: [], paused: [] };
-  const seen = new Set<string>();
-  for (;;) {
-    const runId = await claimEpisodeFixRun({ db: deps.db, owner: deps.owner, except: seen });
-    if (runId === null) return { ...result, paused: await listPausedEpisodeFixRuns(deps.db, deps.now?.()) };
-    seen.add(runId);
-    try {
-      result.passes.push(await advanceEpisodeFixRun(deps, runId));
-    } catch (err) {
-      result.failed.push({ runId, error: episodeFixErrorText(err) });
-    } finally {
-      await releaseEpisodeFixLease({ db: deps.db, runId, owner: deps.owner });
+  const off = !(await episodeFixEngineOn(deps.db));
+  // The last pass of each run counts. An error of our own is kept, also when a later pass went well.
+  const passes = new Map<string, EpisodeFixPassResult>();
+  const failed = new Map<string, EpisodeFixWorkerResult['failed'][number]>();
+  const active = new Map<string, Promise<void>>();
+  const lookAgainMs = deps.lookAgainMs ?? FIX_LOOK_AGAIN_MS;
+  const started = Date.now();
+  const mayRepeat = () => deps.maxSteps === undefined && Date.now() - started < (deps.passMs ?? FIX_PASS_MS);
+  /** When each run had its last pass here, by this machine's own clock. */
+  const rested = new Map<string, number>();
+  // Never rejects: an error of one run must not end the others in the middle of a write. A lease that cannot be given back runs out.
+  const work = async (runId: string) => {
+    const broke = (err: unknown) => void failed.set(runId, { runId, error: episodeFixErrorText(err) });
+    await advanceEpisodeFixRun(deps, runId).then((pass) => passes.set(runId, pass), broke);
+    rested.set(runId, Date.now());
+    await (async () => releaseEpisodeFixLease({ db: deps.db, runId, owner: deps.owner }))().catch(broke);
+    active.delete(runId);
+  };
+  try {
+    for (;;) {
+      while (active.size < FIX_RUNS_AT_ONCE) {
+        const again = active.size > 0 && mayRepeat();
+        const resting = [...rested].filter(([, at]) => !again || Date.now() - at < lookAgainMs).map(([id]) => id);
+        const runId = await claimEpisodeFixRun({ db: deps.db, owner: deps.owner, except: new Set([...active.keys(), ...resting]) });
+        if (runId === null) break;
+        active.set(runId, work(runId));
+      }
+      if (active.size === 0) break;
+      let timer: NodeJS.Timeout | undefined;
+      const later = mayRepeat() ? [new Promise<void>((r) => (timer = setTimeout(r, lookAgainMs)))] : [];
+      await Promise.race([...active.values(), ...later]).finally(() => clearTimeout(timer));
     }
+  } finally {
+    // When a claim fails, the passes that are under way still end before the caller goes.
+    await Promise.all(active.values());
   }
+  return { off, passes: [...passes.values()], failed: [...failed.values()], paused: await listPausedEpisodeFixRuns(deps.db, deps.now?.()) };
 }
 
 class Pass {
@@ -487,6 +580,15 @@ class Pass {
   private filesQuiet(run: EpisodeFixRunRow): Promise<boolean> {
     return this.poll(async () => !seriesIsBusy(await this.sonarr.listCommands(), run.seriesId));
   }
+  /** Wait until no search is queued or running that can take a release for E or for P. What it took is read after this. */
+  private searchesQuiet(run: EpisodeFixRunRow): Promise<boolean> {
+    const at = {
+      seriesId: run.seriesId,
+      episodeIds: new Set([...run.episodeIds, ...run.stagingEpisodeIds]),
+      seasons: new Set([run.seasonNumber, ...(run.stagingSeasonNumber === null ? [] : [run.stagingSeasonNumber])]),
+    };
+    return this.poll(async () => !(await this.sonarr.listCommands()).some((c) => searchReaches(c, at)));
+  }
   /** Wait for one command to end. Null: Sonarr no longer knows it, or the pass ran out of time. */
   private async commandEnd(id: number): Promise<string | null> {
     let status: string | null = null;
@@ -536,7 +638,8 @@ class Pass {
       return await this.step(rec);
     } catch (err) {
       if (!(err instanceof ArrHttpError) || err.status !== 404 || !(await this.showIsGone(rec.run.seriesId))) throw err;
-      return this.endWithoutShow(rec);
+      // Read again: this very step may have sent a grab.
+      return this.endWithoutShow(await readEpisodeFixRun({ db: this.deps.db, runId: this.runId }));
     }
   }
   private async showIsGone(seriesId: number): Promise<boolean> {
@@ -552,7 +655,7 @@ class Pass {
   private async endWithoutShow({ run, current }: EpisodeFixRunRecord): Promise<Step> {
     const why = 'The show is no longer in Sonarr, so what became of its files could not be read.';
     if (current && lastCall(current, 'grab')) {
-      const left = await this.dropDownload(run, current, []);
+      const left = await this.dropDownload(run, current, false);
       if (left) return left;
     }
     const exchanged = current !== null && calls(current, 'exchange').length > 0;
@@ -674,8 +777,9 @@ class Pass {
     const sides = await this.sides(run);
     if (!this.unchanged(run, sides.e)) return this.decide('superseded', 'The file changed while the next copy was chosen.', rec.attempts.length > 0);
     const tried = await recentEpisodeFixAttempts({ db: this.deps.db, seriesId: run.seriesId, episodeIds: run.episodeIds, now: this.now() });
-    const grabbed = rec.attempts.filter((a) => a.grabbed).length;
-    const allSame = grabbed > 0 && rec.attempts.filter((a) => a.grabbed).every((a) => (a.checks as Partial<CopyCheckResult>).sameAsCurrent === true);
+    const copies = rec.attempts.filter((a) => a.grabbed && !unanswered(a));
+    const grabbed = copies.length;
+    const allSame = grabbed > 0 && copies.every((a) => (a.checks as Partial<CopyCheckResult>).sameAsCurrent === true);
     const spent =
       grabbed >= FIX_DOWNLOADS_PER_PRESS
         ? `${grabbed} copies were tried and none could be used.`
@@ -721,10 +825,57 @@ class Pass {
     return q.episodeId != null ? run.episodeIds.includes(q.episodeId) : q.seasonNumber == null || q.seasonNumber === run.seasonNumber;
   }
 
+  private isForSpare(run: EpisodeFixRunRow, q: SonarrQueueRecord): boolean {
+    return q.episodeId != null ? run.stagingEpisodeIds.includes(q.episodeId) : q.seasonNumber == null || q.seasonNumber === run.stagingSeasonNumber;
+  }
+
+  /** The downloads of others that may land on E or P: those in Sonarr's queue, and those it has taken since our grab. */
+  private rivals(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, queue: readonly SonarrQueueRecord[], history: readonly ArrReleaseHistoryRecord[]): Rival[] {
+    const found = new Map<string, Rival>();
+    const add = (id: string | null, title: string | null | undefined, on: Pick<Rival, 'onE' | 'onP' | 'placed'>, from: Rival['from']) => {
+      if (!on.onE && !on.onP) return;
+      const key = id ?? `no id: ${title ?? ''}`;
+      const known = found.get(key);
+      if (known) Object.assign(known, { onE: known.onE || on.onE, onP: known.onP || on.onP, placed: known.placed || on.placed });
+      else found.set(key, { id, title: title ?? 'unnamed', ...on, from });
+    };
+    for (const q of queue) {
+      if (q.downloadId !== a.downloadId) add(q.downloadId ?? null, q.title, { onE: this.isFor(run, q), onP: this.isForSpare(run, q), placed: q.episodeId != null }, 'queue');
+    }
+    const after = Number(lastCall(a, 'grab')?.intent.historyAfter ?? 0);
+    for (const h of history) {
+      if (h.id <= after || h.eventType.toLowerCase() !== 'grabbed' || h.downloadId === a.downloadId || h.episodeId === null) continue;
+      // Our own grab, if Sonarr wrote it down without the client's id.
+      if (h.downloadId === null && h.sourceTitle !== null && normalizeReleaseName(h.sourceTitle) === a.normalizedTitle) continue;
+      add(h.downloadId, h.sourceTitle, { onE: run.episodeIds.includes(h.episodeId), onP: run.stagingEpisodeIds.includes(h.episodeId), placed: true }, 'history');
+    }
+    return [...found.values()].sort((x, y) => Number(y.onE) - Number(x.onE));
+  }
+  private async rivalsNow(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow): Promise<Rival[]> {
+    const [queue, history] = await Promise.all([this.sonarr.getQueue(run.seriesId), this.sonarr.getSeriesReleaseHistory(run.seriesId)]);
+    return this.rivals(run, a, queue, history);
+  }
+  /**
+   * What holds the delete of the old file back. The new, checked file is on E and the old one lies on P. A download for E may
+   * still replace the new one, so the old one is kept for as long as that is there. One for P alone cannot: the old file is
+   * the next to go anyway. A failed one lands nowhere, and the janitor leaves it alone until this run has ended.
+   */
+  private async holdsDelete(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow): Promise<Rival | null> {
+    const [queue, history] = await Promise.all([this.sonarr.getQueue(run.seriesId), this.sonarr.getSeriesReleaseHistory(run.seriesId)]);
+    const failed = new Set(queue.flatMap((q) => (q.downloadId && queueRecordState(q) === 'failed' ? [q.downloadId] : [])));
+    const imported = new Set(history.flatMap((h) => (h.downloadId && h.eventType.toLowerCase() === 'downloadfolderimported' ? [h.downloadId] : [])));
+    const recent = new Set(history.flatMap((h) => (h.downloadId && h.date && this.since(h.date) < FIX_RIVAL_UNSEEN_MS ? [h.downloadId] : [])));
+    const live = this.rivals(run, a, queue.filter((q) => queueRecordState(q) !== 'failed'), history).filter((r) => r.onE && !(r.id && failed.has(r.id)));
+    if (live.length === 0) return null;
+    const inClient = new Set((await this.clientJobs()).map((j) => j.id));
+    return live.find((r) => r.from === 'queue' || (r.id !== null && !imported.has(r.id) && (recent.has(r.id) || inClient.has(r.id)))) ?? null;
+  }
+
   private async grabbing(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow): Promise<Step> {
     const grab = lastCall(a, 'grab');
     if (grab) return this.findGrab(run, a, grab);
 
+    if (!(await this.searchesQuiet(run))) return wait(A_SEARCH);
     const [sides, queue, history] = await Promise.all([this.sides(run), this.sonarr.getQueue(run.seriesId), this.sonarr.getSeriesReleaseHistory(run.seriesId)]);
     if (!this.unchanged(run, sides.e)) return this.decide('superseded', 'The file changed before the download was asked for.');
     if (sides.p.kind !== 'none') return this.nextRelease('abandoned', 'The spare episode was taken before the download was asked for.');
@@ -733,6 +884,7 @@ class Pass {
     const lead = leadQueueState(forE);
     if (lead === 'on_its_way') return this.nextRelease('abandoned', 'Another copy is on its way to this episode.');
     if (lead === 'stopped') return this.decide('not_fixed', DOWNLOAD_STOPPED);
+    if (queue.some((q) => this.isForSpare(run, q))) return this.nextRelease('abandoned', 'Another download for the spare episode appeared before ours was asked for.');
     const [stuck] = forE;
     if (stuck) {
       // Every record of it, in the whole queue: one download can hold episodes of another show too.
@@ -741,6 +893,16 @@ class Pass {
       if (calls(a, 'clear_queue').length >= 3) return this.decide('not_fixed', `Nothing was downloaded: "${stuck.title}" is stuck in Sonarr's queue and could not be removed.`);
       return (await this.removeDownload('clear_queue', stuck, stuck.downloadId, { elsewhere: true })) ? GO : wait('an earlier download to leave the queue');
     }
+    // Sonarr's queue shows a download some seconds after it was taken. Its history shows the grab at once.
+    const jobs = await this.clientJobs();
+    const taken = history.find(
+      (h) =>
+        h.eventType.toLowerCase() === 'grabbed' && h.downloadId !== null && h.date !== null && this.since(h.date) < FIX_RIVAL_UNSEEN_MS &&
+        h.episodeId !== null && (run.episodeIds.includes(h.episodeId) || run.stagingEpisodeIds.includes(h.episodeId)) &&
+        !queue.some((q) => q.downloadId === h.downloadId) && jobs.some((j) => j.id === h.downloadId) &&
+        !history.some((x) => x.downloadId === h.downloadId && ['downloadfolderimported', 'downloadfailed'].includes(x.eventType.toLowerCase())),
+    );
+    if (taken) return wait(`the queue to show a download that Sonarr has just taken: "${taken.sourceTitle ?? 'unnamed'}"`);
     const { tags } = await this.sonarr.getSeriesById(run.seriesId);
     const client = await readFixClient({ sonarr: this.sonarr, tags, indexerId: a.indexerId, address: this.deps.downloadClient.address });
     if ('why' in client) return this.decide('not_fixed', `Nothing was downloaded. ${client.why}`);
@@ -751,7 +913,7 @@ class Pass {
       episodeIds: run.stagingEpisodeIds,
       client,
       historyAfter: Math.max(0, ...history.map((h) => h.id)),
-      queued: [...new Set([...queue.flatMap((q) => (q.downloadId ? [q.downloadId] : [])), ...(await this.clientJobs()).filter((j) => normalizeReleaseName(j.name) === a.normalizedTitle).map((j) => j.id)])],
+      queued: [...new Set([...queue.flatMap((q) => (q.downloadId ? [q.downloadId] : [])), ...jobs.filter((j) => normalizeReleaseName(j.name) === a.normalizedTitle).map((j) => j.id)])],
     }, true);
     const body = a.release as { quality?: Record<string, unknown>; languages?: Array<Record<string, unknown>> };
     try {
@@ -781,9 +943,8 @@ class Pass {
    */
   private async findGrab(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, grab: EpisodeFixCall): Promise<Step> {
     if (!a.downloadId || grab.result === undefined) {
-      const history = await this.historySince(run, grab);
-      if (history === null) return this.takeBackUnseen(a, grab);
-      const found = await this.locate(run, a, grab, history);
+      const found = await this.lookForGrab(run, grab, true);
+      if (found === null) return this.takeBackUnseen(a, grab);
       switch (found.at) {
         case 'looking':
           return wait('Sonarr or the download client to show the download');
@@ -833,21 +994,41 @@ class Pass {
   }
 
   /**
-   * Sonarr's history after the grab. Right after it Sonarr may be starting again, and what it did not write down it will
-   * import, so this keeps asking for 2 minutes. Null: no answer in that time.
+   * Where our grab went. Null: Sonarr is away, or does not answer in time, and what it did not write down it will import, so
+   * the job has to go now. SABnzbd obeys a delete only until it starts to unpack. So Sonarr is waited for only while the
+   * client is certainly going to fetch the job for another minute, for 10 minutes at most, and only when the download is
+   * still `wanted`. When in doubt it goes: a lost download is cheap, the old file is not.
    */
-  private async historySince(run: EpisodeFixRunRow, grab: EpisodeFixCall): Promise<ArrReleaseHistoryRecord[] | null> {
+  private async lookForGrab(run: EpisodeFixRunRow, grab: EpisodeFixCall, wanted: boolean, inSonarr = true): Promise<Located | null> {
     const from = this.grabBack ?? new Date(grab.at).getTime();
-    for (;;) {
+    for (let patience = FIX_GRAB_READ_MS; ; ) {
+      const asked = this.now().getTime();
+      const a = await this.attempt();
       try {
-        return await this.sonarr.getSeriesReleaseHistory(run.seriesId);
+        return await this.locate(run, a, grab, asked + FIX_GRAB_LOOK_MS, inSonarr);
       } catch (err) {
         if (!isUpstream(err) || (err instanceof ArrHttpError && err.status === 404)) throw err;
-        if (this.now().getTime() - from >= FIX_GRAB_ANSWER_MS) return null;
-        if (this.now().getTime() >= this.until) throw err;
+        // Nobody knows whether one of them showed it in the meantime.
+        await this.startAbsenceAgain();
+        const jobs = await this.clientJobs(patience).catch(() => null);
+        const now = this.now().getTime();
+        // While the client does not answer either, nobody can take the job out: go on asking both. A slow one gets more time.
+        if (jobs === null) patience *= 2;
+        else {
+          patience = FIX_GRAB_READ_MS;
+          const ours = this.jobsOf(a, grab, jobs);
+          const job = ours.length === 1 ? ours[0]! : null;
+          // Reading may take as long again the next time.
+          const mayWait = wanted && job !== null && now < this.until && now - from < FIX_GRAB_WAIT_MS && fetchesFor(job, FIX_GRAB_LEFT_MS + now - asked) && !(await this.stopAsked());
+          if (!mayWait && now - from >= (job ? FIX_GRAB_BLIP_MS : FIX_GRAB_ANSWER_MS)) return null;
+        }
+        if (now >= this.until) throw err;
       }
       await this.nap();
     }
+  }
+  private async stopAsked(): Promise<boolean> {
+    return (await readEpisodeFixRun({ db: this.deps.db, runId: this.runId })).run.stopRequestedAt !== null;
   }
   /**
    * Sonarr is away after a grab. If it never wrote the grab down, it imports the finished download the moment it is back, so
@@ -866,9 +1047,13 @@ class Pass {
   /**
    * Where did our grab go? Sonarr's history says it, on whatever episode it was recorded. When Sonarr stopped before it wrote
    * the grab down, only the download client and the queue have it, under the release's name. Such a download is held by
-   * nothing. An unknown grab counts as never taken only after FIX_GRAB_LOOKUP_MS in which none of the three showed it.
+   * nothing. An unknown grab counts as never taken only after FIX_GRAB_LOOKUP_MS in which none of the three showed it. All
+   * reads have to be done by `until`. Not `inSonarr`: the show is gone, and its history with it.
    */
-  private async locate(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, grab: EpisodeFixCall, history: readonly ArrReleaseHistoryRecord[]): Promise<Located> {
+  private async locate(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, grab: EpisodeFixCall, until: number, inSonarr: boolean): Promise<Located> {
+    const limit = () => Math.min(FIX_GRAB_READ_MS, until - this.now().getTime());
+    const read = async () => (inSonarr ? within(limit(), 'history/series', (signal) => this.sonarr.getSeriesReleaseHistory(run.seriesId, signal)) : []);
+    const history = await read();
     const after = Number(grab.intent.historyAfter ?? 0);
     const before = new Set([...this.wereThere(grab), ...history.filter((h) => h.id <= after && h.downloadId).map((h) => h.downloadId!)]);
     const mine = this.grabsOf(a, grab, history).filter((h) => h.downloadId !== null);
@@ -883,7 +1068,7 @@ class Pass {
       if (before.has(id)) return { at: 'not_ours', ids: [id], why: `The download client already had this release (${id}), so it was left alone. A person has to look at it.` };
       return { at: 'here', id, on: [...new Set(mine.filter((h) => h.downloadId === id).map((h) => h.episodeId))], client: record.downloadClientName ?? null };
     }
-    const [queue, jobs] = await Promise.all([this.sonarr.getQueueAll(), this.clientJobs()]);
+    const [queue, jobs] = await this.bothLists(limit());
     const ours = this.jobsOf(a, grab, jobs);
     const listed = queue.filter((q) => named(q.title));
     const ids = [...new Set([...listed.flatMap((q) => (q.downloadId ? [q.downloadId] : [])), ...ours.map((j) => j.id)])].filter((id) => !before.has(id));
@@ -894,7 +1079,7 @@ class Pass {
       // Sonarr writes the grab down right after the client took it. Not there a moment later: it never will be, and the
       // download has to go before it finishes.
       await this.nap();
-      const later = this.grabsOf(a, grab, await this.sonarr.getSeriesReleaseHistory(run.seriesId)).filter((h) => h.downloadId === ids[0]);
+      const later = this.grabsOf(a, grab, await read()).filter((h) => h.downloadId === ids[0]);
       const client = later[0]?.downloadClientName ?? (ours.length > 0 ? (grab.intent.client as { name: string }).name : (listed[0]?.downloadClient ?? null));
       return { at: 'here', id: ids[0], on: [...new Set(later.map((h) => h.episodeId))], client };
     }
@@ -952,7 +1137,14 @@ class Pass {
         error = episodeFixErrorText(err);
       }
       // Sonarr's queue alone says nothing: it may be empty because Sonarr has just started. The client's own list counts.
-      const left = o.sonarrAway ? { record: null, job: (await this.clientJobs()).find((j) => j.id === downloadId) ?? null } : await this.whereIs(downloadId);
+      const inClient = async () => ({ record: null, job: (await this.clientJobs()).find((j) => j.id === downloadId) ?? null });
+      const left = o.sonarrAway
+        ? await inClient()
+        : await this.whereIs(downloadId, o.loose ? FIX_GRAB_READ_MS : undefined).catch((err: unknown) => {
+            // A delete that the client ignored has to be repeated, whether Sonarr answers or not.
+            if (o.loose && !o.elsewhere && isUpstream(err)) return inClient();
+            throw err;
+          });
       // In a client this app cannot look into, only Sonarr's own word counts.
       const gone = !left.record && !left.job && !(o.elsewhere && error !== null);
       // Nothing holds it and Sonarr has let go of it: the client is asked itself. A held one is Sonarr's to remove when it lists it.
@@ -968,9 +1160,12 @@ class Pass {
     }
   }
 
-  /** Read both lists: Sonarr's whole queue, and the download client's own jobs. */
-  private async whereIs(downloadId: string): Promise<{ record: SonarrQueueRecord | null; job: FixJob | null }> {
-    const [queue, jobs] = await Promise.all([this.sonarr.getQueueAll(), this.clientJobs()]);
+  /** Sonarr's whole queue, and the download client's own jobs. `ms`: how long each may take; else as long as its client waits. */
+  private bothLists(ms?: number): Promise<[SonarrQueueRecord[], FixJob[]]> {
+    return Promise.all([ms === undefined ? this.sonarr.getQueueAll() : within(ms, 'queue', (signal) => this.sonarr.getQueueAll(signal)), this.clientJobs(ms)]);
+  }
+  private async whereIs(downloadId: string, ms?: number): Promise<{ record: SonarrQueueRecord | null; job: FixJob | null }> {
+    const [queue, jobs] = await this.bothLists(ms);
     return { record: this.queueOf(queue, downloadId)[0] ?? null, job: jobs.find((j) => j.id === downloadId) ?? null };
   }
   /** Has nothing shown it for this long? Every read that fails starts the count again (see advanceEpisodeFixRun). */
@@ -993,7 +1188,8 @@ class Pass {
   /**
    * Take our download out: through Sonarr when it lists it, because Sonarr also removes the folder of a finished one, and in
    * the client itself when it does not. A held one is left to Sonarr for 10 minutes. One that nothing holds is looked for
-   * every few seconds, within this pass: until 2 minutes after the client last listed it. True only when a removal of ours was read back, or when it is lost by the rule above.
+   * every few seconds, within this pass: until 2 minutes after the client last listed it. True only when a removal of ours was
+   * read back, when neither list has shown a held one for a minute, or when it is lost by the rule above.
    */
   private async gone(downloadId: string): Promise<boolean> {
     const grab = lastCall(await this.attempt(), 'grab');
@@ -1002,18 +1198,22 @@ class Pass {
     const proof = ((grab?.result?.recordedOn as unknown[] | undefined) ?? []).length > 0 ? 'grab' : 'name';
     const from = this.now().getTime();
     let listed = from;
+    // Not `missingSince`: that can be from a pass before the run had to end.
+    let unseen: number | null = null;
     for (;;) {
       const a = await this.attempt();
-      const { record, job } = await this.whereIs(downloadId).catch(async (err: unknown) => {
-        // Sonarr is away, and would import what nothing holds as soon as it is back.
+      const { record, job } = await this.whereIs(downloadId, loose ? FIX_GRAB_READ_MS : undefined).catch(async (err: unknown) => {
+        // Sonarr is away or takes too long, and would import what nothing holds as soon as it is back.
         const job = loose && isUpstream(err) ? (await this.clientJobs()).find((j) => j.id === downloadId) : undefined;
         if (job) await this.removeJob(job, proof, { loose, sonarrAway: true });
         throw err;
       });
       const looked = this.now().getTime();
       const waited = looked - from;
+      let looking = loose;
       if (job) listed = looked;
       if (record || job) {
+        unseen = null;
         if (a.missingSince !== null || (record && a.unlistedSince !== null)) await this.patch({ missingSince: null, ...(record ? { unlistedSince: null } : {}) });
       }
       if (record) {
@@ -1024,12 +1224,17 @@ class Pass {
         }
       } else if (grab?.result?.imported === true || ['remove_download', 'remove_job'].some((k) => lastCall(a, k)?.result?.gone === true)) {
         return true;
+      } else if (!loose && !elsewhere && proof === 'grab') {
+        // The client that has to have it was read, and so was Sonarr. Seen by neither for a minute of such looks: it is gone.
+        unseen ??= looked;
+        if (looked - unseen >= FIX_GONE_SURE_MS) return true;
+        looking = true;
       } else if (!loose || waited >= FIX_LOOSE_LOOK_MS) {
         return elsewhere ? false : this.lost(downloadId);
       }
       // As long as the client lists it, the search goes on to the end of the pass: a delete is ignored while a job is unpacked.
       // Otherwise by the time of this look, not of now: a removal through Sonarr that took longer is still followed by one more.
-      if (!loose || this.now().getTime() >= this.until || looked - listed >= FIX_LOOSE_PASS_MS) return false;
+      if (!looking || this.now().getTime() >= this.until || looked - listed >= FIX_LOOSE_PASS_MS) return false;
       await this.nap();
     }
   }
@@ -1063,20 +1268,18 @@ class Pass {
     const name = (n: string | null | undefined) => (n ? normalizeReleaseName(n) : null);
     const twin = queue.find((q) => q.downloadId !== a.downloadId && name(q.title) === a.normalizedTitle);
     if (twin) return this.decide('not_fixed', `The same release is in Sonarr's queue a second time (${twin.downloadId ?? 'no download id'}). It was left alone: Sonarr may import it onto the episode.`);
-    const other = queue.find((q) => q.downloadId !== a.downloadId && this.isFor(run, q));
-    if (other) return this.decide('not_fixed', `Another download ${other.episodeId == null ? 'that may be for this episode' : 'for this episode'} appeared: "${other.title ?? 'unnamed'}" (${other.downloadId ?? 'no download id'}). It was left alone.`);
-    const after = Number(lastCall(a, 'grab')?.intent.historyAfter ?? 0);
-    const grabbed = history.find((h) => h.id > after && h.eventType.toLowerCase() === 'grabbed' && h.downloadId !== a.downloadId && h.episodeId !== null && run.episodeIds.includes(h.episodeId));
-    if (grabbed) return this.decide('not_fixed', `Someone sent another copy for this episode: "${grabbed.sourceTitle ?? 'unnamed'}" (${grabbed.downloadId ?? 'no download id'}). It was left alone.`);
+    const [rival] = this.rivals(run, a, queue, history);
+    if (rival) return this.decide('not_fixed', rivalText(rival));
     // What was there before the grab is no second copy of it. A Retry gives a job a new id.
     const there = this.wereThere(lastCall(a, 'grab'));
     const job = (await this.clientJobs()).find((j) => j.id !== a.downloadId && name(j.name) === a.normalizedTitle && !there.includes(j.id));
     if (job) return this.decide('not_fixed', `The download client has the same release a second time (${job.id}). It was left alone: Sonarr may import it onto the episode.`);
     return null;
   }
-  private async clientJobs() {
+  /** `ms`: give up after that. Else each of its requests has the client's own limit. */
+  private async clientJobs(ms?: number) {
     try {
-      return await this.deps.downloadClient.jobs();
+      return await (ms === undefined ? this.deps.downloadClient.jobs() : within(ms, 'jobs', (signal) => this.deps.downloadClient.jobs(signal)));
     } catch (err) {
       throw Object.assign(new Error(`the download client did not answer: ${episodeFixErrorText(err)}`), { code: 'FIX_DOWNLOAD_CLIENT' });
     }
@@ -1419,7 +1622,10 @@ class Pass {
       return this.decide('needs_staff', 'A third file appeared during the exchange. Nothing was deleted.');
     }
 
-    if (sent.length < FIX_EXCHANGE_SENDS) {
+    // Half done, and another download may land on one of the two: the old file goes back, and it is not tried again.
+    const [rival] = sent.length > 0 ? await this.rivalsNow(run, a) : [];
+    if (rival && e === 'old') return this.decide('not_fixed', `${rivalText(rival)} The old file is on the episode.`);
+    if (!rival && sent.length < FIX_EXCHANGE_SENDS) {
       const files = sent.length > 0 ? (sent[0]!.intent.files as SonarrManualImportFile[]) : [await this.entry(run, sides.p.file!, run.episodeIds), await this.entry(run, sides.e.file!, run.stagingEpisodeIds)];
       return this.link(run, a, 'exchange', files, { e, p });
     }
@@ -1448,8 +1654,11 @@ class Pass {
    * in the same step finds both sides as they were judged.
    */
   private async link(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, kind: 'exchange' | 'undo', files: SonarrManualImportFile[], judged: { e: Holds; p: Holds }): Promise<Step> {
+    // Nothing is half done while E has the old file and P the new one, so that is a start, a second try included.
+    const start = kind === 'exchange' && judged.e === 'old' && judged.p === 'new';
+    if (start && !(await this.searchesQuiet(run))) return wait(A_SEARCH);
     if (!(await this.filesQuiet(run))) return wait("a scan, refresh or import of the show's files");
-    const [again, commands] = await Promise.all([this.sides(run), this.sonarr.listCommands()]);
+    const [again, commands, rivals] = await Promise.all([this.sides(run), this.sonarr.listCommands(), kind === 'exchange' ? this.rivalsNow(run, a) : []]);
     const old = this.old(run);
     const staged = this.staged(a)!;
     const first = kind === 'exchange' && calls(a, kind).length === 0;
@@ -1458,8 +1667,8 @@ class Pass {
       this.holds(again.p, old, staged) === judged.p &&
       (!first || (again.e.file!.id === old.id && again.p.file!.id === staged.id));
     if (!asJudged || seriesIsBusy(commands, run.seriesId)) return GO;
-    // Nothing is half done while E has the old file and P the new one, so that is a start, a second try included.
-    await this.begin(kind, { files, before: judged }, kind === 'exchange' && judged.e === 'old' && judged.p === 'new');
+    if (rivals[0]) return start ? this.decide('not_fixed', `${rivalText(rivals[0])} The two files were not exchanged.`) : GO;
+    await this.begin(kind, { files, before: judged }, start);
     return this.sendImport(files);
   }
 
@@ -1555,10 +1764,19 @@ class Pass {
   /** Decision 2: nothing importing, a fresh scan, one read of both sides, and only then the delete. */
   private async deleteOld(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, deletes: readonly EpisodeFixCall[]): Promise<Step> {
     // The 24 hours count from the first try, and are looked at after a try: a run that was paused gets one first.
+    // What holds up the first scan can also last for ever, and then they count from the exchange.
     const first = deletes[0] ?? calls(a, 'rescan')[0];
-    const later = (why: string): Promise<Step> | Step =>
-      first && this.since(first.at) >= FIX_CLEANING_MS ? this.decide('needs_staff', 'The new copy is in place, and the old file could not be deleted in 24 hours.') : wait(why);
+    const later = (why: string, rival?: Rival): Promise<Step> | Step =>
+      this.since(first?.at ?? run.stateAt) >= FIX_CLEANING_MS ? this.decide('needs_staff', `The new copy is in place, and the old file ${rival ? `was kept for 24 hours. ${rivalText(rival)}` : 'could not be deleted in 24 hours.'}`) : wait(why);
+    const kept = (rival: Rival): Promise<Step> | Step =>
+      rival.onP && rival.placed
+        ? this.decide('needs_staff', `The new copy is in place, and the old file is on the spare episode. ${rivalText(rival)} It names both episodes, so Sonarr may replace both files with it when it finishes. Nothing was deleted.`)
+        : later(`another download that may be for the episode to go: "${rival.title}" (${rival.id ?? 'no download id'})`, rival);
     if (await this.triedJustNow('delete_old')) return later('the next try to delete the old file');
+    if (!(await this.searchesQuiet(run))) return later(A_SEARCH);
+    // The first scan starts the 24 hours. After that there is no scan on every pass for as long as another download is there.
+    const early = first && !deletes.some((c) => c.result === undefined) ? await this.holdsDelete(run, a) : null;
+    if (early) return kept(early);
     if (!(await this.filesQuiet(run))) return later("a scan, refresh or import of the show's files");
     // Sonarr reports success also for a scan it skipped, so what counts is what the two episodes hold after it.
     const scan = await this.scan(run, 'rescan');
@@ -1571,6 +1789,8 @@ class Pass {
     const e = this.holds(sides.e, old, staged);
     const p = this.holds(sides.p, old, staged);
     if (e === 'new' && p === 'old') {
+      const rival = await this.holdsDelete(run, a);
+      if (rival) return kept(rival);
       const file = sides.p.file!;
       const call = await this.begin('delete_old', { fileId: file.id, path: file.path, size: file.size, newFile: { id: sides.e.file!.id, size: sides.e.file!.size } }, true);
       return (await this.deleteFile(run, call, file.id)) ? GO : later('the old file to be deleted');
@@ -1637,7 +1857,15 @@ class Pass {
   private async cleanUp(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow): Promise<Step | null> {
     const grab = lastCall(a, 'grab');
     if (!grab) return null;
-    if (a.downloadId === null && (await this.historySince(run, grab)) === null) return this.takeBackUnseen(a, grab);
+    if (a.downloadId === null) {
+      const found = await this.lookForGrab(run, grab, false);
+      if (found === null) return this.takeBackUnseen(a, grab);
+      // Written down at once: one that nothing holds has to go before the reads below.
+      if (found.at === 'here') {
+        await this.taken(run, grab, found);
+        return GO;
+      }
+    }
     // A download that nothing holds goes before everything else: it can be imported any minute, or when Sonarr is back.
     const loose = grab.result !== undefined && grab.result.ok !== true && grab.result.imported !== true;
     if (loose && a.downloadId !== null && !(await this.gone(a.downloadId))) return wait('our download to leave the queue');
@@ -1654,16 +1882,17 @@ class Pass {
     const copy = await ourCopy();
     if (copy === 'unseen') return this.look(run);
     if (copy) return (await this.deleteStaged(run, copy)) ? GO : wait('our copy to be removed');
-    const left = await this.dropDownload(run, a, await this.sonarr.getSeriesReleaseHistory(run.seriesId));
+    const left = await this.dropDownload(run, a);
     if (left) return left;
     return (await ourCopy()) === null ? null : GO;
   }
   /** Our download out of Sonarr and its client. The run does not end before its grab is found, or known never to have been taken. */
-  private async dropDownload(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, history: readonly ArrReleaseHistoryRecord[]): Promise<Step | null> {
+  private async dropDownload(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, inSonarr = true): Promise<Step | null> {
     const grab = lastCall(a, 'grab')!;
     let id = a.downloadId;
     if (id === null || grab.result === undefined) {
-      const found = await this.locate(run, a, grab, history);
+      const found = await this.lookForGrab(run, grab, false, inSonarr);
+      if (found === null) return this.takeBackUnseen(a, grab);
       if (found.at === 'looking') return wait('Sonarr or the download client to show whether it took the release');
       if (found.at === 'imported') await this.imported(grab, found.id);
       else if (found.at === 'here') await this.taken(run, grab, found);
@@ -1699,6 +1928,10 @@ class Pass {
   }
 }
 
+const A_SEARCH = "a search of Sonarr's that can take a copy for the episode or the spare one";
+/** Why the run does not go on beside a download of somebody else. */
+const rivalText = (r: Rival) =>
+  `${r.from === 'history' ? 'Someone sent another copy' : 'Another download'} ${r.placed ? 'for' : 'that may be for'} ${r.onE ? 'this episode' : 'the spare episode'}${r.from === 'history' ? '' : ' appeared'}: "${r.title}" (${r.id ?? 'no download id'}). It was left alone.`;
 const EITHER_MAY_REPLACE = 'Either may still replace the current file when it finishes.';
 /** Sonarr was faster than the removal. */
 const ownImport = (id: string) => `Sonarr put the download on the episode by itself before it could be taken back. It was this Fix's own download (${id}). The old file is gone from the episode, and nobody has checked the new one.`;

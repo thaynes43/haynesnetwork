@@ -1,6 +1,6 @@
 # OPS-020: One-press Fix, one episode under supervision
 
-- **Status:** Draft (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added; the copy commands and the needed image corrected after the first live run). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). The first live run, on v0.133.1, was stopped before another grab; the old file was not touched. No live run has been completed yet.
+- **Status:** Draft (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added; the copy commands and the needed image corrected after the first live run; `fix-open` and what other downloads do to a run added after that). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). The first live run, on v0.133.1, was stopped before another grab; the old file was not touched. No live run has been completed yet.
 - **Scope:** the first live replacements, one episode at a time, with a person watching each step. No schedule and no button uses this.
 - **Normative basis:** ADR-130, DESIGN-055 D-16.
 - **Repos:** this app. The Sonarr and SABnzbd settings live in those apps.
@@ -16,39 +16,44 @@ in the engine's commands.
 **What needs the owner's yes.** Reading (steps 1 to 6) does not. The switch, the start, the safe copy, every step of the run
 and every way to put the file back do. One yes covers one named episode.
 
-The image that runs must be **newer than v0.133.1**. That one and v0.133.0 have this engine, but cannot remove a job in SABnzbd
-themselves: they refuse the job ids of SABnzbd 5. In an image without the engine `fix-show` is not a known command.
+The image that runs must have the command `fix-open`. The images before it have this engine from v0.133.0 on, but do not look for
+other downloads as described here: with one of them, keep to this page as it was at its tag. v0.133.0 and v0.133.1 cannot remove
+a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5: start no run with them.
 
 1. **Time.** Keep clear of 04:30 and 04:40 ET: scheduled jobs work on the same shows and downloads then. Allow for the whole
    run, download included. Do not start one after 02:00 ET.
 2. **No rollout and no rollback while a run is open, and no merge in haynes-ops for this app.** This covers a new image, an
    older image, any change to this app there, and a changed secret, which restarts the pods by itself. An older image does not know that a run holds a
    download. Its clean-up job (hourly, at :25) can then import the finished download over the episode, and **the old file is
-   lost**. Agree with whoever may merge or release today. If a rollout or rollback cannot wait: stop the run (section 2), take
-   steps until `fix-show` says that it has ended, and only then change the image. Once the two files were exchanged a stop
+   lost**. Agree with whoever may merge or release today, and have them run this first. It ends with exit code 2 while a run is open, with 3 when none is but the engine is on, so that one can
+   start at any moment, and with 0 only when the image may be changed:
+
+   ```sh
+   kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-open
+   ```
+
+   If a rollout or rollback cannot wait: stop the run (section 2), take
+   steps until `fix-show` says that it has ended, run `fix-open` again, and only then change the image. Once the two files were exchanged a stop
    does not end the run: finish it, or put the old file back first (section 4).
 3. **Nothing else at work.** No other repair on this show, and nobody downloads for it. **Until the run has ended, nobody uses
    Force Search, Search Missing or Fix on the site for this show, nobody requests it in Seerr, and nobody searches it in
    Sonarr.** Pick a show and an hour when that is unlikely, and tell whoever could do it. A copy found by such a search can
    replace the episode unchecked.
 
-   *What the site prevents by itself.* A Force Search on a season or the show, Search Missing on a collection, and a Fix of a
-   season leave out the episode and the spare episode, and search the others. A Fix of either episode, or another repair of
-   them, is refused. So is a Force Search on either one, but only while the `import_check` remedy is on. This has to show it on:
-
-   ```sh
-   kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts settings
-   ```
+   *What the site prevents by itself.* Every search and repair the site sends leaves out the episode and the spare episode, or
+   is refused: Force Search, Search Missing, a season Fix, "Force Search" on a failed import in Activity, "Add and search" in
+   the ledger, and the hourly clean-up (at :25). A download of somebody else that names one of the two waits in that clean-up
+   until the run has ended.
 
    *What it does not.* Seerr and Sonarr search by themselves: a request, a button there, or a new release that Sonarr finds
-   on its own. A show on a watchlist can become a request in Seerr. On the site, "Force Search" on a failed import in
-   Activity, "Add and search" in the ledger for a show that Sonarr does not monitor, and the hourly clean-up (at :25) when another download for one of the two episodes failed or is broken, can
-   still search for it. So start with nothing for this show in Sonarr's queue and no failed import of it in Activity.
+   on its own. A show on a watchlist can become a request in Seerr. And a search for a neighbour can bring one release that
+   holds two episodes. The engine looks for such a download before each step that counts and then waits, ends or keeps the old
+   file (section 5), but Sonarr can be faster. So start with nothing for this show in Sonarr's queue.
 
-   No other run is open:
+   No other run is open (exit code 0, or 3 when the engine is on already):
 
    ```sh
-   kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-show
+   kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-open
    ```
 
 4. **Clocks.** App, Sonarr and SABnzbd must agree to within a few seconds:
@@ -274,6 +279,11 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | `superseded`, with "this Fix's own download" | Sonarr imported the engine's download before it could be removed. The old file is gone from the episode and nobody checked the new one. Play it. Put the safe copy back when it is wrong (section 4, after the delete). |
 | `Left on the download disk: ...` | The engine removed a finished job in SABnzbd itself, and SABnzbd keeps that folder. Nothing imports it. A person may delete that one folder later. |
 | A step ends with an error of the app | Nothing is lost by it. Take no other step. `fix-show` says where the run is. Report the error; if it stays, the run's report names it once, an hour after its 24 hours. |
+| The run waits for `a search of Sonarr's` | Someone searches for this show, or Sonarr does. It goes on by itself when that search has ended. Look at System, Tasks in Sonarr. |
+| `Another download for this episode appeared`, or `for the spare episode` | Somebody else's download. Before the exchange the run ends and the old file is in place. Leave that download or remove it by hand; it is not ours. |
+| The run waits at `THE DELETE` for `another download that may be for the episode to go` | Both files are safe. That download may still replace the new copy, so the old file is kept, for at most 24 hours. Remove that download in Sonarr if it is not wanted, or wait for `needs_staff`. |
+| After a stop the run waits for `our download to leave the queue`, and the download is in neither Sonarr nor SABnzbd | It ends by itself: after a minute of looks when Sonarr had recorded the grab, otherwise after 10 minutes. |
+| `Sonarr did not answer after the grab, so its download was taken out again` | As designed. The engine waits for Sonarr only while the download certainly has some way to go, for 10 minutes at most. It takes the same release again or the next one. |
 | Someone has to roll out or roll back | Stop the run and let it end first (section 1, step 2). |
 | `needs_staff` | Nothing more happens by itself. Read the report: it says what is on the episode and on the spare episode. |
 
@@ -285,7 +295,9 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 
 ## 7. Before this runs on a schedule
 
-Two things are not built, and a supervised run does without them. Both are needed before a CronJob or a button starts runs:
-
-- **A check that refuses a rollout while a run is open.** Today only people keep to section 1, step 2. An older image that starts during a run can cost the old file.
-- **The 30-minute wait for other runs.** One pass works on one run at a time and can take up to 30 minutes, for example while SABnzbd unpacks a job that has to go. Every other run waits for it, also one whose grab was just sent and that nothing holds.
+- **Nothing refuses a rollout by itself.** `fix-open` says whether a run is open, and a person has to ask it (section 1, step 2,
+  and OPS-004 section 2). haynes-ops does not run it, and Flux does not wait for it.
+- **One start of the job can last about an hour.** It takes up runs for 30 minutes, and a pass that begins at the end of those can
+  take 30 minutes itself. Give the job no shorter time limit.
+- **Up to four runs are worked on side by side**, each of another show. With four slow ones a fifth waits for up to 30 minutes.
+  Every run also waits while Sonarr carries out an import, whoever asked for it.

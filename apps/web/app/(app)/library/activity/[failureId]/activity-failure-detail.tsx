@@ -22,6 +22,7 @@ import {
 import { BackLink } from '@/components/back-link';
 import { MediaPoster } from '@/components/cards';
 import { ActivityStageChip, useActivityItemStatus } from '@/components/activity-live';
+import { copyInQueue } from '@/lib/app-error';
 import { formatWhen } from '@/lib/media';
 
 type FailureWire = RouterOutputs['activity']['failure'];
@@ -114,7 +115,8 @@ const SOURCE_APP_LABEL: Record<string, string> = {
 // (hard rule 8: no ConfirmButton for a benign retry). A single fire per session terminal.
 // ---------------------------------------------------------------------------
 
-type Fired = { kind: 'fired' } | { kind: 'failed'; message: string };
+/** `note`: the episodes a one-press Fix holds, which were left out of the search, or why there was no search at all. */
+type Fired = { kind: 'fired'; note?: string } | { kind: 'failed'; message: string } | { kind: 'being_repaired'; note: string };
 
 function ActionSlot({
   action,
@@ -146,6 +148,8 @@ function ActionSlot({
     live = chip('fired', 'Requested', 'info', { pulse: true, title: `${label} requested` });
   } else if (fired?.kind === 'failed') {
     live = chip('failed', 'Failed', 'danger', { title: fired.message });
+  } else if (fired?.kind === 'being_repaired') {
+    live = chip('being_repaired', 'Not searched', 'neutral');
   }
   return (
     <ReservedActionSlot reserve="roll" testId={`${testId}-slot`} live={live}>
@@ -169,11 +173,11 @@ export function ActivityFailureDetail({ failureId, from }: { failureId: string; 
     onError: (e) => setRetryFired({ kind: 'failed', message: e.message }),
   });
   const search = trpc.activity.forceSearch.useMutation({
-    onSuccess: () => {
-      setSearchFired({ kind: 'fired' });
+    onSuccess: ({ leftOut }) => {
+      setSearchFired({ kind: 'fired', note: leftOut });
       refresh();
     },
-    onError: (e) => setSearchFired({ kind: 'failed', message: e.message }),
+    onError: (e) => setSearchFired(copyInQueue(e) === 'being_repaired' ? { kind: 'being_repaired', note: e.message } : { kind: 'failed', message: e.message }),
   });
 
   // D-10 — once a retry/re-search fires, poll the item's LIVE stage so it is SEEN to move off `failed`
@@ -282,6 +286,11 @@ export function ActivityFailureDetail({ failureId, from }: { failureId: string; 
                 <span className="child-row__actions">
                   <ActivityStageChip status={live} />
                 </span>
+              </li>
+            ) : null}
+            {searchFired && 'note' in searchFired && searchFired.note ? (
+              <li className="child-row muted" role="status" data-testid="activity-search-note">
+                {searchFired.note}
               </li>
             ) : null}
           </ul>

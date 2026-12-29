@@ -212,12 +212,14 @@ const sabQueueSlotSchema = z
     nzo_id: z.string(),
     filename: z.string().optional(),
     percentage: z.union([z.string(), z.number()]).optional(),
+    mb: z.union([z.string(), z.number()]).optional(),
+    mbleft: z.union([z.string(), z.number()]).optional(),
     status: z.string().optional(),
     cat: z.string().optional(),
   })
   .passthrough();
 const sabQueueSchema = z
-  .object({ queue: z.object({ slots: z.array(sabQueueSlotSchema).optional() }).passthrough() })
+  .object({ queue: z.object({ kbpersec: z.union([z.string(), z.number()]).optional(), slots: z.array(sabQueueSlotSchema).optional() }).passthrough() })
   .passthrough();
 
 /** A tolerant SAB history slot. `storage` is the completed path (the strand-location signal). */
@@ -245,6 +247,11 @@ export interface SabQueueSlot {
   /** SAB status (Downloading / Queued / Paused / Verifying / Repairing / Extracting / Fetching). */
   status: string;
   category: string | null;
+  /** Its size and what is left of it, in megabytes, repair files included. Not there when SAB does not say. */
+  mb?: number;
+  mbLeft?: number;
+  /** The speed of the whole client at this moment, in megabytes a second. */
+  mbPerSecond?: number;
 }
 
 /** A normalized SAB history entry (terminal). `status` is Completed | Failed. */
@@ -293,6 +300,12 @@ function toPct(v: string | number | undefined): number {
   return Math.max(0, Math.min(100, n));
 }
 
+/** A number SAB sends as text, or undefined when it is none. */
+function toNumber(v: string | number | undefined): number | undefined {
+  const n = typeof v === 'number' ? v : Number.parseFloat(v ?? '');
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
 /**
  * The read-only SABnzbd client. Speaks `mode=queue` + `mode=history` only. The history read requests the
  * ARCHIVE (`archive=1`) so an aged/archived job stays visible — the SAB v5 caveat behind the stranded
@@ -327,13 +340,15 @@ export class SabnzbdReadClient {
   protected async getJson<S extends z.ZodType>(
     params: Record<string, string | number | undefined>,
     schema: S,
+    signal?: AbortSignal,
   ): Promise<z.infer<S>> {
     const { url, redacted } = this.buildUrl(params);
     let res: Response;
     try {
+      const limit = AbortSignal.timeout(this.timeoutMs);
       res = await this.fetchImpl(url, {
         headers: { accept: 'application/json' },
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: signal ? AbortSignal.any([limit, signal]) : limit,
       });
     } catch (err) {
       throw new DownloadsHttpError(redacted, undefined, err instanceof Error ? err.message : String(err));
@@ -345,14 +360,19 @@ export class SabnzbdReadClient {
   }
 
   /** `mode=queue` — the still-downloading slots (progress %). */
-  async getQueue(): Promise<SabQueueSlot[]> {
-    const data = await this.getJson({ mode: 'queue' }, sabQueueSchema);
+  async getQueue(signal?: AbortSignal): Promise<SabQueueSlot[]> {
+    const data = await this.getJson({ mode: 'queue' }, sabQueueSchema, signal);
+    const speed = toNumber(data.queue.kbpersec);
+    const known = (key: 'mb' | 'mbLeft' | 'mbPerSecond', n: number | undefined) => (n === undefined ? {} : { [key]: n });
     return (data.queue.slots ?? []).map((s) => ({
       nzoId: s.nzo_id,
       name: s.filename ?? '',
       percentage: toPct(s.percentage),
       status: s.status ?? 'Downloading',
       category: s.cat ?? null,
+      ...known('mb', toNumber(s.mb)),
+      ...known('mbLeft', toNumber(s.mbleft)),
+      ...known('mbPerSecond', speed === undefined ? undefined : speed / 1024),
     }));
   }
 
@@ -361,7 +381,7 @@ export class SabnzbdReadClient {
    * narrowed by category, status and/or job ids, with each slot's finish time. Read-only. SAB answers an unknown id
    * with no slot, so a job absent from both views is gone.
    */
-  async listHistory(query: SabHistoryQuery): Promise<SabJanitorHistorySlot[]> {
+  async listHistory(query: SabHistoryQuery, signal?: AbortSignal): Promise<SabJanitorHistorySlot[]> {
     if (query.nzoIds !== undefined && query.nzoIds.length === 0) return [];
     const data = await this.getJson(
       {
@@ -373,6 +393,7 @@ export class SabnzbdReadClient {
         limit: query.limit ?? 10_000,
       },
       sabHistorySchema,
+      signal,
     );
     return (data.history.slots ?? []).map((s) => ({
       nzoId: s.nzo_id,

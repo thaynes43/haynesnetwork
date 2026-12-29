@@ -3,11 +3,15 @@
 // event between the plan and the sending.
 import type { DbClient } from '@hnet/db';
 import { ArrHttpError } from '@hnet/arr';
-import type { ArrClientBundle } from './arr-clients';
+import type { ArrClientBundle, ArrReaders } from './arr-clients';
+import { getActivityFailure } from './activity/failures';
+import { parseArrActivityRef } from './activity/arr-adapter';
+import { readFixRunHolds, showsHeldByFixRuns, type HeldShow } from './episode-fix-holds';
+import { FixRefusedError } from './errors';
 import type { CopyState, LeftOutEpisode } from './fix-guards';
 import { openSeasonFixEpisodes } from './fix-requests';
 import { guardArrCall, hasAired, listMediaChildren, type MediaChildTarget } from './media-children';
-import { readLeftOutCopies, type QueuedCopies } from './queued-copies';
+import { copiesIn, readLeftOutCopies, withHeldByRun, type QueuedCopies } from './queued-copies';
 
 export interface SearchLeftOutEpisode extends LeftOutEpisode {
   seasonNumber: number | null;
@@ -35,7 +39,7 @@ export interface RollupSearch {
 /** Null when nothing of the season or show is in the queue or being repaired: the ordinary season or show search is right then. */
 export async function planRollupSearch(input: {
   db?: DbClient;
-  arr: Pick<ArrClientBundle, 'read'>;
+  arr: { read: ArrReaders };
   item: { id: string; arrItemId: number; title: string };
   /** Null for the whole show. */
   seasonNumber: number | null;
@@ -133,4 +137,75 @@ export async function sendRollupSearch(
     }
   }
   return { commandName, failedSeasons, error };
+}
+
+/** What an open Fix Run takes out of a search, in words; empty when it takes nothing out. */
+export function beingRepairedText(leftOut: ReadonlyArray<{ label: string }>): string {
+  const labels = leftOut.map((e) => e.label);
+  if (labels.length === 0) return '';
+  const list = labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`;
+  return `${list} ${labels.length === 1 ? 'is being repaired, so it was' : 'are being repaired, so they were'} not searched.`;
+}
+
+/** Force Search on one episode that an open Fix Run holds. */
+export const episodeBeingRepaired = () => new FixRefusedError('being_repaired', 'This episode is being repaired right now, so it was not searched.');
+
+interface ShowBesideFixRuns {
+  leftOut: SearchLeftOutEpisode[];
+  /** Null: nothing is left to search for. */
+  send: (() => Promise<void>) | null;
+}
+
+/**
+ * DESIGN-055 D-16: the search of a whole show for the callers that send nothing but that (the janitor, Activity, Add and
+ * search), while an open Fix Run holds some of its episodes. Those are left out and the rest is searched; whatever else is in
+ * the queue is not looked at, as without a run.
+ */
+export async function planShowBesideFixRuns(input: {
+  db?: DbClient;
+  arr: { read: ArrReaders; write: Pick<ArrClientBundle['write'], 'sonarr'> };
+  seriesId: number;
+  held: HeldShow;
+}): Promise<ShowBesideFixRuns> {
+  const { arr, seriesId, held } = input;
+  const plan = await planRollupSearch({
+    db: input.db,
+    arr,
+    item: { id: held.mediaItemId, arrItemId: seriesId, title: '' },
+    seasonNumber: null,
+    copies: withHeldByRun(copiesIn([]), held.episodeIds),
+  });
+  // None of them is in the show any more.
+  if (plan === null) return { leftOut: [], send: async () => void (await arr.write.sonarr.searchSeries(seriesId)) };
+  if (plan.episodes.length === 0 && plan.seasons.length === 0) return { leftOut: plan.leftOut, send: null };
+  return {
+    leftOut: plan.leftOut,
+    send: async () => {
+      const { error } = await sendRollupSearch(arr.write.sonarr, seriesId, plan);
+      if (error) throw error;
+    },
+  };
+}
+
+/**
+ * Force Search on a failed import in Activity while a Fix Run is open: null when the run holds nothing of it, and the
+ * ordinary search is right. Refuses for a held episode, and for a show with nothing else to search for.
+ */
+export async function planActivitySearchBesideFixRuns(input: {
+  db?: DbClient;
+  arr: () => ArrClientBundle;
+  failureId: string;
+}): Promise<{ leftOut: string; send: () => Promise<void> } | null> {
+  const shows = showsHeldByFixRuns(await readFixRunHolds({ db: input.db }));
+  if (shows.size === 0) return null;
+  const ref = parseArrActivityRef((await getActivityFailure({ db: input.db, failureId: input.failureId }))?.sourceRef ?? '');
+  const held = ref?.arrKind === 'sonarr' ? shows.get(ref.parentId) : undefined;
+  if (!ref || !held) return null;
+  if (ref.targetId != null) {
+    if (held.episodeIds.has(ref.targetId)) throw episodeBeingRepaired();
+    return null;
+  }
+  const { leftOut, send } = await planShowBesideFixRuns({ db: input.db, arr: input.arr(), seriesId: ref.parentId, held });
+  if (!send) throw new FixRefusedError('being_repaired', `${beingRepairedText(leftOut)} There is nothing else to search for.`);
+  return { leftOut: beingRepairedText(leftOut), send };
 }

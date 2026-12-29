@@ -346,12 +346,13 @@ abstract class ArrReadClientBase {
    * three *arrs (the endpoint path `queue` is identical). Guards against a non-advancing / over-count page
    * by also stopping on an empty page or a page count that would loop.
    */
-  protected async getQueueAllRecords<T extends z.ZodType>(record: T): Promise<z.infer<T>[]> {
+  protected async getQueueAllRecords<T extends z.ZodType>(record: T, signal?: AbortSignal): Promise<z.infer<T>[]> {
     const all: z.infer<T>[] = [];
     let page = 1;
     for (;;) {
       const res = await this.http.requestJson('GET', 'queue', pagedSchema(record), {
         query: { page, pageSize: QUEUE_ALL_PAGE_SIZE },
+        signal,
       });
       all.push(...(res.records as z.infer<T>[]));
       if (res.records.length === 0 || all.length >= res.totalRecords) break;
@@ -515,8 +516,8 @@ export class SonarrClient extends ArrReadClientBase {
   }
 
   /** DESIGN-046 D-02 (PLAN-065) — the WHOLE Sonarr queue, paged (the janitor reads every errored grab). */
-  getQueueAll(): Promise<SonarrQueueRecord[]> {
-    return this.getQueueAllRecords(sonarrQueueRecordSchema);
+  getQueueAll(signal?: AbortSignal): Promise<SonarrQueueRecord[]> {
+    return this.getQueueAllRecords(sonarrQueueRecordSchema, signal);
   }
 
   /**
@@ -595,9 +596,10 @@ export class SonarrClient extends ArrReadClientBase {
   }
 
   /** `GET /history/series?seriesId=` — every history record of one series (the grab ⇄ import join filters). */
-  getSeriesReleaseHistory(seriesId: number): Promise<ArrReleaseHistoryRecord[]> {
+  getSeriesReleaseHistory(seriesId: number, signal?: AbortSignal): Promise<ArrReleaseHistoryRecord[]> {
     return this.http.requestJson('GET', 'history/series', z.array(arrReleaseHistoryRecordSchema), {
       query: { seriesId },
+      signal,
     });
   }
 

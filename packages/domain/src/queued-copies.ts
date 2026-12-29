@@ -2,7 +2,7 @@
 // the overlap check read them, and what follows for a download the Fix would mark failed.
 import type { ArrDownloadClientConfig, SonarrQueueRecord } from '@hnet/arr';
 import type { DbClient } from '@hnet/db';
-import type { ArrClientBundle } from './arr-clients';
+import type { ArrReaders } from './arr-clients';
 import { episodesHeldByFixRuns } from './episode-fix-holds';
 import { FixRefusedError } from './errors';
 import { arrSearchesAfterMarkFailed, type CopyState, type LeftOutEpisode } from './fix-guards';
@@ -32,7 +32,7 @@ export interface QueuedCopies {
 
 /** Reads the whole queue of the series, after `known` when a Fix reads it again: a copy seen once stays left out. */
 export async function readQueuedCopies(
-  arr: Pick<ArrClientBundle, 'read'>,
+  arr: { read: ArrReaders },
   seriesId: number,
   known?: QueuedCopies,
 ): Promise<QueuedCopies> {
@@ -80,7 +80,7 @@ export function withHeldByRun(copies: QueuedCopies, held: ReadonlySet<number> | 
 
 /** What a season Fix or a search of a season or show leaves out: the queue is read first, so a run that grabbed just now is seen. */
 export async function readLeftOutCopies(
-  input: { db?: DbClient; arr: Pick<ArrClientBundle, 'read'>; mediaItemId: string; seriesId: number },
+  input: { db?: DbClient; arr: { read: ArrReaders }; mediaItemId: string; seriesId: number },
   known?: QueuedCopies,
 ): Promise<QueuedCopies> {
   const copies = await readQueuedCopies(input.arr, input.seriesId, known);
