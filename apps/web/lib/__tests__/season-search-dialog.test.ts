@@ -124,12 +124,13 @@ describe('"Search again" on a finished season Fix', () => {
 
   it.each([['the classic dialog', false], ['the Repair Guide', true]])('%s says which other episode of the download was searched for too (OP1572)', async (_name, guideOn) => {
     answers['fix.guideConfig'] = { ...(answers['fix.guideConfig'] as object), guideOn };
-    answers['fix.create'] = { ...FIXED, alsoSearched: ['S03E01'] };
+    answers['fix.create'] = { ...FIXED, alsoSearched: ['S03E01'], packNotSearched: ['S03E02'] };
     await show(FixDialog);
     await act(async () => { await vi.advanceTimersByTimeAsync(100); });
     for (let i = 0; i < 4 && !host.textContent!.includes('Submit fix'); i += 1) await press('Next');
     await press('Submit fix');
     expect(host.textContent).toContain('S03E01 is in the same download and has no file yet, so it was searched for too.');
+    expect(host.textContent).toContain('S03E02 is in the same download and has no file yet, but it was not searched for');
   });
 
   it.each(['same_release', 'no_replacement'] as const)('the Repair Guide gives the queued download as the reason for %s (OP1572)', async (verdict) => {

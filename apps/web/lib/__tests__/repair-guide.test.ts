@@ -23,7 +23,7 @@ import {
   ordinal,
   packQueuedText,
   packStaysWith,
-  packStuckText,
+  packStuckLines,
   alsoSearchedLines,
   refusalFor,
   remapChoiceOn,
@@ -222,14 +222,17 @@ describe('the preview: refusals, gone lines and the confirm', () => {
 
   it('OP1572: names the missing episodes of a blocked download that are searched for too', () => {
     const e = (n: number, search = true) => ({ episodeId: n, label: `S01E0${n}`, seasonNumber: 1, search });
-    expect(packStuckText(undefined)).toBeNull();
-    expect(packStuckText([e(2, false)])).toBeNull();
-    expect(packStuckText([e(2), e(3, false)])).toBe('S01E02 is in the same download and has no file yet, so it is searched for too.');
-    expect(packStuckText([e(2), e(3)])).toBe('S01E02 and S01E03 are in the same download and have no files yet, so they are searched for too.');
+    const QUEUE = 'That may find nothing while the old download is still in the queue.';
+    expect(packStuckLines(undefined)).toEqual([]);
+    expect(packStuckLines([e(2)])).toEqual([`S01E02 is in the same download and has no file yet, so it is searched for too. ${QUEUE}`]);
+    expect(packStuckLines([e(2), e(3)])).toEqual([`S01E02 and S01E03 are in the same download and have no files yet, so they are searched for too. ${QUEUE}`]);
+    expect(packStuckLines([e(2, false)])).toEqual(['S01E02 is in the same download and has no file yet, but it is not searched for, because it is not monitored or has not aired.']);
+    expect(packStuckLines([e(1), e(2, false), e(3, false)])[1]).toBe('S01E02 and S01E03 are in the same download and have no files yet, but they are not searched for, because they are not monitored or have not aired.');
     expect(alsoSearchedLines({})).toEqual([]);
-    expect(alsoSearchedLines({ alsoSearched: ['S01E02'] })).toEqual(['S01E02 is in the same download and has no file yet, so it was searched for too.']);
-    expect(alsoSearchedLines({ alsoSearched: ['S01E02', 'S01E03'] })).toEqual(['S01E02 and S01E03 are in the same download and have no files yet, so they were searched for too.']);
+    expect(alsoSearchedLines({ alsoSearched: ['S01E02'] })).toEqual([`S01E02 is in the same download and has no file yet, so it was searched for too. ${QUEUE}`]);
+    expect(alsoSearchedLines({ alsoSearched: ['S01E02', 'S01E03'] })).toEqual([`S01E02 and S01E03 are in the same download and have no files yet, so they were searched for too. ${QUEUE}`]);
     expect(alsoSearchedLines({ notAlsoSearched: ['S01E02'] })).toEqual(['S01E02 is in the same download and has no file yet, but the search for it could not be started. Use Force Search on it.']);
+    expect(alsoSearchedLines({ packNotSearched: ['S01E02'] })).toEqual(['S01E02 is in the same download and has no file yet, but it was not searched for, because it is not monitored or has not aired.']);
   });
 
   it('OP1572: names what else the pack of a Language Replace holds, on disk or in the queue', () => {

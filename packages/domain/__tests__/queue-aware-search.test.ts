@@ -5,7 +5,7 @@
 // the confirmed plan; the remedy off and the bulk search keep today's search; the Repair Request lifecycle and budget.
 import { readFileSync } from 'node:fs';
 import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { fixRequests, ledgerEvents, repairRequests, watchCarries } from '@hnet/db/schema';
 import {
   FixPlanChangedError,
@@ -51,6 +51,9 @@ function stubArr() {
     hasFile: new Set<number>(),
     missing: new Set<number>([85215]),
     commandStatus: 'completed',
+    history: [] as Array<Record<string, unknown>>,
+    /** The status an EpisodeSearch for these episodes answers with. */
+    searchStatus: (_ids: number[]) => 201,
     calls: [] as Call[],
   };
   const json = (body: unknown, status = 200) =>
@@ -87,7 +90,7 @@ function stubArr() {
     if (method === 'GET' && p === '/api/v3/series/864') {
       return json({ ...(arrFixture('sonarr.series-byid') as Record<string, unknown>), id: 864, title: 'The Paper (2025)', year: 2025 });
     }
-    if (method === 'GET' && p === '/api/v3/history/series') return json([]);
+    if (method === 'GET' && p === '/api/v3/history/series') return json(state.history);
     if (method === 'GET' && p === '/api/v3/manualimport') return json(state.candidates);
     if (method === 'POST' && p === '/api/v3/command') {
       const name = (body as { name: string }).name;
@@ -95,6 +98,7 @@ function stubArr() {
         for (const f of (body as { files: Array<{ episodeIds: number[] }> }).files) for (const id of f.episodeIds) state.hasFile.add(id);
         state.queue = [];
       }
+      if (name === 'EpisodeSearch') return json({ id: 78, name }, state.searchStatus((body as { episodeIds: number[] }).episodeIds));
       return json({ id: 77, name });
     }
     if (method === 'GET' && p === '/api/v3/command/77') return json({ id: 77, name: 'ManualImport', status: state.commandStatus });
@@ -342,6 +346,179 @@ describe('queue-aware Force Search (DESIGN-055 D-07)', () => {
         expect(plan).toMatchObject({ state: 'import' });
         expect(await runForceSearch({ ...ask(arr), confirm: { digest: plan.digest }, commandWait: WAIT })).toMatchObject({ outcome: 'imported' });
         expect(arr.commands()).toEqual(['ManualImport']);
+      });
+    });
+  });
+
+  // OP1572: a Fix marked this download as failed, which leaves it in Sonarr's queue. The Fix waits for a new copy, not for it.
+  describe('a download an open Fix marked as failed itself', () => {
+    const P = 'SABnzbd_nzo_paper';
+    // Someone else than the other tests' reader, whose hourly budget they count.
+    let requesterId: string;
+    beforeAll(async () => {
+      requesterId = (await createUser(t.db)).id;
+    });
+    afterEach(async () => {
+      await t.db.delete(ledgerEvents).where(and(eq(ledgerEvents.mediaItemId, paperItemId), eq(ledgerEvents.source, 'sonarr')));
+    });
+    const ask = (arr: ReturnType<typeof stubArr>) => ({ db: t.db, arr: arr.bundle, requesterId, requesterIsAdmin: true, ...target() });
+    const at = () => new Date().toISOString();
+    const MARK = (o: Record<string, unknown> = {}) => ({ step: 'mark_failed', at: at(), ok: true, status: 200, downloadId: P, ...o });
+    const SEARCHED = () => ({ step: 'trigger_search', at: at(), ok: true, commandId: 9, commandName: 'EpisodeSearch' });
+    const UNPROVED = () => ({ step: 'observe_episode_search', at: at(), ok: false, outcome: 'no_confirmed_download' });
+    const searches = (arr: ReturnType<typeof stubArr>) =>
+      arr.state.calls.filter((c) => c.path === '/api/v3/command' && c.method === 'POST').map((c) => (c.body as { episodeIds: number[] }).episodeIds);
+    const removals = (arr: ReturnType<typeof stubArr>) => arr.state.calls.filter((c) => c.method === 'DELETE').map((c) => c.path);
+
+    async function withFix(
+      o: { season?: boolean; episodeId?: number; reason?: 'wont_play_corrupt' | 'wrong_language'; path?: 'blocklist_search' | 'delete_search'; actions: Array<Record<string, unknown>> },
+      run: (row: () => Promise<typeof fixRequests.$inferSelect>) => Promise<void>,
+    ) {
+      const { fixRequestId } = await createFixRequest({
+        db: t.db, requesterId: null, requesterIsAdmin: true, mediaItemId: paperItemId, reason: o.reason ?? 'wont_play_corrupt',
+        ...(o.season ? { scope: 'season' as const, seasonNumber: 2 } : { scope: 'episode' as const, targetArrChildId: o.episodeId ?? E5 }),
+      });
+      try {
+        await t.db.update(fixRequests).set({ status: 'search_triggered', pathTaken: o.path ?? 'blocklist_search', actionsTaken: o.actions as never }).where(eq(fixRequests.id, fixRequestId));
+        await run(async () => (await t.db.select().from(fixRequests).where(eq(fixRequests.id, fixRequestId)))[0]!);
+      } finally {
+        await t.db.update(fixRequests).set({ status: 'closed_manually' }).where(eq(fixRequests.id, fixRequestId));
+      }
+    }
+    const press = async (arr: ReturnType<typeof stubArr>) => {
+      const plan = await planForceSearch(ask(arr));
+      expect(plan).toMatchObject({ state: 'remove_and_search' });
+      expect(plan).not.toHaveProperty('otherRepair');
+      return runForceSearch({ ...ask(arr), confirm: { digest: plan.digest } });
+    };
+
+    it.each([
+      { what: 'a failed download', queue: both(FAILED), candidates: [] },
+      { what: 'a stuck, defective one', queue: both(), candidates: [paperCandidate({ rejections: DEFECT })] },
+    ])('is removed ($what), and the episode its Fix still waits for is searched for again', async ({ queue, candidates }) => {
+      const arr = stubArr();
+      Object.assign(arr.state, { queue, candidates });
+      await withFix({ actions: [MARK(), SEARCHED(), UNPROVED()] }, async (row) => {
+        const result = await press(arr);
+        expect(result).toMatchObject({ outcome: 'removed_and_searched' });
+        expect(removals(arr)).toEqual(['/api/v3/queue/4401']);
+        // The asked episode first, each by a command of its own.
+        expect(searches(arr)).toEqual([[E6], [E5]]);
+        const fix = await row();
+        expect(fix.status).toBe('search_triggered');
+        expect(fix.actionsTaken.at(-1)).toMatchObject({ step: 'search_again', ok: true, episodeIds: [E5], downloadId: P, commandId: 78, eventId: result.eventId });
+        // Planned in the audited event, before any call.
+        const [event] = await t.db.select().from(ledgerEvents).where(eq(ledgerEvents.id, result.eventId!));
+        expect(event!.payload).toMatchObject({ queueRemoval: { downloadId: P, alsoSearch: [{ fixRequestId: fix.id, episodeIds: [E5] }] } });
+
+        // The Fix is completed by what that search brings.
+        const since = Date.now();
+        const grabbed = { id: 900, seriesId: 864, episodeId: E5, eventType: 'grabbed', downloadId: 'dl-new', sourceTitle: 'N', date: new Date(since + 1000).toISOString(), data: { releaseSource: 'UserInvokedSearch' } };
+        await t.db.insert(ledgerEvents).values([
+          { mediaItemId: paperItemId, eventType: 'download_failed', source: 'sonarr', occurredAt: new Date(since + 500), payload: { episodeId: E5, seriesId: 864, arrInstanceId: 'main', rawEventType: 'downloadFailed', downloadId: P } },
+        ]);
+        const sonarr = {
+          getCommand: async () => { throw new Error('gone'); }, listCommands: async () => [],
+          getEpisodeGrabHistory: async () => ({ page: 1, pageSize: 10, totalRecords: 1, records: [grabbed] }),
+          listEpisodes: async () => [{ id: E5, seriesId: 864, hasFile: true, episodeFileId: 5151 }],
+          listEpisodeFileReleases: async () => [{ id: 5151, seriesId: 864, size: 42, dateAdded: new Date(since + 2000).toISOString() }],
+        } as never;
+        // The removal's own "download failed" record leaves the Fix as it is.
+        await completeFixRequests({ db: t.db, sonarr });
+        expect((await row()).status).toBe('search_triggered');
+        await t.db.insert(ledgerEvents).values({
+          mediaItemId: paperItemId, eventType: 'imported', source: 'sonarr', occurredAt: new Date(since + 2000),
+          payload: { episodeId: E5, seriesId: 864, arrInstanceId: 'main', rawEventType: 'downloadFolderImported', downloadClient: 'sab', downloadId: 'dl-new', episodeFileId: 5151, size: 42 },
+        });
+        await completeFixRequests({ db: t.db, sonarr });
+        expect((await row()).status).toBe('completed');
+      });
+    });
+
+    const grab = (o: Record<string, unknown> = {}) => ({ id: 901, seriesId: 864, episodeId: E5, eventType: 'grabbed', downloadId: 'dl-new', sourceTitle: 'N', date: new Date(Date.now() + 1000).toISOString(), data: {}, ...o });
+    it.each([
+      { what: 'its search brought a download', actions: () => [MARK(), SEARCHED(), { step: 'observe_episode_search', at: at(), ok: true, outcome: 'grabbed', downloadId: 'dl-new', grabbedAt: at(), grabHistoryId: 5 }] },
+      { what: 'the result of its own search is still being read', actions: () => [MARK(), SEARCHED()] },
+      { what: 'Sonarr grabbed a new copy since it was opened', actions: () => [MARK(), SEARCHED(), UNPROVED()], history: () => [grab()] },
+      { what: 'it is a Language Replace that sent its release', reason: 'wrong_language' as const, path: 'delete_search' as const, actions: () => [MARK(), { step: 'language_grab', at: at(), ok: true, title: 'L' }] },
+    ])('is removed without another search for that episode when $what', async ({ actions, history, reason, path }) => {
+      const arr = stubArr();
+      Object.assign(arr.state, { queue: both(FAILED), history: history?.() ?? [] });
+      await withFix({ actions: actions(), reason, path }, async (row) => {
+        const before = await row();
+        expect(await press(arr)).toMatchObject({ outcome: 'removed_and_searched' });
+        expect(searches(arr)).toEqual([[E6]]);
+        expect(await row()).toEqual(before);
+      });
+    });
+
+    it.each([
+      { what: 'a grab since then that failed', actions: () => [MARK(), SEARCHED(), UNPROVED()], history: () => [grab(), grab({ id: 902, eventType: 'downloadFailed' })] },
+      { what: "Sonarr's own search after the mark", actions: () => [MARK(), { step: 'trigger_search', at: at(), ok: true, skipped: true, searchedBy: 'sonarr' }] },
+      { what: 'a Language Replace that fell back to a search', reason: 'wrong_language' as const, path: 'delete_search' as const, actions: () => [MARK(), { step: 'language_grab', at: at(), ok: false }, SEARCHED(), UNPROVED()] },
+    ])('is searched for again after $what', async ({ actions, history, reason, path }) => {
+      const arr = stubArr();
+      Object.assign(arr.state, { queue: both(FAILED), history: history?.() ?? [] });
+      await withFix({ actions: actions(), reason, path }, async () => {
+        await press(arr);
+        expect(searches(arr)).toEqual([[E6], [E5]]);
+      });
+    });
+
+    it('does the same for a season Fix: its own episodes in the download, not those it left out or did not choose', async () => {
+      const arr = stubArr();
+      arr.state.queue = [...both(FAILED), blockedRecord({ id: 4403, episodeId: E4, ...FAILED }), blockedRecord({ id: 4404, episodeId: E8, ...FAILED })];
+      const left = { step: 'left_out', at: at(), ok: true, episodes: [{ episodeId: E4, label: 'S02E04', state: 'on_its_way' }] };
+      await withFix({ season: true, actions: [MARK({ episodeIds: [E5] }), left, { step: 'trigger_search', at: at(), ok: true, commandId: 9, commandName: 'SeasonSearch' }] }, async (row) => {
+        // The file it is fixing is still the Fix's own to answer for.
+        expect(await planForceSearch({ ...ask(arr), targetChildId: E5 })).toMatchObject({ state: 'staff', activeRequest: true });
+        await press(arr);
+        expect(searches(arr)).toEqual([[E6], [E5]]);
+        expect((await row()).status).toBe('search_triggered');
+      });
+      // One that marked another download, or none on record: as before.
+      arr.state.queue = both(FAILED);
+      await withFix({ season: true, actions: [MARK({ downloadId: 'dl-else', episodeIds: [E5] })] }, async () => {
+        expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'staff', activeRequest: true });
+      });
+    });
+
+    it('still goes to staff when the Fix did not record the download, marked another one, or another Fix waits too', async () => {
+      const arr = stubArr();
+      arr.state.queue = both(FAILED);
+      for (const mark of [MARK({ downloadId: undefined }), MARK({ downloadId: 'dl-else' }), MARK({ ok: false }), MARK({ skipped: true })]) {
+        await withFix({ actions: [mark, SEARCHED()] }, async () => {
+          expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'staff', otherRepair: true });
+        });
+      }
+      arr.state.queue.push(blockedRecord({ id: 4403, episodeId: E4, ...FAILED }));
+      await withFix({ actions: [MARK(), SEARCHED()] }, async () => {
+        await withFix({ episodeId: E4, actions: [SEARCHED()] }, async () => {
+          expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'staff', otherRepair: true });
+        });
+      });
+      expect(arr.state.calls.filter((c) => c.method !== 'GET')).toEqual([]);
+    });
+
+    it('is not imported onto the episode the Fix marked it for', async () => {
+      const arr = stubArr();
+      Object.assign(arr.state, { queue: both({ title: DOUBLE }), candidates: oneFile([E5, E6]) });
+      await withFix({ actions: [MARK(), SEARCHED()] }, async () => {
+        expect(await planForceSearch(ask(arr))).toMatchObject({ state: 'staff', otherRepair: true });
+      });
+    });
+
+    it.each([{ what: 'asked', fails: E6 }, { what: 'other', fails: E5 }])('sends each search whatever became of the other: the $what one fails', async ({ fails }) => {
+      const arr = stubArr();
+      Object.assign(arr.state, { queue: both(FAILED), searchStatus: (ids: number[]) => (ids.includes(fails) ? 503 : 201) });
+      await withFix({ actions: [MARK(), SEARCHED(), UNPROVED()] }, async (row) => {
+        const outcome = await press(arr).catch((e: unknown) => e);
+        if (fails === E6) expect(outcome).toMatchObject({ code: 'ARR_UPSTREAM_UNAVAILABLE' });
+        else expect(outcome).toMatchObject({ outcome: 'removed_and_searched' });
+        expect(searches(arr)).toEqual([[E6], [E5]]);
+        const fix = await row();
+        expect(fix.status).toBe('search_triggered');
+        expect(fix.actionsTaken.at(-1)).toMatchObject({ step: 'search_again', ok: fails === E6 });
       });
     });
   });

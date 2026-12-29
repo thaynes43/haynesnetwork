@@ -284,11 +284,18 @@ export function leftOutEpisodeIds(actions: readonly FixActionEntry[]): number[] 
     .map((e) => e.episodeId);
 }
 
-/** The other episodes of a marked download that a Fix searched for too (OP1572). Their imports are not its own. */
-export function alsoSearchedEpisodeIds(actions: readonly FixActionEntry[]): number[] {
+/** The downloads a Fix's audit trail says it marked failed (OP1572). A Fix from before that was recorded names none. */
+export function markedDownloadIds(actions: readonly FixActionEntry[]): string[] {
+  return actions.flatMap((a) =>
+    a.step === 'mark_failed' && a.ok === true && a.skipped !== true && typeof a.downloadId === 'string' && a.downloadId ? [a.downloadId] : [],
+  );
+}
+
+/** The other missing episodes of a marked download, searched for too or not (OP1572). Their imports are not the Fix's own. */
+export function otherEpisodeIds(actions: readonly FixActionEntry[]): number[] {
   return actions
     .filter((a) => a.step === 'search_others')
-    .flatMap((a) => (Array.isArray(a.episodes) ? (a.episodes as Array<{ episodeId: number }>) : []))
+    .flatMap((a) => [a.episodes, a.notSearched].flatMap((list) => (Array.isArray(list) ? (list as Array<{ episodeId: number }>) : [])))
     .map((e) => e.episodeId);
 }
 

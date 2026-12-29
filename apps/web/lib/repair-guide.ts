@@ -334,19 +334,33 @@ export function packQueuedText(labels: readonly string[]): string {
 const inSameDownload = (labels: readonly string[]) =>
   `${andList(labels)} ${plural(labels.length, 'is in the same download and has no file yet', 'are in the same download and have no files yet')}`;
 
-/** The missing episodes of a blocked download that a Fix will search for too (OP1572); null when there are none. */
-export function packStuckText(stuck: ReadonlyArray<{ label: string; search: boolean }> | undefined): string | null {
-  const labels = (stuck ?? []).filter((e) => e.search).map((e) => e.label);
-  return labels.length > 0 ? `${inSameDownload(labels)}, so ${plural(labels.length, 'it is', 'they are')} searched for too.` : null;
+const MAY_FIND_NOTHING = 'That may find nothing while the old download is still in the queue.';
+const whyNotSearched = (n: number) => plural(n, 'because it is not monitored or has not aired', 'because they are not monitored or have not aired');
+
+/** The missing episodes of a blocked download: those a Fix will search for too, and those it will not (OP1572). */
+export function packStuckLines(stuck: ReadonlyArray<{ label: string; search: boolean }> | undefined): string[] {
+  const labels = (search: boolean) => (stuck ?? []).filter((e) => e.search === search).map((e) => e.label);
+  const [searched, left] = [labels(true), labels(false)];
+  return [
+    ...(searched.length > 0 ? [`${inSameDownload(searched)}, so ${plural(searched.length, 'it is', 'they are')} searched for too. ${MAY_FIND_NOTHING}`] : []),
+    ...(left.length > 0 ? [`${inSameDownload(left)}, but ${plural(left.length, 'it is', 'they are')} not searched for, ${whyNotSearched(left.length)}.`] : []),
+  ];
 }
 
 /** What a finished Fix did about them. It stays on screen after the searches end, so it says only what was sent. */
-export function alsoSearchedLines(done: { alsoSearched?: readonly string[]; notAlsoSearched?: readonly string[] }): string[] {
-  const { alsoSearched = [], notAlsoSearched = [] } = done;
+export function alsoSearchedLines(done: {
+  alsoSearched?: readonly string[];
+  notAlsoSearched?: readonly string[];
+  packNotSearched?: readonly string[];
+}): string[] {
+  const { alsoSearched = [], notAlsoSearched = [], packNotSearched = [] } = done;
   return [
-    ...(alsoSearched.length > 0 ? [`${inSameDownload(alsoSearched)}, so ${plural(alsoSearched.length, 'it was', 'they were')} searched for too.`] : []),
+    ...(alsoSearched.length > 0 ? [`${inSameDownload(alsoSearched)}, so ${plural(alsoSearched.length, 'it was', 'they were')} searched for too. ${MAY_FIND_NOTHING}`] : []),
     ...(notAlsoSearched.length > 0
       ? [`${inSameDownload(notAlsoSearched)}, but the search for ${plural(notAlsoSearched.length, 'it', 'them')} could not be started. Use Force Search on ${plural(notAlsoSearched.length, 'it', 'each of them')}.`]
+      : []),
+    ...(packNotSearched.length > 0
+      ? [`${inSameDownload(packNotSearched)}, but ${plural(packNotSearched.length, 'it was', 'they were')} not searched for, ${whyNotSearched(packNotSearched.length)}.`]
       : []),
   ];
 }

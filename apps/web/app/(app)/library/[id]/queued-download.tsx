@@ -140,7 +140,7 @@ export function SeasonLeftOut({
 }
 
 /** DESIGN-005 D-15 (OP1572) — the other missing episodes of a blocked download that a finished Fix searched for too. */
-export function AlsoSearched({ done }: { done: { alsoSearched?: string[]; notAlsoSearched?: string[] } }) {
+export function AlsoSearched({ done }: { done: { alsoSearched?: string[]; notAlsoSearched?: string[]; packNotSearched?: string[] } }) {
   return (
     <>
       {alsoSearchedLines(done).map((line) => (

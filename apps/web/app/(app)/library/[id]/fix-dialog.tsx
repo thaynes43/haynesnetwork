@@ -121,6 +121,7 @@ interface DoneState {
   /** OP1572 — the other missing episodes of a blocked download, searched for too (or not, when that failed). */
   alsoSearched?: string[];
   notAlsoSearched?: string[];
+  packNotSearched?: string[];
   /** What "Search again" on a season left out (DESIGN-005 D-17, OP1563). */
   searchedAgain?: SearchLeftOut;
   /** The grain submitted — the "Search again" retry re-issues a search on it. */
@@ -190,6 +191,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, onSearched
         packKept: result.packKept,
         alsoSearched: result.alsoSearched,
         notAlsoSearched: result.notAlsoSearched,
+        packNotSearched: result.packNotSearched,
         searchInput: grainOf(variables),
       });
     },

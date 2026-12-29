@@ -144,6 +144,8 @@ export interface RunFixRequestResult {
   alsoSearched?: string[];
   /** Those of them whose search could not be sent. */
   notAlsoSearched?: string[];
+  /** Such episodes that are not searched for, because they are not monitored or have not aired. */
+  packNotSearched?: string[];
 }
 
 const nowIso = () => new Date().toISOString();
@@ -210,7 +212,10 @@ function leftInQueue(base: string, episodes: readonly string[]): FixActionEntry 
   });
 }
 
-type OthersSearched = Pick<RunFixRequestResult, 'alsoSearched' | 'notAlsoSearched'>;
+/** The marked download, by id: Sonarr leaves it in its queue, and a removal is not held up by the Fix that marked it. */
+const marked = (downloadId: string | null | undefined) => (downloadId ? { downloadId } : {});
+
+type OthersSearched = Pick<RunFixRequestResult, 'alsoSearched' | 'notAlsoSearched' | 'packNotSearched'>;
 
 /**
  * D-15 (OP1572) — the search for the other missing episodes of a marked download, and its audit step. It is a command of
@@ -229,6 +234,7 @@ async function searchOthers(
   const wanted = stuck.filter((e) => e.search);
   const left = stuck.filter((e) => !e.search);
   const own = wanted.filter((e) => !coveredByArr.has(e.episodeId));
+  const skipped = left.length > 0 ? { packNotSearched: labels(left) } : {};
   const endpoint = `POST ${base}/command`;
   const about = { episodes: name(wanted), ...(left.length > 0 ? { notSearched: name(left) } : {}) };
   if (own.length === 0) {
@@ -240,20 +246,20 @@ async function searchOthers(
           ...(wanted.length > 0 ? { searchedBy: 'sonarr' } : { note: 'not monitored or not aired, so not searched' }),
         }),
       ],
-      result: wanted.length > 0 ? { alsoSearched: labels(wanted) } : {},
+      result: { ...(wanted.length > 0 ? { alsoSearched: labels(wanted) } : {}), ...skipped },
     };
   }
   try {
     const command = await arr.write.sonarr.searchEpisodes(own.map((e) => e.episodeId));
     return {
       actions: [stepOk('search_others', endpoint, { ...about, commandId: command.id, commandName: command.name })],
-      result: { alsoSearched: labels(wanted) },
+      result: { alsoSearched: labels(wanted), ...skipped },
     };
   } catch (err) {
     const covered = wanted.filter((e) => coveredByArr.has(e.episodeId));
     return {
       actions: [{ ...stepFailed('search_others', endpoint, err), ...about }],
-      result: { ...(covered.length > 0 ? { alsoSearched: labels(covered) } : {}), notAlsoSearched: labels(own) },
+      result: { ...(covered.length > 0 ? { alsoSearched: labels(covered) } : {}), notAlsoSearched: labels(own), ...skipped },
     };
   }
 }
@@ -441,7 +447,7 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
       : kind === 'radarr'
         ? `GET ${base}/history/movie?movieId=${item.arrItemId}&eventType=grabbed`
         : `GET ${base}/history?albumId=${targetChildId}&eventType=${LIDARR_GRABBED_EVENT_TYPE}`;
-  let grab: { id: number; sourceTitle: string | null; data?: Record<string, unknown> } | null = null;
+  let grab: { id: number; sourceTitle: string | null; downloadId?: string | null; data?: Record<string, unknown> } | null = null;
   let episodeGrab: FileGrab | null = null;
   const asGrab = (r: { id: number; sourceTitle?: string | null; data?: Record<string, unknown> }) => ({
     id: r.id,
@@ -453,8 +459,8 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
       const history = await input.arr.read.sonarr.getSeriesReleaseHistory(item.arrItemId);
       episodeGrab = fileGrab(history, { episodeId: targetChildId!, fileId: episodeFileId });
       if (episodeGrab.state === 'known') {
-        const { grabId, sourceTitle, releaseSource } = episodeGrab.grab;
-        grab = { id: grabId, sourceTitle, data: releaseSource ? { releaseSource } : {} };
+        const { grabId, sourceTitle, releaseSource, downloadId } = episodeGrab.grab;
+        grab = { id: grabId, sourceTitle, downloadId, data: releaseSource ? { releaseSource } : {} };
       }
     } else if (kind === 'radarr') {
       const records = await input.arr.read.radarr.getMovieGrabHistory(item.arrItemId);
@@ -509,7 +515,7 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
           ...(typeof grab.data?.releaseSource === 'string' ? { releaseSource: grab.data.releaseSource } : {}),
           arrSearches,
         }),
-        stepOk('mark_failed', endpoint, { status: 200 }),
+        stepOk('mark_failed', endpoint, { status: 200, ...marked(grab.downloadId) }),
       ],
     });
   } else if (episodeGrab !== null && episodeGrab.state !== 'no_record') {
@@ -857,7 +863,7 @@ async function runSeasonFix(
   }
 
   // D-15 (OP1572): missing episodes with a stuck copy in a download that is marked below. The season search covers the
-  // season's own.
+  // season's own, but not one that is not monitored or has not aired.
   const onDiskIds = onDisk.map((c) => c.arrChildId);
   const stuckIn = new Map(
     recorded.flatMap((g) =>
@@ -866,7 +872,7 @@ async function runSeasonFix(
         : [],
     ),
   );
-  const packStuck = [...stuckIn.values()].filter((e) => e.seasonNumber !== seasonNumber);
+  const packStuck = [...stuckIn.values()].filter((e) => e.seasonNumber !== seasonNumber || !e.search);
   if (packStuck.length > 0 && history.length === 0) history = await readHistory();
   await refuseStuckForOthers(input.db, item.id, [...stuckIn.values()]);
 
@@ -981,7 +987,7 @@ async function runSeasonFix(
         throw err;
       }
       actions.push(
-        stepOk('mark_failed', endpoint, { status: 200, grabHistoryId: d.grabId, episodeIds: d.episodes }),
+        stepOk('mark_failed', endpoint, { status: 200, grabHistoryId: d.grabId, episodeIds: d.episodes, ...marked(d.downloadId) }),
       );
     }
   } else if (leftOut.length > 0 && onDisk.length === 0) {
@@ -1309,7 +1315,7 @@ async function runGuardedFix(
           ...(plan.grab.releaseSource ? { releaseSource: plan.grab.releaseSource } : {}),
           arrSearches,
         }),
-        stepOk('mark_failed', endpoint, { status: 200 }),
+        stepOk('mark_failed', endpoint, { status: 200, ...marked(plan.grab.downloadId) }),
       ],
     });
     const others = arrSearches
@@ -1395,6 +1401,7 @@ async function runGuardedFix(
           status: 200,
           grabHistoryId: mark.grabId,
           episodeIds: mark.episodes.map((e) => e.episodeId),
+          ...marked(mark.downloadId),
         }),
       );
     }
@@ -1555,7 +1562,7 @@ async function runLanguageFix(
       if (err instanceof ArrError) await fail(stepFailed('mark_failed', endpoint, err), err);
       throw err;
     }
-    actions.push(stepOk('mark_failed', endpoint, { status: 200, grabHistoryId: plan.grab.grabId }));
+    actions.push(stepOk('mark_failed', endpoint, { status: 200, grabHistoryId: plan.grab.grabId, ...marked(plan.grab.downloadId) }));
   } else if (plan.packQueued) {
     actions.push(leftInQueue(base, plan.packQueued));
   } else if (plan.grabState === 'unknown' || plan.grabState === 'already_failed') {

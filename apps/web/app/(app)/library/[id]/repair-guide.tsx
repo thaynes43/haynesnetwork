@@ -55,7 +55,7 @@ import {
   languageUnblockedText,
   packQueuedText,
   packStaysWith,
-  packStuckText,
+  packStuckLines,
   joinServerNames,
   languagePlans,
   orderPlayTargets,
@@ -145,6 +145,7 @@ interface DoneState {
   /** OP1572 — the other missing episodes of a blocked download, searched for too (or not, when that failed). */
   alsoSearched?: string[];
   notAlsoSearched?: string[];
+  packNotSearched?: string[];
   /** What "Search again" on a season left out (DESIGN-005 D-17, OP1563). */
   searchedAgain?: SearchLeftOut;
 }
@@ -366,6 +367,7 @@ export function RepairGuide({
         packKept: result.packKept,
         alsoSearched: result.alsoSearched,
         notAlsoSearched: result.notAlsoSearched,
+        packNotSearched: result.packNotSearched,
         searchInput: grainOf(variables),
       });
       setStep('done');
@@ -1343,7 +1345,9 @@ function PlanView({
                 <span className="repair-guide__release">{plan.grab.sourceTitle ?? 'the last download'}</span>
               </li>
               <li>A search for a replacement starts right after.</li>
-              {packStuckText(plan.packStuck) ? <li>{packStuckText(plan.packStuck)}</li> : null}
+              {packStuckLines(plan.packStuck).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
             </>
           ) : (
             <>
@@ -1528,7 +1532,11 @@ function PlanView({
         ) : !plan.grab ? (
           <p className="muted">{languageUnblockedText(plan)}</p>
         ) : null}
-        {packStuckText(plan.packStuck) ? <p className="muted">{packStuckText(plan.packStuck)}</p> : null}
+        {packStuckLines(plan.packStuck).map((line) => (
+          <p key={line} className="muted">
+            {line}
+          </p>
+        ))}
       </div>
     );
   }
@@ -1553,7 +1561,9 @@ function PlanView({
               </li>
             ))}
           </ul>
-          {packStuckText(plan.packStuck) ? <p>{packStuckText(plan.packStuck)}</p> : null}
+          {packStuckLines(plan.packStuck).map((line) => (
+            <p key={line}>{line}</p>
+          ))}
         </section>
       ) : null}
       {plan.deletes.length > 0 ? (

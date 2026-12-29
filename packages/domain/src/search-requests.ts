@@ -39,9 +39,14 @@ export interface CreateSearchRequestInput {
   /**
    * ADR-109 C-05 / DESIGN-055 D-07 (PLAN-077 P2) — the stuck download a queue-aware Force Search removes (with blocklist,
    * `skipRedownload`) before it searches once. Recorded in the event's payload, so the removal is audited before the
-   * *arr call like the search itself.
+   * *arr call like the search itself. `alsoSearch`: the open Fixes it searches for again, by episode (OP1572).
    */
-  queueRemoval?: { downloadId: string | null; title: string | null; why: 'failed' | 'defect' } | null;
+  queueRemoval?: {
+    downloadId: string | null;
+    title: string | null;
+    why: 'failed' | 'defect';
+    alsoSearch?: Array<{ fixRequestId: string; episodeIds: number[] }>;
+  } | null;
   /** D-17 (OP1563): a season or show search that leaves out what is already in the queue. Recorded in the payload. */
   rollup?: RollupSearch | null;
 }

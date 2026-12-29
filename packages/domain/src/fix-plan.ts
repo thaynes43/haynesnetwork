@@ -107,7 +107,7 @@ export interface BlocklistPlan {
   hadFile?: boolean;
   /** Season guard: the other on-disk episodes this download also backs; blocking it costs them too. */
   packCost: PlanEpisode[];
-  /** Missing episodes with a stuck copy in this download, searched for too (DESIGN-005 D-15, OP1572). Absent when none. */
+  /** Missing episodes with a stuck copy in this download (DESIGN-005 D-15, OP1572), searched for too when `search`. Absent when none. */
   packStuck?: PackStuck[];
   digest: string;
 }
@@ -787,6 +787,7 @@ async function planSeason(
       marks.push({
         grabId: d.grabId,
         downloadKey: d.downloadKey,
+        downloadId: d.downloadId,
         sourceTitle: d.sourceTitle,
         releaseSource: d.releaseSource,
         episodes: d.episodeIds.map(ref),
@@ -855,7 +856,7 @@ async function planSeason(
     searchEpisodeIds = wanted.map((c) => c.arrChildId).filter((id) => !kept.has(id));
   }
   await refuseStuckForOthers(input.db, input.mediaItemId, [...stuckIn.values()]);
-  const packStuck = [...stuckIn.values()].filter((e) => (actedOnAll ? e.seasonNumber !== seasonNumber : !searchEpisodeIds.includes(e.episodeId)));
+  const packStuck = [...stuckIn.values()].filter((e) => (actedOnAll ? e.seasonNumber !== seasonNumber || !e.search : !searchEpisodeIds.includes(e.episodeId)));
   const actionable = onlyMissing || (mode === 'blocklist' ? marks.length > 0 : deletes.length > 0);
   return {
     kind: 'season',

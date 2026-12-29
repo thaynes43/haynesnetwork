@@ -418,6 +418,7 @@ describe.each([
     expect(t.searched()).toEqual(searched(t));
     const [row] = await t.fixes();
     expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'search_others', ok: true, episodes: [{ episodeId: t.id(22), label: expect.stringMatching(/^S02E02/) }] }));
+    expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'mark_failed', ok: true, downloadId: 'pack' }));
     // Its import is not the Fix's own.
     await ingestLedgerEvents({
       db: tdb.db, source: 'sonarr',
@@ -431,6 +432,12 @@ describe.each([
     const t = await season({ grabs: { ...SOLO, 4: ['a'] }, queue: () => [{ episode: 4, download: 'a', ...STUCK }] });
     expect(await t.fix()).not.toHaveProperty('alsoSearched');
     expect(t.searched()).toEqual([{ name: 'SeasonSearch', seriesId: t.series, seasonNumber: 1 }]);
+  });
+
+  it('is not stopped by a stuck record that names no episode', async () => {
+    const t = await season({ grabs: { 1: ['pack'], 2: ['b'], 3: ['c'] }, queue: () => [{ episode: null, download: 'pack', ...STUCK }] });
+    expect(await t.fix()).toMatchObject({ grabBlocked: true });
+    expect(t.marked()).toHaveLength(3);
   });
 
   it('leaves a pack to staff while an open Fix waits for a missing episode of it in another season', async () => {

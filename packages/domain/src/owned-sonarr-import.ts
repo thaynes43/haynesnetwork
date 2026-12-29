@@ -20,7 +20,7 @@ import type { SonarrManualImportCandidate, SonarrManualImportFile } from '@hnet/
 import type { ArrClientBundle } from './arr-clients';
 import { inTransaction, resolveDb } from './db-client';
 import { FixPlanChangedError, FixRefusedError } from './errors';
-import { seasonFixLeftOut } from './fix-guards';
+import { markedDownloadIds, seasonFixLeftOut } from './fix-guards';
 import { appendFixActions, OPEN_FIX_STATUSES, recordFixAction, wrongContentSlot } from './fix-requests';
 import {
   appendRepairActions,
@@ -1164,8 +1164,10 @@ export async function findOwnedSonarrImport(input: {
   const db = resolveDb(input.db);
   const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, input.mediaItemId));
   if (!item || item.arrKind !== 'sonarr') return null;
-  const parents: Array<{
+  let parents: Array<{
     parent: OwnedImportParent;
+    /** A season Fix: the downloads it marked failed itself (OP1572). */
+    marked?: string[];
     eligible: boolean;
     requesterId: string | null;
     createdAt: Date;
@@ -1211,6 +1213,7 @@ export async function findOwnedSonarrImport(input: {
     if (!matches) continue;
     parents.push({
       parent: { kind: 'fix', id: f.id },
+      ...(f.targetScope === 'season' ? { marked: markedDownloadIds(f.actionsTaken) } : {}),
       eligible:
         f.reason === 'wrong_content' &&
         f.pathTaken === 'delete_search' &&
@@ -1255,6 +1258,12 @@ export async function findOwnedSonarrImport(input: {
     input.arr.read.sonarr.getSeriesReleaseHistory(item.arrItemId),
     input.arr.read.sonarr.getQueue(item.arrItemId),
   ]);
+  // A season Fix does not wait for a download it marked failed itself. Sonarr leaves that in its queue, so a missing
+  // episode stuck in it is for Force Search to look at, as without the Fix (DESIGN-055 D-07, OP1572).
+  const ofTarget = queue.filter((r) => r.episodeId === target.id);
+  const given = !target.hasFile && ofTarget.length > 0 && ofTarget.every((r) => ['stuck', 'failed'].includes(queueRecordState(r)));
+  parents = parents.filter((p) => !(given && p.marked && ofTarget.every((r) => r.downloadId && p.marked!.includes(r.downloadId))));
+  if (!parents.length) return null;
   // Status is read-only: an ordinary/foreign/missing-anchor request must not become an unguarded new search.
   const relevantQueue = queue.filter(
     (r) =>

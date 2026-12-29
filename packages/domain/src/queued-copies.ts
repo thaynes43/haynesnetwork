@@ -73,9 +73,10 @@ export interface PackStuck {
 
 /**
  * D-15 (OP1572) — what a download still holds in the queue besides the episodes a Fix is for. `coming`: the download is
- * neither marked nor removed for these, because the copy is moving or stopped, or its record names no episode. `stuck`:
- * missing episodes whose copy here is finished but not added; the download is marked, and they are searched for too. An
- * episode that has a file, or another copy in the queue, loses nothing and is in neither.
+ * neither marked nor removed for these, because the copy is moving or stopped (null: its record names no episode).
+ * `stuck`: missing episodes whose copy here is finished but not added; the download is marked, and they are searched for
+ * too. An episode that has a file, or another copy in the queue, loses nothing and is in neither, and a stuck record that
+ * names no episode of the show stops nothing.
  */
 export function restOfDownload(
   copies: QueuedCopies,
@@ -88,8 +89,8 @@ export function restOfDownload(
   for (const [id, state] of (downloadId ? copies.holds.get(downloadId) : undefined) ?? []) {
     if (id !== null && own.includes(id)) continue;
     const child = children.find((c) => c.arrChildId === id);
-    if (state === 'copy' || !child) coming.push(id);
-    else if (!child.hasFile && !copies.episodes.has(child.arrChildId)) {
+    if (state === 'copy') coming.push(id);
+    else if (child && !child.hasFile && !copies.episodes.has(child.arrChildId)) {
       stuck.push({ episodeId: child.arrChildId, label: child.label, seasonNumber: child.seasonNumber, search: child.monitored && hasAired(child) });
     }
   }

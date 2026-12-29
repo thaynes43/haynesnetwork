@@ -998,7 +998,7 @@ describe('the language-aware Wrong language over embedded Postgres (DESIGN-055 D
       it.each([
         { what: 'on its way', other: {} },
         { what: 'stopped', other: { status: 'paused' } },
-        { what: 'in a record that names no episode', other: { ...STUCK, episodeId: null } },
+        { what: 'on its way in a record that names no episode', other: { episodeId: null } },
       ])("leaves the file's download alone while another episode's copy in it is $what", async ({ other }) => {
         const half = queued({ episodeId: E12.id, downloadId: 'dl-pt', ...other });
         const shown = await preview(stubArr({ queue: () => [half] }));
@@ -1027,8 +1027,8 @@ describe('the language-aware Wrong language over embedded Postgres (DESIGN-055 D
         expect(await run(stubArr({ queue: () => [half], grabStatus: 404 }))).toMatchObject({ grabbedRelease: null, grabBlocked: false, mayFindOldRelease: true });
       });
 
-      it('a stuck copy of an episode that has a file does not count: the download is blocked as before', async () => {
-        const arr = stubArr({ queue: () => [queued({ episodeId: E12.id, downloadId: 'dl-pt', ...STUCK })] });
+      it.each([{ what: 'of an episode that has a file', episodeId: E12.id }, { what: 'whose record names no episode', episodeId: null }])('a stuck copy $what does not count: the download is blocked as before', async ({ episodeId }) => {
+        const arr = stubArr({ queue: () => [queued({ episodeId, downloadId: 'dl-pt', ...STUCK })] });
         const result = await run(arr);
         expect(result).toMatchObject({ grabBlocked: true, fileRemoved: true, grabbedRelease: expect.stringContaining('Kitsune') });
         expect(result).not.toHaveProperty('alsoSearched');
@@ -1049,6 +1049,7 @@ describe('the language-aware Wrong language over embedded Postgres (DESIGN-055 D
         expect(searches(arr)).toEqual([[E12.id]]);
         const fix = await steps(result.id);
         expect(fix.actionsTaken).toContainEqual(expect.objectContaining({ step: 'search_others', ok: true, episodes: [{ episodeId: E12.id, label: expect.stringMatching(/^S01E12/) }] }));
+        expect(fix.actionsTaken).toContainEqual(expect.objectContaining({ step: 'mark_failed', ok: true, downloadId: 'dl-pt' }));
         // It is not the Fix's own search: a Language Replace is followed by its grab.
         expect(fix.actionsTaken.some((a) => a.step === 'trigger_search')).toBe(false);
         await t.db.delete(fixRequests);
