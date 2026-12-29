@@ -36,7 +36,7 @@ import {
   type ProgressSource,
   type SearchProgressInput,
 } from '@/components/action-progress';
-import { AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue, SearchLeftOutEpisodes, SeasonLeftOut } from './queued-download';
+import { AlsoSearched, AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue, SearchLeftOutEpisodes, SeasonLeftOut } from './queued-download';
 import { RepairGuide, type GuidePlayTarget, type GuideRemapStart } from './repair-guide';
 import { titleFlagText } from '@/lib/remap-guide';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
@@ -118,6 +118,10 @@ interface DoneState {
   /** DESIGN-005 D-15 (OP1563) — a season Fix's episodes with a new copy already found, and any pack left unblocked. */
   leftOut?: LeftOutEpisode[];
   packKept?: string[];
+  /** OP1572 — the other missing episodes of a blocked download, searched for too (or not, when that failed). */
+  alsoSearched?: string[];
+  notAlsoSearched?: string[];
+  packNotSearched?: string[];
   /** What "Search again" on a season left out (DESIGN-005 D-17, OP1563). */
   searchedAgain?: SearchLeftOut;
   /** The grain submitted — the "Search again" retry re-issues a search on it. */
@@ -185,6 +189,9 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, onSearched
         fileRemoved: result.fileRemoved,
         leftOut: result.leftOut,
         packKept: result.packKept,
+        alsoSearched: result.alsoSearched,
+        notAlsoSearched: result.notAlsoSearched,
+        packNotSearched: result.packNotSearched,
         searchInput: grainOf(variables),
       });
     },
@@ -329,6 +336,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, onSearched
           </p>
           {done.targetLabel ? <p className="muted">Target: {done.targetLabel}</p> : null}
           <SeasonLeftOut mediaItemId={item.id} leftOut={retried || onItsWay ? undefined : done.leftOut} packKept={done.packKept} />
+          <AlsoSearched done={done} />
           {isSubtitlePath ? (
             <p className="muted">
               Subtitle downloads finish on their own — nothing else to watch here.

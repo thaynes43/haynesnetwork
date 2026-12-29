@@ -21,7 +21,7 @@ import {
   type SearchPlanDownload,
   type StoppedDownload,
 } from '@/lib/force-search-guide';
-import { leftOutLines, packKeptText, type LeftOutEpisode } from '@/lib/repair-guide';
+import { alsoSearchedLines, leftOutLines, packKeptText, type LeftOutEpisode } from '@/lib/repair-guide';
 import { ticketComposeHref } from '@/lib/ticket-compose-link';
 import { SLOW_POLL_MS, type SearchProgressInput } from '@/components/action-progress';
 
@@ -135,6 +135,19 @@ export function SeasonLeftOut({
     <>
       <LeftOutEpisodes mediaItemId={mediaItemId} leftOut={leftOut} />
       {kept ? <p className="muted">{kept}</p> : null}
+    </>
+  );
+}
+
+/** DESIGN-005 D-15 (OP1572) — the other missing episodes of a blocked download that a finished Fix searched for too. */
+export function AlsoSearched({ done }: { done: { alsoSearched?: string[]; notAlsoSearched?: string[]; packNotSearched?: string[] } }) {
+  return (
+    <>
+      {alsoSearchedLines(done).map((line) => (
+        <p key={line} className="muted" data-testid="fix-also-searched">
+          {line}
+        </p>
+      ))}
     </>
   );
 }

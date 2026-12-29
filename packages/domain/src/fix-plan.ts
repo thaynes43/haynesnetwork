@@ -5,13 +5,14 @@
 //
 // The plan covers Sonarr and Radarr only (ADR-109 C-11: Lidarr keeps today's Fix). It applies the remedies that are on:
 // `replacement_preview` reads the release list before any delete; `season_guard` holds back packs and shows an
-// episode Fix's pack cost. With both off there is no plan, and Fix runs exactly as before.
+// episode Fix's pack cost. With both off there is no plan, and Fix runs exactly as before, but for one case: an episode
+// whose download still has another one in the queue is planned here whichever are on (DESIGN-005 D-15 rule 5).
 import { createHash } from 'node:crypto';
 import { mediaItems, type ArrKind, type DbClient, type FixReason } from '@hnet/db';
 import { eq } from 'drizzle-orm';
 import { ArrError, type ArrRelease, type ArrReleaseHistoryRecord } from '@hnet/arr';
 import { FixRateLimitError, FixRefusedError, FixTargetRequiredError, LedgerItemTombstonedError, NotFoundError } from './errors';
-import { assertFixAllowed } from './fix-requests';
+import { assertFixAllowed, openWorkWaitsFor } from './fix-requests';
 import { resolveDb } from './db-client';
 import type { ArrClientBundle } from './arr-clients';
 import { guardArrCall, hasAired, listMediaChildren, type MediaChildTarget } from './media-children';
@@ -22,6 +23,7 @@ import {
   checkReplacement,
   fileGrab,
   latestGrabsByEpisode,
+  normalizeReleaseName,
   packCost,
   releaseCoversEpisode,
   splitSeasonByDownload,
@@ -36,10 +38,13 @@ import {
   episodesHeldBy,
   leftOutStates,
   needsRedownloadSetting,
+  queuedLabels,
   readQueuedCopies,
   refuseUnplacedCopy,
+  restOfDownload,
   seasonCopiesRefusal,
   withJustGrabbed,
+  type PackStuck,
   type QueuedCopies,
 } from './queued-copies';
 import type { RepairGuideRemedies } from './repair-guide-settings';
@@ -84,6 +89,10 @@ export interface PlanGrab {
   grabId: number;
   sourceTitle: string | null;
   releaseSource: string | null;
+  /** One episode only: its download, looked for in the queue once more right before the mark (OP1572). */
+  downloadId?: string | null;
+  /** Every episode it was grabbed for, which the *arr's own Redownload Failed searches after the mark (D-25). */
+  grabbedEpisodeIds?: number[];
 }
 
 export interface BlocklistPlan {
@@ -98,6 +107,8 @@ export interface BlocklistPlan {
   hadFile?: boolean;
   /** Season guard: the other on-disk episodes this download also backs; blocking it costs them too. */
   packCost: PlanEpisode[];
+  /** Missing episodes with a stuck copy in this download (DESIGN-005 D-15, OP1572), searched for too when `search`. Absent when none. */
+  packStuck?: PackStuck[];
   digest: string;
 }
 
@@ -112,6 +123,13 @@ export interface DeletePlan {
   insteadOfPack: boolean;
   /** Season guard: the other on-disk episodes the episode's pack backs (what blocking it instead would cost). */
   packCost: PlanEpisode[];
+  /**
+   * One episode only: what the file's own download still holds in the queue, so the download is not marked and only the
+   * file is replaced (DESIGN-005 D-15, OP1572). Absent when there is no such download.
+   */
+  packQueued?: string[];
+  /** With `packQueued`: the grab that is not marked, for the record. */
+  grab?: PlanGrab;
   digest: string;
 }
 
@@ -163,6 +181,8 @@ export interface SeasonPlan {
   refused: SeasonDelete[];
   /** The episodes the Fix searches after acting (before the D-25 Redownload Failed check). */
   searchEpisodeIds: number[];
+  /** Missing episodes with a stuck copy in a marked download, which that search does not cover (OP1572). Absent when none. */
+  packStuck?: PackStuck[];
   /** Every on-disk episode of the season was chosen: the search is today's SeasonSearch. */
   wholeSeason: boolean;
   /** Whether the plan does anything at all. */
@@ -415,7 +435,7 @@ export async function planFixWithEpisodes(
     const plan = await planSeason(input, item.arrItemId, resolved.seasonNumber!, children, history, latest, copies);
     return { plan, children, copies };
   }
-  return { plan: await planEpisode(input, item.arrItemId, resolved.targetChildId!, children, history, latest), children };
+  return { plan: await planEpisode(input, item.arrItemId, resolved.targetChildId!, children, history, latest, known), children };
 }
 
 async function planMovie(input: PlanFixInput, movieId: number): Promise<FixPlan> {
@@ -478,14 +498,16 @@ function episodeRef(children: readonly MediaChildTarget[], episodeId: number): P
  * mark or a delete can only cost that copy. Refused before anything is written. A queue that cannot be read throws
  * ArrUpstreamError, so the Fix writes nothing then either. A failed or import-blocked download does not hold a Fix up; a
  * paused or stalled one does, but as its own answer, because waiting does not end it. A Fix asks twice: when it starts,
- * and right before its row is written, because planning can take a minute.
+ * and right before its row is written, because planning can take a minute. Returns what it read, or null for a target
+ * whose queue does not matter.
  */
 export async function assertNoCopyOnItsWay(
   arr: Pick<ArrClientBundle, 'read'>,
   target: { arrKind: ArrKind; arrItemId: number; scope: FixScope; episodeId: number | null },
-): Promise<void> {
-  if (target.arrKind !== 'sonarr' || target.scope !== 'episode' || target.episodeId === null) return;
-  const state = (await readQueuedCopies(arr, target.arrItemId)).episodes.get(target.episodeId);
+): Promise<QueuedCopies | null> {
+  if (target.arrKind !== 'sonarr' || target.scope !== 'episode' || target.episodeId === null) return null;
+  const copies = await readQueuedCopies(arr, target.arrItemId);
+  const state = copies.episodes.get(target.episodeId);
   if (state === 'on_its_way') {
     throw new FixRefusedError(
       'on_its_way',
@@ -498,6 +520,22 @@ export async function assertNoCopyOnItsWay(
       'A new copy of this episode was found, but its download has stopped, so nothing was changed. Staff can get it going again.',
     );
   }
+  return copies;
+}
+
+/**
+ * D-15 (OP1572) — a download is left alone, for staff, while another open Fix or repair waits for a missing episode whose
+ * stuck copy it holds. Read-only, and refused before anything is written.
+ */
+export async function refuseStuckForOthers(db: DbClient | undefined, mediaItemId: string, stuck: readonly PackStuck[] | undefined): Promise<void> {
+  if (!stuck || stuck.length === 0) return;
+  const waited = await openWorkWaitsFor({ db, mediaItemId, episodes: stuck });
+  if (waited.size === 0) return;
+  const labels = stuck.filter((e) => waited.has(e.episodeId)).map((e) => e.label);
+  throw new FixRefusedError(
+    'nothing_safe',
+    `The download this came from also holds ${labels.join(', ')}, which ${labels.length === 1 ? 'is' : 'are'} being repaired, so nothing was changed. Staff can take a look.`,
+  );
 }
 
 /** Whether a season plan would act on an episode whose copy turned up after the plan was read. */
@@ -534,6 +572,90 @@ export function grabsBehindFiles(
   return out;
 }
 
+async function readEpisodeFile(input: PlanFixInput, seriesId: number, target: MediaChildTarget): Promise<FileRecord | null> {
+  if (target.episodeFileId === null || target.episodeFileId <= 0) return null;
+  const files = await guardArrCall(`sonarr GET /episodefile?seriesId=${seriesId}`, () =>
+    input.arr.read.sonarr.listEpisodeFileReleases(seriesId),
+  );
+  return files.find((f) => f.id === target.episodeFileId) ?? null;
+}
+
+/** The Replacement Preview for one episode's file: what the *arr would take once it is gone. */
+async function episodeReplacement(input: PlanFixInput, target: MediaChildTarget, current: CurrentFileIdentity): Promise<PlanReplacement> {
+  const releases = await releasesFor(input, `sonarr:episode:${target.arrChildId}`, () =>
+    guardArrCall(`sonarr GET /release?episodeId=${target.arrChildId}`, () =>
+      input.arr.read.sonarr.listEpisodeReleases(target.arrChildId),
+    ),
+  );
+  const check = checkReplacement(current, releases, {
+    covers: (r) =>
+      target.seasonNumber === null || target.episodeNumber === null
+        ? true
+        : releaseCoversEpisode(r, { seasonNumber: target.seasonNumber, episodeNumber: target.episodeNumber }),
+    episodeOfPack: true,
+  });
+  return {
+    verdict: check.verdict,
+    candidate: check.candidate ? planRelease(check.candidate) : null,
+    basis: check.basis,
+  };
+}
+
+/**
+ * DESIGN-005 D-15 (OP1572) — the file's own download still has another episode's copy coming, so it is neither marked nor
+ * removed: only the file goes, and the episode is searched by id. Nothing keeps the old release from that search then, so
+ * the Replacement Preview always runs here, whichever guards are on: the file goes only when the *arr would take a
+ * different release. Its own queue check is in that answer: it turns down whatever is no better than the queued download.
+ */
+async function planBesideQueuedPack(
+  input: PlanFixInput,
+  seriesId: number,
+  target: MediaChildTarget,
+  children: readonly MediaChildTarget[],
+  history: readonly ArrReleaseHistoryRecord[],
+  grab: PlanGrab,
+  packQueued: string[],
+): Promise<DeletePlan> {
+  const file = await readEpisodeFile(input, seriesId, target);
+  if (!file || children.some((c) => c.arrChildId !== target.arrChildId && c.episodeFileId === file.id)) {
+    throw new FixRefusedError(
+      'nothing_safe',
+      `Its download still holds ${packQueued.join(', ')} in the download queue, and ${file ? 'its file holds another episode too' : 'its file could not be read'}, so nothing was changed. Staff can take a look.`,
+    );
+  }
+  const replacement = await episodeReplacement(input, target, fileIdentity(file, history));
+  // The download's own name too: a pack's files are often recorded under names of their own.
+  if (replacement.verdict === 'ok' && sameReleaseName(grab.sourceTitle, replacement.candidate?.title)) {
+    replacement.verdict = 'same_release';
+    replacement.basis = 'name';
+  }
+  return {
+    kind: 'delete',
+    scope: 'episode',
+    targetLabel: target.label,
+    file: planFile(file),
+    replacement,
+    insteadOfPack: false,
+    packCost: [],
+    packQueued,
+    grab,
+    digest: planDigest({ kind: 'delete', fileId: file.id, verdict: replacement.verdict, packQueued: true }),
+  };
+}
+
+const sameReleaseName = (a: string | null | undefined, b: string | null | undefined): boolean =>
+  !!a && !!b && normalizeReleaseName(a) !== '' && normalizeReleaseName(a) === normalizeReleaseName(b);
+
+/** Every episode a download was grabbed for. */
+function grabbedFor(history: readonly ArrReleaseHistoryRecord[], downloadId: string): number[] {
+  const ids = history.flatMap((h) => (h.eventType === 'grabbed' && h.downloadId === downloadId && h.episodeId !== null ? [h.episodeId] : []));
+  return [...new Set(ids)].sort((a, b) => a - b);
+}
+
+/** The part of a digest for the other episodes a plan searches for. */
+export const stuckDigest = (stuck: readonly PackStuck[]) =>
+  stuck.length > 0 ? { others: stuck.filter((e) => e.search).map((e) => e.episodeId).sort((a, b) => a - b) } : {};
+
 async function planEpisode(
   input: PlanFixInput,
   seriesId: number,
@@ -541,11 +663,23 @@ async function planEpisode(
   children: readonly MediaChildTarget[],
   history: readonly ArrReleaseHistoryRecord[],
   latest: ReadonlyMap<number, EpisodeGrab>,
+  known: QueuedCopies | undefined,
 ): Promise<FixPlan> {
   const target = children.find((c) => c.arrChildId === episodeId);
   if (!target) throw new NotFoundError(`sonarr episode ${episodeId} not found on live series ${seriesId}`);
   const onDisk = children.filter((c) => c.hasFile).map((c) => c.arrChildId);
   const own = fileGrab(history, { episodeId, fileId: target.episodeFileId });
+  const planGrab: PlanGrab | null =
+    own.state === 'known'
+      ? { grabId: own.grab.grabId, sourceTitle: own.grab.sourceTitle, releaseSource: own.grab.releaseSource, downloadId: own.grab.downloadId }
+      : null;
+  let packStuck: PackStuck[] = [];
+  if (planGrab?.downloadId) {
+    const { coming, stuck } = restOfDownload(await readQueuedCopies(input.arr, seriesId, known), planGrab.downloadId, [episodeId], children);
+    if (coming.length > 0) return planBesideQueuedPack(input, seriesId, target, children, history, planGrab, queuedLabels(coming, children));
+    packStuck = stuck;
+    if (stuck.length > 0) planGrab.grabbedEpisodeIds = grabbedFor(history, planGrab.downloadId);
+  }
   const shared =
     input.remedies.season_guard && own.grab ? packCost(grabsBehindFiles(history, latest, children), onDisk, episodeId) : [];
   const insteadOfPack = shared.length > 0 && input.replaceFile === true;
@@ -553,10 +687,8 @@ async function planEpisode(
   const cost = own.state === 'known' ? shared : [];
 
   if (own.state !== 'no_record' && !insteadOfPack) {
-    const planGrab: PlanGrab | null =
-      own.state === 'known'
-        ? { grabId: own.grab.grabId, sourceTitle: own.grab.sourceTitle, releaseSource: own.grab.releaseSource }
-        : null;
+    // With other episodes on disk in it the person may still choose not to block the pack, so the Fix itself asks then.
+    if (cost.length === 0) await refuseStuckForOthers(input.db, input.mediaItemId, packStuck);
     return {
       kind: 'blocklist',
       scope: 'episode',
@@ -565,38 +697,15 @@ async function planEpisode(
       grabState: own.state,
       hadFile: target.hasFile,
       packCost: cost.map((id) => episodeRef(children, id)),
-      digest: planDigest({ kind: 'blocklist', grabId: planGrab?.grabId ?? null, packCost: cost }),
+      ...(packStuck.length > 0 ? { packStuck } : {}),
+      digest: planDigest({ kind: 'blocklist', grabId: planGrab?.grabId ?? null, packCost: cost, ...stuckDigest(packStuck) }),
     };
   }
 
   // The delete path: no grab history, or the person chose to replace just this episode instead of blocking its pack.
-  let file: FileRecord | null = null;
-  if (target.episodeFileId !== null && target.episodeFileId > 0) {
-    const files = await guardArrCall(`sonarr GET /episodefile?seriesId=${seriesId}`, () =>
-      input.arr.read.sonarr.listEpisodeFileReleases(seriesId),
-    );
-    file = files.find((f) => f.id === target.episodeFileId) ?? null;
-  }
-  let replacement = UNCHECKED;
-  if (file && input.remedies.replacement_preview) {
-    const releases = await releasesFor(input, `sonarr:episode:${episodeId}`, () =>
-      guardArrCall(`sonarr GET /release?episodeId=${episodeId}`, () =>
-        input.arr.read.sonarr.listEpisodeReleases(episodeId),
-      ),
-    );
-    const check = checkReplacement(fileIdentity(file, history), releases, {
-      covers: (r) =>
-        target.seasonNumber === null || target.episodeNumber === null
-          ? true
-          : releaseCoversEpisode(r, { seasonNumber: target.seasonNumber, episodeNumber: target.episodeNumber }),
-      episodeOfPack: true,
-    });
-    replacement = {
-      verdict: check.verdict,
-      candidate: check.candidate ? planRelease(check.candidate) : null,
-      basis: check.basis,
-    };
-  }
+  const file = await readEpisodeFile(input, seriesId, target);
+  const replacement =
+    file && input.remedies.replacement_preview ? await episodeReplacement(input, target, fileIdentity(file, history)) : UNCHECKED;
   return {
     kind: 'delete',
     scope: 'episode',
@@ -653,6 +762,7 @@ async function planSeason(
   const noRecord: PlanEpisode[] = [];
   const deletes: SeasonDelete[] = [];
   const refused: SeasonDelete[] = [];
+  const stuckIn = new Map<number, PackStuck>();
   let searchEpisodeIds: number[] = [];
   let mode: SeasonPlan['mode'];
 
@@ -661,12 +771,7 @@ async function planSeason(
     const candidates = split.markable.flatMap((d) => {
       const episodeIds = left(d.episodeIds);
       if (episodeIds.length === 0) return [];
-      const grabbed = new Set<number>(d.episodeIds);
-      if (d.downloadId) {
-        for (const h of history) {
-          if (h.eventType === 'grabbed' && h.downloadId === d.downloadId && h.episodeId !== null) grabbed.add(h.episodeId);
-        }
-      }
+      const grabbed = new Set<number>([...d.episodeIds, ...(d.downloadId ? grabbedFor(history, d.downloadId) : [])]);
       return [{ ...d, episodeIds, grabbedEpisodeIds: [...grabbed].sort((a, b) => a - b) }];
     });
     const config = candidates.some((d) => needsRedownloadSetting(d, copies))
@@ -678,9 +783,11 @@ async function planSeason(
         heldBack.push({ sourceTitle: d.sourceTitle, chosen: d.episodeIds.map(ref), others: coming.map((id) => ({ ...ref(id), state: copies.get(id) })), copyFound: true });
         continue;
       }
+      for (const e of restOfDownload(queued, d.downloadId, d.episodeIds, children).stuck) stuckIn.set(e.episodeId, e);
       marks.push({
         grabId: d.grabId,
         downloadKey: d.downloadKey,
+        downloadId: d.downloadId,
         sourceTitle: d.sourceTitle,
         releaseSource: d.releaseSource,
         episodes: d.episodeIds.map(ref),
@@ -748,6 +855,8 @@ async function planSeason(
     const kept = new Set(heldForCopy.flatMap((h) => h.chosen.map((e) => e.episodeId)));
     searchEpisodeIds = wanted.map((c) => c.arrChildId).filter((id) => !kept.has(id));
   }
+  await refuseStuckForOthers(input.db, input.mediaItemId, [...stuckIn.values()]);
+  const packStuck = [...stuckIn.values()].filter((e) => (actedOnAll ? e.seasonNumber !== seasonNumber || !e.search : !searchEpisodeIds.includes(e.episodeId)));
   const actionable = onlyMissing || (mode === 'blocklist' ? marks.length > 0 : deletes.length > 0);
   return {
     kind: 'season',
@@ -762,6 +871,7 @@ async function planSeason(
     deletes,
     refused,
     searchEpisodeIds,
+    ...(packStuck.length > 0 ? { packStuck } : {}),
     wholeSeason: actedOnAll,
     actionable,
     digest: planDigest({
@@ -771,6 +881,7 @@ async function planSeason(
       deletes: deletes.map((d) => d.file.fileId).sort((a, b) => a - b),
       search: actedOnAll ? 'season' : [...searchEpisodeIds].sort((a, b) => a - b),
       ...(leftOut.length > 0 ? { leftOut: leftOut.map((e) => e.episodeId) } : {}),
+      ...stuckDigest(packStuck),
     }),
   };
 }

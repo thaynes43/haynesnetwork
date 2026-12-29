@@ -53,6 +53,9 @@ import {
   goneLinesFor,
   heldBackText,
   languageUnblockedText,
+  packQueuedText,
+  packStaysWith,
+  packStuckLines,
   joinServerNames,
   languagePlans,
   orderPlayTargets,
@@ -79,7 +82,7 @@ import {
   type SearchProgressInput,
 } from '@/components/action-progress';
 import { EpisodeRemap } from './episode-remap';
-import { AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue, LeftOutEpisodes, SearchLeftOutEpisodes, SeasonLeftOut } from './queued-download';
+import { AlsoSearched, AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue, LeftOutEpisodes, SearchLeftOutEpisodes, SeasonLeftOut } from './queued-download';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
 export type { GuideRemedies };
@@ -139,6 +142,10 @@ interface DoneState {
   /** DESIGN-005 D-15 (OP1563) — a season Fix's episodes with a new copy already found, and any pack left unblocked. */
   leftOut?: LeftOutEpisode[];
   packKept?: string[];
+  /** OP1572 — the other missing episodes of a blocked download, searched for too (or not, when that failed). */
+  alsoSearched?: string[];
+  notAlsoSearched?: string[];
+  packNotSearched?: string[];
   /** What "Search again" on a season left out (DESIGN-005 D-17, OP1563). */
   searchedAgain?: SearchLeftOut;
 }
@@ -358,6 +365,9 @@ export function RepairGuide({
         mayFindOldRelease: result.mayFindOldRelease,
         leftOut: result.leftOut,
         packKept: result.packKept,
+        alsoSearched: result.alsoSearched,
+        notAlsoSearched: result.notAlsoSearched,
+        packNotSearched: result.packNotSearched,
         searchInput: grainOf(variables),
       });
       setStep('done');
@@ -1084,13 +1094,13 @@ export function RepairGuide({
                   setPackChoice(c);
                 }}
                 reason={reason}
-                askStaffHref={(subject, note) =>
+                askStaffHref={(subject, note, category) =>
                   ticketComposeHref({
                     mediaItemId: item.id,
                     episodeId: effectiveTarget?.scope === 'episode' ? effectiveTarget.childId : null,
                     subject,
                     note,
-                    category: 'audio',
+                    category,
                   })
                 }
               />
@@ -1192,6 +1202,7 @@ export function RepairGuide({
             </p>
             {done.targetLabel ? <p className="muted">Target: {done.targetLabel}</p> : null}
             <SeasonLeftOut mediaItemId={item.id} leftOut={retried || onItsWay ? undefined : done.leftOut} packKept={done.packKept} />
+            <AlsoSearched done={done} />
             {isSubtitlePath ? (
               <p className="muted">Subtitle downloads finish on their own.</p>
             ) : (
@@ -1282,7 +1293,7 @@ function PlanView({
   packChoice: 'replace' | 'block';
   onPackChoice: (choice: 'replace' | 'block') => void;
   reason: FixReasonName;
-  askStaffHref: (subject: string, note: string) => string;
+  askStaffHref: (subject: string, note: string, category: 'audio' | 'playback' | 'quality' | 'other') => string;
 }) {
   const packChooser = (others: ReadonlyArray<{ label: string }>) => (
     <div className="repair-guide__callout">
@@ -1334,6 +1345,9 @@ function PlanView({
                 <span className="repair-guide__release">{plan.grab.sourceTitle ?? 'the last download'}</span>
               </li>
               <li>A search for a replacement starts right after.</li>
+              {packStuckLines(plan.packStuck).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
             </>
           ) : (
             <>
@@ -1372,7 +1386,25 @@ function PlanView({
     return (
       <div className="repair-guide__plan">
         {plan.packCost.length > 0 && remedies.season_guard ? packChooser(plan.packCost) : null}
-        {refusal === 'same_release' ? (
+        {refusal !== null && plan.packQueued ? (
+          <>
+            <h3 className="repair-guide__question">This one needs staff.</h3>
+            <div className="repair-guide__cards">{fileLine}</div>
+            <p>
+              {packQueuedText(plan.packQueued)}{' '}
+              <Link
+                href={askStaffHref(
+                  `Replace the file of ${plan.targetLabel ?? 'an episode'}`,
+                  packQueuedText(plan.packQueued),
+                  reason === 'wont_play_corrupt' ? 'playback' : reason === 'wrong_version_quality' ? 'quality' : 'other',
+                )}
+              >
+                Ask staff
+              </Link>{' '}
+              to take a look.
+            </p>
+          </>
+        ) : refusal === 'same_release' ? (
           <>
             <h3 className="repair-guide__question">That would download the same release again.</h3>
             <div className="repair-guide__cards">
@@ -1418,7 +1450,7 @@ function PlanView({
             )}
             {plan.file ? (
               <p className="muted">
-                {plan.insteadOfPack
+                {plan.insteadOfPack || plan.packQueued
                   ? 'Only this episode’s file is removed and searched again. The pack stays.'
                   : 'There is no download record to block, so the file is removed and searched again.'}
               </p>
@@ -1443,11 +1475,15 @@ function PlanView({
       const what = plan.targetLabel ?? 'this movie';
       return (
         <div className="repair-guide__plan">
-          <h3 className="repair-guide__question">No release with {name} audio is available.</h3>
+          <h3 className="repair-guide__question">
+            {plan.queueKeepsOut ? 'This one needs staff.' : `No release with ${name} audio is available.`}
+          </h3>
           {fileCard ? <div className="repair-guide__cards">{fileCard}</div> : null}
           <p>
             Nothing was removed.{' '}
-            {plan.languageReleases > 0
+            {plan.queueKeepsOut && plan.packQueued
+              ? `A release with ${name} audio is there, but the download this file came from still has ${andList(plan.packQueued)} in the download queue, which keeps it out for now.`
+              : plan.languageReleases > 0
               ? `${plan.languageReleases === 1 ? 'One release names' : `${plan.languageReleases} releases name`} ${name}, but the library’s rules turn ${plan.languageReleases === 1 ? 'it' : 'them'} down for ${what}.`
               : `None of the sites lists a release of ${what} with ${name} audio.`}{' '}
             Staff can look further:{' '}
@@ -1455,6 +1491,7 @@ function PlanView({
               href={askStaffHref(
                 `${name} audio for ${plan.targetLabel ?? 'a movie'}`,
                 `The file has no ${name} audio, and no release with ${name} audio could replace it from the app.`,
+                'audio',
               )}
             >
               Ask staff
@@ -1482,9 +1519,9 @@ function PlanView({
             </div>
           ) : null}
         </div>
-        {plan.packKept.length > 0 ? (
+        {packStaysWith(plan) ? (
           <p className="muted">
-            This file came in a pack that also holds {plan.packKept.map((e) => e.label).join(', ')}, so the pack stays
+            This file came in a pack that also holds {packStaysWith(plan)}, so the pack stays
             and only this file is replaced.
           </p>
         ) : plan.redownloadKept ? (
@@ -1495,6 +1532,11 @@ function PlanView({
         ) : !plan.grab ? (
           <p className="muted">{languageUnblockedText(plan)}</p>
         ) : null}
+        {packStuckLines(plan.packStuck).map((line) => (
+          <p key={line} className="muted">
+            {line}
+          </p>
+        ))}
       </div>
     );
   }
@@ -1519,6 +1561,9 @@ function PlanView({
               </li>
             ))}
           </ul>
+          {packStuckLines(plan.packStuck).map((line) => (
+            <p key={line}>{line}</p>
+          ))}
         </section>
       ) : null}
       {plan.deletes.length > 0 ? (

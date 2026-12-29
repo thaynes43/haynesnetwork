@@ -235,6 +235,9 @@ function stubArr(
     /** The queue's records, by how many times it was read before. */
     queue?: (reads: number) => Array<Record<string, unknown>>;
     queueStatus?: number;
+    /** Episodes with no file. */
+    missing?: number[];
+    commandStatus?: number;
     /** Replaces the first episode's grab and import records. */
     history?: Array<Record<string, unknown>>;
   } = {},
@@ -268,7 +271,7 @@ function stubArr(
     }
     if (sonarr && method === 'GET' && p === `/api/v3/series/${series.id}`) return json(series);
     if (sonarr && method === 'GET' && p === '/api/v3/episode') {
-      return json(episodes.map((e) => ({ id: e.id, seriesId: series.id, seasonNumber: 1, episodeNumber: e.episodeNumber, title: e.title, hasFile: true, monitored: true, episodeFileId: e.fileId })));
+      return json(episodes.map((e) => ({ id: e.id, seriesId: series.id, seasonNumber: 1, episodeNumber: e.episodeNumber, title: e.title, monitored: true, airDateUtc: '2026-09-01T00:00:00Z', ...(over.missing?.includes(e.id) ? { hasFile: false, episodeFileId: 0 } : { hasFile: true, episodeFileId: e.fileId }) })));
     }
     if (sonarr && method === 'GET' && p === '/api/v3/episodefile') return json(files);
     if (sonarr && method === 'GET' && p === '/api/v3/history/series') {
@@ -301,7 +304,7 @@ function stubArr(
       if ((over.grabStatus ?? 200) !== 200) return json({ message: "Couldn't find requested release in cache, try searching again" }, over.grabStatus);
       return json(body);
     }
-    if (method === 'POST' && p === '/api/v3/command') return json({ id: 77, name: (body as { name: string }).name });
+    if (method === 'POST' && p === '/api/v3/command') return json({ id: 77, name: (body as { name: string }).name }, over.commandStatus);
     if (!sonarr && method === 'GET' && p === '/api/v3/movie/1') {
       return json({ id: 1, title: 'Winner Takes the Cake', sortTitle: 'winner', year: 2025, tmdbId: 1233620, monitored: true, qualityProfileId: 1, path: '/m', tags: [], hasFile: true, movieFileId: 3, sizeOnDisk: 1, statistics: { movieFileCount: 1 }, minimumAvailability: 'released', status: 'released', isAvailable: true, added: '2026-01-01T00:00:00Z', originalLanguage: { id: 3, name: 'Spanish' } });
     }
@@ -988,6 +991,114 @@ describe('the language-aware Wrong language over embedded Postgres (DESIGN-055 D
         // The grab fails: an ordinary search runs, which nothing keeps from the old release unless it is blocked.
         const refused = await run(stubArr({ history, grabStatus: 404 }));
         expect(refused).toMatchObject({ grabbedRelease: null, grabBlocked: false, mayFindOldRelease: same });
+      });
+
+      // OP1572: the file's own download still has another episode's copy in the queue.
+      const STUCK = { status: 'completed', trackedDownloadState: 'importBlocked', trackedDownloadStatus: 'warning', sizeleft: 0 };
+      it.each([
+        { what: 'on its way', other: {} },
+        { what: 'stopped', other: { status: 'paused' } },
+        { what: 'on its way in a record that names no episode', other: { episodeId: null } },
+      ])("leaves the file's download alone while another episode's copy in it is $what", async ({ other }) => {
+        const half = queued({ episodeId: E12.id, downloadId: 'dl-pt', ...other });
+        const shown = await preview(stubArr({ queue: () => [half] }));
+        expect(shown).toMatchObject({ kind: 'language', grab: null, grabState: 'known', packKept: [], packQueued: [expect.stringMatching(/^(S01E12|another episode)/)], verdict: 'ok' });
+        const lastRead = { n: 0 };
+        await run(stubArr({ queue: (reads) => ((lastRead.n = reads), []) }));
+        await t.db.delete(fixRequests);
+        // Also when it shows up only just before the Fix would write.
+        for (const from of [0, lastRead.n]) {
+          const arr = stubArr({ queue: (reads) => (reads >= from ? [half] : []) });
+          const result = await run(arr);
+          expect(result).toMatchObject({ pathTaken: 'delete_search', grabBlocked: false, fileRemoved: true, grabbedRelease: expect.stringContaining('Kitsune') });
+          expect(arr.writes()).toEqual([`DELETE /api/v3/episodefile/${E05.fileId}`, 'POST /api/v3/release']);
+          const [fix] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, result.id));
+          expect(fix!.actionsTaken.find((a) => a.step === 'mark_failed')).toMatchObject({ skipped: true, episodes: [expect.stringMatching(/^(S01E12|another episode)/)], note: expect.stringContaining('still in the download queue') });
+          await t.db.delete(fixRequests);
+        }
+        // A plan the person saw with the download blocked is not run without it.
+        const plan = await preview(stubArr());
+        const changed = stubArr({ queue: (reads) => (reads >= lastRead.n ? [half] : []) });
+        await expect(
+          runFixRequest({ db: t.db, arr: changed.bundle, requesterId: memberId, ...e05(), reason: 'wrong_language', wantedLanguage: 'eng', planDigest: plan!.digest }),
+        ).rejects.toBeInstanceOf(FixPlanChangedError);
+        expect(changed.writes()).toEqual([]);
+        // The fallback search is not kept from the old release, and the answer says so.
+        expect(await run(stubArr({ queue: () => [half], grabStatus: 404 }))).toMatchObject({ grabbedRelease: null, grabBlocked: false, mayFindOldRelease: true });
+      });
+
+      it.each([{ what: 'of an episode that has a file', episodeId: E12.id }, { what: 'whose record names no episode', episodeId: null }])('a stuck copy $what does not count: the download is blocked as before', async ({ episodeId }) => {
+        const arr = stubArr({ queue: () => [queued({ episodeId, downloadId: 'dl-pt', ...STUCK })] });
+        const result = await run(arr);
+        expect(result).toMatchObject({ grabBlocked: true, fileRemoved: true, grabbedRelease: expect.stringContaining('Kitsune') });
+        expect(result).not.toHaveProperty('alsoSearched');
+        expect(arr.writes()).toEqual(['POST /api/v3/history/failed/501', `DELETE /api/v3/episodefile/${E05.fileId}`, 'POST /api/v3/release']);
+      });
+
+      it('a stuck copy of a missing episode: the download is blocked, and that episode is searched for too', async () => {
+        const missing = { missing: [E12.id], queue: () => [queued({ episodeId: E12.id, downloadId: 'dl-pt', ...STUCK })] };
+        const shown = await preview(stubArr(missing));
+        expect(shown).toMatchObject({ kind: 'language', grab: { grabId: 501 }, packStuck: [{ episodeId: E12.id, search: true }] });
+        const searches = (arr: ReturnType<typeof stubArr>) => arr.calls.filter((c) => c.method === 'POST' && c.path === '/api/v3/command').map((c) => (c.body as { episodeIds: number[] }).episodeIds);
+        const steps = async (id: string) => (await t.db.select().from(fixRequests).where(eq(fixRequests.id, id)))[0]!;
+
+        const arr = stubArr(missing);
+        const result = await run(arr);
+        expect(result).toMatchObject({ grabBlocked: true, fileRemoved: true, grabbedRelease: expect.stringContaining('Kitsune'), alsoSearched: [expect.stringMatching(/^S01E12/)] });
+        expect(arr.writes()).toEqual(['POST /api/v3/history/failed/501', `DELETE /api/v3/episodefile/${E05.fileId}`, 'POST /api/v3/release', 'POST /api/v3/command']);
+        expect(searches(arr)).toEqual([[E12.id]]);
+        const fix = await steps(result.id);
+        expect(fix.actionsTaken).toContainEqual(expect.objectContaining({ step: 'search_others', ok: true, episodes: [{ episodeId: E12.id, label: expect.stringMatching(/^S01E12/) }] }));
+        expect(fix.actionsTaken).toContainEqual(expect.objectContaining({ step: 'mark_failed', ok: true, downloadId: 'dl-pt' }));
+        // It is not the Fix's own search: a Language Replace is followed by its grab.
+        expect(fix.actionsTaken.some((a) => a.step === 'trigger_search')).toBe(false);
+        await t.db.delete(fixRequests);
+
+        // The grab went out, so a failed search for the other episode does not fail the Fix.
+        const half = await run(stubArr({ ...missing, commandStatus: 503 }));
+        expect(half).toMatchObject({ status: 'search_triggered', notAlsoSearched: [expect.stringMatching(/^S01E12/)] });
+        await t.db.delete(fixRequests);
+
+        // The grab is refused: the fallback search for the asked episode, and the other one's.
+        const fallback = stubArr({ ...missing, grabStatus: 404 });
+        expect(await run(fallback)).toMatchObject({ grabbedRelease: null, alsoSearched: [expect.stringMatching(/^S01E12/)] });
+        expect(searches(fallback)).toEqual([[E05.id], [E12.id]]);
+        await t.db.delete(fixRequests);
+
+        // The delete fails, but the download is blocked by then.
+        const undeleted = stubArr({ ...missing, deleteStatus: 500 });
+        await expect(run(undeleted)).rejects.toThrow();
+        expect(searches(undeleted)).toEqual([[E12.id]]);
+        const [failed] = await t.db.select().from(fixRequests);
+        expect(failed!.actionsTaken.map((a) => [a.step, a.ok ?? null]).slice(-3)).toEqual([['mark_failed', true], ['delete_file', false], ['search_others', true]]);
+        await t.db.delete(fixRequests);
+
+        // Sonarr's own Redownload Failed on: nothing is blocked, so nothing is lost or searched.
+        const kept = stubArr({ ...missing, redownloadFailed: true });
+        expect(await run(kept)).not.toHaveProperty('alsoSearched');
+        expect(searches(kept)).toEqual([]);
+        await t.db.delete(fixRequests);
+
+        // An open Fix waits for that episode: staff.
+        await t.db.insert(fixRequests).values({ requesterId: null, mediaItemId: showId, targetScope: 'episode', targetArrChildId: E12.id, reason: 'wont_play_corrupt', status: 'search_triggered' });
+        const held = stubArr(missing);
+        await expect(preview(held)).rejects.toMatchObject({ reason: 'nothing_safe', message: expect.stringContaining('is being repaired') });
+        await expect(run(held)).rejects.toMatchObject({ reason: 'nothing_safe' });
+        expect(held.writes()).toEqual([]);
+      });
+
+      it('says when only the queued download keeps a release in the language away', async () => {
+        const half = { queue: () => [queued({ episodeId: E12.id, downloadId: 'dl-pt' })] };
+        const good = (rejections: string[]) => [release({ title: 'Regular.Show.The.Lost.Tapes.S01E05.Gumball.Machine.1080p.AMZN.WEB-DL-Kitsune', releaseGroup: 'Kitsune', rejections })];
+        const inQueue = 'Release in queue is of equal or higher preference: WEBDL-1080p v1';
+        const plan = await preview(stubArr({ ...half, releases: good([inQueue, 'Existing file on disk is of equal or higher preference: WEBDL-1080p v1']) }));
+        expect(plan).toMatchObject({ verdict: 'no_language_release', candidate: null, packQueued: [expect.stringMatching(/^S01E12/)], queueKeepsOut: true });
+        resetReleaseSearchState();
+        await expect(run(stubArr({ ...half, releases: good([inQueue]) }))).rejects.toMatchObject({ reason: 'no_language_release', message: expect.stringMatching(/still holds S01E12.* in the download queue/) });
+        for (const rejections of [['Release is blocklisted'], [inQueue, 'Not enough seeders']]) {
+          resetReleaseSearchState();
+          expect(await preview(stubArr({ ...half, releases: good(rejections) }))).not.toHaveProperty('queueKeepsOut');
+        }
       });
 
       it('a fallback search after the old download was blocked cannot find it again', async () => {

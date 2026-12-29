@@ -30,7 +30,7 @@ import { consoleDomainLogger } from './domain-logger';
 import { planRollupSearch, sendRollupSearch, type RollupSearch, type SearchLeftOutEpisode, type UnplacedDownload } from './rollup-search';
 import type { QueuedCopies } from './queued-copies';
 import { getRepairGuideRemedies } from './repair-guide-settings';
-import { queueAwareEligible, runQueueAwareForceSearch, type ForceSearchDownload, type ForceSearchOutcome } from './queue-aware-search';
+import { queueAwareEligible, runQueueAwareForceSearch, type ForceSearchDownload, type ForceSearchOutcome, type FreedFix } from './queue-aware-search';
 
 export interface RunForceSearchInput {
   /** PLAN-077 P7 — the Seerr issue the guide was opened from (kept only when it is open and on this title). */
@@ -179,8 +179,8 @@ const foundThere = (rollup: RollupSearch): Pick<RunForceSearchResult, 'leftOut' 
 async function searchOnce(
   input: RunForceSearchInput,
   opts: {
-    queueRemoval?: { downloadId: string | null; title: string | null; why: 'failed' | 'defect' } | null;
-    beforeSearch?: () => Promise<void>;
+    queueRemoval?: { downloadId: string | null; title: string | null; why: 'failed' | 'defect'; alsoSearch?: FreedFix[] } | null;
+    beforeSearch?: (eventId: string) => Promise<void>;
     rollup?: RollupSearch | null;
   },
 ): Promise<{ eventId: string; targetLabel: string | null; commandName: string; failedSeasons?: number[] }> {
@@ -245,7 +245,7 @@ async function searchOnce(
   input.onRecorded?.();
 
   // DESIGN-055 D-07: a failed or defective download is removed (with blocklist, skipRedownload) before the one search.
-  if (opts.beforeSearch) await opts.beforeSearch();
+  if (opts.beforeSearch) await opts.beforeSearch(eventId);
 
   // Search only — no mark-failed, no delete (ADR-008: this is the whole point).
   try {
