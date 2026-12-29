@@ -99,7 +99,7 @@ export class StubSonarr {
   /** Called between the two entries of an exchange. */
   between: (() => void) | null = null;
   /** Deletes of episode files and renames that do nothing. */
-  refuse = new Set<'delete' | 'rename' | 'remove' | 'grab' | 'copy'>();
+  refuse = new Set<'delete' | 'rename' | 'remove' | 'grab' | 'copy' | 'first_entry'>();
   /** Every write that reached Sonarr, in order. */
   sent: Array<{ what: string; body: unknown }> = [];
   bazarr = 0;
@@ -242,6 +242,7 @@ export class StubSonarr {
   private manualImport(entries: Entry[]): void {
     entries.forEach((e, i) => {
       if (this.down) return;
+      if (i === 0 && entries.length > 1 && this.refuse.has('first_entry')) return;
       if (e.path.startsWith(`${ROOT}/`)) {
         if (this.disk.has(e.path)) {
           if (e.downloadId) this.deleteFilesOf(e.episodeIds);

@@ -586,6 +586,17 @@ describe('the general failure table', () => {
     expect((await toEnd(runId)).run.state).toBe('completed');
   });
 
+  it('ends needs_staff, with nothing deleted, when the old file cannot be put back either', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    s.refuse.add('first_entry'); // Of the exchange and of the undo: the old file is on P and E has nothing.
+    const { run, attempts } = await toEnd(runId);
+    expect(run).toMatchObject({ state: 'needs_staff', outcomeReason: expect.stringContaining('could not be put back') as string });
+    expect(attempts[0]!.calls.map((c) => c.kind).filter((k) => /exchange|undo|delete/.test(k))).toEqual(['exchange', 'exchange', 'undo', 'undo']);
+    expect(s.onDisk('OLD')).toHaveLength(1);
+    expect(s.onDisk('NEW1')).toHaveLength(1);
+  });
+
   it('retries the delete of the old file after a fresh read, and tells staff after 24 hours', async () => {
     const runId = await press();
     s.refuse.add('delete');
@@ -628,6 +639,27 @@ describe('the general failure table', () => {
     expect(attempts).toHaveLength(3); // Three downloads per press.
     expect(run.outcomeReason).toContain('may be right already');
     expect(s.blocked).toHaveLength(3);
+    untouched();
+  });
+
+  it('downloads at most 5 copies for an episode in 30 days, whoever presses and however often', async () => {
+    s.releases = [1, 2, 3, 4, 5, 6, 7].map((n) => release(n, { content: content('OLD', 1_300_000, '23:03') }));
+    expect((await toEnd(await press())).attempts).toHaveLength(3);
+    const second = await toEnd(await press({ requesterId: viewer }));
+    expect(second.attempts).toHaveLength(2);
+    expect(second.run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('5 copies were already downloaded') as string });
+    expect((await toEnd(await press())).attempts).toHaveLength(0);
+    clock += 31 * 24 * 60 * MIN;
+    expect((await toEnd(await press())).attempts.length).toBeGreaterThan(0);
+    untouched();
+  });
+
+  it('gives up after 8 releases that Sonarr refuses, without a download', async () => {
+    s.releases = Array.from({ length: 12 }, (_, i) => release(i + 1));
+    s.refuse.add('grab');
+    const { run, attempts } = await toEnd(await press());
+    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: '8 releases were tried and none could be used.' });
+    expect(attempts).toHaveLength(8);
     untouched();
   });
 
