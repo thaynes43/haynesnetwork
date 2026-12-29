@@ -248,17 +248,20 @@ export function episodeFixGoesOnWhileOff({ run, current }: Pick<EpisodeFixRunRec
   if ((run.stopRequestedAt || now >= run.deadlineAt) && !exchanged) return true;
   if (run.state === 'grabbing') return current !== null && lastCall(current, 'grab') !== null;
   if (run.state === 'exchanging') return exchanged;
-  return run.state === 'cleaning' && current !== null && calls(current, 'delete_old').some((c) => c.result?.gone === true);
+  // After a stop it looks whether a person has put the old file back. The delete stays held.
+  return run.state === 'cleaning' && current !== null && (run.stopRequestedAt !== null || calls(current, 'delete_old').some((c) => c.result?.gone === true));
 }
 
 /**
- * Does this open run wait for the switch? One whose exchange a scan has undone does too: it still looks at the files on every
- * pass, but the only thing left for it to do is to exchange them again.
+ * Does this open run wait for the switch? Two more do than the ones that stand still. They look at the files on every pass, but
+ * what is left for them to do is held: to exchange again after a scan undid the exchange, and to delete the old file.
  */
 export function episodeFixWaitsForSwitch(rec: Pick<EpisodeFixRunRecord, 'run' | 'current'>, now = new Date()): boolean {
   if (!episodeFixGoesOnWhileOff(rec, now)) return true;
   const { run, current } = rec;
-  if (run.ending || run.state !== 'exchanging' || current === null) return false;
+  if (run.ending || current === null) return false;
+  if (run.state === 'cleaning') return !calls(current, 'delete_old').some((c) => c.result?.gone === true);
+  if (run.state !== 'exchanging' || run.stopRequestedAt) return false;
   const last = current.calls.filter((c) => ['exchange', 'undo', 'look', 'rescan'].includes(c.kind)).at(-1);
   const is = (side: unknown, word: Holds, path: string | null) => side === word || (side as { path?: unknown } | null | undefined)?.path === path;
   return is(last?.result?.e, 'old', run.oldPath) && is(last?.result?.p, 'new', current.stagedPath);
@@ -1403,6 +1406,8 @@ class Pass {
       await moveEpisodeFixRun({ ...this.own(), to: 'cleaning' });
       return GO;
     }
+    // A person put the old file back, or a scan did, and somebody asked for a stop: then it is not exchanged again.
+    if (sent.length > 0 && run.stopRequestedAt && e === 'old' && (p === 'new' || p === 'none')) return this.decide('stopped', 'Stopped by a person. The old file is on the episode.', false);
     if (sent.length === 0) {
       if (!this.unchanged(run, sides.e)) return this.decide('superseded', "The episode's file was replaced another way before the exchange. The old file is gone from it.");
       if (p !== 'new' || sides.p.file!.id !== staged.id) return this.decide('not_fixed', 'The spare episode no longer holds our copy. What it holds now was left alone.');

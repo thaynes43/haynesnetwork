@@ -2076,6 +2076,38 @@ describe('the low points of the second review', () => {
 });
 
 describe('a supervised run', () => {
+  /** A person exchanges the two files back in Sonarr's own screen. */
+  const putBack = () => {
+    s.put([P], s.disk.get(P_PATH)!, P_PATH);
+    s.put([E], s.disk.get(OLD_PATH)!, OLD_PATH);
+  };
+
+  it.each(['off', 'on'])('ends as stopped when a person put the old file back after the exchange and asked for a stop: switch %s', async (at) => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+    expect((await pass())!.waiting).toBe('the engine is off');
+    putBack();
+    await stopNow(runId);
+    if (at === 'on') await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
+    const { run } = await follow(runId, 5);
+    expect(run).toMatchObject({ state: 'stopped', report: null });
+    expect(swaps()).toHaveLength(1);
+    expect(s.jobs).toEqual([]);
+    untouched();
+  });
+
+  it('keeps both files when a stop is asked after the exchange with the switch off and nobody put the old one back', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+    await stopNow(runId);
+    for (let i = 0; i < 3; i += 1) await pass();
+    expect((await read(runId)).run).toMatchObject({ state: 'cleaning', finishedAt: null });
+    expect((await listPausedEpisodeFixRuns(t.db)).map((p) => p.runId)).toEqual([runId]);
+    expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
+  });
+
   it('with --max-steps=1 stops before the exchange and again before the delete, and says which step is next', async () => {
     const runId = await press();
     await before(runId, 'exchanging');

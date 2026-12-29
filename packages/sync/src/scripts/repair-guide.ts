@@ -165,7 +165,8 @@ import {
   type EpisodeFixPlan,
   type EpisodeFixRunRecord,
   episodeFixEngineOn,
-  episodeFixGoesOnWhileOff,
+  episodeFixNextStep,
+  episodeFixWaitsForSwitch,
   listPausedEpisodeFixRuns,
   listEpisodeFixRuns,
   readEpisodeFixRun,
@@ -248,8 +249,8 @@ request list too (SEERR_API_KEY); without it they leave out every episode that w
 fix-start is staff's one-press Fix (DESIGN-055 D-16, the Checked Swap): it records the run (a Fix Request, requester null)
 and changes nothing itself. The sync mode episode-fix then downloads another copy, checks it on a spare episode, swaps it
 in and deletes the old file last. It is refused while --fix-engine is off, which is the default. Off holds every
-open run where it is and lists it; fix-stop still ends one and takes its download out. fix-show prints one run and
-what it did, or the last 20 without --run; a staff run files no ticket, so its report is here and on /admin/fixes. fix-stop
+open run where it is and lists it; fix-stop still ends one and takes its download out. fix-show prints one run, its
+old file, its download client and job, the next step and what it did (docs/ops/020 is the run under supervision), or the last 20 without --run; a staff run files no ticket, so its report is here and on /admin/fixes. fix-stop
 asks a run to stop: before the swap it removes its own download and leaves the current file; after it, it finishes.
 Remedies: ${REPAIR_GUIDE_REMEDIES.join(', ')}.`;
 
@@ -1019,7 +1020,7 @@ export function formatFixPlan(plan: EpisodeFixPlan): string {
 export function formatFixRun({ run, attempts, fix, current }: EpisodeFixRunRecord, engineOn: boolean): string {
   const lines = [`${fix.targetLabel ?? `episode ${run.leadEpisodeId}`}: ${run.state}${run.outcomeReason ? `. ${run.outcomeReason}` : ''}`];
   if (!run.finishedAt) {
-    if (!engineOn && episodeFixGoesOnWhileOff({ run, current })) lines.push('The engine is off. This run still goes on, to finish or take back what it started.');
+    if (!engineOn && !episodeFixWaitsForSwitch({ run, current })) lines.push('The engine is off. This run still goes on, to finish or take back what it started.');
     else if (!engineOn) {
       const held = current?.downloadId ? ` Its download (${current.downloadId}) stays, and Activity and the clean-up do not touch it.` : '';
       lines.push(`PAUSED: the engine is off, so nothing happens until it is on.${held}${current?.calls.some((c) => c.kind === 'exchange') ? '' : ' fix-stop ends the run and removes what is its own, also while the engine is off.'}`);
@@ -1028,10 +1029,14 @@ export function formatFixRun({ run, attempts, fix, current }: EpisodeFixRunRecor
     if (run.ending) lines.push(`Ending as ${run.ending.state}, once nothing of the run is left in Sonarr: ${run.ending.reason}`);
     lines.push(`In this state since ${run.stateAt.toISOString()}; ends by ${run.deadlineAt.toISOString()} at the latest, or once its own download is gone.`);
   }
-  if (run.oldPath) lines.push(`The file it replaces: ${run.oldPath} (${run.oldSize} bytes, id ${run.oldFileId})`);
+  if (!run.finishedAt) lines.push(`NEXT STEP: ${run.stopRequestedAt && !current?.calls.some((c) => c.kind === 'exchange') ? "take the run's own download and copy out, and end" : episodeFixNextStep({ run, current })}`);
+  if (run.oldPath) lines.push(`The old file: ${run.oldPath} (${run.oldSize} bytes, Sonarr file ${run.oldFileId})`);
   if (run.stagingEpisodeIds.length > 0) lines.push(`Spare episode(s): ${run.stagingEpisodeIds.join(', ')}`);
   for (const a of attempts) {
     lines.push('', `${a.attemptNo}. ${a.releaseTitle}: ${a.outcome ?? 'now'}${a.outcomeReason ? `. ${a.outcomeReason}` : ''}`);
+    const client = a.calls.find((c) => c.kind === 'grab')?.intent.client as { id?: number; name?: string } | undefined;
+    if (client) lines.push(`   Its download: ${a.downloadId ? `job ${a.downloadId}` : 'a job not read back yet'} in ${client.name} (client ${client.id} in Sonarr)`);
+    if (a.stagedPath) lines.push(`   The copy on the spare episode: ${a.stagedPath} (${a.stagedSize} bytes)`);
     for (const c of a.calls) {
       const r = c.result as { ok?: unknown } | undefined;
       lines.push(`   ${c.at}  ${c.kind}: ${!r ? 'sent, no answer yet' : r.ok === false ? 'did not work' : 'done'}`);

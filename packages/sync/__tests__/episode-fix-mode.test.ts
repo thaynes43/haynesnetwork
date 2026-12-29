@@ -81,5 +81,24 @@ it('shows a run in plain lines', async () => {
   expect(text).toContain('S01E03 · Three: diagnosing');
   expect(text).toContain('The engine is off. This run still goes on');
   expect(text).toContain('A stop was asked for.');
-  expect(text).toContain('/tv/a.mkv (1000 bytes, id 30)');
+  expect(text).toContain('The old file: /tv/a.mkv (1000 bytes, Sonarr file 30)');
+  expect(text).toContain("NEXT STEP: take the run's own download and copy out, and end");
+});
+
+it('shows the download client, the job and the next step, with the paths as they are', async () => {
+  const rec = await readEpisodeFixRun({ db: t.db, runId });
+  const attempt = {
+    attemptNo: 1,
+    releaseTitle: 'Some.Show.S01E03-NEW',
+    outcome: null,
+    outcomeReason: null,
+    downloadId: 'SABnzbd_nzo_x',
+    stagedPath: '/tv/Some Show/S01E05.mkv',
+    stagedSize: 2000,
+    calls: [{ id: 'grab-1', kind: 'grab', at: '2026-12-29T12:00:00Z', intent: { client: { id: 1, name: 'SABnzbd' } }, result: { ok: true } }],
+  } as unknown as (typeof rec.attempts)[number];
+  const text = formatFixRun({ ...rec, run: { ...rec.run, stopRequestedAt: null, state: 'exchanging' }, attempts: [attempt], current: attempt }, true);
+  expect(text).toContain('NEXT STEP: THE EXCHANGE');
+  expect(text).toContain('Its download: job SABnzbd_nzo_x in SABnzbd (client 1 in Sonarr)');
+  expect(text).toContain('The copy on the spare episode: /tv/Some Show/S01E05.mkv (2000 bytes)');
 });
