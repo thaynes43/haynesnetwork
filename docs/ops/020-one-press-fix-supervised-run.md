@@ -1,6 +1,6 @@
 # OPS-020: One-press Fix, one episode under supervision
 
-- **Status:** Draft (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added; the copy commands and the needed image corrected after the first live run; `fix-open` and what other downloads do to a run added after that). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). The first live run, on v0.133.1, was stopped before another grab; the old file was not touched. No live run has been completed yet.
+- **Status:** Draft (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added; the copy commands and the needed image corrected after the first live run; `fix-open` and what other downloads do to a run added after that; the conditions for a schedule and for the button in section 7 after that). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). The first live run, on v0.133.1, was stopped before another grab; the old file was not touched. No live run has been completed yet.
 - **Scope:** the first live replacements, one episode at a time, with a person watching each step. No schedule and no button uses this.
 - **Normative basis:** ADR-130, DESIGN-055 D-16.
 - **Repos:** this app. The Sonarr and SABnzbd settings live in those apps.
@@ -305,16 +305,37 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 
 - **A Sonarr whose first round comes within 6 seconds of its start**, after it stopped in the moment it took our download. A step that is running needs that long to see it and take the job out. By itself Sonarr waits 30 seconds. A grab or an import by somebody else right after the start brings the round forward.
 
-## 7. Before this runs on a schedule
+## 7. Before this runs on a schedule, and before the button
 
-- **A restart of Sonarr can cost an old file while no pass runs, and no schedule closes that.** Sonarr needs 30 seconds. The gap
-  between two passes of a run is one interval of the job with the start of its pod, 5 minutes more when the pod was lost, or about
-  30 more when four other runs are slow. When the node was lost there is no bound: the old pod can stay `Terminating`, and no other
-  one starts until it is gone. A pass that is running is nearly always in time, but not when Sonarr's round comes within 6 seconds
-  of its start (section 6). DESIGN-055 D-16, "How long nobody looks", says what has to meet for it. There is no safe copy on a schedule, so
-  the owner decides whether that is acceptable.
-- **Nothing refuses a rollout by itself.** `fix-open` says whether a run is open, and a person has to ask it (section 1, step 2,
-  and OPS-004 section 2). haynes-ops does not run it, and Flux does not wait for it.
+**Today neither is allowed.** When Sonarr stops in the moment it takes a download, and no pass runs when it comes back, it imports
+that download over the episode, and the old file is gone. No schedule closes that (DESIGN-055 D-16, "How long nobody looks").
+Decision 14 there, the Keep Mark, is proposed to close it. It is not built.
+
+**A schedule needs all of these:**
+
+1. The Keep Mark is built and in the running image, and cases R1 to R11 of D-16 have passed.
+2. The live Sonarr was read: its setting for propers and repacks, and the last entry of each quality profile in use (D-16, A13).
+3. A supervised run was completed with the mark. In it, no pass runs for an hour while the finished download is held. Afterwards `fix-show` shows the original quality again, or the old file deleted.
+4. Somebody is told when a run is still open an hour after its deadline, or ends with the mark still on. Today that is only in the
+   job's log and in `fix-show`.
+5. A rollout is still asked for by hand: `fix-open` (section 1, step 2, and OPS-004 section 2). haynes-ops does not run it, and Flux
+   does not wait for it. When R10 has passed, one that was forgotten costs no old file.
+6. The coordinator has lifted the freeze and the hold on downloads.
+
+Then a schedule takes only runs that staff started. The recycle bin (Q-15) is recommended here and not a condition: there is no safe
+copy on a schedule, so without the bin a wrong copy that passes every check costs the old file.
+
+**The button for viewers needs these as well:**
+
+1. ADR-130 is Accepted, and with it Q-13's reading of the owner's words.
+2. Q-15 is answered, whichever way.
+3. The schedule has completed staff's runs by itself, without a step taken by hand, one of them on each file server.
+4. Step 3 of D-16 is built: the press, its progress, the ticket, the renamed actions and the Feed rule for the spare episode.
+
+Q-16 is not a condition. Shows without a spare episode, and shows tagged `mediarequests`, go to staff before anything is downloaded.
+
+**What to know when setting it up:**
+
 - **One start of the job can last about an hour.** It takes up runs for 30 minutes, and a pass that begins at the end of those can
   take 30 minutes itself. Give the job no shorter time limit.
 - **Up to four runs are worked on side by side**, each of another show. With four slow ones a fifth waits for up to 30 minutes.

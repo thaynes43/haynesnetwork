@@ -387,6 +387,7 @@
 | T-355 | Twin File | (Proposed ADR-130 / DESIGN-055 D-16) Two files of one show with the same runtime to the second and sizes at most 4 KiB apart, so likely with the same content. | `twin_file` | Never proof. Does not count when a file has two look-alikes or the show has many. Does not say which of the two is misplaced. |
 | T-356 | Copy Check | (Proposed ADR-130 / DESIGN-055 D-16) The checks on the new file while it is on the Staging Episode, before anything happens to the current file. | `copy_check` | It cannot tell whether the picture is the right episode. |
 | T-357 | Checked Swap | (Proposed ADR-130 / DESIGN-055 D-16) The exchange of the current file and a file that passed its Copy Check, by re-linking both in one Sonarr command, followed by deleting the old file. | `checked_swap` | A path value of a Fix Request. |
+| T-358 | Keep Mark | (Proposed DESIGN-055 D-16 decision 14, not built) The best entry of a show's quality profile, set in Sonarr on the current file for as long as a Fix Run is open, so that Sonarr imports nothing over it by itself. | | Not the file's real quality. The run saves that first and puts it back. |
 
 ## Watch companion (ADR-087 / ADR-088 / ADR-089)
 
@@ -502,6 +503,7 @@ ADR-109..ADR-111 were accepted on 2026-10-12; PLAN-077 builds these terms phase 
 
 | Date       | Author     | Change |
 | ---------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-29 | OP1562 | **Proposed DESIGN-055 D-16 decision 14.** Added T-358 Keep Mark. |
 | 2026-12-29 | OP1562 | **Proposed ADR-130 / DESIGN-055 D-16.** Added T-352 Fix Run, T-353 Staging Episode, T-354 Held Download, T-355 Twin File, T-356 Copy Check and T-357 Checked Swap. |
 | 2026-12-29 | OP1504 | **ADR-128 / DESIGN-056 D-04.** Amended T-351 List Request: it always looks for both formats, as two rows, one per format (owner ruling 2026-12-29). |
 | 2026-12-25 | OP1504 | **ADR-127 / DESIGN-056.** Added T-349 Book List, T-350 Work Key and T-351 List Request. |
