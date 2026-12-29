@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.133.4](https://github.com/thaynes43/haynesnetwork/compare/v0.133.3...v0.133.4) (2026-12-29)
+
+
+### Bug Fixes
+
+* AI usage sync reads the Open WebUI 0.14.3 chat shape ([#1133](https://github.com/thaynes43/haynesnetwork/issues/1133)) ([68e0319](https://github.com/thaynes43/haynesnetwork/commit/68e031996b6284410fcaeff357c5a6a58bb178f9))
+
 ## [0.133.3](https://github.com/thaynes43/haynesnetwork/compare/v0.133.2...v0.133.3) (2026-12-29)
 
 

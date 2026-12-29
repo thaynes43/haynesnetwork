@@ -6,6 +6,10 @@
 // The canned data (3 users, 5 chats, 4 assistant image files across 2 chats, 3 models) makes the AI tab
 // render non-trivial counts + trends + the full-only per-user/model tables at admin, and the aggregate
 // counts + "admins see more" note at limited.
+//
+// DESIGN-022 D-06 — the chats come in all three wire shapes the sync reads: a bare `messages` list, the
+// OWUI 0.7.2 shape (`history` with every branch + the current-branch `messages` list; c-2 carries a
+// regenerated-away answer with an image that must NOT count) and the 0.14.3 shape (`history` only, c-3).
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 
 /** The throwaway api key the stub OWUI accepts (never a real credential). */
@@ -26,6 +30,9 @@ function assistant(model: string, image: boolean, durationNs: number, tokens: nu
   };
 }
 
+/** `list`: a bare messages list. `v072`: history (all branches) + the list. `v0143`: history only. */
+type WireShape = 'list' | 'v072' | 'v0143';
+
 function chat(
   id: string,
   userId: string,
@@ -33,11 +40,32 @@ function chat(
   model: string,
   createdDaysAgo: number,
   images: number,
+  shape: WireShape = 'list',
 ) {
-  const messages: unknown[] = [{ role: 'user', content: 'hi', timestamp: daysAgoSec(createdDaysAgo) }];
+  const messages: Array<Record<string, unknown>> = [
+    { role: 'user', content: 'hi', timestamp: daysAgoSec(createdDaysAgo) },
+  ];
   // One assistant turn per image (each carries a generated image) + one plain closing turn.
   for (let i = 0; i < images; i++) messages.push(assistant(model, true, 2_500_000_000, 120));
   messages.push(assistant(model, false, 5_000_000_000, 200));
+  // The current branch as a chain (each message's parent is the one before it).
+  const branch = messages.map((m, i) => ({ ...m, id: `${id}-m${i}`, parentId: i === 0 ? null : `${id}-m${i - 1}` }));
+  const historyMessages: Record<string, unknown> = Object.fromEntries(branch.map((m) => [m.id, m]));
+  if (shape === 'v072') {
+    // A regenerated-away answer beside the closing turn: on an abandoned branch, so its image never counts.
+    historyMessages[`${id}-regenerated`] = {
+      ...assistant(model, true, 9_000_000_000, 999),
+      id: `${id}-regenerated`,
+      parentId: branch[branch.length - 2]!.id,
+    };
+  }
+  const history = { currentId: branch[branch.length - 1]!.id, messages: historyMessages };
+  const body =
+    shape === 'list'
+      ? { models: [model], messages }
+      : shape === 'v072'
+        ? { models: [model], history, messages: branch }
+        : { models: [model], history };
   return {
     id,
     user_id: userId,
@@ -45,7 +73,7 @@ function chat(
     created_at: daysAgoSec(createdDaysAgo),
     updated_at: daysAgoSec(createdDaysAgo),
     archived: false,
-    chat: { models: [model], messages },
+    chat: body,
   };
 }
 
@@ -57,8 +85,8 @@ const USERS = [
 
 const CHATS = [
   chat('c-1', 'u-alice', 'Trip planning', 'llama3.3:latest', 2, 0),
-  chat('c-2', 'u-alice', 'Logo ideas', 'llama3.3:latest', 1, 1),
-  chat('c-3', 'u-bob', 'Concept art', 'gpt-oss:latest', 1, 3),
+  chat('c-2', 'u-alice', 'Logo ideas', 'llama3.3:latest', 1, 1, 'v072'),
+  chat('c-3', 'u-bob', 'Concept art', 'gpt-oss:latest', 1, 3, 'v0143'),
   chat('c-4', 'u-carol', 'Recipe help', 'gemma3:27b', 3, 0),
   chat('c-5', 'u-carol', 'Homework', 'gemma3:27b', 4, 0),
 ];

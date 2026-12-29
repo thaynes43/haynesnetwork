@@ -407,6 +407,11 @@ export interface SyncReport {
   aiUsage?: SyncAiUsageReport | null;
   /** The ai-usage-sync run's error — sets totalFailure for the CLI exit. */
   aiUsageError?: string;
+  /** DESIGN-022 D-06 — chats the ai-usage-sync left out, each an error for that chat (stored row kept).
+   *  Sets totalFailure only when chats were seen and none could be read. */
+  aiUsageChatErrors?: Array<{ owuiChatId: string; problem: string }>;
+  /** DESIGN-022 D-06 — 0.7.2 only: chats whose current history branch and `messages` list disagree. */
+  aiUsageBranchMismatches?: number;
   /** ADR-045 — the `authentik-users` directory-mirror result (null for every other mode / on error). */
   authentikUsers?: SyncAuthentikUsersResult | null;
   /** The authentik-users run's error — sets totalFailure for the CLI exit. */
@@ -1269,8 +1274,29 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
     }
     let aiUsage: SyncAiUsageReport | null = null;
     let aiUsageError: string | undefined;
+    let aiUsageChatErrors: Array<{ owuiChatId: string; problem: string }> = [];
+    let aiUsageBranchMismatches = 0;
     try {
       const snapshot = await fetchOwuiUsage(options.openWebUi, options.now);
+      aiUsageChatErrors = snapshot.chatErrors;
+      aiUsageBranchMismatches = snapshot.branchMismatches.length;
+      // DESIGN-022 D-06 — a chat with no messages field is left out, so its stored counts stay; it is an
+      // error for that chat, never a zero. When chats came back but none could be read, the run fails.
+      if (aiUsageChatErrors.length > 0) {
+        logger.error('ai-usage-sync: chats without a messages field kept their stored counts', {
+          count: aiUsageChatErrors.length,
+          chats: aiUsageChatErrors.slice(0, 20),
+        });
+        if (snapshot.chats.length === 0) {
+          aiUsageError = `no chat had a messages field (${aiUsageChatErrors.length} chats); stored counts kept`;
+        }
+      }
+      if (aiUsageBranchMismatches > 0) {
+        logger.warn('ai-usage-sync: history branch and messages list differ; counted from history', {
+          count: aiUsageBranchMismatches,
+          chats: snapshot.branchMismatches.slice(0, 20),
+        });
+      }
       aiUsage = await syncAiUsage({
         db,
         chats: snapshot.chats,
@@ -1282,6 +1308,8 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
         upserted: aiUsage.upserted,
         imageGenerations: aiUsage.imageGenerations,
         usersResolved: aiUsage.usersResolved,
+        chatErrors: aiUsageChatErrors.length,
+        branchMismatches: aiUsageBranchMismatches,
       });
     } catch (error) {
       aiUsageError = error instanceof Error ? error.message : String(error);
@@ -1296,6 +1324,8 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
       fixesCompleted: null,
       aiUsage,
       ...(aiUsageError !== undefined ? { aiUsageError } : {}),
+      ...(aiUsageChatErrors.length > 0 ? { aiUsageChatErrors } : {}),
+      aiUsageBranchMismatches,
       totalFailure: aiUsageError !== undefined,
     };
   }
