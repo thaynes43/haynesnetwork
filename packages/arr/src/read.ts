@@ -31,6 +31,10 @@ import {
   SONARR_GRABBED_EVENT_TYPE,
   sonarrEpisodeFileSchema,
   sonarrImportHistoryRecordSchema,
+  sonarrConnectionSchema,
+  sonarrMediaManagementSchema,
+  type SonarrConnection,
+  type SonarrMediaManagement,
   type SonarrImportHistoryRecord,
   sonarrEpisodeSchema,
   sonarrHistoryRecordSchema,
@@ -516,6 +520,16 @@ export class SonarrClient extends ArrReadClientBase {
     return this.releaseHttp.requestJson('GET', 'release', z.array(arrReleaseSchema), {
       query: { seriesId, seasonNumber },
     });
+  }
+
+  /** DESIGN-055 D-16 — `GET /config/mediamanagement`: the settings a Checked Swap depends on. */
+  getMediaManagement(): Promise<SonarrMediaManagement> {
+    return this.http.requestJson('GET', 'config/mediamanagement', sonarrMediaManagementSchema);
+  }
+
+  /** DESIGN-055 D-16 — `GET /notification`: which connections take which events (never their settings). */
+  listConnections(): Promise<SonarrConnection[]> {
+    return this.http.requestJson('GET', 'notification', z.array(sonarrConnectionSchema));
   }
 
   /** `GET /history/series?seriesId=` — every history record of one series (the grab ⇄ import join filters). */
