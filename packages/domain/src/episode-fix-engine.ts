@@ -30,7 +30,6 @@ import type { FixDiagnosis } from './episode-fix-plan';
 import {
   beginEpisodeFixCall,
   EpisodeFixHeldBackError,
-  EpisodeFixLeaseLostError,
   claimEpisodeFixRun,
   closeEpisodeFixAttempt,
   finishEpisodeFixRun,
@@ -309,8 +308,9 @@ export async function advanceEpisodeFixRun(deps: EpisodeFixEngineDeps, runId: st
   try {
     result = await advanceSteps(deps, runId, pass);
   } catch (err) {
-    // Nobody reads a run that breaks off on every pass, so staff hear of it like of any other that does not end.
-    if (!(err instanceof EpisodeFixLeaseLostError)) await pass.tellWhenOverdue(`a person: each pass breaks off on an error of this app (${episodeFixErrorText(err)})`).catch(() => false);
+    // Nobody reads a run that breaks off on every pass, so staff hear of it like of any other that does not end. A worker
+    // that has lost the run cannot write to it (`owned`), so it tells nobody.
+    await pass.tellWhenOverdue(`a person: each pass breaks off on an error of this app (${episodeFixErrorText(err)})`).catch(() => false);
     throw err;
   }
   return !result.ended && (await pass.tellWhenOverdue(result.waiting)) ? { ...result, overdue: true } : result;
@@ -887,7 +887,7 @@ class Pass {
     const ours = this.jobsOf(a, grab, jobs);
     const listed = queue.filter((q) => named(q.title));
     const ids = [...new Set([...listed.flatMap((q) => (q.downloadId ? [q.downloadId] : [])), ...ours.map((j) => j.id)])].filter((id) => !before.has(id));
-    if (ids.length > 1) return { at: 'not_ours', ids, why: `The download client has this release more than once (${ids.join(', ')}), and Sonarr did not say which one is ours. They were left alone. A person has to look at them.` };
+    if (ids.length > 1) return { at: 'not_ours', ids, why: `The download client has this release more than once (${ids.join(', ')}), and Sonarr did not say which one is ours. They were left alone. ${EITHER_MAY_REPLACE} A person has to look at them.` };
     if (ids.length > 0 || listed.some((q) => !q.downloadId)) {
       if (a.missingSince !== null) await this.patch({ missingSince: null });
       if (!ids[0]) return { at: 'looking' };
@@ -1001,7 +1001,6 @@ class Pass {
     const elsewhere = grab !== null && this.elsewhere(grab);
     const proof = ((grab?.result?.recordedOn as unknown[] | undefined) ?? []).length > 0 ? 'grab' : 'name';
     const from = this.now().getTime();
-    let listed = from;
     for (;;) {
       const a = await this.attempt();
       const { record, job } = await this.whereIs(downloadId).catch(async (err: unknown) => {
@@ -1011,7 +1010,6 @@ class Pass {
         throw err;
       });
       const waited = this.now().getTime() - from;
-      if (job) listed = this.now().getTime();
       if (record || job) {
         if (a.missingSince !== null || (record && a.unlistedSince !== null)) await this.patch({ missingSince: null, ...(record ? { unlistedSince: null } : {}) });
       }
@@ -1026,7 +1024,8 @@ class Pass {
       } else if (!loose || waited >= FIX_LOOSE_LOOK_MS) {
         return elsewhere ? false : this.lost(downloadId);
       }
-      if (!loose || this.now().getTime() >= this.until || this.now().getTime() - listed >= FIX_LOOSE_PASS_MS) return false;
+      // By the time of this look, not of now: a removal through Sonarr that took longer is still followed by one in the client.
+      if (!loose || this.now().getTime() >= this.until || waited >= FIX_LOOSE_PASS_MS) return false;
       await this.nap();
     }
   }
@@ -1613,10 +1612,11 @@ class Pass {
       }
     }
     // Whatever lies on the spare episode now was not proved to be ours, so it stays, and somebody has to know.
-    const grab = current && ending.state !== 'needs_staff' ? lastCall(current, 'grab') : null;
+    // Read again: the clean-up above may just have found out that a download is not ours to remove.
+    const grab = current && ending.state !== 'needs_staff' ? lastCall(await this.attempt(), 'grab') : null;
     const left = [
       grab && (sides.p.kind === 'file' || sides.p.kind === 'mixed') ? 'The spare episode holds a file that was left alone.' : '',
-      grab?.result?.notOurs && !ending.reason.includes('download client') ? `The download client has this release (${(grab.result.notOurs as string[]).join(', ')}) and nothing says that it is ours, so it was left alone.` : '',
+      grab?.result?.notOurs && !ending.reason.includes('download client') ? `The download client has this release (${(grab.result.notOurs as string[]).join(', ')}) and nothing says that it is ours, so it was left alone.${(grab.result.notOurs as string[]).length > 1 ? ` ${EITHER_MAY_REPLACE}` : ''}` : '',
     ].filter(Boolean);
     await this.finish(run, ending.state, [ending.reason, ...left].join(' '), ending.tellStaff || left.length > 0, sides);
     return 'done';
@@ -1695,6 +1695,7 @@ class Pass {
   }
 }
 
+const EITHER_MAY_REPLACE = 'Either may still replace the current file when it finishes.';
 /** Sonarr was faster than the removal. */
 const ownImport = (id: string) => `Sonarr put the download on the episode by itself before it could be taken back. It was this Fix's own download (${id}). The old file is gone from the episode, and nobody has checked the new one.`;
 
@@ -1710,9 +1711,11 @@ function episodeFixReport(rec: EpisodeFixRunRecord, state: EpisodeFixFinalState,
   const d = run.diagnosis as Partial<Pick<FixDiagnosis, 'evidence'>> & { couldNotTell?: string[] };
   const holds = (name: string, side: Side) => `${name}: ${side.kind === 'file' ? `${side.file.path} (${side.file.size} bytes, file ${side.file.id})` : side.kind === 'none' ? 'no file' : side.kind === 'gone' ? 'not in the series' : 'could not be told'}`;
   const spare = sides?.episodes.filter((e) => run.stagingEpisodeIds.includes(e.id)).map((e) => episodeLabel(e.seasonNumber, e.episodeNumber, '')).join(' + ');
+  const leftAlone = attempts.some((a) => ((lastCall(a, 'grab')?.result?.notOurs as string[] | undefined) ?? []).length > 1);
+  const still = leftAlone ? ' The current file is still there for now, but a download that was left alone may still replace it.' : ' The current file is still there.';
   const result: Record<EpisodeFixFinalState, string> = {
     completed: 'The new copy is in place.',
-    not_fixed: `The Fix found no copy it could use.${sides ? ' The current file is still there.' : ''}`,
+    not_fixed: `The Fix found no copy it could use.${sides ? still : ''}`,
     stopped: 'The Fix was stopped.',
     superseded: own ? 'The Fix lost control of its own download. Check that the new file is right: the old one is gone.' : 'The file changed another way while the Fix was working. Check that it is right: the old file may be gone.',
     needs_staff: 'The Fix stopped half way and needs a person.',

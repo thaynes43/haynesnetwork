@@ -33,7 +33,7 @@ import {
 import { FixTargetRequiredError, LedgerItemTombstonedError, NotFoundError } from './errors';
 import { languageCodeFromArrName, parseAudioLanguages } from './fix-guards';
 import { fileIdentity } from './fix-plan';
-import { OPEN_FIX_STATUSES } from './fix-requests';
+import { OPEN_FIX_STATUSES, openFixesBeside } from './fix-requests';
 import { episodeLabel, guardArrCall } from './media-children';
 import { queueRecordState } from './queue-state';
 import { OPEN_REPAIR_STATUSES } from './repair-requests';
@@ -491,12 +491,15 @@ async function openRequestEpisodes(db: DbClient, mediaItemId: string, episodes: 
     .select({ ids: repairRequests.targetChildIds, scope: repairRequests.scope, season: repairRequests.seasonNumber })
     .from(repairRequests)
     .where(and(eq(repairRequests.mediaItemId, mediaItemId), inArray(repairRequests.status, [...OPEN_REPAIR_STATUSES])));
+  const beside = await openFixesBeside(db, mediaItemId);
   // One on a season or on the whole show covers every episode of it, listed or not.
   const covered = (scope: string, season: number | null) =>
     scope === 'episode' ? [] : episodes.filter((e) => scope === 'item' || e.seasonNumber === season).map((e) => e.id);
   return new Set([
     ...fixes.flatMap((f) => [...(f.id === null ? [] : [f.id]), ...covered(f.scope, f.season)]),
     ...repairs.flatMap((r) => [...r.ids, ...covered(r.scope, r.season)]),
+    ...beside.replaces,
+    ...beside.searches,
   ]);
 }
 

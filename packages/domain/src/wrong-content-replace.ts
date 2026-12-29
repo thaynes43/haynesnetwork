@@ -823,6 +823,7 @@ export async function runWrongContentReplace(
         targetArrChildId: plan.slot[0]!.id,
         episodeSeasons: new Map([[plan.slot[0]!.id, input.seasonNumber]]),
         targetLabel: plan.slot.map((e) => e.label).join(' + '),
+        alsoReplaces: plan.slot.slice(1).map((e) => e.id),
         reason: 'wrong_content',
       });
       if (carry)

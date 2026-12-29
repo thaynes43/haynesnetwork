@@ -263,12 +263,40 @@ export function wrongContentSlot(carries: ReadonlyArray<{ detail: unknown }>, fi
   return [...new Set(ids.filter((id): id is number => Number.isInteger(id) && id > 0))].sort((a, b) => a - b);
 }
 
+const recordedIds = (actions: readonly FixActionEntry[], key: 'alsoReplaces' | 'alsoSearches'): number[] =>
+  actions.flatMap((a) => (a.step === 'created' && Array.isArray(a[key]) ? (a[key] as number[]) : []));
+
+/**
+ * The episodes that the title's open Fixes work on beside the one they name: a Wrong-Content Replace removes the files of
+ * several (`replaces`), and a Fix can search for the other missing episodes of a download it marked (`searches`, OP1572).
+ */
+export async function openFixesBeside(db: DbClient, mediaItemId: string): Promise<{ replaces: ReadonlySet<number>; searches: ReadonlySet<number> }> {
+  const open = await db
+    .select({ id: fixRequests.id, actionsTaken: fixRequests.actionsTaken })
+    .from(fixRequests)
+    .where(and(eq(fixRequests.mediaItemId, mediaItemId), inArray(fixRequests.status, [...OPEN_FIX_STATUSES]), sameWork(undefined)));
+  const carries =
+    open.length > 0
+      ? await db
+          .select({ detail: watchCarries.detail })
+          .from(watchCarries)
+          .where(and(eq(watchCarries.mediaItemId, mediaItemId), eq(watchCarries.kind, 'wrong_content')))
+      : [];
+  return {
+    replaces: new Set(open.flatMap((f) => [...recordedIds(f.actionsTaken, 'alsoReplaces'), ...wrongContentSlot(carries, f.id)])),
+    searches: new Set(open.flatMap((f) => [...recordedIds(f.actionsTaken, 'alsoSearches'), ...otherEpisodeIds(f.actionsTaken)])),
+  };
+}
+
 /**
  * Whether an open file Fix of the title still waits for one of these episodes (OP1571, OP1572): what a Force Search on
  * `askedEpisodeId` would touch when it removes or imports a download. The asked episode's own Fix does not count for that
  * episode: a removal searches for it again, and an import brings its file. A Fix of one episode also waits for the others
  * its wrong-content replacement removed. An episode, or a season, that is not known counts as waited for. A Fix does not
  * wait for a download it marked failed itself, so `removing` that one is not held up by it.
+ *
+ * An open Fix Run (DESIGN-055 D-16) counts on every episode of its file and on its Staging Episodes, the asked one too: the
+ * search after a removal, or the import, could put a file there that the run did not check.
  */
 export async function openFixWaitsFor(input: {
   db?: DbClient;
@@ -281,6 +309,10 @@ export async function openFixWaitsFor(input: {
   removing?: string | null;
 }): Promise<boolean> {
   const db = resolveDb(input.db);
+  const known = input.episodes.flatMap((e) => (e.episodeId === null ? [] : [e.episodeId]));
+  const unknownIn = new Set(input.episodes.flatMap((e) => (e.episodeId === null ? [e.seasonNumber] : [])));
+  const asks = [...(known.length > 0 ? [{ episodeIds: known, seasonNumber: null }] : []), ...[...unknownIn].map((seasonNumber) => ({ episodeIds: [], seasonNumber }))];
+  for (const ask of asks) if (await hasOpenFixRunOn(db, { mediaItemId: input.mediaItemId, ...ask })) return true;
   const open = await db
     .select({
       id: fixRequests.id,
@@ -313,7 +345,7 @@ export async function openFixWaitsFor(input: {
       );
     }
     if (fix.scope !== 'episode' || fix.episodeId === null) return true;
-    const waited = [...new Set([fix.episodeId, ...wrongContentSlot(carries, fix.id)])].filter((id) => id !== input.askedEpisodeId);
+    const waited = [...new Set([fix.episodeId, ...wrongContentSlot(carries, fix.id), ...recordedIds(fix.actionsTaken, 'alsoReplaces')])].filter((id) => id !== input.askedEpisodeId);
     return input.episodes.some((e) => {
       if (e.episodeId !== null) return waited.includes(e.episodeId);
       return waited.some((id) => e.seasonNumber === null || (input.seasons.get(id) ?? e.seasonNumber) === e.seasonNumber);
@@ -467,6 +499,12 @@ export interface CreateFixRequestInput {
   episodeSeasons?: EpisodeSeasons;
   /** A Fix Run (DESIGN-055 D-16): every episode of the target's file. */
   fileEpisodeIds?: readonly number[];
+  /**
+   * Episodes this Fix works on beside its target: those whose files it removes too, and those it searches for too (OP1572).
+   * On record from the start, so that no Fix Run takes one afterwards, and refused while one has it (DESIGN-055 D-16).
+   */
+  alsoReplaces?: readonly number[];
+  alsoSearches?: readonly number[];
   /** Season: the episodes this Fix leaves out (D-15, OP1563). An open Fix on one of them does not hold it up. */
   leftOutEpisodeIds?: readonly number[];
   /** Display-durable label, e.g. 'S06E02 · Rich' / album title / 'Season 6'. */
@@ -529,6 +567,12 @@ export async function assertNothingOpen(
     throw new FixAlreadyOpenError(`A repair for this ${targetNoun(t.scope)} is already open.`);
   }
   refuseOverlap(await openFixesOfOtherGrain(tx, t.mediaItemId, t), t, t.episodeSeasons);
+  if (t.reason !== 'auto' || t.targetArrChildId === null) return;
+  // Only a Fix Run asks for more than the episode a Fix names. A spare episode must not be searched for either.
+  const { replaces, searches } = await openFixesBeside(tx, t.mediaItemId);
+  if (replaces.has(t.targetArrChildId) || (t.askingRunId !== undefined && searches.has(t.targetArrChildId))) {
+    throw new FixAlreadyOpenError('A fix that covers this episode is already open.');
+  }
 }
 
 /**
@@ -613,12 +657,20 @@ export async function createFixRequest(
       await assertNothingOpen(tx, { mediaItemId, scope, targetArrChildId: child, seasonNumber, reason, leftOutEpisodeIds, episodeSeasons });
     }
 
+    const [alsoReplaces, alsoSearches] = [[...(input.alsoReplaces ?? [])], [...(input.alsoSearches ?? [])]];
+    const beside = [...alsoReplaces, ...alsoSearches];
+    if (beside.length > 0 && (await hasOpenFixRunOn(tx, { mediaItemId, episodeIds: beside, seasonNumber: null }))) {
+      throw new FixAlreadyOpenError('Another episode that this fix would touch is being repaired right now. Try again once that is done.');
+    }
+
     const createdSnapshot: FixActionEntry = {
       step: 'created',
       at: new Date().toISOString(),
       requester: requester
         ? { email: requester.email, displayName: requester.displayName }
         : { staffTool: 'repair-guide.ts' },
+      ...(alsoReplaces.length > 0 ? { alsoReplaces } : {}),
+      ...(alsoSearches.length > 0 ? { alsoSearches } : {}),
     };
     const [fix] = await tx
       .insert(fixRequests)

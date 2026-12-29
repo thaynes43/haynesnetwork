@@ -405,6 +405,7 @@ export class StubSonarr {
       if (path === '/episode') return json(this.episodes.map((e) => ({ ...e, hasFile: e.episodeFileId !== 0 })));
       if (path === '/episodefile') return json(this.records.map((r) => this.file(r)));
       if (path === '/history/series') return json(this.history.map((h) => ({ ...h, quality: Q('WEBDL-1080p') })));
+      if (path === '/history') return page(this.history.filter((h) => h.eventType === 'grabbed' && h.episodeId === Number(q.get('episodeId'))).reverse().map((h) => ({ ...h, seriesId: 77, quality: Q('WEBDL-1080p') })));
       if (path === '/command') return json(this.commands);
       if (path.startsWith('/command/')) {
         const c = this.commands.find((x) => x.id === Number(path.split('/')[2]));

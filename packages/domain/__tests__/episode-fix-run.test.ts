@@ -25,8 +25,11 @@ import {
   createRepairRequest,
   expireStaleFixRequests,
   finishEpisodeFixRun,
+  fixesFreedByRemoval,
   moveEpisodeFixRun,
   openEpisodeFixAttempt,
+  openFixWaitsFor,
+  openWorkWaitsFor,
   patchEpisodeFixAttempt,
   readEpisodeFixRun,
   recentEpisodeFixAttempts,
@@ -133,6 +136,13 @@ describe('starting and joining', () => {
     await expect(start({ episodeIds: [3, 4] })).rejects.toThrow('already open');
   });
 
+  it('starts for a file of two episodes beside a Fix or a re-map of another season', async () => {
+    await createFixRequest({ db: t.db, requesterId: viewer, mediaItemId, scope: 'season', targetArrChildId: null, seasonNumber: 2, reason: 'wrong_language' });
+    await createRepairRequest({ db: t.db, requesterId: viewer, mediaItemId, kind: 'remap', scope: 'season', seasonNumber: 3, targetChildIds: [31, 32], preview: {} });
+    expect((await start({ episodeIds: [3, 4] })).joined).toBe(false);
+    await t.db.delete(repairRequests);
+  });
+
   it('refuses while a Fix of its season is open, and starts beside a Fix of another season', async () => {
     const season = (seasonNumber: number) => createFixRequest({ db: t.db, requesterId: viewer, mediaItemId, scope: 'season', targetArrChildId: null, seasonNumber, reason: 'wrong_language' });
     await season(2);
@@ -152,6 +162,8 @@ describe('a one-press Fix and another request by two people at once', () => {
   const run = (o: Db) => start({ episodeIds: [3, 4], ...o });
   const fix = (o: Partial<Parameters<typeof createFixRequest>[0]>) =>
     createFixRequest({ db: t.db, requesterId: viewer, mediaItemId, scope: 'episode', targetArrChildId: 4, reason: 'wrong_language', episodeSeasons: seasons, ...o });
+  /** A Fix of episode 6 in season 2 that works on others too. */
+  const beside = (o: Partial<Parameters<typeof createFixRequest>[0]>) => fix({ targetArrChildId: 6, episodeSeasons: new Map([...seasons, [6, 2]]), ...o });
   const repair = (targetChildIds: number[], o: Partial<Parameters<typeof createRepairRequest>[0]> = {}) =>
     createRepairRequest({ db: t.db, requesterId: viewer, mediaItemId, kind: 'release_pick', scope: 'episode', seasonNumber: 1, targetChildIds, preview: {}, ...o });
   const others = [
@@ -160,6 +172,7 @@ describe('a one-press Fix and another request by two people at once', () => {
     ['a season re-map', (o: Db) => repair([6, 7], { kind: 'remap', scope: 'season', ...o })],
     ['a Fix of the other episode of the file', (o: Db) => fix(o)],
     ['a season Fix', (o: Db) => fix({ scope: 'season', targetArrChildId: null, seasonNumber: 1, ...o })],
+    ['a Wrong-Content Replace that also removes the other episode of the file', (o: Db) => beside({ alsoReplaces: [4], ...o })],
   ] as const;
   const clear = async () => {
     await t.db.delete(repairRequests);
@@ -213,6 +226,8 @@ describe('a one-press Fix and another request by two people at once', () => {
     ['a repair', (o: Db) => repair([5], { seasonNumber: 0, ...o })],
     ['a Fix', (o: Db) => fix({ targetArrChildId: 5, ...o })],
     ['a season Fix', (o: Db) => fix({ scope: 'season', targetArrChildId: null, seasonNumber: 0, ...o })],
+    ['a Fix of another episode that searches for it too', (o: Db) => beside({ alsoSearches: [5], ...o })],
+    ['a Wrong-Content Replace that names another episode first', (o: Db) => beside({ alsoReplaces: [5], ...o })],
     ['a season re-map, which may park a file there', (o: Db) => repair([8, 9], { kind: 'remap', scope: 'season', seasonNumber: 0, ...o })],
   ] as const;
 
@@ -282,6 +297,53 @@ describe('another Fix or repair while a run is open', () => {
     await claim();
     await finishEpisodeFixRun({ db: t.db, runId, owner: ME, state: 'stopped', reason: 'Stopped.', report: null, now: NOW });
     await fix({});
+  });
+});
+
+// The Fixes and Force Searches that share a download with others (OP1571, OP1572) meet an open run here.
+describe('what a Force Search or a Fix may touch while a run is open', () => {
+  const seasons = new Map([[3, 1], [4, 1], [5, 0], [6, 1], [7, 2]]);
+  const waits = (episodes: Array<[number | null, number | null]>, askedEpisodeId: number, removing: string | null = null) =>
+    openFixWaitsFor({ db: t.db, mediaItemId, askedEpisodeId, seasons, removing, episodes: episodes.map(([episodeId, seasonNumber]) => ({ episodeId, seasonNumber })) });
+  const onEverything = async () => {
+    const { runId } = await start({ episodeIds: [3, 4] });
+    await claim();
+    await moveEpisodeFixRun({ ...own(runId), to: 'choosing', set: { diagnosis: { cause: 'nothing_found' } } });
+    await openEpisodeFixAttempt({ ...own(runId), stagingEpisodeIds: [5], stagingSeasonNumber: 0, release: RELEASE });
+    return runId;
+  };
+
+  it('a download that holds any episode of the file or the spare one is not removed or imported, whoever asks and for which episode', async () => {
+    const runId = await onEverything();
+    for (const id of [3, 4, 5]) for (const asked of [6, id]) for (const removing of [null, 'nzo-pack']) expect(await waits([[6, 1], [id, seasons.get(id)!]], asked, removing)).toBe(true);
+    for (const season of [1, 0, null]) expect(await waits([[null, season]], 6)).toBe(true);
+    expect(await waits([[6, 1], [7, 2]], 6)).toBe(false);
+    expect(await waits([[null, 2]], 7)).toBe(false);
+    await finishEpisodeFixRun({ db: t.db, runId, owner: ME, state: 'stopped', reason: 'Stopped.', report: null, now: NOW });
+    expect(await waits([[3, 1], [5, 0]], 6)).toBe(false);
+  });
+
+  it('the second search of a Fix, for others in the download it marked, never takes one of them', async () => {
+    await onEverything();
+    const others = [3, 4, 5, 6].map((episodeId) => ({ episodeId, seasonNumber: seasons.get(episodeId)! }));
+    expect([...(await openWorkWaitsFor({ db: t.db, mediaItemId, episodes: others }))].sort()).toEqual([3, 4, 5]);
+    for (const id of [3, 4, 5]) {
+      const fix = createFixRequest({ db: t.db, requesterId: viewer, mediaItemId, scope: 'episode', targetArrChildId: 7, reason: 'wrong_language', episodeSeasons: seasons, alsoSearches: [6, id] });
+      await expect(fix).rejects.toThrow('Another episode that this fix would touch is being repaired right now.');
+    }
+    await createFixRequest({ db: t.db, requesterId: viewer, mediaItemId, scope: 'episode', targetArrChildId: 7, reason: 'wrong_language', episodeSeasons: seasons, alsoSearches: [6] });
+  });
+
+  it('nor does the search that a removal makes up for: the season Fix left the whole file out, or no run could start', async () => {
+    const { fixRequestId } = await createFixRequest({ db: t.db, requesterId: viewer, mediaItemId, scope: 'season', targetArrChildId: null, seasonNumber: 1, reason: 'wrong_language', episodeSeasons: seasons, leftOutEpisodeIds: [3, 4] });
+    const at = NOW.toISOString();
+    await t.db.update(fixRequests).set({ status: 'search_triggered', actionsTaken: [
+      { step: 'left_out', at, ok: true, episodes: [3, 4].map((episodeId) => ({ episodeId, label: 'E', state: 'on_its_way' })) },
+      { step: 'mark_failed', at, ok: true, downloadId: 'nzo-pack', episodeIds: [6] },
+    ] }).where(eq(fixRequests.id, fixRequestId));
+    await start({ episodeIds: [3, 4] });
+    const freed = await fixesFreedByRemoval({ db: t.db, mediaItemId, downloadId: 'nzo-pack', episodes: [3, 4, 6].map((episodeId) => ({ episodeId, seasonNumber: 1, hasFile: false, wanted: true })) });
+    expect(freed.map((f) => f.episodeIds)).toEqual([[6]]);
   });
 });
 

@@ -1100,7 +1100,8 @@ open for ...") is for the asked episode's own.
   a season Fix on the other season.
 - **What a Fix waits for.** A season Fix: every episode of its season it did not leave out, the asked one included. An
   episode's Fix: that episode, and for a Wrong-Content Replace every episode whose file it removed. A subtitle request:
-  none.
+  none. A one-press Fix (D-16, while its run is open): every episode of its file and its Staging Episode, the asked one
+  included, whichever download it is.
 - **The asked episode's own Fix does not count for that episode.** A press by a person never gets this far with one: the
   Fix itself answers it (its status, or its own import, as before). Activity's row and the in-cluster `search-plan` ask
   for no person and show what the queue alone would give.
@@ -1868,7 +1869,8 @@ file named for P or for a third episode.
 Right after the grab the run reads the history back. If the grab is not recorded on exactly P, it removes the download at
 once, also when the call timed out and the grab turns up on E later. When Sonarr stopped between its download client and its
 history, only the client and the queue show the download, under the release's name. Nothing holds such a download, so it is
-removed as soon as it is seen. Two of them: neither is touched, and staff get both ids. Grabbing for E is never safe: Sonarr imports an equal release by itself and removes the old file first.
+removed as soon as it is seen. Two of them: neither is touched, and staff get both ids and read that either may still replace
+the current file. Grabbing for E is never safe: Sonarr imports an equal release by itself and removes the old file first.
 
 **The hold is not a lock.** It depends on the download id and on P's history, so some events get past it ("Bypasses that
 remain", below). While a download is held, every pass of the worker checks:
@@ -1897,7 +1899,10 @@ episode comes before one with no date or a later date. Unmonitored first also ma
 release for a monitored P. P is skipped when:
 
 - it is in the queue or is used by another run, or an open Fix or repair covers it. One on a season covers every episode of the
-  season, and one on the show every episode of the show;
+  season, and one on the show every episode of the show. A Wrong-Content Replace covers every episode whose file it removes,
+  not only the first, and a Fix that also searches for other missing episodes of the download it marked (DESIGN-005 D-15
+  rule 5) covers those. Both are on the Fix's record from the start (`alsoReplaces`, `alsoSearches` on its `created` step),
+  and such a Fix is refused in turn while a run holds one of them;
 - it aired in the last day, or airs within 7 days;
 - it is the episode the release or the file is named after;
 - **someone is still waiting for its season in Seerr** (an unfinished request that includes the season; see Notifications);
@@ -2057,7 +2062,8 @@ needs a second key. The choice is made apart from the address it is compared wit
 nothing we can watch holds the download, and it is taken back.
 
 *Taking a download back.* Through Sonarr when Sonarr lists it. A download that nothing holds is looked for every 3 seconds
-in the same pass, for up to 2 minutes.
+in the same pass, for up to 2 minutes. A removal that took longer is followed by one more look, so a job that Sonarr let go of
+is then removed in the client itself.
 
 **A delete can be ignored.** SABnzbd does nothing with a delete while it verifies, repairs or unpacks a job, and answers with
 success. Sonarr believes it and drops the job from its own list until its next round. So the answer counts for nothing. As
@@ -2077,7 +2083,8 @@ The engine removes the job **in SABnzbd itself** when:
 
 Only a job proved to be ours is removed that way: Sonarr recorded its id for our grab, or it is **the only job with the exact
 name of the release whose id was not in the list taken right before the grab**. Times do not count: the client has its own
-clock, and whole seconds. More than one such job: not certain, so none is touched and staff get both ids. The same list tells a
+clock, and whole seconds. More than one such job: not certain, so none is touched. Staff get both ids, and read that either may still replace the current
+file when it finishes. The same list tells a
 second copy of our release (decision 3) from a job that was there before. This is settled once, when the download is found, and
 written down with the grab. The request names one id, never a list or a word such as `all`. Like every other write it
 has an intent first (`remove_job`, with the proof), and both lists are read after it.
@@ -2455,6 +2462,16 @@ Sonarr's own RSS grabs are not under this rule. They are mostly stopped already,
 to E by its name and refuses an equal or lower release while it is queued. A better one can still land. The failure
 table covers it.
 
+**A download that others share** (OP1571, OP1572; built with the engine). Nobody else's action may search for an episode a run
+holds, or for its P, or remove or import a download that holds one:
+
+- A removal or an import by Force Search on another episode goes to staff (D-07, `openFixWaitsFor`).
+- A Fix, a season Fix or a Language Replace whose own download also holds one, stuck, is refused before it writes anything
+  (`refuseStuckForOthers`), and once more under the title's lock.
+- The search that Force Search makes up for after a removal (`search_again`) is only for episodes of a Fix that is still open.
+  No run can start on such an episode or take it as P.
+- The run's own download is never a stuck copy to any of them. Each looks only into the download its own file came from.
+
 #### Where the old choices go
 
 Every choice stays, under its own name, in the row's "More" menu and the title page's. Each is a `MEDIA_ACTIONS` row
@@ -2591,7 +2608,7 @@ Sonarr or storage setting. It does not cover a new series or root folder in Sona
 | 6. Season and movie Fixes read the queue first | Today both still mark the newest grab as failed, which blocks it, without reading the queue. So they can block a good copy that is on its way. They get the same first look as an episode (D-07, D-15), and wait for what is coming | One season and one movie with a download on its way: nothing is blocked |
 | 7. The staging show | Only if the owner says yes to Q-16 | The rig's proof listed there |
 
-Step 6 does not depend on the others and can go first. Step 3 is one release so that no choice disappears before its new place exists. Until step 4, a missing episode keeps
+Step 6 does not depend on the others and can go first. What a schedule needs first, a check that refuses a rollout with a run open and a pass that does not hold up the other runs for 30 minutes, is in OPS-020 section 7. Step 3 is one release so that no choice disappears before its new place exists. Until step 4, a missing episode keeps
 Force Search as its only action, and rows 7 and 8 go to replacement or to staff.
 
 ## Alternatives considered

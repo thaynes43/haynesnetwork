@@ -1,6 +1,6 @@
 # OPS-020: One-press Fix, one episode under supervision
 
-- **Status:** Draft (2026-12-29, commands written out after the third review). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). Not run on the live Sonarr yet.
+- **Status:** Draft (2026-12-29, commands written out after the third review, points of the final review added). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). Not run on the live Sonarr yet.
 - **Scope:** the first live replacements, one episode at a time, with a person watching each step. No schedule and no button uses this.
 - **Normative basis:** ADR-130, DESIGN-055 D-16.
 - **Repos:** this app. The Sonarr and SABnzbd settings live in those apps.
@@ -20,8 +20,8 @@ The image that runs must already have this engine. In an older one `fix-show` is
 
 1. **Time.** Keep clear of 04:30 and 04:40 ET: scheduled jobs work on the same shows and downloads then. Allow for the whole
    run, download included. Do not start one after 02:00 ET.
-2. **No rollout and no rollback while a run is open.** This covers a new image, an older image, a merge in haynes-ops that
-   changes this app, and a changed secret, which restarts the pods by itself. An older image does not know that a run holds a
+2. **No rollout and no rollback while a run is open, and no merge in haynes-ops for this app.** This covers a new image, an
+   older image, any change to this app there, and a changed secret, which restarts the pods by itself. An older image does not know that a run holds a
    download. Its clean-up job (hourly, at :25) can then import the finished download over the episode, and **the old file is
    lost**. Agree with whoever may merge or release today. If a rollout or rollback cannot wait: stop the run (section 2), take
    steps until `fix-show` says that it has ended, and only then change the image. Once the two files were exchanged a stop
@@ -71,6 +71,9 @@ The image that runs must already have this engine. In an older one `fix-show` is
 
    The first line printed must be the path from `fix-show`, letter for letter. `RUN` is the id of the run. Keep the file's own
    ending in `SAFE` when it is not `.mkv`.
+
+   **If any of the next commands fails, stop.** Take no step: without a proven copy there is no run. Nothing has changed yet, so
+   `fix-stop` and one step end it (section 2).
 
    ```sh
    kubectl exec -n media deploy/sonarr -c app -- stat -c '%s bytes  %n' "$OLD"
@@ -135,6 +138,7 @@ minutes a new one then does nothing.
 1. **Step.** After `send the grab`, run the next steps **back to back**, without a pause, until `fix-show` says `downloading`. In these seconds the engine finds out whether Sonarr holds the download. If Sonarr failed to write it down, only the engine takes it out before Sonarr imports it.
 2. **While it downloads**, one step every few minutes. In SABnzbd, find the job by the id from `fix-show` and leave it alone.
    - **Never press Retry**, on this job or on an older one of the same episode, in either SABnzbd. A retried job gets a new id. Sonarr does not hold it, and imports it over the episode.
+   - **Never add the same release again**, by hand, from an indexer's site or from another app. That is as bad as a Retry, for the same reason.
    - Do not import, search, rename or refresh anything for this show in Sonarr.
 3. **When it is finished**, step back to back again: scan, import onto the spare episode, check. The engine removes a finished download it could not stage within 30 minutes.
 4. **`NEXT STEP: THE EXCHANGE`. Stop and look at the copy.** Play the file on the spare episode (`The copy on the spare episode` in `fix-show`), at the start, in the middle and near the end. Is it the right episode, in the right language? If not: stop the run (section 2). The old file has not been touched.
@@ -188,7 +192,7 @@ Record per step: the time, what `fix-show` said, and what you saw. A run that wa
    kubectl exec -n media deploy/sonarr -c app -- cmp "$SAFE" "$OLD" && echo 'the old file is back'
    ```
 
-   If `cp` says that the folder does not exist, Sonarr removed the empty season folder. Make it, then copy again:
+   If any of these fails, stop and leave the safe copy where it is. Only one failure has an answer here. If `cp` says that the folder does not exist, Sonarr removed the empty season folder. Make it, then copy again:
 
    ```sh
    FOLDER='/data/haynestower/Media/TV Shows/Some Show/Season 06'
@@ -203,7 +207,8 @@ back after the exchange and before the delete, and in another run after the dele
 again, at its old path and size, and the checksum was the same as before the run. The first way was sent as the command that
 Manage Episodes sends for both files; nobody clicked through the screen. The second was a delete, a copy, a refresh and a scan.
 **The `kubectl` commands on this page were not run:** they were written from the image definition, haynes-ops and what the
-coordinator read in the pods on 2026-12-29. Nothing here was tried on the live Sonarr or its file server.
+coordinator read in the pods on 2026-12-29. That includes `cp --no-clobber`: the `cp` in the Sonarr image is the one of GNU
+coreutils and has it. Nothing here was tried on the live Sonarr or its file server.
 
 After the exchange, `fix-stop` alone does not put the old file back. With the switch on, the run then goes on to the delete.
 
@@ -229,3 +234,10 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 - **The other SABnzbd.** The app has a key for one client. Jobs in the other one show only in Sonarr's queue, about once a minute, and not at all while that client is down or once they fall outside its 60 newest finished jobs. A Retry pressed there can be imported before the engine sees it.
 - **A job that is being unpacked and that nothing holds.** SABnzbd ignores the delete until it is done. The engine asks every 6 seconds, but Sonarr imports in its first round after the unpacking. When that round comes in those last seconds, Sonarr wins and the old file is gone. The run then says that it was its own download. This needs a grab that went wrong first.
 - **A worker that dies right after the grab** together with a Sonarr that did not write the grab down. If the download finishes before the next step, Sonarr imports it over the episode. The run then ends as `superseded` and says so. This is why the first steps run back to back, and why the safe copy comes first.
+
+## 7. Before this runs on a schedule
+
+Two things are not built, and a supervised run does without them. Both are needed before a CronJob or a button starts runs:
+
+- **A check that refuses a rollout while a run is open.** Today only people keep to section 1, step 2. An older image that starts during a run can cost the old file.
+- **The 30-minute wait for other runs.** One pass works on one run at a time and can take up to 30 minutes, for example while SABnzbd unpacks a job that has to go. Every other run waits for it, also one whose grab was just sent and that nothing holds.

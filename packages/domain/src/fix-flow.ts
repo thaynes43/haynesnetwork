@@ -215,6 +215,9 @@ function leftInQueue(base: string, episodes: readonly string[]): FixActionEntry 
 /** The marked download, by id: Sonarr leaves it in its queue, and a removal is not held up by the Fix that marked it. */
 const marked = (downloadId: string | null | undefined) => (downloadId ? { downloadId } : {});
 
+/** Those that a Fix searches for too, for its record: no Fix Run may take one of them then (DESIGN-055 D-16). */
+const searchedToo = (stuck: readonly PackStuck[] | undefined) => (stuck ?? []).filter((e) => e.search).map((e) => e.episodeId);
+
 type OthersSearched = Pick<RunFixRequestResult, 'alsoSearched' | 'notAlsoSearched' | 'packNotSearched'>;
 
 /**
@@ -887,6 +890,7 @@ async function runSeasonFix(
     seasonNumber,
     episodeSeasons: seasonsOf(children),
     leftOutEpisodeIds: [...copies.keys()],
+    alsoSearches: searchedToo(packStuck),
     targetLabel,
     reason: input.reason,
     reasonText: input.reasonText ?? null,
@@ -1201,6 +1205,7 @@ async function runGuardedFix(
     seasonNumber: resolved.seasonNumber,
     episodeSeasons: seasonsOf(children),
     leftOutEpisodeIds: resolved.scope === 'season' && copies ? [...leftOutStates(copies, children).keys()] : [],
+    alsoSearches: plan.kind === 'delete' ? [] : searchedToo(plan.packStuck),
     targetLabel,
     reason: input.reason,
     reasonText: input.reasonText ?? null,
@@ -1527,6 +1532,7 @@ async function runLanguageFix(
     targetArrChildId: resolved.targetChildId,
     seasonNumber: resolved.seasonNumber,
     episodeSeasons,
+    alsoSearches: searchedToo(plan.packStuck),
     targetLabel,
     reason: input.reason,
     reasonText: input.reasonText ?? null,

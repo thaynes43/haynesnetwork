@@ -548,7 +548,12 @@ are blocked. The refusal says that a fix that covers this, or part of it, is ope
   touch (`openFixWaitsFor`, DESIGN-055 D-07). A Fix does not wait for a download it marked failed itself: each
   `mark_failed` step records the `downloadId`, and a removal of that download is not held up by it. A Fix from before that
   was recorded is waited for as before. A Fix that would mark a download with a stuck copy of a missing episode asks
-  the same, of open Repair Requests too (`openWorkWaitsFor`, D-15 rule 5).
+  the same, of open Repair Requests too (`openWorkWaitsFor`, D-15 rule 5). An open one-press Fix counts on every episode of
+  its file and on its Staging Episode, whoever asks and whichever download it is (DESIGN-055 D-16).
+- *What a Fix works on beside its target* (OP1562). `createFixRequest` takes `alsoReplaces`, the other episodes whose files
+  a Wrong-Content Replace or a Second-Copy Fix removes, and `alsoSearches`, the other missing episodes it searches for (D-15
+  rule 5). Both go on the `created` step. Under the title lock the Fix is refused when an open one-press Fix has one of
+  them, and a one-press Fix does not start on the first kind or take either kind as its Staging Episode.
 - *Two people at once.* The requester lock does not order two people, so `createFixRequest` takes a second
   `pg_advisory_xact_lock` per title (`fix_titles`, media item id), always straight after the requester lock.
   `createRepairRequest` takes the same two (`lockForNewRequest`, OP1571), so a Fix and a Repair Request also take turns, and
