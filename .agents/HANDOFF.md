@@ -1,12 +1,19 @@
 # HANDOFF — cold-start resume point
 
+## 2026-12-29: OP1504 a book list request looks for both formats (v0.130.0, live)
+
+- Owner ruling: "We should always look for both regardless of what is requested that's how we built haynetwork already".
+  ADR-128, DESIGN-056. One Request book press makes an ebook and an audiobook row; My requests shows a book once.
+- Live since 03:09Z; evidence is in PLAN-092. Not accepted: no signed-in person has pressed Request book on it yet.
+- Open check in PLAN-092: format pairing does not see list requests, so it may add its own want beside an open one.
+
 ## 2026-12-28: OP1504 native book lists are live (v0.129.0)
 
-- Integrations → Book lists: find a book, save it to a personal list, ask for its ebook or audiobook. ADR-127, DESIGN-056,
+- Integrations → Book lists: find a book, save it to a personal list, request it. ADR-127, DESIGN-056,
   PLAN-092. State, evidence and what is open are in PLAN-092.
 - The owner's first signed-in try of v0.129.0 failed (2026-12-28, 14:58 ET): sign-in dropped the page he had opened, and
   a search for "Foundation" said search was unavailable. Fixed in v0.129.1, live and checked
-  against the real Open Library in every web pod (PLAN-092). Not accepted until he retries.
+  against the real Open Library in every web pod (PLAN-092). He retried it that evening: search and sign-in work.
 - Open, OP1539: `books-sync` has read nothing from Kavita since 2026-12-19, because Kavita 0.9.2.0 refuses the admin
   password. The app's ebook library is frozen at that date. The sign-in choice is with the owner; change no credential or
   Kavita setting before it is answered.
