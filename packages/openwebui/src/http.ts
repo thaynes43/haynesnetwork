@@ -1,5 +1,6 @@
 // ADR-045 / DESIGN-023 — minimal fetch wrapper for the @hnet/openwebui group client. Bearer header-only,
 // per-attempt timeout, GET-only retry on transient gateway failures. JSON only.
+import { redactSnippet } from '@hnet/redact';
 import type { ZodType } from 'zod';
 import { ZodError } from 'zod';
 import { OwuiHttpError, OwuiNetworkError, OwuiParseError, OwuiTimeoutError } from './errors';
@@ -59,7 +60,7 @@ export class OwuiHttp {
       clearTimeout(timer);
     }
     if (!response.ok) {
-      const snippet = (await response.text().catch(() => '')).slice(0, 300);
+      const snippet = redactSnippet(await response.text().catch(() => ''));
       throw new OwuiHttpError(response.status, method, url, snippet || undefined);
     }
     return response;

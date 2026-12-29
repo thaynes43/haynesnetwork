@@ -190,6 +190,9 @@ importers:
 
   packages/arr:
     dependencies:
+      '@hnet/redact':
+        specifier: workspace:*
+        version: link:../redact
       zod:
         specifier: ^4.4.3
         version: 4.4.3
@@ -231,6 +234,9 @@ importers:
 
   packages/authentik:
     dependencies:
+      '@hnet/redact':
+        specifier: workspace:*
+        version: link:../redact
       zod:
         specifier: ^4.4.3
         version: 4.4.3
@@ -241,6 +247,9 @@ importers:
 
   packages/books:
     dependencies:
+      '@hnet/redact':
+        specifier: workspace:*
+        version: link:../redact
       zod:
         specifier: ^4.4.3
         version: 4.4.3
@@ -343,6 +352,9 @@ importers:
 
   packages/downloads:
     dependencies:
+      '@hnet/redact':
+        specifier: workspace:*
+        version: link:../redact
       zod:
         specifier: ^4.4.3
         version: 4.4.3
@@ -353,6 +365,9 @@ importers:
 
   packages/goodreads:
     dependencies:
+      '@hnet/redact':
+        specifier: workspace:*
+        version: link:../redact
       saxes:
         specifier: ^6.0.0
         version: 6.0.0
@@ -365,6 +380,10 @@ importers:
         version: 4.1.9(@types/node@22.20.0)(jsdom@25.0.1)(vite@8.1.3(@types/node@22.20.0)(esbuild@0.28.1)(tsx@4.22.5)(yaml@2.9.1))
 
   packages/haynesops:
+    dependencies:
+      '@hnet/redact':
+        specifier: workspace:*
+        version: link:../redact
     devDependencies:
       vitest:
         specifier: ^4.1.6
@@ -372,6 +391,9 @@ importers:
 
   packages/kapowarr:
     dependencies:
+      '@hnet/redact':
+        specifier: workspace:*
+        version: link:../redact
       zod:
         specifier: ^4.4.3
         version: 4.4.3
@@ -382,6 +404,9 @@ importers:
 
   packages/lazylibrarian:
     dependencies:
+      '@hnet/redact':
+        specifier: workspace:*
+        version: link:../redact
       zod:
         specifier: ^4.4.3
         version: 4.4.3
@@ -392,6 +417,9 @@ importers:
 
   packages/libretto:
     dependencies:
+      '@hnet/redact':
+        specifier: workspace:*
+        version: link:../redact
       zod:
         specifier: ^4.4.3
         version: 4.4.3
@@ -478,6 +506,9 @@ importers:
 
   packages/openwebui:
     dependencies:
+      '@hnet/redact':
+        specifier: workspace:*
+        version: link:../redact
       zod:
         specifier: ^4.4.3
         version: 4.4.3
@@ -488,9 +519,18 @@ importers:
 
   packages/plex:
     dependencies:
+      '@hnet/redact':
+        specifier: workspace:*
+        version: link:../redact
       zod:
         specifier: ^4.4.3
         version: 4.4.3
+    devDependencies:
+      vitest:
+        specifier: ^4.1.6
+        version: 4.1.9(@types/node@22.20.0)(jsdom@25.0.1)(vite@8.1.3(@types/node@22.20.0)(esbuild@0.28.1)(tsx@4.22.5)(yaml@2.9.1))
+
+  packages/redact:
     devDependencies:
       vitest:
         specifier: ^4.1.6

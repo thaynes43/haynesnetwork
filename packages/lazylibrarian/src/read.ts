@@ -2,6 +2,7 @@
 // a book's per-format status for the goodreads-sync reconcile step (LL-status → per-format request-state
 // happens in the domain). Import-unrestricted (reads are safe everywhere); the mutating surface lives in
 // ./write and is import-confined to packages/domain (ADR-055, the @hnet/arr / @hnet/plex precedent).
+import { redactSecrets } from '@hnet/redact';
 import { LazyLibrarianHttp, type LazyLibrarianHttpOptions } from './http';
 import {
   llGetAllBooksResponseSchema,
@@ -216,11 +217,7 @@ export class LazyLibrarianReadClient {
  */
 export function sanitizeLlResult(raw: string | null | undefined): string | null {
   if (raw == null) return null;
-  const s = raw
-    .replace(/<[^>]*>/g, '')
-    .replace(/((?:api[_-]?key|apikey|token|passkey)=)[^&\s"'<>]*/gi, '$1REDACTED')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const s = redactSecrets(raw.replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
   if (s === '') return null;
   return s.length > 300 ? `${s.slice(0, 297)}...` : s;
 }

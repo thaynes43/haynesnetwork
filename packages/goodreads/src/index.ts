@@ -4,4 +4,5 @@ export * from './errors';
 export * from './config';
 export * from './rss';
 export * from './google-books';
-export { redactKey, nextBackoffMs, type GetOptions } from './http';
+export { nextBackoffMs, type GetOptions } from './http';
+export { redactKey } from './redact';

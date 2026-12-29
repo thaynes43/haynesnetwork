@@ -3,6 +3,7 @@
 // credentials travel only in the Authorization header / login body and are NEVER interpolated into
 // URLs or error strings. There is NO write client — @hnet/books is read-only (hard rule 4 extension:
 // Kavita/ABS are the source of truth for book media; the app only syncs IN).
+import { redactSecrets as redactNamed } from '@hnet/redact';
 
 /**
  * OP1539 — a query parameter whose NAME says it carries a credential (`apiKey`, `token`, `password`, …).
@@ -14,9 +15,10 @@ const SECRET_QUERY_PARAM = /api[-_]?key|^key$|token|password|secret|^auth(?:key|
 
 /** The URL with the value of every credential-named query parameter replaced by `[redacted]`. */
 export function redactUrl(url: string): string {
-  return url.replace(/([?&])([^=&#]*)=([^&#]*)/g, (whole, sep: string, name: string) =>
+  const own = url.replace(/([?&])([^=&#]*)=([^&#]*)/g, (whole, sep: string, name: string) =>
     SECRET_QUERY_PARAM.test(decodeURIComponentSafe(name)) ? `${sep}${name}=[redacted]` : whole,
   );
+  return redactNamed(own); // the shared rule (DESIGN-049 D-01): a key a parameter list cannot show, a URL inside the URL
 }
 
 function decodeURIComponentSafe(value: string): string {
@@ -46,7 +48,7 @@ export function redactSecrets(text: string, secrets: readonly string[]): string 
 /** Base class — lets callers `catch (e) { if (e instanceof BooksError) … }`. */
 export class BooksError extends Error {
   constructor(message: string) {
-    super(message);
+    super(redactNamed(message));
     this.name = new.target.name;
   }
 }
@@ -73,15 +75,17 @@ export class BooksConfigError extends BooksError {
 export class BooksHttpError extends BooksError {
   readonly code = 'BOOKS_HTTP_ERROR' as const;
   readonly url: string;
+  readonly bodySnippet?: string;
   constructor(
     readonly status: number,
     readonly method: string,
     url: string,
-    readonly bodySnippet?: string,
+    bodySnippet?: string,
   ) {
     const safeUrl = redactUrl(url);
     super(`${method} ${safeUrl} → HTTP ${status}${bodySnippet ? ` — ${bodySnippet}` : ''}`);
     this.url = safeUrl;
+    this.bodySnippet = bodySnippet === undefined ? undefined : redactNamed(bodySnippet);
   }
 }
 
@@ -91,11 +95,13 @@ export class BooksHttpError extends BooksError {
  */
 export class BooksAuthError extends BooksError {
   readonly code = 'BOOKS_AUTH_FAILED' as const;
+  readonly detail?: string;
   constructor(
     readonly server: string,
-    readonly detail?: string,
+    detail?: string,
   ) {
     super(`${server} authentication failed${detail ? ` — ${detail}` : ''}`);
+    this.detail = detail === undefined ? undefined : redactNamed(detail);
   }
 }
 
@@ -118,10 +124,11 @@ export class BooksTimeoutError extends BooksError {
 export class BooksParseError extends BooksError {
   readonly code = 'BOOKS_PARSE_ERROR' as const;
   readonly url: string;
+  readonly issues: readonly string[];
   constructor(
     readonly method: string,
     url: string,
-    readonly issues: readonly string[],
+    issues: readonly string[],
   ) {
     const safeUrl = redactUrl(url);
     super(
@@ -129,5 +136,6 @@ export class BooksParseError extends BooksError {
         issues.slice(0, 5).join('; '),
     );
     this.url = safeUrl;
+    this.issues = issues.map((i) => redactNamed(i));
   }
 }

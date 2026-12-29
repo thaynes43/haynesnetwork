@@ -3,6 +3,7 @@
 // error messages and logs — stay token-free. Handles both PMS reads (`/library/sections`,
 // JSON) and the plex.tv v1 sharing API (XML). GET-only retries on transient gateway failures,
 // mirroring @hnet/arr's ArrHttp.
+import { redactSnippet } from '@hnet/redact';
 import type { ZodType } from 'zod';
 import { ZodError } from 'zod';
 import {
@@ -170,7 +171,7 @@ export class PlexHttp {
       }
       if (!response.ok) {
         // Still under the timer: a stalled error body only costs the snippet.
-        const snippet = (await response.text().catch(() => '')).slice(0, 300);
+        const snippet = redactSnippet(await response.text().catch(() => ''));
         throw new PlexHttpError(response.status, method, url, snippet || undefined);
       }
       try {

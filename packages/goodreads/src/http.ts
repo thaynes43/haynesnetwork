@@ -3,7 +3,9 @@
 // constraint: "GB retry/backoff on every call" — Google Books `backendFailed` bursts are transient 503s).
 // Returns the raw response text. `fetchImpl`/`sleepImpl` are injectable so unit tests + the hermetic e2e
 // stub run offline (ADR-010).
+import { redactSnippet } from '@hnet/redact';
 import { GoodreadsHttpError, GoodreadsNetworkError, GoodreadsTimeoutError } from './errors';
+import { redactKey } from './redact';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_RETRIES = 3;
@@ -64,11 +66,6 @@ export interface GetOptions {
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** Redact a `key=` query param so a Google Books key never lands in an error/log. */
-export function redactKey(url: string): string {
-  return url.replace(/([?&])key=[^&]*/i, '$1key=REDACTED');
-}
-
 export async function getText(url: string, options: GetOptions & { omitErrorBody?: boolean } = {}): Promise<string> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const retries = options.retries ?? DEFAULT_RETRIES;
@@ -109,7 +106,7 @@ export async function getText(url: string, options: GetOptions & { omitErrorBody
     clearTimeout(timer);
 
     if (!response.ok) {
-      const snippet = (await response.text().catch(() => '')).slice(0, 300);
+      const snippet = redactSnippet(await response.text().catch(() => ''), redactKey);
       // ADR-067 (PLAN-055): a 429 whose body names the DAILY quota ("Queries per day" / legacy
       // "Daily Limit Exceeded") cannot succeed before the 07:00 UTC reset — retrying it is pointless
       // by definition, so it throws immediately (the domain-side quota breaker arms the day trip from

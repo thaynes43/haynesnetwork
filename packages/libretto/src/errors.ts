@@ -3,11 +3,13 @@
 // and is never interpolated into an error string (mirrors the @hnet/lazylibrarian / @hnet/plex / @hnet/arr
 // discipline). A UI that catches LibrettoUnreachableError renders the honest "Libretto is unreachable"
 // state (ADR-070 C-09) — a network/timeout/5xx is unreachable, a 4xx is a real client error surfaced as-is.
+import { redactCause, redactSecrets } from '@hnet/redact';
 
 /** Base class — lets callers `catch (e) { if (e instanceof LibrettoError) … }`. */
 export class LibrettoError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
-    super(message, options);
+    // DESIGN-049 D-01 — whatever a subclass puts in, neither the message nor the original error keeps a credential.
+    super(redactSecrets(message), redactCause(options));
     this.name = new.target.name;
   }
 }
@@ -42,29 +44,35 @@ export class LibrettoUnreachableError extends LibrettoError {
  */
 export class LibrettoHttpError extends LibrettoError {
   readonly code = 'LIBRETTO_HTTP_ERROR' as const;
+  readonly bodySnippet?: string;
+  readonly issues?: readonly string[];
   constructor(
     readonly status: number,
     readonly method: string,
     readonly path: string,
-    readonly bodySnippet?: string,
+    bodySnippet?: string,
     /** Per-path validation issues parsed from a 400 body when present (upsertRecipe strictObject). */
-    readonly issues?: readonly string[],
+    issues?: readonly string[],
   ) {
     super(`Libretto ${method} ${path} → HTTP ${status}${bodySnippet ? ` — ${bodySnippet}` : ''}`);
+    this.bodySnippet = bodySnippet === undefined ? undefined : redactSecrets(bodySnippet);
+    this.issues = issues?.map((i) => redactSecrets(i));
   }
 }
 
 /** A 2xx body failed its zod schema — upstream drift (the ACL boundary). */
 export class LibrettoParseError extends LibrettoError {
   readonly code = 'LIBRETTO_PARSE_ERROR' as const;
+  readonly issues: readonly string[];
   constructor(
     readonly method: string,
     readonly path: string,
-    readonly issues: readonly string[],
+    issues: readonly string[],
   ) {
     super(
       `Libretto ${method} ${path} → response failed shape validation (upstream schema drift?): ` +
         issues.slice(0, 5).join('; '),
     );
+    this.issues = issues.map((i) => redactSecrets(i));
   }
 }

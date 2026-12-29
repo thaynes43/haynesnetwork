@@ -22,7 +22,7 @@ import {
   type UserWatchContribution,
   type UserWatchStat,
 } from '@hnet/domain';
-import type { LidarrLookup, RadarrLookup, SonarrLookup, TautulliMetadata } from '@hnet/arr';
+import { redactSecrets, type LidarrLookup, type RadarrLookup, type SonarrLookup, type TautulliMetadata } from '@hnet/arr';
 import {
   dominantResolution,
   guidsFromMetadata,
@@ -374,7 +374,7 @@ export async function runMetadataRefreshForKind(
 
 function msg(err: unknown): string {
   const text = err instanceof Error ? err.message : String(err);
-  return text.replace(/apikey=[^&\s]+/gi, 'apikey=redacted').slice(0, 300);
+  return redactSecrets(text).slice(0, 300);
 }
 
 async function fetchArrList(

@@ -4,6 +4,7 @@
 // timeout, and RETRIES with BACKOFF on 5xx / network / timeout (transient → HaynesopsUnreachableError so the
 // Movies/TV surface degrades honestly); a 4xx is a real client error (HaynesopsHttpError) surfaced as-is.
 // `fetchImpl` is injectable so the unit tests run offline (ADR-010 — no live-API tests in CI).
+import { redactSnippet } from '@hnet/redact';
 import { HaynesopsHttpError, HaynesopsUnreachableError } from './errors';
 
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -104,7 +105,7 @@ export class HaynesopsHttp {
           }
           throw new HaynesopsUnreachableError(req.method, req.path);
         }
-        throw new HaynesopsHttpError(response.status, req.method, req.path, text.slice(0, 300) || undefined);
+        throw new HaynesopsHttpError(response.status, req.method, req.path, redactSnippet(text) || undefined);
       }
       return parsed;
     }

@@ -35,8 +35,8 @@ import {
 } from './schemas';
 import { z } from 'zod';
 import type { KavitaAuth } from './config';
-import { BooksAuthError, BooksHttpError, redactSecrets } from './errors';
-import { parseJson, rawFetch } from './http';
+import { BooksAuthError, BooksHttpError } from './errors';
+import { parseJson, rawFetch, scrubError } from './http';
 
 export interface BooksClientOptions {
   baseUrl: string;
@@ -386,16 +386,19 @@ export class KavitaClient {
           redirect: 'manual',
         });
       } catch (error) {
-        throw error instanceof Error && error.message.includes(auth.apiKey)
-          ? new Error(redactSecrets(error.message, [auth.apiKey]))
-          : error;
+        throw scrubError(error, [auth.apiKey]);
       }
     }
-    const attempt = (session: KavitaSession): Promise<Response> =>
-      fetchImpl(`${coverUrl}&apiKey=${encodeURIComponent(session.apiKey)}`, {
-        headers: { Accept: 'image/*' },
-        signal: AbortSignal.timeout(10_000),
-      });
+    const attempt = async (session: KavitaSession): Promise<Response> => {
+      try {
+        return await fetchImpl(`${coverUrl}&apiKey=${encodeURIComponent(session.apiKey)}`, {
+          headers: { Accept: 'image/*' },
+          signal: AbortSignal.timeout(10_000),
+        });
+      } catch (error) {
+        throw scrubError(error, [session.apiKey]); // the key is in this URL, and fetch may quote it
+      }
+    };
     const session = await this.currentSession(auth);
     const response = await attempt(session);
     if (response.status === 401) return attempt(await this.renewSession(auth, session));
