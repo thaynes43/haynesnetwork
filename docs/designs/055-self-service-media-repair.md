@@ -1790,7 +1790,8 @@ true:
 | Check | Fails when | What it proves |
 |---|---|---|
 | Whole copy | The size is not exactly the download's size (decision 5) | The copy is incomplete |
-| Twin File | Runtime equal to the second and size within 4 KiB, against the current file or any other file of the show. Rounded sizes are ignored | It is likely the content we already have. Not proof |
+| Same file | Runtime equal to the second and **exactly** the same size as the current file, or as any other file of the show. In a show with many near-equal pairs, only the current file counts | It is very likely content we already have |
+| Twin File, only when the diagnosis said wrong content | Runtime equal to the second and size within 4 KiB of the current file or of its Twin File | It is likely the same wrong content again |
 | Runtime, only when the diagnosis said wrong content, or on a repeat press | Runtime within 1 second of the file being replaced or its Twin File. Skipped when 2 or more other files of the season, not counting the Twin File, are also within 1 second of it | Very likely the same content under a new name |
 | Media | No audio, no video, or a runtime that cannot be this show | It is broken |
 | Language | The needed audio or subtitles are still missing | It does not fix the reported problem |
@@ -1799,16 +1800,20 @@ true:
 A different size is not enough to pass a wrong-content case: Ghosts S06E03 and S06E01 had identical video and differed
 by 2,408 bytes.
 
-**The Twin File limit is 4 KiB.** The first value, 64 KiB, found 4,909 pairs and was far too loose. Outside Cops, 97 of 103
-pairs of exactly the same size also matched at two sampled points, so even an equal size is wrong now and then. The files of
-Cops have sizes rounded to 64 KiB, so there equal sizes are chance. A size that is a whole multiple of 4 KiB is taken as
-rounded and never makes a Twin File; an ordinary file has such a size once in 4,096. The app says "likely the same", never
-that it is.
+**A Twin File is a hint, never proof.** It is a pair of files of one show with the same runtime and sizes at most 4 KiB apart.
+The first limit, 64 KiB, found 4,909 pairs and was far too loose. Even at 4 KiB, 506 pairs remain, and most are coincidence in
+shows whose files have nearly one size. So the pair counts only when **each file has no other look-alike, and the show has at
+most 5 such pairs** (a starting value; the three shows above have 32 or more). The app says "likely the same". Outside Cops, 97
+of 103 pairs of exactly the same size also matched at two sampled points.
+
+**A Twin File alone never rejects a new copy.** It needs the exact same size, or the diagnosis that the current file holds the
+wrong content and a new copy that looks like that very content. Any other look-alike is written in the run's record and the copy
+goes on. The Ghosts case is caught: the wrong content there differed by 2,408 bytes from its twin.
 
 **Runtime says nothing on many shows.** Sonarr gives a runtime in whole seconds, and a network show cuts every episode
 to one length. Ghosts S06E01 to E04 are four files within 1.2 seconds of each other (about 1272.4, 1271.6, 1272.4 and
-1271.2). Without the skip, the runtime test would reject every correct copy of that show. With it, only the Twin File
-test, the rule against the same group and quality, and the posted name protect such a show against the same wrong content
+1271.2). Without the skip, the runtime test would reject every correct copy of that show. With it, only the same-file and Twin File
+tests, the rule against the same group and quality, and the posted name protect such a show against the same wrong content
 at another size. `fix-census` counts the files this is true for.
 
 **No check here can prove that the picture is the right episode.** The app cannot see the video, and a posted name can
@@ -1833,10 +1838,10 @@ Read-only, by the coordinator.
 | Series with files | 1,012 |
 | With a spare episode (no file, did not air in the last day, does not air in the next 7) | 621, of which 546 have an unmonitored one |
 | With none at all | 391 (103 of them continuing). Largest: Criminal Minds, 364 files |
-| With a usable one, by the first version of the rules (no episode that would complete its season) | 510 |
-| With no usable one, by that version | 502, holding 12,360 of 66,728 episode files (19%) |
-| Shows that lose their spares only to the season rule, now narrowed (Notifications, point 1) | At most 111. `fix-census` gives the number on its next run |
+| With a usable one, by decision 4's rules (Seerr was read) | 611 |
+| With no usable one | 401, holding 7,894 of 66,728 episode files (12%). Under the first season rule it was 502 shows and 19% |
 | Pairs of files with equal runtime and at most 64 KiB apart | 4,909. Outside Cops, 103 pairs have exactly the same size, and 97 of those also matched at two sampled points |
+| Pairs with equal runtime and at most 4 KiB apart | 506. Cops has 157 of them, Diners, Drive-ins and Dives 52, Whose Line 32: coincidence in shows whose files have nearly one size |
 | Ghosts (US) | 4 spare episodes, all monitored |
 | Sonarr settings | Media info on. Recycle bin not set. Unmonitor deleted episodes off. Redownload Failed off |
 
@@ -2226,7 +2231,7 @@ Sonarr or storage setting. It does not cover a new series or root folder in Sona
 
 | Step | Ships | Proof before the next |
 |---|---|---|
-| 1. Read-only | `fix-plan` in the in-cluster tool: diagnosis, chosen release and P for one episode, plus `fix-census`: spare episodes, equal runtimes, size twins and Sonarr's connections. New fields on the file and config readers | The recorded facts of Ghosts S06E01 and S06E03 (repaired since) give the right plan as a fixture, and the plans for five live episodes read right. The bounds and the Twin File limit are set from the census (done for the limit: 4 KiB) |
+| 1. Read-only | `fix-plan` in the in-cluster tool: diagnosis, chosen release and P for one episode, plus `fix-census`: spare episodes, equal runtimes, size twins and Sonarr's connections. New fields on the file and config readers | The recorded facts of Ghosts S06E01 and S06E03 (repaired since) give the right plan as a fixture, and the plans for five live episodes read right. The bounds and the Twin File limit are set from the census (done for the limit) |
 | 2. The engine, staff only | Tables, writer, worker, CronJob, the exclusions for janitor, Activity and ledger. Started from the tool only. A show with no usable spare episode goes to staff | Every fixture test named in the failure table, then one owner-approved live episode, with a planned stop after each state |
 | 3. One-press Fix, on disk | The press, progress, ticket, named actions and the Force Search rule, in one release behind the `one_press_fix` switch. Replacement only | A viewer account repairs one real episode |
 | 4. Missing episodes, audio and subtitles | Diagnosis rows 4, 7 and 8 | One live case of each |
@@ -2297,7 +2302,7 @@ before the next. Q-09 came up in review afterwards; the owner's clarification of
 | Q-12 | Seerr delivers a comment to its reporter only through its notification agents, and only the webhook to this app is on (email and web push are off, read 2026-10-13), so a reporter sees the bridge's comment only by opening the issue in Seerr (P7 decision 10). Options: **A** leave it: the reporter checks the issue, as with the hand replies so far; **B** turn on Seerr's web push (each person allows it once in their browser; no new service); **C** turn on Seerr's email (needs a mail relay and sender address for Seerr); **D** the app tells the reporter itself (a Pushover or email channel it does not have for members today). Recommendation: **B**. | Open; asked through the owner's question tool on 2026-10-13 after P7's live check. Recommendation B; answer pending. Comment and resolve are live either way. |
 | Q-13 | May an app-owned staging or reversible preservation mechanism keep the current episode's bytes through verified same-slot import? Existing Sonarr upgrade and ManualImport can remove the old file before the new one lands (D-15). Scope any permitted path to one proven release and one episode, with verified failure recovery and existing download policy. | **Coordinator's reading of the owner's ruling, 2026-12-29** (not a new ruling; the owner may correct it). The owner's words of 2026-12-28, "Don't wait to fix the site ..." and "we need to figure it out on the backed and fix the damn episode", are read as covering a temporary place for the file on a spare episode, and removing the old file at the end without a separate confirmation, because replacing the file is what Fix means. They do not cover any Sonarr or storage setting (Q-15), nor a new series or root folder in Sonarr (Q-16). D-15's refusal stays in force until D-16's switch is on. |
 | Q-15 | Should Sonarr's recycle bin be turned on? Today a deleted or replaced file is gone. D-16 does not need the bin; it keeps the old file until the new one is in place and checked. The bin covers what is left: a copy that passes the checks and is still wrong, and every other delete Sonarr makes. Options: **A** on, kept 7 days, in a folder on the larger file server (deletes from the other server become slow copies, and disk use grows by a week of replaced files); **B** leave it off. Recommendation: **A**, after the size of a week's deletions is measured. | Open. Not asked yet. (Q-14 is used by an open PR.) |
-| Q-16 | May the app keep its own staging show in Sonarr? When you press Fix, the app checks a new copy on a spare episode of the same show before it touches yours. Some shows have no spare episode (up to 502 shows and 19% of episode files on 2026-12-29; a rule changed since then may bring that down by up to 111 shows). For those, Fix cannot repair anything by itself today, and staff get a ticket. The staging show would be one extra series in Sonarr, in its own folder that Plex never shows. The app would put a safety copy of the old file there, check the new one there, and then replace the old one. No real show would be touched. Costs: one extra series and one extra folder on each of the two file servers; the episode has no file for a moment while it is replaced; and a hidden show the app must keep out of its lists. Options: **A** yes, only for shows without a spare episode, once a test Sonarr has shown it loses nothing; **B** yes, for every show, on the same condition: one method instead of two, but every repaired episode then has that moment without a file; **C** no: those shows keep going to staff. Recommendation: **A**. | Open. Not asked yet. Nothing is built or added until it is answered. |
+| Q-16 | May the app keep its own staging show in Sonarr? When you press Fix, the app checks a new copy on a spare episode of the same show before it touches yours. Some shows have no spare episode (401 shows and 12% of episode files, counted 2026-12-29). For those, Fix cannot repair anything by itself today, and staff get a ticket. The staging show would be one extra series in Sonarr, in its own folder that Plex never shows. The app would put a safety copy of the old file there, check the new one there, and then replace the old one. No real show would be touched. Costs: one extra series and one extra folder on each of the two file servers; the episode has no file for a moment while it is replaced; and a hidden show the app must keep out of its lists. Options: **A** yes, only for shows without a spare episode, once a test Sonarr has shown it loses nothing; **B** yes, for every show, on the same condition: one method instead of two, but every repaired episode then has that moment without a file; **C** no: those shows keep going to staff. Recommendation: **A**. | Open. Not asked yet. Nothing is built or added until it is answered. |
 
 Driver items, resolved inside PLAN-077 (not owner questions):
 
