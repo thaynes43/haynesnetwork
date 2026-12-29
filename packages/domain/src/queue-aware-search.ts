@@ -63,6 +63,8 @@ export type ForceSearchPlanState =
   | 'import_onto'
   /** A failed download, or a release defect: remove it with blocklist and search once. */
   | 'remove_and_search'
+  /** An open request's episode has its file now (Sonarr's queue may still list the finished download): nothing to do. */
+  | 'has_file'
   /** Nothing the guide can do safely (a packed download, a title that does not match, anything else): staff. */
   | 'staff';
 
@@ -394,23 +396,35 @@ async function buildPlan(input: ForceSearchPlanInput): Promise<InternalPlan> {
       }
       const records = queue.filter((r) => r.downloadId === ownedInput.downloadId);
       const lead = leadQueueState(records);
-      const download = records.length ? downloadSummary(records) : null;
+      // Where the open request stands when its own download decides nothing: the episode has its file, or whatever else
+      // the queue holds for it. Read-only: no check and no owned import go with it, so a press only answers (OP1559).
+      const standing = (): InternalPlan => {
+        if (target.hasFile) return finish({ ...plan, state: 'has_file', activeRequest: true });
+        const best = pickDownload(
+          queue.filter((r) => r.episodeId === target.id || r.downloadId === ownedInput.downloadId),
+        );
+        return finish({
+          ...plan,
+          state: best?.state === 'on_its_way' || best?.state === 'stopped' ? best.state : 'staff',
+          activeRequest: true,
+          download: best ? downloadSummary(best.records) : null,
+        });
+      };
       let ownedPlan: OwnedSonarrImportPlan;
       try {
         ownedPlan = await guarded('owned import plan', () => planOwnedSonarrImport(ownedInput));
       } catch (err) {
-        // Its download has left the queue, or failed: that is how the open request stands, not a failed read (OP1559).
-        if (err instanceof FixRefusedError && (lead === null || lead === 'failed')) {
-          return finish({ ...plan, state: 'staff', activeRequest: true, download });
-        }
+        // Not a failed read: the import is refused because the file is in, or its download moves on, left or failed. A
+        // finished download that is stuck keeps the guard's own words.
+        if (err instanceof FixRefusedError && (target.hasFile || lead !== 'stuck')) return standing();
         throw err;
       }
       const state = ownedPlanState(ownedPlan, records, lead);
+      if (state === 'staff' || (ownedPlan.state === 'observe' && target.hasFile)) return standing();
       return finish({
         ...plan,
         state,
-        ...(state === 'staff' ? { activeRequest: true } : {}),
-        download,
+        download: records.length ? downloadSummary(records) : null,
         check: ownedPlan.check ? publicCheck(ownedPlan.check) : null,
         sonarrCheck: ownedPlan.check,
         needsTargetCheck: ownedPlan.state === 'reevaluate',
@@ -591,6 +605,7 @@ const REFUSAL_COPY: Partial<Record<ForceSearchPlanState, string>> = {
   import_onto: 'A finished download for this is waiting to be added. Open Force Search again to review it.',
   remove_and_search: 'A download for this is stuck. Open Force Search again to review it.',
   staff: 'A download for this is stuck and needs staff to look at it.',
+  has_file: 'This episode has its file now, so nothing was searched or changed.',
 };
 
 /**
@@ -639,7 +654,7 @@ export async function runQueueAwareForceSearch(
       download: plan.download,
     };
   }
-  if (!input.confirm || plan.state === 'staff') {
+  if (!input.confirm || plan.state === 'staff' || plan.state === 'has_file') {
     throw new FixRefusedError(
       'needs_guide',
       plan.state === 'staff' && plan.activeRequest && plan.download === null

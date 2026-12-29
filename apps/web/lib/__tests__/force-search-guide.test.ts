@@ -284,6 +284,10 @@ describe('the staff path: one sentence per Import Check reason', () => {
       `A repair is already open for ${t}. Staff can check its progress and the download.`,
     );
   });
+  it('an episode that has its file now says so (OP1559 P3)', () => {
+    expect(stepHeading(plan({ state: 'has_file' }), t, null)).toBe(`${t} has its file now`);
+    expect(confirmText('has_file', null)).toBeNull();
+  });
   it('an open repair with nothing in the queue is never called a stuck download (OP1559 N1)', () => {
     const empty = plan({ state: 'staff', activeRequest: true, check: null, download: null });
     expect(stepHeading(empty, t, null)).toBe('A repair is still open');
@@ -364,6 +368,8 @@ describe('OP1559 L4: following the download "Search again" found', () => {
     for (const state of ['import', 'import_onto', 'remove_and_search', 'staff'] as const) {
       expect(followQueuedDownload(found, plan({ state, download: later }))).toEqual({ state: 'needs_look', download: later });
     }
+    // OP1559 P3: the episode has its file, while Sonarr's queue may still list the finished download.
+    expect(followQueuedDownload(found, plan({ state: 'has_file', activeRequest: true, download: later }))).toEqual({ state: 'landed', download: null });
     // The queue is not read for this target any more (the remedy went off): keep what was found.
     expect(followQueuedDownload(found, plan({ queueAware: false, state: 'search', download: null }))).toEqual({ state: found.state, download: found.download });
   });

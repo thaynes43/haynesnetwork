@@ -656,7 +656,13 @@ do not edit)", "must not contain" terms only, no tags.
     on its way, and a paused or stalled one is `stopped`. An open request with nothing in the queue still permits no
     search, but it is not called a stuck download: the step says **A repair is still open** and that no download for it
     is in the queue, with "Ask staff". An owned download that has left the queue reads the same way, and one that failed
-    goes to staff with its name; both used to end in an error. An owned download that is finished, has nothing wrong with it and is queued on exactly the
+    goes to staff with its name; both used to end in an error. When that owned download is gone or failed, or its import
+    is refused for any reason but being stuck, the answer is what the queue holds for the episode as a whole: another
+    copy that is moving is `on_its_way` and one that has stopped is `stopped`, each with that copy's name; anything else
+    is staff. This is a reading only: it carries no import handle, offers no import and starts no search. Once the
+    episode has a file, the state is `has_file`: **{targetLabel} has its file now**, with nothing to press but Done, also
+    while Sonarr's queue still lists the finished download. An owned download that is finished, has nothing wrong with
+    it and is queued on exactly the
     episodes it was grabbed for is left to Sonarr; on any other episode the owned import is offered as before.
     The public plan marks this read-only case `activeRequest: true`, retaining any native queue evidence. Waiting uses
     **A repair is already running** and **This episode already has a repair in progress. You can check it again in
@@ -1059,7 +1065,8 @@ download stops, leaves the queue or needs Force Search's own step. An answer fro
 reading that fails keeps what was known and is tried again. The person's own Fix is usually still open then: its
 download reads by the same table, and once nothing is in the queue it has left, which is not a stuck download. A stopped download (outcome `stopped`) is a prefilled
 Helpdesk ticket away from staff, wherever a press meets it. The line above the live status says only what the press did, so it stays true once the
-result is known. Errors are plain sentences with no id and no API path, and "Try again" is offered only where it can
+result is known. When the episode's file comes in while it is followed, the line says it has its file now. Errors are
+plain sentences with no id and no API path, and "Try again" is offered only where it can
 work: not while a repair is open, after a refusal, over the hourly limit, or for a title that is gone.
 
 **Import Check** (T-306), shared by Force Search, the Release Pick's follow-through and the janitor:
@@ -1432,7 +1439,8 @@ posts twice.
 - **Comment**, once per new issue, worded for the report (P7 decision 4): "Thanks for the report. You can try fixing
   this yourself on haynesnetwork.com:", the link with "sign in with your Plex account", the button to press, and "If that
   doesn't sort it out, reply here and staff will take a look."
-- **Resolve**, when the linked Repair Request or Fix completes (P7 decision 7): a comment "Fixed on haynesnetwork.com:
+- **Resolve**, when the linked Repair Request or Fix completes (P7 decision 7; never on a report about subtitles, which
+  staff close): a comment "Fixed on haynesnetwork.com:
   <the outcome line>", then `POST /api/v1/issue/{id}/resolved`.
 - Never: delete an issue, reopen one, edit any comment, or write without the bridge user.
 
@@ -1551,9 +1559,12 @@ and resolve, as a dedicated Seerr user, never as the owner's account), with the 
    (`pending`, `actioned`, `search_triggered`) and the newest has `completed`, which is read, never assumed (D-02). A
    failed, timed-out or closed newest record leaves the issue for staff. A Missing subtitles Fix that timed out
    is left out when a repair or another Fix names the issue too (2026-12-29, OP1559): nothing completes one, so it always
-   times out and says nothing about the repair. One that failed or that staff closed still counts. While it is open it
-   still holds the resolve, and on its own it decides as before. A report whose Seerr type is subtitles is never resolved
-   by a repair of the file alone: only a completed Missing subtitles Fix, as the newest record, does that. A Force Search on its own leaves no record with
+   times out and says nothing about the repair. One that failed or that staff closed still counts, until a later Missing
+   subtitles Fix for the same target supersedes it; then only the later one is read. While one is open it
+   still holds the resolve, and on its own it decides as before. **Staff close every report whose Seerr type is
+   subtitles.** A repair of the file alone never resolves one, only a completed Missing subtitles Fix as the newest
+   record would, and nothing completes a Missing subtitles Fix today. So the bridge never resolves such a report by
+   itself. A Force Search on its own leaves no record with
    an end, so it never resolves anything; nor does a Missing subtitles Fix, which rests at `search_triggered`. One
    resolve per issue, ever: a report the reporter reopens stays with staff.
 8. **The resolve** is the outcome note as a bridge comment, then `POST /api/v1/issue/{id}/resolved` (no body, as the
@@ -1671,7 +1682,7 @@ wrong language and something else.
 | How the search ended | What the viewer reads | Search again | The episode |
 |---|---|---|---|
 | Sonarr reported 0 downloads, or the search failed | The episode was not fixed, and what happened to the current file (nothing about a file when the episode had none) | Offered once the server has saved the end, because the Fix holds the episode until then | Free to report again at once |
-| Sonarr did not confirm an outcome (no count and no grab found, no answer for 15 minutes, or a search left to Redownload Failed) | It is not confirmed; a new copy may still arrive, check back later | Not offered | Held until its replacement arrives (below) or the 48-hour sweep. Staff can close it on `/admin/fixes`; the server also takes `fix.close` from the requester, but no page offers it to them |
+| Sonarr did not confirm an outcome (no count and no grab found, no answer for 15 minutes, or a search left to Redownload Failed) | It is not confirmed; a new copy may still arrive, check back later | Not offered; "Ask staff" in its place | Held until its replacement arrives (below) or the 48-hour sweep. Staff can close it on `/admin/fixes`; the server also takes `fix.close` from the requester, but no page offers it to them |
 | The row above, once the Fix is closed | After the sweep: nothing was confirmed in 48 hours. After a close by hand: it was closed before a new copy was confirmed. Both say to search or report again if the episode is still wrong | Offered | Free to report again |
 | The search's own download failed | The replacement download failed | Not offered | Free to report again; the janitor may retry it once (DESIGN-046 D-24) |
 | A download started, and no verified import in 48 hours | The new file could not be confirmed; check the episode first | Not offered | Free to report again (the sweep closed the Fix) |
@@ -1689,6 +1700,17 @@ that no other search ran in the same window, and Sonarr's live command list no l
 **A Language Replace whose grab got no clear answer** (a timeout, a dropped connection or a 5xx, as in P5) still sends
 its fallback search, but "0 downloads" or a failed search then proves nothing: Sonarr may already hold the release. That
 end is recorded as unproved, and the release the Fix tried to grab, matched by its name, may complete it.
+
+**An ended action whose request is still open** (OP1559) never offers a button that can only be refused. With the
+queue-aware Force Search on (`import_check`), "Search again" is refused while an open Fix or Repair Request holds the
+episode, so the server answers `retryAllowed: false` with `askStaff: true` when an episode's Fix or Force Search ends
+`nothing_found`, `stalled` or `failed` and such a request is open: on the episode, on its season or on the whole title.
+A subtitle request holds nothing. The unproved ends in the table, and an observed download that is stuck, answer the
+same. "Ask staff" opens a prefilled ticket. It stands in the place each surface already reserves for the button (the
+live block's retry slot, the title page's action slot), so nothing moves (hard rule 9). A Release Pick or a staff
+replacement that alone holds the episode keeps Force Search on the title page, because it can still add their finished
+download (P4 decision 38). An end that is only waiting to be saved, a failed download the next sync settles, seasons,
+movies and music are unchanged.
 
 **On the title page** a held episode shows the sentence as text under its row, not only in the chip's tooltip. The line
 comes with the page's load and keeps its space if the hold ends during the visit (hard rule 9).
