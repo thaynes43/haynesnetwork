@@ -415,13 +415,22 @@ export function leftOutLines(
 /** Why a season Fix leaves a pack alone, and what to do instead. */
 export function heldBackText(h: {
   chosen: ReadonlyArray<{ label: string }>;
-  others: ReadonlyArray<{ label: string }>;
+  /** `state`: where the copy the pack is held for stands. */
+  others: ReadonlyArray<{ label: string; state?: LeftOutEpisode['state'] }>;
   copyFound?: boolean;
 }): string {
   const list = (episodes: ReadonlyArray<{ label: string }>) => episodes.map((e) => e.label).join(', ');
   const from = `${list(h.chosen)} came in a pack that also holds ${list(h.others)}`;
+  const stopped = h.others.filter((e) => e.state === 'stopped').map((e) => e.label);
+  const coming = h.others.filter((e) => e.state !== 'stopped').map((e) => e.label);
+  const copies = [
+    coming.length > 0 ? `${andList(coming)} already ${plural(coming.length, 'has a new copy on its way', 'have new copies on their way')}. ` : '',
+    stopped.length > 0
+      ? `${plural(stopped.length, 'A new copy', 'New copies')} of ${andList(stopped)} ${plural(stopped.length, 'was found, but its download has', 'were found, but their downloads have')} stopped, and staff can get ${plural(stopped.length, 'it', 'them')} going again. `
+      : '',
+  ].join('');
   return h.copyFound
-    ? `${from}. Blocking it could disturb a new copy that was already found, so fix ${plural(h.chosen.length, 'that episode on its own', 'those episodes one at a time')} from the episode list.`
+    ? `${from}. ${copies}Blocking the pack could disturb that, so fix ${plural(h.chosen.length, 'that episode on its own', 'those episodes one at a time')} from the episode list.`
     : `${from}, which you marked fine. Blocking it would cost those too, so fix ${plural(h.chosen.length, 'that episode on its own', 'those episodes one at a time')} from the episode list.`;
 }
 

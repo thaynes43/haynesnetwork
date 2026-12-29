@@ -12,7 +12,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { trpc } from '@/lib/trpc-client';
 import { copyInQueue, describeGuideError } from '@/lib/app-error';
-import type { FoundDownload } from '@/lib/force-search-guide';
+import type { FoundDownload, SearchLeftOut } from '@/lib/force-search-guide';
 import {
   EPISODE_REPLACEMENT_FAILED,
   EPISODE_REPLACEMENT_REASON,
@@ -36,7 +36,7 @@ import {
   type ProgressSource,
   type SearchProgressInput,
 } from '@/components/action-progress';
-import { AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue, SeasonLeftOut } from './queued-download';
+import { AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue, SearchLeftOutEpisodes, SeasonLeftOut } from './queued-download';
 import { RepairGuide, type GuidePlayTarget, type GuideRemapStart } from './repair-guide';
 import { titleFlagText } from '@/lib/remap-guide';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
@@ -118,6 +118,8 @@ interface DoneState {
   /** DESIGN-005 D-15 (OP1563) — a season Fix's episodes with a new copy already found, and any pack left unblocked. */
   leftOut?: LeftOutEpisode[];
   packKept?: string[];
+  /** What "Search again" on a season left out (DESIGN-005 D-17, OP1563). */
+  searchedAgain?: SearchLeftOut;
   /** The grain submitted — the "Search again" retry re-issues a search on it. */
   searchInput: SearchProgressInput;
 }
@@ -204,11 +206,17 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, onSearched
       if (here) setError(null);
       if (result.outcome === 'on_its_way' || result.outcome === 'stopped') {
         // Nothing was searched, so there is no new search to follow: follow what is already there.
-        if (here) setOnItsWay({ state: result.outcome, download: result.download ?? null, at: Date.now() });
+        if (here) {
+          const searched = result.leftOut ? result : undefined;
+          setOnItsWay({ state: result.outcome, download: result.download ?? null, at: Date.now(), searched });
+        }
         onSubmitted();
         return;
       }
-      if (here) setRetried(true);
+      if (here) {
+        setRetried(true);
+        setDone((d) => d && { ...d, searchedAgain: result });
+      }
       // The retry may reuse a search query that already stopped on a terminal —
       // invalidate so the fresh anchor is fetched and polling re-arms.
       void utils.fix.searchProgress.invalidate();
@@ -320,7 +328,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, onSearched
             {fixDoneLead({ ...done, language: null, foundInQueue: onItsWay !== null })}
           </p>
           {done.targetLabel ? <p className="muted">Target: {done.targetLabel}</p> : null}
-          <SeasonLeftOut mediaItemId={item.id} leftOut={done.leftOut} packKept={done.packKept} />
+          <SeasonLeftOut mediaItemId={item.id} leftOut={retried || onItsWay ? undefined : done.leftOut} packKept={done.packKept} />
           {isSubtitlePath ? (
             <p className="muted">
               Subtitle downloads finish on their own — nothing else to watch here.
@@ -336,6 +344,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, onSearched
                 />
               ) : (
                 <>
+                  <SearchLeftOutEpisodes mediaItemId={item.id} found={done.searchedAgain ?? {}} label={done.targetLabel ?? item.title} />
                   <ActionProgressBlock
                     progress={live.progress}
                     pending={live.pending}

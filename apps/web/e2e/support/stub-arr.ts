@@ -1142,6 +1142,7 @@ function seriesResource(id: number) {
     tvdbId: STUB_SERIES_TVDB_ID,
     monitored: true,
     monitorNewItems: 'all',
+    seasons: [1, 2, 3].map((seasonNumber) => ({ seasonNumber, monitored: true })),
     qualityProfileId: 7,
     rootFolderPath: '/data/haynestower/Media/TV Shows',
     path: '/data/haynestower/Media/TV Shows/Breaking Prod',

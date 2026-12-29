@@ -13,8 +13,11 @@ import {
   followQueuedDownload,
   progressDetail,
   progressPercent,
+  searchLeftOutLines,
+  searchNotes,
   stoppedTicketText,
   type FoundDownload,
+  type SearchLeftOut,
   type SearchPlanDownload,
   type StoppedDownload,
 } from '@/lib/force-search-guide';
@@ -66,18 +69,46 @@ export function AskStaffAboutDownload({
 
 /** DESIGN-005 D-15 (OP1563) — the episodes a season Fix leaves out, each stopped one with its way to staff. */
 export function LeftOutEpisodes({ mediaItemId, leftOut }: { mediaItemId: string; leftOut: LeftOutEpisode[] | undefined }) {
-  const lines = leftOutLines(leftOut);
+  return <LeftOutLines mediaItemId={mediaItemId} lines={leftOutLines(leftOut)} testId="fix-left-out" />;
+}
+
+/** The same for a Force Search on a season or a whole show (DESIGN-005 D-17, OP1563). */
+export function SearchLeftOutEpisodes({ mediaItemId, found, label }: { mediaItemId: string; found: SearchLeftOut; label: string }) {
+  return (
+    <>
+      <LeftOutLines mediaItemId={mediaItemId} lines={searchLeftOutLines(found, label)} testId="search-left-out" />
+      {searchNotes(found).map((note) => (
+        <p key={note} className="muted">
+          {note}
+        </p>
+      ))}
+    </>
+  );
+}
+
+function LeftOutLines({
+  mediaItemId,
+  lines,
+  testId,
+}: {
+  mediaItemId: string;
+  lines: ReturnType<typeof searchLeftOutLines>;
+  testId: string;
+}) {
   if (lines.length === 0) return null;
   return (
-    <ul className="repair-guide__facts" data-testid="fix-left-out">
+    <ul className="repair-guide__facts" data-testid={testId}>
       {lines.map(({ text, stopped }) => (
-        <li key={stopped?.episodeId ?? 'coming'}>
+        <li key={text}>
           {text}
           {stopped ? (
             <>
               {' '}
               <AskStaffAboutDownload
-                input={{ mediaItemId, scope: 'episode', targetChildId: stopped.episodeId }}
+                input={{
+                  mediaItemId,
+                  ...(stopped.episodeId !== null ? { scope: 'episode' as const, targetChildId: stopped.episodeId } : {}),
+                }}
                 label={stopped.label}
                 download={null}
               />
@@ -150,19 +181,30 @@ export function FixRefusedOutcome({
   );
 }
 
-/** A press found this download in the queue, so nothing was sent. It is read again like the other live lines. */
-export function FoundInQueue({
-  found,
-  label,
-  input,
-  onLeft,
-}: {
+interface FoundInQueueProps {
   found: FoundDownload;
   label: string;
   input: SearchProgressInput;
   /** The download left the queue or its file is in, so the title may have changed. */
   onLeft: () => void;
-}) {
+}
+
+/** A press found what it was for in the queue, so nothing was sent: one download to follow, or a season's or show's list. */
+export function FoundInQueue(props: FoundInQueueProps) {
+  const { found, label, input } = props;
+  if (!found.searched) return <FollowedDownload {...props} />;
+  return (
+    <div>
+      <p role="status">
+        <strong>Nothing was searched.</strong>
+      </p>
+      <SearchLeftOutEpisodes mediaItemId={input.mediaItemId} found={found.searched} label={label} />
+    </div>
+  );
+}
+
+/** The download is read again like the other live lines. */
+function FollowedDownload({ found, label, input, onLeft }: FoundInQueueProps) {
   const { client } = trpc.useUtils();
   // Each press reads under its own key, so an answer from before it (Force Search's own plan is cached for this target)
   // is never shown, not even while the next reading fails.

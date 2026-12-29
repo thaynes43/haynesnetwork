@@ -28,7 +28,7 @@
 import Link from 'next/link';
 import { Fragment, useState, type ReactNode } from 'react';
 import { MediaAction } from '@hnet/ui';
-import { trpc } from '@/lib/trpc-client';
+import { trpc, type RouterOutputs } from '@/lib/trpc-client';
 import { appCodeOf, canTryAgain, describeGuideError } from '@/lib/app-error';
 import { targetToInput, type ActionTarget, type ArrKindName } from '@/lib/media';
 import {
@@ -61,7 +61,7 @@ import {
   useActionProgress,
   type SearchProgressInput,
 } from '@/components/action-progress';
-import { AskStaffAboutDownload, FoundInQueue, QueuedDownload } from './queued-download';
+import { AskStaffAboutDownload, FoundInQueue, QueuedDownload, SearchLeftOutEpisodes } from './queued-download';
 import { ReleasePick } from './release-pick';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
@@ -710,11 +710,11 @@ function ClassicForceSearchDialog({
 
   const utils = trpc.useUtils();
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<{ input: SearchProgressInput } | null>(null);
+  const [done, setDone] = useState<{ input: SearchProgressInput; result: RouterOutputs['fix']['forceSearch']; at: number } | null>(null);
 
   const search = trpc.fix.forceSearch.useMutation({
     onError: (err) => setError(describeGuideError(err)),
-    onSuccess: (_result, variables) => {
+    onSuccess: (result, variables) => {
       setError(null);
       const input: SearchProgressInput = {
         mediaItemId: variables.mediaItemId,
@@ -722,7 +722,9 @@ function ClassicForceSearchDialog({
         targetChildId: variables.targetChildId,
         seasonNumber: variables.seasonNumber,
       };
-      setDone({ input });
+      setDone({ input, result, at: Date.now() });
+      // A season or show whose missing episodes all have a copy: nothing was sent, so there is nothing to follow.
+      if (!outcomeSearched(result.outcome)) return;
       // A retry lands while the previous poll is STOPPED on its terminal — invalidate
       // so the fresh anchor is fetched and the non-terminal phase re-arms the interval.
       void utils.fix.searchProgress.invalidate();
@@ -732,7 +734,7 @@ function ClassicForceSearchDialog({
 
   // A retry re-issues the SAME grain: the latest search_requested event becomes the
   // fresh anchor, so the ongoing poll simply picks the new window up — no source swap.
-  const live = useActionProgress(open && done !== null ? { kind: 'search', input: done.input } : null);
+  const live = useActionProgress(open && done !== null && outcomeSearched(done.result.outcome) ? { kind: 'search', input: done.input } : null);
 
   function reset() {
     setError(null);
@@ -752,11 +754,26 @@ function ClassicForceSearchDialog({
   return (
     <Modal open={open} title={`Force search ${item.title}`} onClose={close}>
       {intro && !done ? intro : null}
-      {done ? (
+      {done && (done.result.outcome === 'on_its_way' || done.result.outcome === 'stopped') ? (
+        <div className="fix-done">
+          <FoundInQueue
+            found={{ state: done.result.outcome, download: null, at: done.at, searched: done.result }}
+            label={what}
+            input={done.input}
+            onLeft={() => {}}
+          />
+          <div className="form-actions">
+            <button type="button" className="btn primary" onClick={close}>
+              Done
+            </button>
+          </div>
+        </div>
+      ) : done ? (
         <div className="fix-done">
           <p className="fix-done__lead">
             {outcomeText({ outcome: 'searched', removeWhy: null, targetLabel: what })}
           </p>
+          <SearchLeftOutEpisodes mediaItemId={item.id} found={done.result} label={what} />
           <p className="muted">Nothing was blocklisted or deleted. This was a search only.</p>
           <ActionProgressBlock
             progress={live.progress}

@@ -381,9 +381,12 @@ describe('OP1563: what a season Fix leaves out', () => {
     expect(heldBackText({ chosen, others: [{ label: 'S01E02' }] })).toBe(
       'S01E01 came in a pack that also holds S01E02, which you marked fine. Blocking it would cost those too, so fix that episode on its own from the episode list.',
     );
-    const copy = heldBackText({ chosen: [...chosen, { label: 'S01E03' }], others: [{ label: 'S01E02' }], copyFound: true });
-    expect(copy).toBe(
-      'S01E01, S01E03 came in a pack that also holds S01E02. Blocking it could disturb a new copy that was already found, so fix those episodes one at a time from the episode list.',
+    const both = [...chosen, { label: 'S01E03' }];
+    expect(heldBackText({ chosen: both, others: [{ label: 'S01E02', state: 'on_its_way' }], copyFound: true })).toBe(
+      'S01E01, S01E03 came in a pack that also holds S01E02. S01E02 already has a new copy on its way. Blocking the pack could disturb that, so fix those episodes one at a time from the episode list.',
+    );
+    expect(heldBackText({ chosen, others: [{ label: 'S01E02', state: 'stopped' }], copyFound: true })).toBe(
+      'S01E01 came in a pack that also holds S01E02. A new copy of S01E02 was found, but its download has stopped, and staff can get it going again. Blocking the pack could disturb that, so fix that episode on its own from the episode list.',
     );
   });
 

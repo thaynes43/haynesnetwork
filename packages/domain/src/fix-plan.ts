@@ -14,7 +14,7 @@ import { FixRateLimitError, FixRefusedError, FixTargetRequiredError, LedgerItemT
 import { assertFixAllowed } from './fix-requests';
 import { resolveDb } from './db-client';
 import type { ArrClientBundle } from './arr-clients';
-import { guardArrCall, listMediaChildren, type MediaChildTarget } from './media-children';
+import { guardArrCall, hasAired, listMediaChildren, type MediaChildTarget } from './media-children';
 import { resolveFixTarget, type FixScope, type SearchScope } from './action-scope';
 import { listTitleFlags } from './title-check';
 import {
@@ -39,6 +39,7 @@ import {
   readQueuedCopies,
   refuseUnplacedCopy,
   seasonCopiesRefusal,
+  withJustGrabbed,
   type QueuedCopies,
 } from './queued-copies';
 import type { RepairGuideRemedies } from './repair-guide-settings';
@@ -147,7 +148,8 @@ export interface SeasonPlan {
   heldBack: Array<{
     sourceTitle: string | null;
     chosen: PlanEpisode[];
-    others: PlanEpisode[];
+    /** `state`: where the copy it is held for stands, also for an episode that was not chosen. */
+    others: Array<PlanEpisode & { state?: LeftOutEpisode['state'] }>;
     /** Held for a copy of the others in the download queue: it is that copy, or marking it would search for it again (OP1563). */
     copyFound?: boolean;
   }>;
@@ -402,13 +404,14 @@ export async function planFixWithEpisodes(
   if (item.arrKind === 'radarr') return { plan: await planMovie(input, item.arrItemId), children: [] };
 
   // Read before anything else: planning can take a minute, and a season with only copies on their way needs no more.
-  const copies = resolved.scope === 'season' ? await readQueuedCopies(input.arr, item.arrItemId, known) : undefined;
+  const queued = resolved.scope === 'season' ? await readQueuedCopies(input.arr, item.arrItemId, known) : undefined;
   const children = await listMediaChildren({ db: input.db, arr: input.arr, mediaItemId: item.id });
   const history = await guardArrCall(`sonarr GET /history/series?seriesId=${item.arrItemId}`, () =>
     input.arr.read.sonarr.getSeriesReleaseHistory(item.arrItemId),
   );
   const latest = latestGrabsByEpisode(history);
-  if (copies) {
+  if (queued) {
+    const copies = withJustGrabbed(queued, [...latest.values()]);
     const plan = await planSeason(input, item.arrItemId, resolved.seasonNumber!, children, history, latest, copies);
     return { plan, children, copies };
   }
@@ -634,7 +637,9 @@ async function planSeason(
   });
   // Every episode on disk has a copy: a Fix of the whole season still looks for the missing ones, as a season search does.
   const onlyMissing = wantedIds.length > 0 && chosenIds.length === 0;
-  const missing = seasonEpisodes.some((c) => !c.hasFile && c.monitored && !copies.has(c.arrChildId));
+  // What is on disk, and what is missing: monitored, and aired, or no copy of it can exist yet.
+  const wanted = seasonEpisodes.filter((c) => (c.hasFile || (c.monitored && hasAired(c))) && !copies.has(c.arrChildId));
+  const missing = wanted.some((c) => !c.hasFile);
   if (onlyMissing && !(wholeSeason && missing)) throw seasonCopiesRefusal(leftOut);
   // Guard off: every backing download is marked and episodes without a record are simply searched (today's Fix).
   // A left-out episode was not "marked fine", so its download is judged below and not by this split.
@@ -670,7 +675,7 @@ async function planSeason(
     for (const d of candidates) {
       const coming = episodesHeldBy(d, queued, copies, config);
       if (coming.length > 0) {
-        heldBack.push({ sourceTitle: d.sourceTitle, chosen: d.episodeIds.map(ref), others: coming.map(ref), copyFound: true });
+        heldBack.push({ sourceTitle: d.sourceTitle, chosen: d.episodeIds.map(ref), others: coming.map((id) => ({ ...ref(id), state: copies.get(id) })), copyFound: true });
         continue;
       }
       marks.push({
@@ -739,12 +744,9 @@ async function planSeason(
     refused.length === 0;
   const actedOnAll = actedOnRest && leftOut.length === 0 && heldForCopy.length === 0;
   if (actedOnRest && !actedOnAll) {
-    // A season search would search the left-out episodes too, so the rest of the season is searched by id: what is on
-    // disk, and what is missing and monitored, as the season search does.
+    // A season search would search the left-out episodes too, so the rest of the season is searched by id.
     const kept = new Set(heldForCopy.flatMap((h) => h.chosen.map((e) => e.episodeId)));
-    searchEpisodeIds = seasonEpisodes
-      .filter((c) => (c.hasFile || c.monitored) && !copies.has(c.arrChildId) && !kept.has(c.arrChildId))
-      .map((c) => c.arrChildId);
+    searchEpisodeIds = wanted.map((c) => c.arrChildId).filter((id) => !kept.has(id));
   }
   const actionable = onlyMissing || (mode === 'blocklist' ? marks.length > 0 : deletes.length > 0);
   return {

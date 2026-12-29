@@ -1,7 +1,10 @@
 # DESIGN-005: *arr media ledger, Fix, and failsafe Restore — Phase 2
 
 - **Status:** Accepted
-- **Last updated:** 2026-12-29 (**D-09/D-15**, OP1563: two file Fixes that cover the same episode are never open
+- **Last updated:** 2026-12-29 (**D-15/D-17/D-20**, OP1563: Force Search on a season or a show leaves out the episodes
+  that have a copy in the queue, searches what an open season Fix is for, and goes on past a failed search; a season Fix
+  counts a copy grabbed a moment ago and only missing episodes that have aired).
+  Before that 2026-12-29 (**D-09/D-15**, OP1563: two file Fixes that cover the same episode are never open
   together, and a season Fix leaves out an episode whose new copy was already found).
   Before that 2026-12-29 (**D-09/D-15/D-19**, OP1559: an episode's Fix reads the queue first and marks only the
   download its current file came from; a subtitle request and a file repair no longer hold each other up).
@@ -143,7 +146,7 @@ have no Seerr attribution path (Q-02).
 | Child list (fix target picker) | `GET /episode?seriesId=` | — (movie is the target) | `GET /album?artistId=` |
 | Paged history | `GET /history?page=&pageSize=&sortKey=date&sortDirection=descending` | same | same |
 | Incremental history | `GET /history/since?date=&eventType=` | same | same |
-| Queue (action-feedback progress — PLAN-015 / D-20; read-only, join by `episodeId`/`movieId`/`albumId`) | `GET /queue?seriesIds=&pageSize=200` | `GET /queue?movieIds=&pageSize=200` | `GET /queue?artistIds=&pageSize=200` (`/api/v1`) |
+| Queue (action-feedback progress — PLAN-015 / D-20; read-only, join by `episodeId`/`movieId`/`albumId`) | `GET /queue?seriesIds=&pageSize=200&sortKey=title`, every page | `GET /queue?movieIds=&pageSize=200` | `GET /queue?artistIds=&pageSize=200` (`/api/v1`) |
 | Latest grab for a target | `GET /history?episodeId=&eventType=1` (integer enum; `grabbed`=1) | `GET /history/movie?movieId=&eventType=grabbed` (tolerant path — string OK) | `GET /history?albumId=&eventType=1` (integer enum; `grabbed`=1) |
 | Profiles / folders / tags | `GET /qualityprofile`, `GET /rootfolder`, `GET /tag` | same | same (+ metadata profile via item fields) |
 | Wanted (spot checks) | `GET /wanted/missing?page=` (episode-level) | `GET /wanted/missing?page=` (movie-level) | `GET /wanted/missing?page=` (album-level) |
@@ -793,7 +796,11 @@ record. Season, movie and music Fixes still use the latest grab, and movie and m
    deleted, its download is not marked and it is not searched. An episode that shares its file is left out with it. When the queue
    cannot be read, nothing is written. A copy whose record names no episode may hold any episode of its season, or of the
    show when it names no season either. Which episodes to leave out cannot be told then, so nothing is written
-   (`on_its_way` or `download_stopped`). An episode's own Fix does not look at such a record.
+   (`on_its_way` or `download_stopped`). An episode's own Fix does not look at such a record. The pages are read in title
+   order, since Sonarr's own order (the time left) changes between two pages, and a record met twice counts once.
+   Sonarr records a grab in its history before its queue shows it, so an episode whose newest grab is under two minutes
+   old has a copy on its way too, unless the queue shows that download as failed or stuck. This comes from the history the
+   Fix reads anyway: with the guards off that is the history of the episodes on disk, and the show's only beside a copy.
 2. **A copy that turns up while the Fix is planned** is left out as well. If the person had confirmed a preview, the Fix
    refuses instead (`FIX_PLAN_CHANGED`), so nothing happens that was not shown.
 3. **A pack is left alone for a left-out episode in two cases only:** it is itself the queued or stopped download, or
@@ -801,7 +808,9 @@ record. Season, movie and music Fixes still use the latest grab, and movie and m
    Any other old pack is marked as usual. With the season guard on, the other episodes of a pack left alone are held back
    for an episode Fix; with it off they are searched and their pack is not blocked.
 4. **The rest is searched by id.** `SeasonSearch` would search the left-out episodes too, so the Fix sends
-   `EpisodeSearch` for the season's other episodes that have a file or are monitored. With nothing left out it is
+   `EpisodeSearch` for the season's other episodes that have a file, or are missing: monitored, and aired by Sonarr's air
+   date. An episode with no air date has not aired. The search beside Redownload Failed (D-25) counts the same way.
+   With nothing left out it is
    `SeasonSearch`, as before. When every episode on disk has a copy, a Fix of the whole season searches the missing ones
    and marks nothing.
 5. **It refuses only when nothing is left**: `FIX_REFUSED` with `on_its_way` or `download_stopped` when every episode it
@@ -809,8 +818,47 @@ record. Season, movie and music Fixes still use the latest grab, and movie and m
 6. The result says what was done (`grabBlocked`, `fileRemoved`), and the preview (`leftOut`) and the result (`leftOut`,
    `packKept`) name the episodes, and each stopped one offers "Ask staff". The audit trail has a `left_out` step.
 
-**Force Search on a season or a show is unchanged:** it sends `SeasonSearch` or `SeriesSearch` without reading the queue,
-so an episode with a copy on its way is searched again. It deletes and marks nothing.
+**Force Search on a season or a show reads the queue first too (2026-12-29, OP1563; `rollup-search.ts`).** It still
+deletes and marks nothing. When the queue cannot be read, nothing is sent.
+
+1. **Nothing of that season or show is queued** (a failed or stuck download does not count): the same `SeasonSearch` or
+   `SeriesSearch` as before, so packs are still found. This is one more request to Sonarr than before.
+2. **Some episodes have a copy on its way or stopped:** they are left out. The season's other **missing** episodes
+   (monitored, aired, nothing on disk) are searched by id in one `EpisodeSearch`. By id Sonarr asks the indexers once per
+   episode and finds no packs, so an episode on disk is not searched for an upgrade then, as it would be by a season search.
+   **While a season Fix is open on that season, the episodes it acts on are searched too, on disk or not:** a Fix that
+   marked the old download failed leaves the bad file in place. They come from the Fix's own record (`actedOnEpisodeIds`:
+   the episodes in its `resolve_grab`, `mark_failed` and `delete_file` steps, and `searchEpisodeIds` in its `guard_plan`),
+   so an episode it left out, held back or was not asked about is not among them. A row without `searchEpisodeIds`, from
+   before it was recorded, is read from its steps alone. Those with a copy stay out. A subtitle request adds none.
+3. **A whole show goes season by season, as Sonarr's own show search does** (`SeriesSearchService`, 4.0.20.3012): a season
+   with a copy as in rule 2, and every other **monitored** season by its own `SeasonSearch`, complete ones included. With no
+   season monitored, the missing episodes are searched by id. That is the queue, the episode list, the series, at most one
+   `EpisodeSearch` for the show and one `SeasonSearch` per season.
+4. **Nothing is left to search:** nothing is sent, no event is written and no budget is used. The outcome is `on_its_way`,
+   or `stopped` when any of the downloads has stopped.
+5. **A download that names no episode** may hold any of its season: that season is not searched. When it names no season
+   either, nothing is. The result names these in `unplaced`.
+6. The result names the episodes left out (`leftOut`), and so does the dialog, with "Ask staff" on a stopped one. Above six
+   they are counted by season. It also names the seasons where only missing episodes are searched for (`missingOnly`), and
+   says when the ones being fixed are too (`fixing`). After "Search again" on a finished season Fix this list takes the
+   place of the Fix's own, so a stopped copy is named once.
+7. **One search of several fails:** when Sonarr answers with an HTTP error, the rest are still sent. After a timeout or a
+   dropped connection the rest are not tried, because a Sonarr that hangs could hold the request for 30 seconds per season.
+   The result names the seasons whose search failed or was not tried (`failed`), as ones that "may not have started". It is
+   an error only when nothing could be sent. Either way one warning goes to the server log with the event id, the season
+   numbers and the kind of failure (`[force-search] search_failed`).
+8. The `search_requested` event is committed before the first command and never changed after it, so it holds what was
+   **planned**: `leftOut`, `unplaced`, `plannedEpisodeIds` and `plannedSeasons`. A failure is not in it.
+9. The live status (D-20) follows the plan. A season's plan is one command, so a failure there is an error and nothing is
+   followed. A show has one headline and no line per season, so a failed season is never shown as searching by itself; when
+   nothing is grabbed the headline ends as `nothing_found` after the usual 15 minutes, failed seasons or not.
+
+Known limit: rule 2 does not cover an open Fix of one episode, or a season Fix that completed on its first import while its
+other episodes still wait. An episode of those that is on disk is not searched beside a copy.
+
+It does not read the history, so a copy grabbed in the last moments that the queue does not show yet is searched again. The
+bulk "Search Missing" of a collection still sends `SeriesSearch` without reading the queue.
 
 **The Repair Guide's guards (ADR-109 C-03, DESIGN-055 D-08, D-09; PLAN-077 P1, 2026-10-12).** For Sonarr and Radarr,
 each guard runs only while its remedy is on in the audited `repair_guide_remedies` switch (every remedy ships off, and
@@ -902,7 +950,8 @@ one shared `resolveSearchTarget` / `resolveFixTarget` (packages/domain `action-s
 | radarr | `item` (MoviesSearch — the movie) | `item` |
 | lidarr | `artist` (ArtistSearch), `album` (AlbumSearch) | `album` |
 
-- **Force Search** is search-only for every scope (never blocklist/delete) — one audited
+- **Force Search** is search-only for every scope (never blocklist/delete). On a season or a show it leaves out the
+  episodes with a copy in the queue, which can turn the one command into several (D-15, OP1563) — one audited
   `search_requested` event carrying `payload.scope` + `seasonNumber`. New write methods
   `SonarrWriteClient.searchSeason` and `LidarrWriteClient.searchArtist`.
 - **Fix — season roll-up** (`runSeasonFix`, sonarr): resolves each ON-DISK episode's
@@ -1417,7 +1466,8 @@ milestones to a per-child phase, and returns `perChild: [{childId, label, phase,
 **headline** phase is the **least-advanced non-terminal** child (`rollupHeadlinePhase`); all-terminal
 resolves to `completed` if any child imported, else `stalled`, else `nothing_found`. Overall
 `progressPct` sums size/sizeleft across every child's queue records. A whole-show Force Search is a
-headline over the series queue (no per-episode fan-out — too many episodes).
+headline over the series queue (no per-episode fan-out — too many episodes). A season or show search that left episodes
+out (D-15, OP1563) follows only the episodes it searched: the copies it found in the queue are not its progress.
 
 **The wire contract for the Fable UX agent** (`ActionProgress`):
 

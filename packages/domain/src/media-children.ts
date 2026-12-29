@@ -30,7 +30,13 @@ export interface MediaChildTarget {
   episodeNumber: number | null;
   /** Sonarr only: the episode's file id — the AC-08 fallback's delete target. */
   episodeFileId: number | null;
+  /** Sonarr only: when the episode airs; null when Sonarr has no date for it. */
+  airDateUtc: string | null;
 }
+
+/** Whether an episode has aired, so that a copy of it can exist. No air date counts as not aired, as in Sonarr. */
+export const hasAired = (c: Pick<MediaChildTarget, 'airDateUtc'>): boolean =>
+  c.airDateUtc !== null && Date.parse(c.airDateUtc) <= Date.now();
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
@@ -91,6 +97,7 @@ export async function listMediaChildren(input: {
         seasonNumber: ep.seasonNumber,
         episodeNumber: ep.episodeNumber,
         episodeFileId: ep.episodeFileId ?? null,
+        airDateUtc: ep.airDateUtc ?? null,
       }));
   }
 
@@ -109,6 +116,7 @@ export async function listMediaChildren(input: {
         seasonNumber: null,
         episodeNumber: null,
         episodeFileId: null,
+        airDateUtc: null,
       }));
   }
 

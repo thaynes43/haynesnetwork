@@ -462,7 +462,15 @@ test.describe('live *arr action feedback (ADR-028 / PLAN-015)', () => {
   }) => {
     test.setTimeout(120_000);
     await resetStubArr();
-    // S02E02 is mid-download before the search even starts; S02E01 has nothing yet.
+    await signIn(page, 'admin');
+    await openSeries(page);
+
+    const season2 = page.locator('.season').filter({ hasText: 'Season 2' });
+    await season2.locator('.season__head').getByRole('button', { name: 'Force Search' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Force search Breaking Prod' });
+    await dialog.getByRole('button', { name: 'Force search' }).click();
+    await expect(dialog).toContainText('Force Search asked for', { timeout: 15_000 });
+    // The search finds a copy of S02E02; S02E01 has nothing yet. (A copy found before the press is left out: OP1563.)
     await stageQueue([
       {
         id: 94,
@@ -477,13 +485,6 @@ test.describe('live *arr action feedback (ADR-028 / PLAN-015)', () => {
         title: 'Breaking.Prod.S02E02.1080p.WEB-DL',
       },
     ]);
-    await signIn(page, 'admin');
-    await openSeries(page);
-
-    const season2 = page.locator('.season').filter({ hasText: 'Season 2' });
-    await season2.locator('.season__head').getByRole('button', { name: 'Force Search' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Force search Breaking Prod' });
-    await dialog.getByRole('button', { name: 'Force search' }).click();
 
     // The roll-up expands per child: the downloading episode shows its own meter+pct,
     // the quiet one is still searching — and the HEADLINE is the least-advanced child.
