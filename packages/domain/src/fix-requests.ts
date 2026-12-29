@@ -833,7 +833,7 @@ export async function expireStaleFixRequests(
     const timedOut: TimedOutFix[] = [];
     for (const fix of stale) {
       const grab = savedEpisodeSearchGrab(fix.actionsTaken);
-      const unproved = savedEpisodeFixSearchEnd(fix.actionsTaken);
+      const unproved = savedEpisodeFixSearchEnd(fix.actionsTaken, 'timed_out');
       const note: FixActionEntry = {
         step: 'timed_out',
         at: new Date().toISOString(),

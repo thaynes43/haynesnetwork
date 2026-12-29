@@ -1631,8 +1631,14 @@ wrong language and something else.
 |---|---|---|---|
 | Sonarr reported 0 downloads, or the search failed | The episode was not fixed, and what happened to the current file | Offered | Free to report again at once |
 | Sonarr did not confirm an outcome (no count and no grab found, no answer for 15 minutes, or a search left to Redownload Failed) | It is not confirmed; a new copy may still arrive, check back later | Not offered | Held until the 48-hour sweep; staff or the requester can close it (`fix.close`) |
+| The row above, once the Fix is closed | After the sweep: nothing was confirmed in 48 hours. After a close by hand: it was closed before a new copy was confirmed. Both say to search or report again if the episode is still wrong | Offered | Free to report again |
 | The search's own download failed | The replacement download failed | Not offered | Free to report again; the janitor may retry it once (DESIGN-046 D-24) |
 | A download started, and no verified import in 48 hours | The new file could not be confirmed; check the episode first | Not offered | Free to report again (the sweep closed the Fix) |
+
+The hold covers a second Fix. Force Search has no lock of its own (ADR-028: "Force Search stays lock-free"). With the
+`import_check` remedy on, a Force Search on the held episode starts no second search: D-07 finds the open Fix and
+answers "on its way" or sends the person to staff (P4 decision 38, `activeRequest`). With that remedy off, and for a
+season or whole-show Force Search at any time, the search runs even though an episode in it is held.
 
 Two paths keep their own completion rules, because they do not end in the Fix's own search: a
 Language Replace whose grab Sonarr accepted (D-08), and a wrong-content Fix (staff's Second-Copy Fix and Wrong-Content

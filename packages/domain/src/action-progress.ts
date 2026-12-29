@@ -599,7 +599,7 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
   // A fix closed to a non-open terminal the projection has no live phase for (timed_out /
   // closed_manually) reports a terminal phase so the client stops polling — no *arr read needed.
   if (fix.status === 'timed_out' || fix.status === 'closed_manually') {
-    const settled = savedEpisodeFixSearchEnd(fix.actionsTaken);
+    const settled = savedEpisodeFixSearchEnd(fix.actionsTaken, fix.status);
     if (settled) return settled;
     return {
       phase: 'nothing_found',
@@ -619,8 +619,8 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
 
   if (isObservedEpisodeFix(fix)) {
     if (rowTerminal === 'completed') return { phase: 'completed', progressPct: 100 };
-    if (rowTerminal === 'failed') return savedEpisodeFixSearchEnd(fix.actionsTaken) ?? { phase: 'failed' };
-    const ended = savedEpisodeFixSearchEnd(fix.actionsTaken);
+    if (rowTerminal === 'failed') return savedEpisodeFixSearchEnd(fix.actionsTaken, fix.status) ?? { phase: 'failed' };
+    const ended = savedEpisodeFixSearchEnd(fix.actionsTaken, fix.status);
     if (ended) return ended;
     let grab = savedEpisodeSearchGrab(fix.actionsTaken);
     if (!grab) {

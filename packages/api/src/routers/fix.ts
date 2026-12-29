@@ -817,7 +817,7 @@ export const fixRouter = router({
       reasonText: row.reasonText,
       status: row.status,
       pathTaken: row.pathTaken,
-      searchOutcome: savedEpisodeFixSearchEnd(row.actionsTaken),
+      searchOutcome: savedEpisodeFixSearchEnd(row.actionsTaken, row.status),
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
     }));
@@ -882,7 +882,7 @@ export const fixRouter = router({
           reasonText: row.reasonText,
           status: row.status,
           pathTaken: row.pathTaken,
-          searchOutcome: savedEpisodeFixSearchEnd(row.actionsTaken),
+          searchOutcome: savedEpisodeFixSearchEnd(row.actionsTaken, row.status),
           actionsTaken: row.actionsTaken,
           createdAt: iso(row.createdAt),
           updatedAt: iso(row.updatedAt),

@@ -16,6 +16,7 @@ import {
   STALLED_THRESHOLD_MS,
   buildArrClientBundle,
   captureEpisodeFixSearch,
+  closeFixManually,
   completeFixRequests,
   computeFixProgress,
   computeSearchProgress,
@@ -431,6 +432,9 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
 
   // OP1559 — a proved end releases the episode and offers a retry; an unproved one does neither until the 48-hour sweep.
   const NOT_FIXED = 'This episode was not fixed. ';
+  const RETRY = 'If the episode is still wrong, search again or report it again.';
+  const SWEPT = `Nothing was confirmed in 48 hours, so this fix was closed. ${RETRY}`;
+  const CLOSED = `This fix was closed before a new copy was confirmed. ${RETRY}`;
   it.each([
     { outcome: 'no_download', phase: 'nothing_found', proved: true, text: `${NOT_FIXED}Sonarr searched and did not start a download. Your current file was not changed.` },
     { outcome: 'search_failed', phase: 'failed', proved: true, text: `${NOT_FIXED}Sonarr could not finish the search. Your current file was not changed.` },
@@ -466,11 +470,30 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
     if (!proved) {
       await expect(again()).rejects.toBeInstanceOf(FixAlreadyOpenError);
       await expireStaleFixRequests({ db: t.db, asOf: new Date(Date.now() + 49 * 60 * 60_000) });
+      // The sweep let go of the episode, so the page stops asking the viewer to wait.
+      expect(await progress()).toEqual({ phase: 'stalled', label: 'Not confirmed', message: SWEPT, retryAllowed: true });
     }
     await expect(again()).resolves.toEqual(expect.any(String));
     const failures = (await t.db.select().from(ledgerEvents).where(eq(ledgerEvents.eventType, 'fix_failed')))
       .filter((event) => event.payload.fixRequestId === fix.fixRequestId);
-    expect(failures).toMatchObject([{ payload: { reason: outcome, message: text } }]);
+    expect(failures).toMatchObject([{ payload: { reason: outcome, message: proved ? text : SWEPT } }]);
+  });
+
+  it('drops the wait-for-it text once a Fix with an unproved end is closed by hand, was closed by an older version, or completed', async () => {
+    const fix = await openOtherFix(91132, 791132, true, 'wont_play_corrupt');
+    const arr = stubBundle([]);
+    const progress = () => computeFixProgress({ db: t.db, arr, fixRequestId: fix.fixRequestId, requesterId: memberId });
+    await completeFixRequests({ db: t.db, sonarr: arr.read.sonarr, asOf: new Date(Date.now() + 16 * 60_000) });
+    expect(await progress()).toMatchObject({ retryAllowed: false });
+    await closeFixManually({ db: t.db, fixRequestId: fix.fixRequestId, actorId: memberId });
+    const closed = { phase: 'stalled', label: 'Not confirmed', message: CLOSED, retryAllowed: true };
+    expect(await progress()).toEqual(closed);
+    await expect(openFix(otherId, 91132)).resolves.toEqual(expect.any(String));
+
+    // Before OP1559 the same end settled "Something else" to failed.
+    const [row] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, fix.fixRequestId));
+    expect(savedEpisodeFixSearchEnd(row!.actionsTaken, 'failed')).toEqual(closed);
+    expect(savedEpisodeFixSearchEnd(row!.actionsTaken, 'completed')).toBeNull();
   });
 
   it('says what happened to the file when the Fix removed it', async () => {
@@ -482,7 +505,7 @@ describe('computeFixProgress / computeSearchProgress (projectors)', () => {
         ...row!.actionsTaken,
         { step: 'delete_file', ok: true, at, ...removal },
         { step: 'observe_episode_search', ok: false, at, outcome: 'no_download' },
-      ])!.message;
+      ], 'failed')!.message;
     expect(end({})).toMatch(/did not start a download\. The old file was removed, so the episode is missing for now\.$/);
     expect(end({ skipped: true })).toMatch(/did not start a download\.$/);
     await expireStaleFixRequests({ db: t.db, asOf: new Date(Date.now() + 49 * 60 * 60_000) });

@@ -1,5 +1,5 @@
 import type { SonarrClient } from '@hnet/arr/read';
-import type { ArrKind, FixActionEntry, FixPath, FixReason, FixTargetScope } from '@hnet/db';
+import type { ArrKind, FixActionEntry, FixPath, FixReason, FixStatus, FixTargetScope } from '@hnet/db';
 
 export type EpisodeFixSearchReader = Pick<
   SonarrClient,
@@ -71,6 +71,9 @@ const SEARCH_END_MESSAGES = {
   import_unconfirmed:
     'Sonarr started a download, but the new file could not be confirmed. Check the episode before you report it again.',
 } as const;
+const SWEPT_MESSAGE = 'Nothing was confirmed in 48 hours, so this fix was closed.';
+const CLOSED_MESSAGE = 'This fix was closed before a new copy was confirmed.';
+const RETRY_MESSAGE = 'If the episode is still wrong, search again or report it again.';
 type SearchEnd = keyof typeof SEARCH_END_MESSAGES;
 const SEARCH_END_LABELS: Record<SearchEnd, string> = {
   no_download: 'No download',
@@ -150,9 +153,20 @@ export function savedEpisodeFixSearchOutcome(actions: FixActionEntry[]): SearchE
   }
 }
 
-export function savedEpisodeFixSearchEnd(actions: FixActionEntry[]) {
+/**
+ * What the recorded end means now. While the Fix is open, an unproved end asks the viewer to wait. Once the Fix is closed
+ * (the 48-hour sweep, `fix.close`, or the pre-OP1559 settle to failed) the episode is free, so it offers the retry; a
+ * completed Fix has no end left to explain.
+ */
+export function savedEpisodeFixSearchEnd(actions: FixActionEntry[], status: FixStatus) {
   const outcome = savedEpisodeFixSearchOutcome(actions);
-  return outcome === null ? null : episodeFixSearchEnd(outcome, actions);
+  if (outcome === null || status === 'completed') return null;
+  const end = episodeFixSearchEnd(outcome, actions);
+  if (!endLeavesFixOpen(outcome)) return end;
+  if (status === 'timed_out') return { ...end, message: `${SWEPT_MESSAGE} ${RETRY_MESSAGE}`, retryAllowed: true };
+  if (status === 'closed_manually' || status === 'failed')
+    return { ...end, message: `${CLOSED_MESSAGE} ${RETRY_MESSAGE}`, retryAllowed: true };
+  return end;
 }
 
 export function savedEpisodeSearchGrab(actions: FixActionEntry[]): SearchGrab | null {

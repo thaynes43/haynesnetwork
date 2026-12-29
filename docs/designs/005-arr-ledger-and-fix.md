@@ -456,7 +456,9 @@ started. Only a search that reported 0 downloads, or a failed/cancelled command,
 end that proves nothing (no confirmed download, an unconfirmed search beyond the existing 15-minute
 observation window, or a search left to Redownload Failed for as long) is recorded once and leaves
 the Fix open, so a second Fix on the episode is refused until the 48-hour sweep closes it (amended
-2026-12-29, OP1559; these ends used to close the Fix). After a successful submission returns, the web server makes up to five short command
+2026-12-29, OP1559; these ends used to close the Fix). While that Fix is open the page asks the viewer to check back
+later and offers no retry; once the sweep or `fix.close` closes it, the page, the lists and the sweep's `fix_failed`
+event say nothing was confirmed, and the retry is offered. After a successful submission returns, the web server makes up to five short command
 observations over two and a half minutes to capture the result before Sonarr discards its message.
 A slow read is cancelled before the next observation so later slots can still capture a result.
 Normal sync finishes reconciliation. No extra search or download action is issued.
