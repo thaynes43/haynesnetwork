@@ -4,6 +4,10 @@ Status: final. 12 of the 31 state rows were reproduced in the local fixture app;
 Code read: branch `agent/op1559-dead-ends` at `90045886` (#1108 included as it stood then; its later commit `42e0149a` was not reviewed). Sonarr source: tag `v4.0.20.3012`, commit
 `cab419ade8`. Audit only: no product code changed.
 
+**Corrected 2026-12-29.** The first version said the usual file is "at target". Live figures show that is rare, about 1.3%
+of episode files. The conclusion stands; the cause it gave does not. The main finding, step 4 points 4 to 6, the matrix and
+problem 1 below are the corrected text.
+
 **Yardstick (owner ruling, 2026-12-28 ET).** "Fix" asks the viewer nothing. The backend works out what is wrong and
 repairs the episode; anything that is a choice gets its own name. So this note does not judge the wording or order of
 the guide's questions. It records what the backend must handle after one press.
@@ -18,13 +22,22 @@ Short names used below:
 ## Main finding
 
 For the most common case (an episode on disk that came from its own single download) every "replace it" reason runs the
-blocklist path. The file stays, and Sonarr then compares every release with that file. At target, Sonarr can accept only
-a PROPER or REPACK of the same exact quality. So the Fix is not unlucky; it is asking a question whose answer is almost
-always "no", and "Search again" asks it again. An episode that came from a pack, or has no download record, gets the
-delete path, which can work. #1108 tells the truth about this result and frees the episode. It does not make the search
-able to succeed.
+blocklist path. The file stays, and Sonarr then compares every release with that file. **It refuses any release that is
+not better than the file**: below the quality cutoff it takes a higher quality, or the same quality with a higher score while
+the file's own score is below the format cutoff; at target it takes nothing. A correct copy that is exactly as good as the wrong or broken one is refused, and an equally good
+correct copy is usually what the viewer needs. So the Fix is not unlucky; it asks for an upgrade when the viewer needs a
+replacement, and "Search again" asks for the upgrade again. An episode that came from a pack, or has no download record,
+gets the delete path, which can work. #1108 tells the truth about this result and frees the episode. It does not make the
+search able to succeed.
 
-## Step 4: can a search ever succeed for a file at its cutoff?
+**How common each case is.** Measured live and read-only by the coordinator on 2026-12-29: of 66,728 episode files in 1,012
+series, 953 meet their quality cutoff and 894 meet both cutoffs (about 1.3%). So "below target" is the normal case and "at
+target" the rare one. "Propers and Repacks" is set to "Do not Prefer". The four files of the reported season (Ghosts (US)
+season 6) are WEBDL-2160p with score 1775 and a format cutoff of 500, and none meets the quality cutoff. For files like
+these Sonarr takes only a higher quality; even a better-scored WEBDL-2160p is refused (step 4 point 4). That is the season
+as it is now: the reported S06E03 file is gone, and its values were not read.
+
+## Step 4: can a search ever succeed while the file is in place?
 
 Paths are under Sonarr `src/`; `NzbDrone.Core/` is left out unless it is ambiguous.
 
@@ -43,28 +56,32 @@ Paths are under Sonarr `src/`; `NzbDrone.Core/` is left out unless it is ambiguo
    cutoff (126-132); the release is a higher revision of the exact same quality (134-137, 170-182); the file's
    custom-format score is below the format cutoff (142-148).
 
+   Live, most files are in the "Quality below cutoff" row, and "Do not Prefer" is set (see the main finding). Under that
+   setting a better revision earns nothing in any row (83-103), so PROPER and REPACK are no way out.
+
 | File on disk | What a search can take | Lines (`UpgradableSpecification.cs`) |
 |---|---|---|
 | At target | Only a PROPER, REPACK or REAL of the **same exact quality** (WEBDL-1080p does not match WEBRip-1080p), and only when "Propers and Repacks" is not "Do not Prefer" | 134-137, 170-182; accepted at 53-58 |
 | At target, "Do not Prefer" | Nothing. The revision passes step 3 but then falls to 86-103: no better score is `CustomFormatScore`, a better score is `CustomFormatCutoff` | 53, 83-103 |
 | Quality at cutoff, format score below its cutoff | Same-rank quality with a strictly higher score, by at least the profile's minimum increment. Higher quality is refused (75-81), lower is refused (43-47) | 83-121 |
-| Quality below cutoff | A higher-ranked quality, or the same quality with a better revision or score | 37-41, 83-121 |
+| **Quality below cutoff (the normal case)** | A higher-ranked quality, or the same quality with a strictly higher score (or a better revision, unless "Do not Prefer"). **The same quality with an equal or lower score is refused** as `CustomFormatScore`. **Once the file's own score is at the format cutoff, the same quality is refused at any score** as `CustomFormatCutoff`, so only a higher quality is left | 37-41, 83-121 |
 | Profile does not allow upgrades | The cutoff becomes the first allowed quality (126), so in effect only a revision upgrade | 60-65, 126 |
 | **No file** (`EpisodeFileId` 0) | Anything the ordinary rules allow: the loop has nothing to compare with | `UpgradeDiskSpecification.cs:31` |
 
    A REPACK must also come from the same release group and is refused under "Do not Upgrade"
    (`RepackSpecification.cs:28-79`). The plain PROPER age rule is skipped on a search (`RssSync/ProperSpecification.cs:27-32`).
 
-5. **So "0 of 99" is what the source predicts for a file at target.** It is consistent with the cause, not proof of it: the
-   live rejection reasons, the file's score and the profile were outside this audit's limits. The proof is one read,
-   `GET /release?episodeId=`: every row would carry an "Existing file" rejection.
-6. **Retrying cannot change it.** Nothing the viewer does between two searches changes the file, the profile or the
-   score. Only a new PROPER or REPACK appearing on an indexer would.
+5. **So "0 of 99" is likely this comparison, but that is not proven.** Whether the old S06E03 file was below or at target,
+   Sonarr would refuse every release that was not better than it. If it was like the season's files today, only a quality
+   above WEBDL-2160p could be taken. Nobody has read the 99 rejection reasons or the old file's values, and no search for this show is
+   allowed. The proof would be `GET /release?episodeId=`: the rows would carry an "Existing file" rejection.
+6. **Retrying rarely changes it.** Nothing the viewer does between two searches changes the file, the profile or the
+   score. Only a better release appearing on an indexer would.
 7. **A chosen release is different.** `POST /release` does not run the decision engine again
    (`Sonarr.Api.V3/Indexers/ReleaseController.cs:69-169`): it sends the listed release straight to the download client.
    The import check (`MediaFiles/EpisodeImport/Specifications/UpgradeSpecification.cs:33-86`) refuses only a lower
    quality, a lower revision, or a lower score at equal quality. **An equal-or-better release picked explicitly replaces the
-   file with no delete first**, although no automatic search would ever take it. The old file stays through the whole
+   file with no delete first**, although an automatic search never takes an equal one. The old file stays through the whole
    download. The one gap is at import: Sonarr recycles or deletes the old file (`MediaFiles/UpgradeMediaFileService.cs:55-70`)
    and then moves the new one in (74-81). That gap is DESIGN-055 Q-13.
 8. **"0 reports downloaded" is not quite final.** The count is `processed.Grabbed.Count`
@@ -81,12 +98,15 @@ them (`fix-plan.ts:470-489`); the blocklist path returns before it reaches them 
 "Seen": **R** reproduced in the local fixture app as a member with every remedy on, **C** read from code only. "Works?" is whether what the viewer is offered can fix
 the episode. The two right-hand columns are the ones the one-press Fix needs.
 
-### On disk, from its own single download, at target
+### On disk, from its own single download
+
+"Works?" is the same below target (the normal case) and at target (about 1.3% of files): row 11 says when a search can still
+take something.
 
 | # | Viewer picks | Viewer reads | Server does | Next step offered | Works? | Server could work out by itself | Action that would fix it | Seen |
 |---|---|---|---|---|---|---|---|---|
-| 1 | Won't play | Play check, then "marked as failed... a search for a replacement starts". Then "This episode was not fixed. Sonarr searched and did not start a download. Your current file was not changed." | Blocklist path | Search again; Fix again | No (step 4) | At target or not, and the best replacement, from one release list. The person's plays and which server they hit (`readPlaybackEvidence`) | Grab the chosen replacement over the file; if the only fault is a known-issue server, say so and name another server | R |
-| 2 | Wrong version or quality | As 1, no play check | Blocklist path | As 1 | No | As 1 | As 1. If the file is at target and nothing better exists, say it is already the best the library takes | C |
+| 1 | Won't play | Play check, then "marked as failed... a search for a replacement starts". Then "This episode was not fixed. Sonarr searched and did not start a download. Your current file was not changed." | Blocklist path | Search again; Fix again | Rarely (step 4, row 11) | Whether any release is better than the file, and the best replacement, from one release list. The person's plays and which server they hit (`readPlaybackEvidence`) | Grab the chosen replacement over the file; if the only fault is a known-issue server, say so and name another server | R |
+| 2 | Wrong version or quality | As 1, no play check | Blocklist path | As 1 | Rarely, as 11 | As 1 | As 1. If nothing better exists, say it is already the best available | C |
 | 3 | Wrong language, file has it | "This file already has X audio" and how to pick the track | Reads the file; may set Plex's audio language | Set for everyone (original language only) | Yes | The file's tracks, the show's original language, the Plex setting. **Not** which language the person wanted | Set the Plex preference when the original language is present and not first | C |
 | 4 | Wrong language, file lacks it | Preview of a release with that audio, or "No release with X audio is available" and "Ask staff" | Language Replace: delete, then grab the named release | Ask staff | Yes when a release exists | File lacks the household or original language; whether a release has it | Language Replace | C |
 | 5 | Subtitles missing | "Bazarr is searching for subtitles" | Bazarr search, fire and forget | None | Maybe; no result is ever shown | `mediaInfo.subtitles` says whether the file has any | Bazarr search, without holding the episode (problem 5) | C |
@@ -94,13 +114,13 @@ the episode. The two right-hand columns are the ones the one-press Fix needs.
 | 7 | It plays a different show | "Couldn't fix this episode" | Nothing (`assertEpisodeFixSafe` refuses too) | Done | No | As 6; content identity needs the picture or subtitles | As 6 | C |
 | 8 | Something else, no flag | "Replace this episode's file" ends as 7. "Continue with a different issue" takes text, then runs 1 | Nothing, or blocklist path | As 7 or 1 | No | As 1 | As 1; the text helps staff only | R |
 | 9 | Any reason, flagged episode | Fix opens on "It plays a different show", so the default press ends as 7 | Nothing | "Move it" on the row when the slot is free | Only the move | The flag says which episode the file is | As 6 | C |
-| 10 | Force Search | "Searching", then after 15 minutes "No release found yet" | EpisodeSearch, file in place | Search again; See every release, which answers "already has a file" | No | As 1 | As 1 | R |
+| 10 | Force Search | "Searching", then after 15 minutes "No release found yet" | EpisodeSearch, file in place | Search again; See every release, which answers "already has a file" | Rarely, as 11 | As 1 | As 1 | R |
 
-### On disk, other shapes
+### On disk: below target, and other shapes
 
 | # | State | Viewer reads | Server does | Next step offered | Works? | Server could work out by itself | Action that would fix it | Seen |
 |---|---|---|---|---|---|---|---|---|
-| 11 | Below target, single download | As 1 | Blocklist path | As 1 | Sometimes: only if a better quality or score exists. It leaves the bad file until then | Whether an approved release exists now | Grab it now; else the equal-rank replacement as in 1 | C |
+| 11 | What decides rows 1, 2, 8 and 10. Below target, the normal case | As 1 | Blocklist path | As 1 | Only if a better quality exists, or the same quality with a higher score while the file's score is below the format cutoff. An equally good correct copy is refused, and the bad file stays. At target: nothing is taken | Whether an approved release exists now | Grab it now; else the equal-rank replacement as in 1 | C |
 | 12 | From a pack | Pack choice, "Replace just this episode" preselected, with the replacement named | Delete path | Done, or refusal with a ticket link | Yes | Which episodes the pack backs (`packCost`), the replacement | Same, without the choice: never block the pack | C |
 | 13 | No download record | The replacement named, or "same release" / "nothing to replace it" | Delete path, refused when it would leave nothing | Ticket link | Yes when a release exists | The replacement | Same | C |
 
@@ -122,9 +142,9 @@ the episode. The two right-hand columns are the ones the one-press Fix needs.
 | 20 | Own subtitle request open | Both buttons, as if free. Then "Couldn't check what this would do: An open fix (id) already targets this episode", "Try again" | Refuses, for up to 48 hours | Try again, which cannot work | No | The open row is a subtitle request, which touches no file | Do not count it as open (as Audio Preference already is not) | R |
 | 21 | Someone else's Fix open | "Fix in progress", no buttons, for up to 48 hours | Refuses | None | No | How that Fix ended | Show its result; free the episode when it is settled | R |
 | 22 | Search result not confirmed | "A new copy may still arrive, so check back later" | Keeps the Fix open until the 48-hour sweep | None. Both buttons are gone, and only staff have a Close button | No | The file on disk, the queue and the grab history again, later | Re-read and decide; if nothing is queued or grabbed, treat as 1 | R |
-| 23 | Search ended with 0 | As 1 | Fix failed; episode free | Search again | No at target | As 1 | As 1 | R |
+| 23 | Search ended with 0 | As 1 | Fix failed; episode free | Search again | Rarely, as 11 | As 1 | As 1 | R |
 | 24 | "Search again" pressed as soon as it is offered | "A download for this is stuck and needs staff to look at it." Nothing is stuck and nothing was downloaded | Refuses: the Fix row is still open although the page shows its end | Search again, refused until the row closes (up to 75 seconds between checks, longer if they are missed) | No | That its own Fix has just ended with 0 | As 1 | R |
-| 25 | "Search again" accepted | "Searching for a release" for up to 15 minutes, even if Sonarr ended at once with 0. Above it: "The bad release is blocked and a search for a replacement is running." | Plain Force Search; the Fix's observer is not used | Search again | No | The command's own result, as #1108 reads it for the first search | As 1 | C |
+| 25 | "Search again" accepted | "Searching for a release" for up to 15 minutes, even if Sonarr ended at once with 0. Above it: "The bad release is blocked and a search for a replacement is running." | Plain Force Search; the Fix's observer is not used | Search again | Rarely, as 11 | The command's own result, as #1108 reads it for the first search | As 1 | C |
 | 26 | "Search again" while something is queued | May read "Could not check the status... Retrying" while polling has stopped | Returns `on_its_way`, records no search | None | Yes, by waiting | The queue | Show the download | C |
 | 27 | New copy imported | "Done. The new copy is in." | Completed on verified import | Fix again | Yes | - | - | C |
 | 28 | Replacement download failed | "The replacement download failed." | Fix failed; the janitor may retry once | Fix again | Maybe | The failed release | Grab the next candidate | C |
@@ -151,7 +171,7 @@ budget or access policy.
 
 | Rank | What the viewer lives through | Cause | Smallest fix | Belongs to |
 |---|---|---|---|---|
-| 1 | Fix, nothing, retry, nothing. The app promises a replacement it could know is impossible, and each try costs an hourly action | `fix-plan.ts:446-460` returns the blocklist plan without reading a release list; `fix-flow.ts:922-952` marks and searches with the file in place; `fix-guards.ts:32` already answers the question | In the plan, read the release list. Nothing would replace it: say so and stop. Something would: grab that release explicitly (step 4 point 7), and mark the old download failed only once the new file is in | #1562, with an **owner decision**: it downloads an equal-ranked copy over a file Sonarr calls good enough, and Q-13's import gap applies |
+| 1 | Fix, nothing, retry, nothing. The app promises a replacement, but Sonarr takes only a better file, never an equally good one. The app could know that before it starts, and each try costs an hourly action | `fix-plan.ts:446-460` returns the blocklist plan without reading a release list; `fix-flow.ts:922-952` marks and searches with the file in place; `fix-guards.ts:32` already answers the question | In the plan, read the release list. Nothing would replace it: say so and stop. Something would: grab that release explicitly (step 4 point 7), and mark the old download failed only once the new file is in | #1562, with an **owner decision**: it downloads a copy that Sonarr does not count as an upgrade, and Q-13's import gap applies |
 | 2 | "Wrong episode", "different show" and "Replace this episode's file" always end in "Couldn't fix this episode", with only Done. On a flagged episode that is the default path | `repair-guide.tsx:710-723`; `apps/web/lib/repair-guide.ts:52-53`; `fix-plan.ts:729-737`; preselected at `item-detail.tsx:536` | The mechanism in #1562. Until then, record the report for staff instead of dropping it | #1562 (Q-13, **owner decision**) |
 | 3 | The app says "not fixed" and offers "Search again"; pressing it answers "A download for this is stuck and needs staff to look at it", which is false | The page reports the end from its own live read (`action-progress.ts:626-632`), but the Fix row closes only at the next check, 1, 8, 30, 75 or 150 seconds in (`fix-requests.ts:578`) or at a sync. Until then `owned-sonarr-import.ts:1170-1178, 1280-1305` treats any open Fix with an empty queue as `staff` (`queue-aware-search.ts:384-393, 577, 625-630`) | Store the end when the page reads it, before offering the retry; and never call an empty queue "stuck" | #1108 |
 | 4 | Pressing Fix while the better copy is downloading blocks the better copy | `fix-plan.ts:442` uses the newest grab from `fix-guards.ts:197-218`; neither reads the queue nor ties the grab to the file's import record | Read the queue first and use Force Search's plan (`queue-aware-search.ts:409-472`) when something is there. Mark only the grab whose `downloadId` imported the current file | This story |
