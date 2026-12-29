@@ -302,6 +302,8 @@ stage (a missing line fails only the release image build, which is not a require
   http://localhost:3000. See `docs/ops/003-local-verification.md` (local verify) and
   `docs/ops/004-deploy-runbook.md` (merged PR → live staging).
 - `pnpm build` — `pnpm -r build` (`next build`, standalone output).
+  In a session pod, run one heavy job at a time across the session and any subagents (build, browser suite, or full test run).
+  Stop `next dev` or `next start` first. `pnpm --filter web e2e` runs its own `next build`.
 - `pnpm typecheck` — `tsc --noEmit` in every workspace package.
 - `pnpm lint` — ESLint 9 flat config in every workspace package.
 - `pnpm lint:css` — hex-color guard (`scripts/lint-css-hex.mjs`; stub until the theme port).
