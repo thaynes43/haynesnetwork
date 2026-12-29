@@ -18,6 +18,7 @@ import {
   spareEpisodes,
   upsertMediaItemsBatch,
   type ArrClientBundle,
+  type CurrentFileIdentity,
   type FixDiagnosisInput,
   type FixPlanEpisode,
   type FixPlanFile,
@@ -37,6 +38,10 @@ const episode = (id: number, seasonNumber: number, episodeNumber: number, over: 
   episodeFileId: null,
   ...over,
 });
+const NO_IDENTITY: CurrentFileIdentity = {
+  fileName: null, sceneName: null, releaseName: null, releaseGroup: null, qualityName: null,
+  resolution: null, revision: null, edition: null, size: null, customFormatScore: null,
+};
 const file = (id: number, over: Partial<FixPlanFile> = {}): FixPlanFile => ({
   id,
   size: 1_000_000_000 + id * 10_000_000,
@@ -46,7 +51,7 @@ const file = (id: number, over: Partial<FixPlanFile> = {}): FixPlanFile => ({
   audioLanguages: 'eng',
   subtitles: 'eng',
   names: [],
-  identity: { sceneName: null, releaseName: null, releaseGroup: null, qualityName: null },
+  identity: NO_IDENTITY,
   ...over,
 });
 
@@ -230,7 +235,7 @@ describe('choosing the release', () => {
         seasonEpisodes: titled.map((e) => ({ id: e.id, seasonNumber: 6, episodeNumber: e.episodeNumber, title: e.title, hasFile: true })),
       },
       slot: [titled[2]!],
-      current: { sceneName: 'Ghosts.S06E03.1080p.WEB-DL-OLD', releaseName: null, releaseGroup: 'OLD', qualityName: 'WEBDL-1080p' },
+      current: { ...NO_IDENTITY, sceneName: 'Ghosts.S06E03.1080p.WEB-DL-OLD', releaseName: null, releaseGroup: 'OLD', qualityName: 'WEBDL-1080p' },
       tried: [],
       wrongContent: false,
       needsLanguages: [],
