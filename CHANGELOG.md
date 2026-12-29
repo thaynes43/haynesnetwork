@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.133.7](https://github.com/thaynes43/haynesnetwork/compare/v0.133.6...v0.133.7) (2026-12-29)
+
+
+### Bug Fixes
+
+* a one-press Fix waits for an indexer that refuses ([#1143](https://github.com/thaynes43/haynesnetwork/issues/1143)) ([9528fe6](https://github.com/thaynes43/haynesnetwork/commit/9528fe6769ad257e58f43e0d2aaabb17691a2e4a))
+* a slow Sonarr or a late failure can no longer undo a one-press Fix ([#1141](https://github.com/thaynes43/haynesnetwork/issues/1141)) ([c957ffb](https://github.com/thaynes43/haynesnetwork/commit/c957ffbf347f66644a5d46378608d60bc44441dd))
+
 ## [0.133.6](https://github.com/thaynes43/haynesnetwork/compare/v0.133.5...v0.133.6) (2026-12-29)
 
 
