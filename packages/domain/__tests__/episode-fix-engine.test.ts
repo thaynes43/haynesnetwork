@@ -325,6 +325,7 @@ describe('found on the disposable Sonarr', () => {
   });
 
   it('goes on when a job of that name was in the download client before the grab', async () => {
+    s.noDupes = false;
     const runId = await press();
     await before(runId, 'grabbing');
     oldJob();
@@ -1362,7 +1363,10 @@ describe('rules that nothing tested before the review', () => {
     if (what === 'a rejected copy') {
       s.finish();
       s.keepsImported = true;
-    } else if (what === 'a failed download') s.jobs[0]!.state = 'failed';
+    } else if (what === 'a failed download') {
+      s.jobs[0]!.state = 'failed';
+      s.removesFailed = false;
+    }
     else {
       await pass();
       clock += FIX_NO_PROGRESS_MS;
@@ -1607,6 +1611,7 @@ describe('a Force Search while a download is held (D-07)', () => {
     s.ep(105).monitored = false;
     s.grab('Some.Show.S01E07.1080p.WEB-DL-PACK', content('PACK', 9_000_000, '25:00'), [107], nzo('pack'));
     s.jobs[0]!.state = 'failed';
+    s.removesFailed = false;
     expect((await plan(107, viewer)).state).toBe('remove_and_search');
     const runId = await press();
     await until(runId, 'downloading');
@@ -2981,7 +2986,7 @@ describe('a held download that Sonarr does not list any more (N2)', () => {
     expect(run.report).toContain(nzo('g1'));
     expect(run.report).toContain('SABnzbd');
     // The job is still there, so its folder is not left over yet.
-    expect((await read(runId)).attempts[0]!.calls.some((c) => c.result?.gone === false && c.result.folder === `/dl/${nzo('g1')}`)).toBe(true);
+    expect((await read(runId)).attempts[0]!.calls.some((c) => c.result?.gone === false && String(c.result.folder).startsWith(`/dl/${nzo('g1')}/`))).toBe(true);
     expect(run.report).not.toContain('Left on the download disk');
     expect(await t.db.select().from(ticketReplies)).toEqual([]);
     // Once it is gone the run ends, and says so on the same ticket.
@@ -3424,7 +3429,10 @@ describe('another download that may land on the episode or the spare one (edge c
     const runId = await press();
     await before(runId, 'cleaning');
     send(what === 'one that has failed' ? [E] : [P]);
-    if (what === 'one that has failed') s.jobs.at(-1)!.state = 'failed';
+    if (what === 'one that has failed') {
+      s.jobs.at(-1)!.state = 'failed';
+      s.removesFailed = false;
+    }
     clock += 10 * MIN;
     await pass();
     expect((await read(runId)).run.state).toBe('completed');
@@ -3746,4 +3754,225 @@ it('adds a second failure to the ticket that is still open', async () => {
   await toEnd(await press({ requesterId: viewer }));
   expect(await t.db.select().from(tickets)).toHaveLength(1);
   expect(await t.db.select().from(ticketReplies)).toHaveLength(1);
+});
+
+describe('a download that Sonarr took out because it failed (decision 3)', () => {
+  const RECORDED = 'The download failed or could not be unpacked. Sonarr recorded it as failed, and blocks the release when it does that.';
+  /** Sonarr's own round records the failure, blocks the release and removes the job. */
+  const fails = () => {
+    s.jobs[0]!.state = 'failed';
+    s.round();
+    expect(s.jobs).toEqual([]);
+  };
+  const outcomes = async (runId: string) => (await read(runId)).attempts.map((a) => [a.outcome, a.outcomeReason]);
+
+  it('is over at the next pass, and the next release is taken', async () => {
+    const runId = await press();
+    await until(runId, 'downloading');
+    fails();
+    await pass();
+    expect(await outcomes(runId)).toEqual([['failed', RECORDED], [null, null]]);
+    expect((await toEnd(runId)).run.state).toBe('completed');
+    expect(s.blocked).toEqual([s.releases[0]!.title]);
+  });
+
+  it.each([
+    ['the client still lists the job', () => Object.assign(s.jobs[0]!, { agedOut: true })],
+    ['Sonarr still lists it', () => {}],
+  ])('is not over while %s, whatever the history says', async (_, still) => {
+    const runId = await press();
+    await until(runId, 'downloading');
+    s.event('downloadFailed', s.jobs[0]!.title, s.jobs[0]!.downloadId, P);
+    still();
+    for (let i = 0; i < 6; i += 1) await pass();
+    expect(await outcomes(runId)).toEqual([[null, null]]);
+    expect(sent('POST /release')).toHaveLength(1);
+  });
+
+  it.each([
+    ['another download', () => s.event('downloadFailed', s.releases[0]!.title, nzo('other'), P)],
+    ['this one, from before the grab,', () => s.history.unshift({ ...s.history[0]!, id: 0, eventType: 'downloadFailed', downloadId: nzo('g1') })],
+  ])('waits its 10 minutes when only a failure of %s is recorded', async (_, record) => {
+    const runId = await press();
+    await until(runId, 'downloading');
+    record();
+    s.jobs = [];
+    for (let i = 0; i < 5; i += 1) await pass();
+    expect(await outcomes(runId)).toEqual([[null, null]]);
+    for (let i = 0; i < 2; i += 1) await pass();
+    expect((await outcomes(runId))[0]).toEqual(['failed', 'The download is gone from the download client.']);
+  });
+
+  it('waits while one of the two lists cannot be read', async () => {
+    const runId = await press();
+    await until(runId, 'downloading');
+    fails();
+    const jobs = () => Promise.reject(new TypeError('fetch failed'));
+    for (let i = 0; i < 3; i += 1) await pass({ downloadClient: { ...s.client, jobs } });
+    expect(await outcomes(runId)).toEqual([[null, null]]);
+    await pass();
+    expect((await outcomes(runId))[0]).toEqual(['failed', RECORDED]);
+  });
+});
+
+describe('a job that had finished and stays in the archive of the client', () => {
+  it('is not left there by our own removal, so the same release can be taken again', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    await pass({ maxSteps: 1, ...waiting(() => s.finish()) });
+    expect(s.removed).toEqual([nzo('g1')]);
+    expect([...s.archived]).toEqual([]);
+    s.restart();
+    const { run, attempts } = await toEnd(runId);
+    expect(run.state).toBe('completed');
+    expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([['NEW1', 'failed'], ['NEW1', 'used']]);
+  });
+
+  it.each([
+    ['when Sonarr has recorded it', true],
+    ['when it has not yet', false],
+  ])('makes the client refuse the release as a duplicate, which the reason says, %s', async (_, recorded) => {
+    s.archived.add(s.releases[0]!.title);
+    const runId = await press();
+    if (recorded) await pass({ maxSteps: 4 });
+    // Sonarr lists the refused job, and has no round before the app removes it.
+    for (let i = 0; i < 10 && (await read(runId)).attempts.length < 2; i += 1) {
+      for (const j of s.jobs) j.unlisted = false;
+      await advanceEpisodeFixRuns(deps());
+    }
+    const { run, attempts } = await toEnd(runId);
+    expect(run.state).toBe('completed');
+    expect(attempts.map((a) => a.outcome)).toEqual(['failed', 'used']);
+    const why = 'The download client refused the release as a duplicate, because it has downloaded it before. Nothing was downloaded, and nothing is known against the release.';
+    expect(attempts[0]!.outcomeReason).toBe(recorded ? `${why} Sonarr has put it on its blocklist all the same, where staff can take it off.` : why);
+    expect(s.blocked).toEqual(recorded ? [s.releases[0]!.title] : []);
+  });
+});
+
+describe('a client that refuses every connection for a while', () => {
+  it('is still heard when it answers again, however often it refused, and the job goes before Sonarr is back', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    // A small job: it is not left alone for being far from finished.
+    s.fetching = () => ({ mb: 100, left: 5, speed: 10 });
+    const from = clock;
+    let refused = 0;
+    const downloadClient: FixDownloadClient = {
+      ...s.client,
+      jobs: async (signal) => {
+        if (s.crash !== null) return s.client.jobs(signal);
+        if (clock - from < 5 * MIN) {
+          refused += 1;
+          throw new TypeError('fetch failed');
+        }
+        // An answer takes some time, by the machine's own clock.
+        await new Promise((r) => setTimeout(r, 20));
+        signal?.throwIfAborted();
+        return s.client.jobs(signal);
+      },
+    };
+    await pass({ maxSteps: 1, downloadClient });
+    expect(refused).toBeGreaterThan(60);
+    // One poll after each refusal: no request without a pause before it.
+    expect(refused).toBeLessThanOrEqual(5 * MIN / 3_000 + 5);
+    expect(s.removed).toEqual([nzo('g1')]);
+    // Two minutes of that pass's own clock come after it.
+    expect(clock - from).toBeLessThan(8 * MIN);
+    s.restart();
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  // Sonarr is away and never wrote the grab down. The client restarts in the middle of our removal: `from` is the first of its
+  // reads, counted from the first request to remove the job, that finds nobody. It refuses for 20 polls.
+  const restartsDuringTheRemoval = (first: number) => {
+    let removals = 0;
+    let since = 0;
+    let refused = 0;
+    const down = () => since >= first && refused < 20;
+    const refuse = () => {
+      refused += 1;
+      throw new TypeError('fetch failed');
+    };
+    const client: FixDownloadClient = {
+      ...s.client,
+      jobs: async (signal) => {
+        if (removals > 0) since += 1;
+        if (removals > 0 && down()) refuse();
+        return s.client.jobs(signal);
+      },
+      remove: async (id) => {
+        removals += 1;
+        // The first request is lost with the client.
+        if (removals === 1) throw new TypeError('fetch failed');
+        return s.client.remove(id);
+      },
+    };
+    return { client, refused: () => refused };
+  };
+
+  it.each([1, 2])('does not leave the job there when the client restarts during the removal (read %i)', async (first) => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    s.fetching = () => ({ mb: 100, left: 5, speed: 10 });
+    const { client, refused } = restartsDuringTheRemoval(first);
+    const from = clock;
+    await pass({ maxSteps: 1, downloadClient: client });
+    expect(refused()).toBe(20);
+    expect(s.removed).toEqual([nzo('g1')]);
+    expect(clock - from).toBeLessThan(5 * MIN);
+    s.restart();
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it('asks on when both are away while it looks for a download that nothing holds', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.recordGrabOn = [E];
+    let looks = 0;
+    let refused = 0;
+    const downloadClient: FixDownloadClient = {
+      ...s.client,
+      jobs: async (signal) => {
+        // Sonarr answered the grab and its first looks, and then both go.
+        if (s.jobs.length > 0) looks += 1;
+        if (looks > 3) s.down = true;
+        if (looks > 3 && refused < 20) {
+          refused += 1;
+          throw new TypeError('fetch failed');
+        }
+        return s.client.jobs(signal);
+      },
+    };
+    await pass({ maxSteps: 1, downloadClient });
+    expect(refused).toBe(20);
+    expect(s.removed).toEqual([nzo('g1')]);
+  });
+
+  it('ends with the pass when the client never answers again', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    s.fetching = () => ({ mb: 100, left: 5, speed: 10 });
+    let removals = 0;
+    const downloadClient: FixDownloadClient = {
+      ...s.client,
+      jobs: async (signal) => {
+        if (removals > 0) throw new TypeError('fetch failed');
+        return s.client.jobs(signal);
+      },
+      remove: async () => {
+        removals += 1;
+        throw new TypeError('fetch failed');
+      },
+    };
+    const from = clock;
+    const end = await pass({ maxSteps: 1, downloadClient });
+    expect(end).toMatchObject({ ended: false });
+    expect(clock - from).toBeGreaterThanOrEqual(30 * MIN);
+    // Two minutes of it are the helper's own.
+    expect(clock - from).toBeLessThan(33 * MIN);
+  });
 });
