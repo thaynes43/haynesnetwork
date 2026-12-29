@@ -13,6 +13,9 @@
  */
 export const HELPDESK_NAME = 'Tickets';
 
+/** Where a problem with the site itself goes (DESIGN-012), as opposed to a problem with media. */
+export const SITE_ISSUES_URL = 'https://github.com/thaynes43/haynesnetwork/issues';
+
 /** The Feed's notification sources (mirrors @hnet/db NOTIFICATION_SOURCES). */
 export const FEED_SOURCE_NAMES = ['seerr', 'tautulli', 'maintainerr'] as const;
 export type FeedSourceName = (typeof FEED_SOURCE_NAMES)[number];

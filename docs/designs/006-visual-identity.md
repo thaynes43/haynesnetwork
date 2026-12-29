@@ -1,7 +1,7 @@
 # DESIGN-006: Visual identity — mark, type, shape language
 
 - **Status:** Accepted
-- **Last updated:** 2026-07-04
+- **Last updated:** 2026-12-29 (D-04: text contrast is a tested rule). Prior: 2026-07-04
 - **Satisfies:** PRD-001 R-60, R-61 (rebrand-as-data stays true); governed by ADR-005 (the theming MECHANISM is untouched: tokens, `data-theme`, ThemeProvider, layout primitives, hex guard). Partially supersedes DESIGN-004 D-01 (structural token values), D-06 (tile grid), D-07/D-08 (tile shape, brand mark) — noted inline there.
 
 ## Overview
@@ -79,6 +79,39 @@ new tokens, hex guard untouched:
   brand mark intentionally stays pure accent in both themes — it is the one
   full-strength brand-color moment, and the adjacent wordmark carries the
   name.
+
+**Amendment 2026-12-29 (site usability, OP1559): readable text is a rule with a test.** The notes above only looked at
+icons. Measured in the light theme, muted text was 2.4:1 on the page and 2.6:1 on a card, green text was 2.3:1 on white,
+and the "62% toward text" mix used for some green text reached only 3.5:1. WCAG AA asks for 4.5:1 for normal-size text.
+
+- **`--color-accent-text` is green used as text** (links, chips, badges, active controls, the current page): `#426d0e` in
+  light, the brand green in dark. `--color-accent` stays `#78be20` in both themes for fills, borders, focus rings and the
+  brand mark. The light-only 62% mixes are gone; every one of those places uses the token.
+- **`--color-text-muted` in light is `#686d73`** (was `#9aa0a6`), as light as the raised surface allows at 4.5:1 with a
+  small margin, so it still looks muted: 1.41:1 against normal text. Dark is unchanged (2.07:1).
+- **`--color-text-muted-on-tint` is muted text on a colored wash** (gray badges, a chosen ticket category, a selected
+  row): `#5c6167` in light, plain muted in dark. One rule in `app.css` and one in `filters.css` list those places and
+  swap the token for everything inside them.
+- **A plain link has one default color, `--color-accent-text`**, in every state, instead of the browser's blue and purple.
+  `app.css` sets it with `:where(a[href])`, which any class or context rule outweighs, so links that look like buttons,
+  chips, tabs, cards or nav are unchanged. The test checks it on every surface and in the red, teal and amber boxes.
+- A chip that takes one `--x-tone` for border, wash and text carries an `--x-text` beside it when the tone is green or
+  muted gray.
+
+| Pair | Before | After |
+| --- | --- | --- |
+| Light: muted text on page / card / raised surface | 2.39 / 2.64 / 2.33 | 4.73 / 5.22 / 4.60 |
+| Light: gray badge (14% wash) on page / card / raised surface | 2.15 / 2.35 / 2.10 | 4.69 / 5.14 / 4.57 |
+| Light: green text on page / card / raised surface | 2.07 / 2.29 / 2.02 | 5.56 / 6.13 / 5.40 |
+| Light: green text on its own 14% wash, on a card | 2.05 | 5.49 |
+| Dark: muted text on page / card / raised surface | 9.21 / 8.15 / 7.41 | unchanged |
+| Dark: green text on page / card / raised surface | 9.18 / 8.13 / 7.39 | unchanged |
+
+`packages/ui/__tests__/contrast.test.ts` computes these from `tokens.css` for both themes: text, muted and green text on
+every surface, on the green, gray and amber washes, and in the gray badge on every surface. It also fails when a rule in
+`app.css` or `filters.css` colors text with the fill green, when a chip tone lacks its text color, when muted text is put
+on a wash without the darker gray, and when muted and normal text become hard to tell apart. **Not covered yet:** the status colors used as text in light. Amber is 3.7:1 and teal 4.1:1 on
+a card, and red passes on a card but not on its own wash.
 
 ### D-05 — What this design explicitly does NOT touch
 

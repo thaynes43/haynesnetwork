@@ -326,6 +326,8 @@ working). Export everything from `@hnet/ui`. The host owns the field union + lab
 
 ### D-11 — Library poster grid + host glue + detail metadata (IMPLEMENTED 2026-07-06)
 
+> **Amended 2026-12-29:** the empty state of a search is DESIGN-026 D-12 (it looks in the other tabs).
+
 Replace the `/library` icon LIST (`page.tsx`) with a **poster-card GRID**: fixed **2:3** poster
 boxes (reserve space so image load/failure never reflows — ADR-015), KindIcon fallback inside the
 box, title + year + rating badge. Above the grid: a filter chip bar (one enum checklist per facet —

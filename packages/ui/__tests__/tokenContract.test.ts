@@ -7,58 +7,9 @@
 // cascade (theme block over :root, `var()` references resolved like a browser
 // would — an unresolvable var() reads as empty, exactly as on a real element).
 
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  DEFAULT_THEME,
-  REQUIRED_TOKENS,
-  THEMES,
-  missingTokens,
-} from '../src/theme/tokenContract';
-
-const TOKENS_CSS = readFileSync(
-  fileURLToPath(new URL('../src/theme/tokens.css', import.meta.url)),
-  'utf8',
-);
-
-type Declarations = Map<string, string>;
-
-/** Parse `selector { decls }` blocks (tokens.css is flat — no nesting). */
-function parseBlocks(css: string): Map<string, Declarations> {
-  const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  const blocks = new Map<string, Declarations>();
-  for (const match of noComments.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    const selector = (match[1] ?? '').trim();
-    const decls: Declarations = blocks.get(selector) ?? new Map();
-    for (const decl of (match[2] ?? '').split(';')) {
-      const colon = decl.indexOf(':');
-      if (colon === -1) continue;
-      decls.set(decl.slice(0, colon).trim(), decl.slice(colon + 1).trim());
-    }
-    blocks.set(selector, decls);
-  }
-  return blocks;
-}
-
-/** Resolve `var(--x)` references against the merged cascade; '' if undefined. */
-function resolve(value: string | undefined, decls: Declarations, depth = 0): string {
-  if (value === undefined || depth > 10) return '';
-  const ref = /^var\((--[\w-]+)\)$/.exec(value.trim());
-  if (!ref) return value.trim();
-  return resolve(decls.get(ref[1] ?? ''), decls, depth + 1);
-}
-
-/** The computed custom properties of `<html data-theme={theme}>`: theme block
- *  layered over :root, as the CSS cascade would apply them. */
-function cascadeFor(theme: string): Declarations {
-  const blocks = parseBlocks(TOKENS_CSS);
-  const root = blocks.get(':root');
-  const themed = blocks.get(`[data-theme='${theme}']`);
-  expect(root, ':root structural block must exist in tokens.css').toBeDefined();
-  expect(themed, `tokens.css must define a [data-theme='${theme}'] block`).toBeDefined();
-  return new Map([...(root ?? []), ...(themed ?? [])]);
-}
+import { DEFAULT_THEME, REQUIRED_TOKENS, THEMES, missingTokens } from '../src/theme/tokenContract';
+import { cascadeFor, resolve } from './tokens-css';
 
 afterEach(() => {
   vi.unstubAllGlobals();

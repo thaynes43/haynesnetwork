@@ -743,7 +743,9 @@ path that can mark or delete (the flow above, the guarded plan and the Language 
    then either. When the queue cannot be read it writes nothing (`ARR_UPSTREAM_UNAVAILABLE`). A failed or import-blocked
    download does not hold a Fix up. A subtitle request does not read the queue. The queue is read twice: when the Fix
    starts, and again right before its row is written, because working out the plan can take up to a minute. The refusal's
-   reason reaches the client as `data.refusal`, beside `appCode`.
+   reason reaches the client as `data.refusal`, beside `appCode`. Neither answer is a failure: the dialog shows it as a
+   note (on its way) or a warning (stopped), with "Done" in place of the form, because pressing "Submit fix" again could
+   only give the same answer. A real failure stays red and keeps the form.
 2. **Only the download that imported the current file is marked failed.** The file's own import record in
    `GET /history/series` (`downloadFolderImported`, its `data.fileId`) names the `downloadId`; the record marked is the
    episode's newest grab of that download. The episode's newest grab is never a stand-in for it: it can be the good copy.

@@ -32,6 +32,7 @@ import {
   FEED_SOURCE_LABELS,
   FEED_SOURCE_NAMES,
   HELPDESK_NAME,
+  SITE_ISSUES_URL,
   TICKET_CATEGORY_HINTS,
   TICKET_CATEGORY_LABELS,
   TICKET_CATEGORY_NAMES,
@@ -69,6 +70,15 @@ function resolveTab(raw: string | null, available: readonly TabKey[]): TabKey {
   const wanted = raw === 'messages' ? 'helpdesk' : raw;
   if (wanted !== null && (available as readonly string[]).includes(wanted)) return wanted as TabKey;
   return available[0] ?? 'helpdesk';
+}
+
+/** Site problems go to GitHub, so the sentence that says so has to be the way there. */
+function SiteIssuesLink({ lower = false }: { lower?: boolean }) {
+  return (
+    <a className="text-link" href={SITE_ISSUES_URL} target="_blank" rel="noopener noreferrer">
+      {lower ? 'tell us on GitHub' : 'Tell us on GitHub'}
+    </a>
+  );
 }
 
 function kindLabel(arrKind: string | null): string | null {
@@ -673,8 +683,8 @@ function ComposeModal({
     >
       <form className="admin-form" data-testid="ticket-compose" onSubmit={submit}>
         <p className="muted tcompose-note">
-          Report an issue with media or playback. Found a bug with the <strong>site itself</strong>?
-          That goes to GitHub instead (linked from the Home banner).
+          Report an issue with media or playback. Is something wrong with <strong>this site</strong>?{' '}
+          <SiteIssuesLink /> instead.
         </p>
         <label className="field">
           <span>
@@ -969,8 +979,8 @@ function HelpdeskTab({ access }: { access: BulletinAccess }) {
                 : `No tickets in the selected ${selected.size === 1 ? 'state' : 'states'}.`}
           </p>
           <p className="muted">
-            Media or playback problems belong here; bugs with the site itself go to GitHub (linked
-            from the Home banner).
+            Use this for problems with media or playback. If something is wrong with this site,{' '}
+            <SiteIssuesLink lower /> instead.
           </p>
         </section>
       ) : (

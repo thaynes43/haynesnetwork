@@ -54,6 +54,19 @@ body {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
+/* A link with no style of its own (DESIGN-006 D-04): one text-safe color in every state, instead of the browser's blue
+   and purple. `:where()` adds no weight, so any class or context rule below still decides: buttons, chips, tabs, cards
+   and nav keep their looks. Keyboard focus is the ring above. */
+:where(a[href]) {
+  color: var(--color-accent-text);
+}
+:where(a[href]:not([class])) {
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+:where(a[href]:not([class]):hover) {
+  text-decoration-thickness: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -146,7 +159,7 @@ body {
   display: inline-block;
   font-size: 11px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   background: color-mix(in srgb, var(--color-accent) 12%, transparent);
   border-radius: 999px;
   padding: 2px 9px;
@@ -303,6 +316,27 @@ button.motd__dismiss:hover {
   max-width: 760px;
   margin-bottom: var(--space);
 }
+
+/* Muted text on a wash (DESIGN-006 D-04). Plain muted text is as light as the page allows, so on a colored wash it would
+   drop under 4.5:1. Inside these it is the darker gray, for the element itself and for any muted text it holds.
+   packages/ui/__tests__/contrast.test.ts fails when a new gray-on-wash rule is not listed here. */
+.badge--muted,
+.badge--lock,
+.trash-days--muted,
+.batch-state[data-tone='muted'],
+.uptime-badge__label,
+.scoreboard__label,
+.activity-notice__chip,
+.acq-puck--off,
+.composer-acq,
+.composer-acq--locked,
+.release-pick__row--best,
+.tcat-opt.is-active,
+.policy-graduation[data-meets],
+.trash-safety[data-state='safe'],
+.batch-history tr.is-selected td {
+  --color-text-muted: var(--color-text-muted-on-tint);
+}
 /* D-17 compose helpers: the char count + "Markdown supported" affordance and the Insert-link
    button share one row under the textarea; the row wraps on narrow screens without reflowing
    anything else. */
@@ -340,7 +374,7 @@ button.motd__dismiss:hover {
   gap: 4px;
   font-size: 11px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   background: color-mix(in srgb, var(--color-accent) 12%, transparent);
   border-radius: 999px;
   padding: 2px 9px;
@@ -501,6 +535,18 @@ button.motd__dismiss:hover {
 .topbar__nav a:hover {
   color: var(--color-text);
   background: var(--color-surface-2);
+}
+/* A link inside a sentence. Underlined, so it does not depend on color alone. */
+.text-link {
+  color: var(--color-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+/* The entry for the page you are on (DESIGN-004 D-27). Color only: the weight, size and padding are the same as its
+   neighbors', so the row never moves (ADR-015). It outranks :hover, so pointing at it does not hide it. */
+.topbar__nav a[aria-current] {
+  color: var(--color-accent-text);
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
 }
 /* Phones once hid the top nav entirely (the user menu carried Library). The menu
    no longer does, so the section row must stay reachable here — keep it visible and
@@ -833,7 +879,7 @@ button.motd__dismiss:hover {
   width: 100%;
 }
 .seerr-link a:not(.btn) {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   font-weight: 600;
 }
 .seerr-link__btn {
@@ -876,7 +922,7 @@ button.motd__dismiss:hover {
   height: 24px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--color-accent) 16%, transparent);
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   font-size: 12px;
   font-weight: 700;
 }
@@ -899,6 +945,7 @@ button.motd__dismiss:hover {
 }
 .seerr-report--resolved {
   --seerr-tone: var(--color-text-muted);
+  --seerr-text: var(--color-text-muted-on-tint);
 }
 .seerr-report__icon {
   grid-area: icon;
@@ -906,7 +953,7 @@ button.motd__dismiss:hover {
   align-items: center;
   justify-content: center;
   height: 22px;
-  color: var(--seerr-tone);
+  color: var(--seerr-text, var(--seerr-tone));
 }
 .seerr-report__icon svg {
   width: 18px;
@@ -937,7 +984,7 @@ button.motd__dismiss:hover {
   font-size: 11px;
   font-weight: 600;
   line-height: 1.6;
-  color: var(--seerr-tone, var(--color-info));
+  color: var(--seerr-text, var(--seerr-tone, var(--color-info)));
   background: color-mix(in srgb, var(--seerr-tone, var(--color-info)) 14%, transparent);
   border-radius: 999px;
   padding: 1px 9px;
@@ -958,7 +1005,7 @@ button.motd__dismiss:hover {
   color: var(--color-text-muted);
 }
 .seerr-report__meta a {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   font-weight: 600;
 }
 .seerr-report__action {
@@ -1023,7 +1070,7 @@ button.motd__dismiss:hover {
   font-size: 13px;
 }
 .seerr-admin__lead a {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 .seerr-admin__list {
   list-style: none;
@@ -1060,7 +1107,7 @@ button.motd__dismiss:hover {
   font-size: 13px;
 }
 .seerr-admin__meta a {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   font-weight: 600;
 }
 .seerr-admin__row {
@@ -1133,7 +1180,7 @@ button.motd__dismiss:hover {
   font-size: 13px;
 }
 .seerr-bridge__lead a {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 .seerr-bridge__user {
   font-size: 13px;
@@ -1291,12 +1338,7 @@ button.motd__dismiss:hover {
   padding: 11px;
   border-radius: 50%;
   background: color-mix(in srgb, var(--color-accent) 14%, transparent);
-  color: var(--color-accent);
-}
-/* Light theme: deepen the icon green toward the text color — pure accent on a
-   white tinted well is too faint (DESIGN-006 D-04 contrast note). */
-[data-theme='hnet-light'] .tile__icon {
-  color: color-mix(in srgb, var(--color-accent) 62%, var(--color-text));
+  color: var(--color-accent-text);
 }
 .tile__ext {
   grid-area: ext;
@@ -1327,6 +1369,33 @@ button.motd__dismiss:hover {
 }
 .empty-state p + p {
   margin-top: 6px;
+}
+/* DESIGN-026 D-12 — the empty search. The answer block keeps the height of one line and one row of buttons while the
+   other tabs are checked. A longer answer grows the card downwards, where nothing follows it (ADR-015). */
+.search-elsewhere p:first-child {
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+.search-elsewhere__answer {
+  min-height: 74px;
+  margin-top: 6px;
+}
+.search-elsewhere .search-elsewhere__answer p {
+  color: var(--color-text-muted);
+}
+.search-elsewhere__links {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.search-elsewhere__links .btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  text-decoration: none;
 }
 /* A designed empty/error state gives its lead line the full text colour so the title reads (the muted body
    sits under it). Scoped to the Activity panel so other single-line empty states are unaffected. */
@@ -1409,7 +1478,7 @@ button.motd__dismiss:hover {
   min-height: 24px;
 }
 .row-link:hover {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   text-decoration: underline;
 }
 .row-actions {
@@ -1474,7 +1543,7 @@ tr.drop-after td {
   gap: 8px;
 }
 .app-cell svg {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   flex: none;
 }
 .url-cell {
@@ -2099,10 +2168,7 @@ input[aria-invalid='true'] {
   place-items: center;
   border-radius: 50%;
   background: color-mix(in srgb, var(--color-accent) 14%, transparent);
-  color: var(--color-accent);
-}
-[data-theme='hnet-light'] .media-card__icon {
-  color: color-mix(in srgb, var(--color-accent) 62%, var(--color-text)); /* D-04 contrast */
+  color: var(--color-accent-text);
 }
 .media-card__title {
   grid-area: title;
@@ -2216,12 +2282,9 @@ input[aria-invalid='true'] {
   color: var(--color-text);
 }
 .sort-btn.is-active {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-border));
   background: color-mix(in srgb, var(--color-accent) 12%, transparent);
-}
-[data-theme='hnet-light'] .sort-btn.is-active {
-  color: color-mix(in srgb, var(--color-accent) 62%, var(--color-text)); /* D-04 contrast */
 }
 
 /* The poster GRID (replaces the icon list geometry). Densified per owner feedback 2026-07-06:
@@ -2379,11 +2442,8 @@ input[aria-invalid='true'] {
   }
 }
 .badge--rating {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   background: color-mix(in srgb, var(--color-accent) 14%, transparent);
-}
-[data-theme='hnet-light'] .badge--rating {
-  color: color-mix(in srgb, var(--color-accent) 62%, var(--color-text)); /* D-04 contrast */
 }
 /* ADR-047 / DESIGN-025 (PLAN-028) — the item-detail play deep link(s) sit on their own row under the title
    meta: one "Watch on Plex — <library>" / "Read on Kavita" / "Listen on Audiobookshelf" button per
@@ -2668,11 +2728,8 @@ input[aria-invalid='true'] {
   background: var(--color-surface-2);
 }
 .letter-rail__btn.is-active {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   background: color-mix(in srgb, var(--color-accent) 14%, transparent);
-}
-[data-theme='hnet-light'] .letter-rail__btn.is-active {
-  color: color-mix(in srgb, var(--color-accent) 62%, var(--color-text)); /* D-04 contrast */
 }
 /* Short viewports (landscape phones): tighten the rail so all 27 targets stay on screen. */
 @media (max-height: 560px) {
@@ -2857,7 +2914,7 @@ input[aria-invalid='true'] {
 
 /* Badge tones (status chips) — all through the token palette. */
 .badge--ok {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   background: color-mix(in srgb, var(--color-accent) 14%, transparent);
 }
 .badge--info {
@@ -3041,7 +3098,7 @@ input[aria-invalid='true'] {
   font: inherit;
   font-size: 13px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   cursor: pointer;
 }
 .about-summary__toggle:hover,
@@ -3199,15 +3256,11 @@ input[aria-invalid='true'] {
    hover thickens the underline only (no layout change). */
 .request-events a,
 .request-changes__link {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   font-weight: 600;
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
-}
-[data-theme='hnet-light'] .request-events a,
-[data-theme='hnet-light'] .request-changes__link {
-  color: color-mix(in srgb, var(--color-accent) 62%, var(--color-text));
 }
 .request-events a:hover,
 .request-changes__link:hover {
@@ -3322,12 +3375,18 @@ input[aria-invalid='true'] {
   flex-direction: column;
   gap: 10px;
 }
+/* One body size for the whole outcome, the live block's sentence included. */
+.fix-done p,
 .fix-done__lead {
   margin: 0;
   font-size: 14px;
 }
-.fix-done p {
-  margin: 0;
+/* The box carries the tone. Its text stays at full contrast: amber and teal are too faint in light (DESIGN-006 D-04). */
+.fix-done .status-note {
+  color: var(--color-text);
+}
+.fix-done .status-note a {
+  white-space: nowrap;
 }
 /* The pre-chosen target line in the Fix dialog (per-episode / per-album entry). */
 .fix-target {
@@ -3621,7 +3680,7 @@ input[aria-invalid='true'] {
   visibility: hidden;
 }
 .remap-guide__offer-answer--saved {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 .remap-guide__offer-answer--failed {
   color: var(--color-danger);
@@ -3708,7 +3767,7 @@ input[aria-invalid='true'] {
   overflow-wrap: anywhere;
 }
 .release-pick__evidence--good {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 .release-pick__evidence--quiet {
   color: var(--color-text-muted);
@@ -3812,7 +3871,7 @@ input[aria-invalid='true'] {
   color: var(--color-warning);
 }
 .release-pick__next--done > p {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 .repair-guide__step > .release-pick__entry-note {
   font-size: 12px;
@@ -3939,32 +3998,39 @@ input[aria-invalid='true'] {
 .phase-chip,
 .progress-meter {
   --feedback-tone: var(--color-text-muted);
+  --feedback-text: var(--color-text-muted-on-tint);
 }
 .phase-chip--info,
 .progress-meter--info {
   --feedback-tone: var(--color-info);
+  --feedback-text: var(--color-info);
 }
 .phase-chip--progress,
 .progress-meter--progress {
   --feedback-tone: var(--color-progress);
+  --feedback-text: var(--color-progress);
 }
 .phase-chip--success,
 .progress-meter--success {
   --feedback-tone: var(--color-accent);
+  --feedback-text: var(--color-accent-text);
 }
 .phase-chip--warning,
 .progress-meter--warning {
   --feedback-tone: var(--color-warning);
+  --feedback-text: var(--color-warning);
 }
 .phase-chip--danger,
 .progress-meter--danger {
   --feedback-tone: var(--color-danger);
+  --feedback-text: var(--color-danger);
 }
 .phase-chip--neutral,
 .progress-meter--neutral,
 .phase-chip--muted,
 .progress-meter--muted {
   --feedback-tone: var(--color-text-muted);
+  --feedback-text: var(--color-text-muted-on-tint);
 }
 
 /* Compact single-line chip — same height as a `.btn.sm` so a button ↔ chip swap in a
@@ -3978,7 +4044,7 @@ input[aria-invalid='true'] {
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
-  color: var(--feedback-tone);
+  color: var(--feedback-text, var(--feedback-tone));
   background: color-mix(in srgb, var(--feedback-tone) 13%, transparent);
   border: 1px solid color-mix(in srgb, var(--feedback-tone) 30%, transparent);
   border-radius: 999px;
@@ -4101,9 +4167,21 @@ input[aria-invalid='true'] {
   font-size: 13px;
 }
 .action-progress__retry {
-  min-height: 30px; /* reserved — the retry button fills in on the never-stuck terminals */
+  min-height: 32px; /* reserved — the retry button fills in on the never-stuck terminals */
   display: flex;
   align-items: center;
+}
+/* "Ask staff" stands in for the small button, so it looks like one. */
+.action-progress__retry a.btn,
+.action-slot a.btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+@media (max-width: 480px) {
+  .action-progress__copy {
+    min-height: 3.9em; /* three lines there */
+  }
 }
 
 /* Per-child roll-up (season fix / artist search) — a deliberate in-place expansion
@@ -4282,7 +4360,7 @@ input[aria-invalid='true'] {
   border-left: 1px solid var(--color-border);
 }
 .plex-mode__btn[aria-pressed='true'] {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   background: color-mix(in srgb, var(--color-accent) 14%, transparent);
   cursor: default;
 }
@@ -4550,7 +4628,7 @@ input[aria-invalid='true'] {
   min-width: 0;
 }
 .ledger-title:hover {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   text-decoration: underline;
 }
 .ledger-table .col-num {
@@ -4560,11 +4638,8 @@ input[aria-invalid='true'] {
   text-align: center;
 }
 .ledger-yes {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   font-weight: 700;
-}
-[data-theme='hnet-light'] .ledger-yes {
-  color: color-mix(in srgb, var(--color-accent) 62%, var(--color-text)); /* D-04 contrast */
 }
 .ledger-removed {
   color: var(--color-danger);
@@ -4802,12 +4877,9 @@ input[aria-invalid='true'] {
   color: var(--color-text);
 }
 .ledger-runfilter.is-active {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-border));
   background: color-mix(in srgb, var(--color-accent) 12%, transparent);
-}
-[data-theme='hnet-light'] .ledger-runfilter.is-active {
-  color: color-mix(in srgb, var(--color-accent) 62%, var(--color-text));
 }
 .ledger-runlist {
   display: flex;
@@ -4985,11 +5057,11 @@ input[aria-invalid='true'] {
   cursor: pointer;
 }
 .shield-btn:hover:not(:disabled) {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   border-color: color-mix(in srgb, var(--color-accent) 55%, transparent);
 }
 .shield-btn.is-on {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   border-color: color-mix(in srgb, var(--color-accent) 55%, transparent);
   background: color-mix(in srgb, var(--color-accent) 14%, transparent);
 }
@@ -5011,7 +5083,7 @@ input[aria-invalid='true'] {
 }
 
 .badge--shield {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   background: color-mix(in srgb, var(--color-accent) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--color-accent) 40%, transparent);
 }
@@ -5120,7 +5192,7 @@ input[aria-invalid='true'] {
   text-decoration: none;
 }
 .pwall-liblink:hover {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   border-color: color-mix(in srgb, var(--color-accent) 55%, transparent);
 }
 .pwall-corner:focus-visible {
@@ -5502,7 +5574,7 @@ input[aria-invalid='true'] {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   cursor: pointer;
 }
 .trash-ovstrip__head:hover {
@@ -5776,7 +5848,7 @@ button.bwall-tap:focus-visible {
   background: var(--color-accent);
 }
 .bwall-overlay[data-glyph='check'] {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   border-color: color-mix(in srgb, var(--color-accent) 60%, transparent);
 }
 /* ADR-014 armed RELEASE (the two-step un-save / un-protect, 2026-09-14): releasing a save is the
@@ -5794,7 +5866,7 @@ button.bwall-tap:focus-visible {
 /* requested — a personal requester protects it from deletion; the person-shield glyph. accent like the
    exclusion check (both are "kept, safe") but its own glyph keeps them distinguishable. */
 .bwall-overlay[data-glyph='requested'] {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   border-color: color-mix(in srgb, var(--color-accent) 60%, transparent);
 }
 .bwall-overlay[data-glyph='skip'] {
@@ -6007,7 +6079,7 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
 }
 /* A Save is the viewer's own doing and wears the Save's green everywhere else on the tile. */
 .bwall-kept[data-tone='saved'] {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 /* Only size may shrink defensively; the year and rating always retain their width. */
 .bwall-meta-text {
@@ -6063,7 +6135,7 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   flex: none;
   display: inline-flex;
   align-items: center;
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 .bwall-requested svg {
   width: 13px;
@@ -6576,7 +6648,7 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   border-color: var(--color-info);
 }
 .twall-overlay[data-status='complete'] {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   border-color: var(--color-accent);
 }
 .twall-overlay[data-status='rejected'] {
@@ -6734,7 +6806,7 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   color: var(--color-text-muted);
 }
 .tcat-opt.is-active .tcat-opt__icon {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 .tcat-opt__label {
   font-size: 13px;
@@ -8018,11 +8090,12 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   line-height: 1.5;
   white-space: nowrap;
   border: 1px solid var(--pill-tone);
-  color: var(--pill-tone);
+  color: var(--pill-text, var(--pill-tone));
   background: color-mix(in srgb, var(--pill-tone) 12%, transparent);
 }
 .metrics-pill--healthy {
   --pill-tone: var(--color-accent);
+  --pill-text: var(--color-accent-text);
 }
 .metrics-pill--warn {
   --pill-tone: var(--color-warning);
@@ -8033,13 +8106,16 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
 /* NVMe endurance pool card — a framed group. `--critical` deepens the accent; `--expendable` reads muted. */
 .metrics-pool {
   --pool-tone: var(--color-accent);
+  --pool-text: var(--color-accent-text);
   border-left: 3px solid var(--pool-tone);
 }
 .metrics-pool--critical {
   --pool-tone: var(--color-accent);
+  --pool-text: var(--color-accent-text);
 }
 .metrics-pool--expendable {
   --pool-tone: var(--color-text-muted);
+  --pool-text: var(--color-text-muted-on-tint);
 }
 .metrics-pool__badge {
   display: inline-block;
@@ -8050,7 +8126,7 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   text-transform: uppercase;
   letter-spacing: 0.03em;
   border: 1px solid var(--pool-tone);
-  color: var(--pool-tone);
+  color: var(--pool-text);
   background: color-mix(in srgb, var(--pool-tone) 12%, transparent);
 }
 .metrics-pool__topology {
@@ -8143,12 +8219,9 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   color: var(--color-text);
 }
 .dir-filter[aria-pressed='true'] {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-border));
   background: color-mix(in srgb, var(--color-accent) 12%, transparent);
-}
-[data-theme='hnet-light'] .dir-filter[aria-pressed='true'] {
-  color: color-mix(in srgb, var(--color-accent) 62%, var(--color-text));
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -8185,7 +8258,7 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   height: 32px;
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--color-accent) 18%, var(--color-surface));
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   font-weight: 700;
 }
 .integrations-provider__name {
@@ -8268,7 +8341,7 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   font-size: 2.4rem;
   font-weight: 700;
   line-height: 1;
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   font-variant-numeric: tabular-nums;
 }
 .integrations-stat__label {
@@ -8345,24 +8418,11 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
-.hub-card--ghost {
-  cursor: default;
-  border-style: dashed;
-  background: transparent;
-}
-.hub-card--ghost:hover {
-  border-color: var(--color-border);
-  background: transparent;
-}
 .hub-card__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-}
-.integrations-provider__glyph--ghost {
-  background: color-mix(in srgb, var(--color-text-muted) 12%, transparent);
-  color: var(--color-text-muted);
 }
 /* The stat block reserves its footprint so not-linked / pending / linked swaps never reflow. */
 .hub-card__stats {
@@ -8385,7 +8445,7 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   font-size: 1.7rem;
   font-weight: 700;
   line-height: 1.1;
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   font-variant-numeric: tabular-nums;
 }
 .hub-card__unit {
@@ -8395,7 +8455,7 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
 .hub-card__open {
   align-self: flex-end;
   font-size: 0.85rem;
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   font-weight: 600;
 }
 
@@ -8415,7 +8475,7 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
 .gr-head__icon {
   width: 22px;
   height: 22px;
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -8733,7 +8793,7 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   color: var(--color-text-muted);
 }
 .gr-phase[data-phase='have'] .gr-phase__num {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 .gr-phase[data-phase='searching'] .gr-phase__num {
   color: var(--color-warning);
@@ -8847,10 +8907,6 @@ body:has(.gallery) {
   background: color-mix(in srgb, var(--color-accent-contrast) 14%, transparent);
   color: var(--color-accent-contrast);
 }
-/* The light-theme icon deepen (DESIGN-006 contrast note) must not wash the inverted well. */
-[data-theme='hnet-light'] .tile--inverted .tile__icon {
-  color: var(--color-accent-contrast);
-}
 .tile--inverted .tile__desc,
 .tile--inverted .tile__ext {
   color: color-mix(in srgb, var(--color-accent-contrast) 78%, var(--color-accent));
@@ -8871,6 +8927,7 @@ body:has(.gallery) {
    the 30d qualifier (ADR-015). Tokens only — the established color-mix tint idiom. */
 .uptime-badge {
   --uptime-tone: var(--color-text-muted);
+  --uptime-text: var(--color-text-muted-on-tint);
   display: inline-flex;
   align-items: stretch;
   height: 21px;
@@ -8885,12 +8942,15 @@ body:has(.gallery) {
 }
 .uptime-badge--up {
   --uptime-tone: var(--color-accent);
+  --uptime-text: var(--color-accent-text);
 }
 .uptime-badge--down {
   --uptime-tone: var(--color-danger);
+  --uptime-text: var(--color-danger);
 }
 .uptime-badge--unmeasured {
   --uptime-tone: var(--color-text-muted);
+  --uptime-text: var(--color-text-muted-on-tint);
 }
 .uptime-badge__label {
   display: inline-flex;
@@ -8905,7 +8965,7 @@ body:has(.gallery) {
   gap: 5px;
   padding: 0 7px;
   background: color-mix(in srgb, var(--uptime-tone) 14%, transparent);
-  color: var(--uptime-tone);
+  color: var(--uptime-text, var(--uptime-tone));
   font-variant-numeric: tabular-nums;
 }
 .uptime-badge__dot {
@@ -8962,7 +9022,7 @@ body:has(.gallery) {
   align-items: center;
   padding: 0 7px;
   background: color-mix(in srgb, var(--color-accent) 14%, transparent);
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   font-variant-numeric: tabular-nums;
 }
 .scoreboard__glyph {
@@ -8994,16 +9054,13 @@ body:has(.gallery) {
   margin: 4px 0;
 }
 /* Links: accent-toned + underlined (the .motd__message idiom); hover thickens the underline
-   only — no layout change (ADR-015). Light theme deepens toward text (DESIGN-006 contrast). */
+   only — no layout change (ADR-015). */
 .about a {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   font-weight: 600;
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
-}
-[data-theme='hnet-light'] .about a {
-  color: color-mix(in srgb, var(--color-accent) 62%, var(--color-text));
 }
 .about a:hover {
   text-decoration-thickness: 2px;
@@ -9047,10 +9104,7 @@ body:has(.gallery) {
 .about-sec__glyph {
   display: inline-flex;
   flex: none;
-  color: var(--color-accent);
-}
-[data-theme='hnet-light'] .about-sec__glyph {
-  color: color-mix(in srgb, var(--color-accent) 62%, var(--color-text));
+  color: var(--color-accent-text);
 }
 .about-sec__title {
   flex: 1 1 auto;
@@ -9460,7 +9514,6 @@ button.builder-card:hover {
 .builder-card__hint {
   font-size: 0.78rem;
   color: var(--color-text-muted);
-  opacity: 0.85;
 }
 /* The search-first ref field + its results. */
 .builder-search {
@@ -9589,7 +9642,7 @@ button.builder-card:hover {
    collection reads as a win at a glance; the gold star carries the "achievement" flourish. */
 .catch--complete .catch__count,
 .catch--complete .catch__caught {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 .catch__caught {
   font-weight: 700;
@@ -9653,7 +9706,7 @@ button.builder-card:hover {
   padding: 2px 9px;
 }
 .gov-pill--open {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-border));
   background: color-mix(in srgb, var(--color-accent) 14%, transparent);
 }
@@ -9726,7 +9779,7 @@ button.builder-card:hover {
   white-space: nowrap;
 }
 .gov-prov--db {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   border-color: color-mix(in srgb, var(--color-accent) 40%, var(--color-border));
   background: color-mix(in srgb, var(--color-accent) 12%, transparent);
 }
@@ -9804,7 +9857,7 @@ button.builder-card:hover {
   background: color-mix(in srgb, var(--color-warning) 12%, transparent);
 }
 .janitor-pill--l2 {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   border-color: color-mix(in srgb, var(--color-accent) 40%, var(--color-border));
   background: color-mix(in srgb, var(--color-accent) 12%, transparent);
 }
@@ -9873,7 +9926,7 @@ button.builder-card:hover {
   background: color-mix(in srgb, var(--color-info) 10%, transparent);
 }
 .janitor-mode--enforce {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
   border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-border));
   background: color-mix(in srgb, var(--color-accent) 14%, transparent);
 }
@@ -9898,7 +9951,7 @@ button.builder-card:hover {
   min-height: 1.2em;
 }
 .janitor-grid__enforced {
-  color: var(--color-accent);
+  color: var(--color-accent-text);
 }
 /* ADR-095 / DESIGN-046 D-17 — one ladder block per family, and one grid block per family group (the *arrs; books
    and comics), stacked with a hairline between them. */

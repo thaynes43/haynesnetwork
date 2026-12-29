@@ -88,10 +88,14 @@ export function describeGuideError(err: unknown): string {
   return 'Something went wrong. Try again in a little while.';
 }
 
-/** DESIGN-005 D-15 (OP1559) — a Fix refused because a copy was found but its download has stopped: staff's to fix. */
-export function downloadStopped(err: unknown): boolean {
-  if (typeof err !== 'object' || err === null) return false;
-  return (err as { data?: { refusal?: unknown } | null }).data?.refusal === 'download_stopped';
+/**
+ * DESIGN-005 D-15 (OP1559) — a Fix refused because a copy is already in the queue: on its way, or found with its download
+ * stopped, which is staff's to fix. Neither is a failure, and pressing again would only give the same answer.
+ */
+export function copyInQueue(err: unknown): 'on_its_way' | 'download_stopped' | null {
+  if (typeof err !== 'object' || err === null) return null;
+  const refusal = (err as { data?: { refusal?: unknown } | null }).data?.refusal;
+  return refusal === 'on_its_way' || refusal === 'download_stopped' ? refusal : null;
 }
 
 /** Whether pressing the same thing again can help: not when the answer would be the same until something else changes. */
