@@ -1846,6 +1846,47 @@ describe('OP1567: the English lookup walks real Google Books answers to the exac
     ]);
     expect(calls).toEqual(['search en intitle:Dune+inauthor:Frank Herbert', 'volume 74t50gEACAAJ']);
   });
+
+  it('a Watchmen request stays refused when the only other hit after a comic edition is a sparse record', async () => {
+    // Constructed hits (the review's case): the comic edition is skipped by the list check, the sparse one is not.
+    const deluxe = {
+      id: 'watchmen-deluxe',
+      title: 'Watchmen (Deluxe Edition)',
+      authors: ['Alan Moore'],
+      language: 'en',
+      categories: ['Comics & Graphic Novels'],
+    };
+    const sparse = { id: 'watchmen-sparse', title: 'Watchmen', authors: ['Alan Moore'], language: 'en' };
+    await addBookListItem({
+      db: t.db,
+      userId,
+      book: { ...duneBook, title: 'Watchmen', authors: ['Alan Moore'] },
+    });
+    await requestListBook({ db: t.db, userId, workKey: book.workKey });
+    // LazyLibrarian could hold the sparse record, so taking it would queue it at once.
+    const f = fixture([llBook({ bookId: 'watchmen-sparse', title: 'Watchmen', author: 'Alan Moore' })]);
+    const { fetchImpl, calls } = replayFetch({
+      title: 'Watchmen',
+      author: 'Alan Moore',
+      authors: ['Alan Moore'],
+      plain: [deluxe, sparse],
+      english: [deluxe, sparse],
+    });
+    await runListBookRequests({ db: t.db, ...f, gb: replayClient(fetchImpl), now });
+    const rows = await getListRequests({ db: t.db, userId });
+    expect(rows.map((r) => [r.llBookId, r.mintBackoffCount])).toEqual([
+      [null, 1],
+      [null, 1],
+    ]);
+    expect(calls).toEqual([
+      'search intitle:Watchmen+inauthor:Alan Moore',
+      'volume watchmen-deluxe',
+      'search en intitle:Watchmen+inauthor:Alan Moore',
+      'volume watchmen-sparse',
+    ]);
+    expect(f.add).not.toHaveBeenCalled();
+    expect(f.queue).not.toHaveBeenCalled();
+  });
 });
 
 it('parked list rows cannot reach addBook', async () => {

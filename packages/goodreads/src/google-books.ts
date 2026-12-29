@@ -315,7 +315,9 @@ export interface GbResolveInput {
   /**
    * OP1567 — the caller's own identity check for the language-restricted walk only (ignored without `language`): a hit
    * that passes every guard above but not this one is skipped and the walk goes on. Read before the comic-confirm GET,
-   * so a skipped hit costs no call.
+   * so a skipped hit costs no call. Once a skipped hit shows comic evidence (its own categories, title, authors or
+   * publisher), the rest of the lookup fails closed: a later hit is taken only if its full record carries categories,
+   * none of them a comic.
    */
   accept?: (hit: GbHitNaming) => boolean;
 }
@@ -360,6 +362,14 @@ export function gbLanguageMatches(volumeLanguage: string | undefined | null, wan
 export interface GoogleBooksClientOptions extends GetOptions {
   baseUrl: string;
   apiKey?: string;
+}
+
+/** OP1567: one lookup's walk, across all of its legs. */
+interface TitleWalk {
+  /** A hit `accept` skipped carried comic evidence. */
+  comicSkipped: boolean;
+  /** A hit reached toVolume: the lookup ends with its answer. */
+  ended: boolean;
 }
 
 export class GoogleBooksClient {
@@ -435,41 +445,52 @@ export class GoogleBooksClient {
       const vol = byIsbn?.items?.[0];
       if (vol) return this.toVolume(vol, input.isbn, input);
     }
-    const primary = await this.resolveByTitle(gbQueryTitle(input.title), input);
-    if (primary) return primary;
+    // OP1567: comic evidence from a hit `accept` skipped holds for every leg of this lookup.
+    const walk: TitleWalk = { comicSkipped: false, ended: false };
+    const primary = await this.resolveByTitle(gbQueryTitle(input.title), input, walk);
+    if (primary || walk.ended) return primary;
     if (input.confirmComic) return null;
     // Pre-colon fallback (the "Dead Ever After: A Sookie Stackhouse Novel" no-match, 2026-07-17):
     // colon subtitles are often edition dressing GB doesn't index under. Only fires on a MISS, so
     // meaningful subtitles never lose to it; one extra GB call on the miss path only.
     const preColon = input.title.split(':')[0]?.trim();
     if (preColon && preColon.length >= 3 && preColon !== input.title.trim()) {
-      return this.resolveByTitle(gbQueryTitle(preColon), input);
+      return this.resolveByTitle(gbQueryTitle(preColon), input, walk);
     }
     return null;
   }
 
-  private async resolveByTitle(queryTitle: string, input: GbResolveInput): Promise<GbVolume | null> {
+  private async resolveByTitle(
+    queryTitle: string,
+    input: GbResolveInput,
+    walk: TitleWalk,
+  ): Promise<GbVolume | null> {
     const authorPart = input.author ? `+inauthor:${input.author}` : '';
-    const structured = await this.pickTitleHit(`intitle:${queryTitle}${authorPart}`, queryTitle, input);
-    if (structured || !input.language) return structured;
+    const structured = await this.pickTitleHit(`intitle:${queryTitle}${authorPart}`, queryTitle, input, walk);
+    if (structured || walk.ended || !input.language) return structured;
     // Issue #719 — the English-edition lookup also tries the plain words. Google Books answers `intitle:Azazel
     // inauthor:Isaac Asimov` with nothing at all, in English or not (live, 2026-10-06), while `Azazel Asimov` lists the
     // English edition first; the first run parked nine wants that had an edition. Every hit still passes the same
     // language, title, omnibus, volume and author guards, so a looser query cannot admit another work. One more leg,
     // only for a language-restricted lookup that missed (at most four legs with the pre-colon fallback).
-    return this.pickTitleHit(`${queryTitle}${input.author ? ` ${input.author}` : ''}`, queryTitle, input);
+    return this.pickTitleHit(`${queryTitle}${input.author ? ` ${input.author}` : ''}`, queryTitle, input, walk);
   }
 
   /** One title-leg query: a plain resolve guards its top hit; a language-restricted one (issue #719) walks every hit. */
-  private async pickTitleHit(q: string, queryTitle: string, input: GbResolveInput): Promise<GbVolume | null> {
+  private async pickTitleHit(
+    q: string,
+    queryTitle: string,
+    input: GbResolveInput,
+    walk: TitleWalk,
+  ): Promise<GbVolume | null> {
     const found = await this.query(q, input.language);
     // A plain resolve takes the top hit (and guards it). A language-restricted one walks the hits: the first that is in
     // the language AND passes every guard is the edition, so a foreign or other-volume top hit does not hide an English
     // edition ranked second. Same one GB call either way.
     const hits = input.language ? (found?.items ?? []) : (found?.items ?? []).slice(0, 1);
     for (const vol of hits) {
-      const volume = await this.guardTitleHit(vol, queryTitle, input);
-      if (volume) return volume;
+      const volume = await this.guardTitleHit(vol, queryTitle, input, walk);
+      if (volume || walk.ended) return volume;
     }
     return null;
   }
@@ -478,6 +499,7 @@ export class GoogleBooksClient {
     vol: z.infer<typeof volumeSchema>,
     queryTitle: string,
     input: GbResolveInput,
+    walk: TitleWalk,
   ): Promise<GbVolume | null> {
     if (input.language && !gbLanguageMatches(vol.volumeInfo?.language, input.language)) return null;
     // The title leg is fuzzy — reject a resolve whose own title doesn't cover the queried one (2026-07-16
@@ -507,16 +529,28 @@ export class GoogleBooksClient {
         authors: vol.volumeInfo?.authors ?? [],
         language: vol.volumeInfo?.language ?? null,
       };
-      if (!input.accept(naming)) return null;
+      if (!input.accept(naming)) {
+        // A skipped comic edition is evidence the work is a comic: a later hit has to disprove it (toVolume).
+        walk.comicSkipped ||= classifyComic({
+          categories: vol.volumeInfo?.categories,
+          title: [naming.title, naming.subtitle].filter(Boolean).join(': '),
+          author: naming.authors.join(', '),
+          publisher: vol.volumeInfo?.publisher,
+        });
+        return null;
+      }
     }
-    return this.toVolume(vol, null, input);
+    // The first hit that gets this far ends the lookup, taken or not: at most one confirm GET per lookup.
+    walk.ended = true;
+    return this.toVolume(vol, null, input, walk.comicSkipped);
   }
 
   private async toVolume(
     vol: z.infer<typeof volumeSchema>,
     fallbackIsbn: string | null,
     input: GbResolveInput,
-  ): Promise<GbVolume> {
+    comicSkipped = false,
+  ): Promise<GbVolume | null> {
     let categories = vol.volumeInfo?.categories ?? [];
     let isComic = classifyComic({
       categories,
@@ -524,13 +558,14 @@ export class GoogleBooksClient {
       author: input.author,
       publisher: vol.volumeInfo?.publisher,
     });
+    let fullCategories: string[] | undefined;
     // Confirm a NEGATIVE against the full volume record only when the search returned a category list that
     // GB may have truncated (empty ⇒ the /volumes GET won't have them either; skip the quota spend).
     if (input.confirmComic || (!isComic && this.apiKey && categories.length > 0 && !input.language)) {
       const full = input.confirmComic ? await this.fetchVolume(vol.id) : await this.fetchVolume(vol.id).catch(() => null);
       if (input.confirmComic && (!full?.volumeInfo?.title?.trim() || full.id !== vol.id))
         throw new GbClassificationUnavailableError();
-      const fullCategories = full?.volumeInfo?.categories;
+      fullCategories = full?.volumeInfo?.categories;
       if (input.confirmComic) {
         // Neither a shortened search result nor sparse full metadata can clear positive evidence.
         isComic ||= classifyComic({
@@ -550,6 +585,8 @@ export class GoogleBooksClient {
         });
       }
     }
+    // OP1567, fail closed: after a skipped comic edition only a full record with categories, none a comic, is taken.
+    if (comicSkipped && (isComic || !fullCategories?.length || isComicCategory(fullCategories))) return null;
     return {
       volumeId: vol.id,
       ...(input.confirmComic ? { comicChecked: true } : {}),

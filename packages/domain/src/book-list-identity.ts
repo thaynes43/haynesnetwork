@@ -92,11 +92,31 @@ export function listBookIdentityMatches(
   );
 }
 
-/** OP1567: the same check as a Google Books English walk's `accept`, over one search hit's naming. */
+const COUNT_WORDS = 'one two three four five six seven eight nine ten eleven twelve'.split(' ');
+const COUNT = `\\d{1,3}|${COUNT_WORDS.join('|')}`;
+/** "Volume 1 of 2", "Part Two of Three": a count of a split edition, never "Book One of the Stormlight Archive". */
+const SPLIT_COUNT = new RegExp(`\\b(${COUNT})[\\s-]+of[\\s-]+(${COUNT})\\b`, 'gi');
+const countOf = (raw: string): number => COUNT_WORDS.indexOf(raw.toLowerCase()) + 1 || Number(raw);
+
+function splitCounts(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of text.matchAll(SPLIT_COUNT)) out.add(`${countOf(m[1]!)}/${countOf(m[2]!)}`);
+  return out;
+}
+
+/**
+ * OP1567: a Google Books English walk's `accept` over one search hit's naming. The identity check, and a split edition
+ * ("Volume 1 of 2", "Part 2 of 2") only when the wanted title names the same count. Never used to re-check a book
+ * LazyLibrarian already holds.
+ */
 export function listBookHitAcceptor(want: {
   title: string;
   author: string | null;
   authors?: readonly string[];
 }): (hit: GbHitNaming) => boolean {
-  return (hit) => listBookIdentityMatches(want, { ...hit, author: hit.authors.join(', ') });
+  const wanted = splitCounts(want.title);
+  return (hit) =>
+    [...splitCounts([hit.title, hit.subtitle].filter(Boolean).join(': '))].every((count) =>
+      wanted.has(count),
+    ) && listBookIdentityMatches(want, { ...hit, author: hit.authors.join(', ') });
 }

@@ -40,6 +40,7 @@ import {
   stampEnglishEditionTried,
   switchRequestToEnglishEdition,
 } from './book-requests';
+import type { GbHitNaming } from '@hnet/goodreads';
 import { listBookHitAcceptor, listBookIdentityMatches } from './book-list-identity';
 import { guardedGbResolve, type GbQuotaGuardedResolver } from './gb-quota-breaker';
 import { gbBudgetCanStart, type GbBudgetTracker, type GbCallMeter, type GbConsumer } from './gb-call-budget';
@@ -69,6 +70,10 @@ export interface EnglishEditionVolume {
   subtitle?: string | null;
   authors?: readonly string[];
 }
+
+/** OP1567: a list row's lookup found hits, and every one was another edition or work (not "no edition"). */
+const UNVERIFIED_LIST_WORK = 'unverified_list_work';
+type EnglishEditionAnswer = EnglishEditionVolume | null | typeof UNVERIFIED_LIST_WORK;
 
 /** The Google Books seam, with the budget the lookup spends from (the goodreads-sync run's own). */
 export interface EnglishEditionResolver {
@@ -297,17 +302,22 @@ export async function runEnglishEditionPass(input: RunEnglishEditionPassInput): 
   // A goodreads want and a pairing want for one work ask the same question: one lookup per (title, author) per run, its
   // answer (an edition or none) applied to each want through that want's own checks. Errors and quota refusals are not
   // answers and are never kept.
-  const answered = new Map<string, EnglishEditionVolume | null>();
+  const answered = new Map<string, EnglishEditionAnswer>();
   /** Apply one lookup's answer (an edition, or null for none) to one want: switch, or park (nothing is pushed). */
-  const settleAnswer = async (row: BookRequestRow, found: EnglishEditionVolume | null): Promise<void> => {
+  const settleAnswer = async (row: BookRequestRow, answer: EnglishEditionAnswer): Promise<void> => {
     const llBookId = row.llBookId!;
     const llLanguage = snapshot.get(llBookId)?.language ?? null;
+    const found = answer === UNVERIFIED_LIST_WORK ? null : answer;
+    // OP1567: a list row whose walk skipped every hit is refused as before the walk, not parked as having none.
+    if (
+      answer === UNVERIFIED_LIST_WORK ||
+      (found && row.origin === 'list' && (!found.comicChecked || found.isComic || !listBookIdentityMatches(row, { ...found, author: found.authors?.join(', ') })))
+    ) {
+      await stampEnglishEditionTried({ db: input.db, requestId: row.id, now });
+      log.info?.('english_edition_refused', { requestId: row.id, reason: 'unverified_list_work' });
+      return;
+    }
     if (found) {
-      if (row.origin === 'list' && (!found.comicChecked || found.isComic || !listBookIdentityMatches(row, { ...found, author: found.authors?.join(', ') }))) {
-        await stampEnglishEditionTried({ db: input.db, requestId: row.id, now });
-        log.info?.('english_edition_refused', { requestId: row.id, reason: 'unverified_list_work' });
-        return;
-      }
       const source = pairingSourceOf.get(row.id);
       if (source && !pairingCreditsAgree(source, { author: null, authors: found.authors ?? [] })) {
         await stampEnglishEditionTried({ db: input.db, requestId: row.id, now });
@@ -408,6 +418,14 @@ export async function runEnglishEditionPass(input: RunEnglishEditionPassInput): 
     const spend = async (): Promise<void> => {
       if (resolver.budget) await resolver.budget.spend((resolver.meter?.taken() ?? 0) - before);
     };
+    // OP1567: a list row's walk skips other editions of the work (the same check settleAnswer applies), and notes it did.
+    const acceptor = row.origin === 'list' ? listBookHitAcceptor(row) : null;
+    let skipped = false;
+    const accept = (hit: GbHitNaming): boolean => {
+      const ok = acceptor!(hit);
+      skipped ||= !ok;
+      return ok;
+    };
     let guarded: Awaited<ReturnType<typeof guardedGbResolve<EnglishEditionVolume>>>;
     try {
       guarded = await guardedGbResolve({
@@ -418,13 +436,7 @@ export async function runEnglishEditionPass(input: RunEnglishEditionPassInput): 
           title: row.title,
           author: row.author,
           language: 'en',
-          // OP1567: a list row's walk skips other editions of the work (the same check settleAnswer applies).
-          ...(row.origin === 'list'
-            ? {
-                confirmComic: true,
-                accept: listBookHitAcceptor(row),
-              }
-            : {}),
+          ...(acceptor ? { confirmComic: true, accept } : {}),
         },
         now,
       });
@@ -454,8 +466,9 @@ export async function runEnglishEditionPass(input: RunEnglishEditionPassInput): 
     }
     report.looked += 1;
     const found = guarded.outcome === 'resolved' ? guarded.volume : null;
-    answered.set(memoKey, found);
-    await settleAnswer(row, found);
+    const answer = !found && skipped ? UNVERIFIED_LIST_WORK : found;
+    answered.set(memoKey, answer);
+    await settleAnswer(row, answer);
   }
   return report;
 }

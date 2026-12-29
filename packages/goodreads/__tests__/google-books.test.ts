@@ -13,7 +13,13 @@ import {
   volumeNumbersAgree,
   type GbHitNaming,
 } from '../src/index';
-import { capturedWork, hitsById, replayFetch } from './fixtures/google-books-replay';
+import {
+  capturedWork,
+  hitsById,
+  replayFetch,
+  type CapturedHit,
+  type CapturedWork,
+} from './fixtures/google-books-replay';
 
 function volResponse(items: unknown[]): Response {
   return new Response(JSON.stringify({ totalItems: items.length, items }), {
@@ -842,5 +848,66 @@ describe('GoogleBooksClient.resolveVolume accept (OP1567 — the caller check in
       }))?.volumeId,
     ).toBe('74t50gEACAAJ');
     expect(boxedAccept).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('GoogleBooksClient.resolveVolume accept: comic evidence on a skipped hit (OP1567 review)', () => {
+  const client = (fetchImpl: typeof fetch) =>
+    new GoogleBooksClient({ baseUrl: 'http://fixture.invalid/books/v1', apiKey: 'fixture', retries: 0, fetchImpl });
+  // Constructed hits (the review's Watchmen case), not captured answers.
+  const watchmen = (english: CapturedHit[]): CapturedWork => ({
+    title: 'Watchmen',
+    author: 'Alan Moore',
+    authors: ['Alan Moore'],
+    plain: [],
+    english,
+  });
+  const deluxe: CapturedHit = {
+    id: 'deluxe',
+    title: 'Watchmen (Deluxe Edition)',
+    authors: ['Alan Moore'],
+    language: 'en',
+    categories: ['Comics & Graphic Novels'],
+  };
+  const sparse: CapturedHit = { id: 'sparse', title: 'Watchmen', authors: ['Alan Moore'], language: 'en' };
+  const plainTitle = (hit: GbHitNaming) => hit.title === 'Watchmen';
+  const lookup = (fetchImpl: typeof fetch, accept?: (hit: GbHitNaming) => boolean) =>
+    client(fetchImpl).resolveVolume({
+      title: 'Watchmen',
+      author: 'Alan Moore',
+      language: 'en',
+      confirmComic: true,
+      ...(accept ? { accept } : {}),
+    });
+
+  it('without accept the walk still ends on the comic edition, as before', async () => {
+    const { fetchImpl, calls } = replayFetch(watchmen([deluxe, sparse]));
+    expect(await lookup(fetchImpl)).toMatchObject({ volumeId: 'deluxe', isComic: true });
+    expect(calls).toEqual(['search en intitle:Watchmen+inauthor:Alan Moore', 'volume deluxe']);
+  });
+
+  it('a comic publisher on the skipped hit is evidence too', async () => {
+    const { categories: _none, ...uncategorised } = deluxe;
+    // No categories: only the publisher says comic.
+    const skipped: CapturedHit = { ...uncategorised, publisher: 'DC Comics' };
+    const closed = replayFetch(watchmen([skipped, sparse]));
+    expect(await lookup(closed.fetchImpl, plainTitle)).toBeNull();
+    // A full record with categories, none a comic, still clears the later hit.
+    const proven = replayFetch(watchmen([skipped, sparse]), {
+      full: (hit) => (hit.id === 'sparse' ? { ...hit, categories: ['Fiction'] } : hit),
+    });
+    expect(await lookup(proven.fetchImpl, plainTitle)).toMatchObject({ volumeId: 'sparse', isComic: false });
+  });
+
+  it('only a hit that passed the guards counts: a foreign comic is no evidence', async () => {
+    const { fetchImpl } = replayFetch(watchmen([{ ...deluxe, title: 'Watchmen', language: 'fr' }, sparse]));
+    expect(await lookup(fetchImpl, plainTitle)).toMatchObject({ volumeId: 'sparse', isComic: false });
+  });
+
+  it('the first hit confirmed ends the lookup: one confirm at most, never a second try', async () => {
+    const third: CapturedHit = { ...sparse, id: 'third', categories: ['Fiction'] };
+    const { fetchImpl, calls } = replayFetch(watchmen([deluxe, sparse, third]));
+    expect(await lookup(fetchImpl, plainTitle)).toBeNull();
+    expect(calls).toEqual(['search en intitle:Watchmen+inauthor:Alan Moore', 'volume sparse']);
   });
 });

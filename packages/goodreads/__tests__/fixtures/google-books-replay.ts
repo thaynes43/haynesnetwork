@@ -9,6 +9,7 @@ export interface CapturedHit {
   authors?: string[];
   language?: string;
   categories?: string[];
+  publisher?: string;
 }
 
 export interface CapturedWork {
@@ -51,35 +52,43 @@ const wrap = (hit: CapturedHit) => ({
     authors: hit.authors,
     language: hit.language,
     categories: hit.categories,
+    publisher: hit.publisher,
   },
 });
 
 /**
  * A fetch over one work's captured answers. A langRestrict=en search gets the English answer (the plain-words leg was
- * not captured; it gets the same answer), any other title search the plain one, and `/volumes/{id}` the hit itself
- * (the full records were not captured). Anything else, an ISBN search included, fails the test.
+ * not captured; it gets the same answer unless `words` is given), any other title search the plain one, and
+ * `/volumes/{id}` the hit itself (the full records were not captured). Anything else, an ISBN search included, fails.
  */
 export function replayFetch(
   work: CapturedWork,
-  options: { english?: CapturedHit[]; full?: (hit: CapturedHit) => CapturedHit } = {},
+  options: {
+    english?: CapturedHit[];
+    words?: CapturedHit[];
+    full?: (hit: CapturedHit) => CapturedHit;
+  } = {},
 ) {
   const calls: string[] = [];
   const english = options.english ?? work.english;
+  const words = options.words ?? english;
   const fetchImpl = async (input: string | URL | Request): Promise<Response> => {
     const url = new URL(String(input));
     const full = /\/volumes\/([^/]+)$/.exec(url.pathname);
     if (full) {
       const id = decodeURIComponent(full[1]!);
       calls.push(`volume ${id}`);
-      const [hit] = hitsById(work, [id]);
-      return new Response(JSON.stringify(wrap(options.full ? options.full(hit!) : hit!)));
+      const hit = [...work.plain, ...work.english, ...english, ...words].find((h) => h.id === id);
+      if (!hit) throw new Error(`no captured hit ${id}`);
+      return new Response(JSON.stringify(wrap(options.full ? options.full(hit) : hit)));
     }
     const q = url.searchParams.get('q') ?? '';
     const restricted = url.searchParams.get('langRestrict');
     calls.push(`search${restricted ? ` ${restricted}` : ''} ${q}`);
     if (q.startsWith('isbn:') || (restricted && restricted !== 'en'))
       throw new Error(`not captured: ${q}`);
-    return new Response(JSON.stringify({ items: (restricted ? english : work.plain).map(wrap) }));
+    const answer = !restricted ? work.plain : q.startsWith('intitle:') ? english : words;
+    return new Response(JSON.stringify({ items: answer.map(wrap) }));
   };
   return { fetchImpl: fetchImpl as unknown as typeof fetch, calls };
 }
