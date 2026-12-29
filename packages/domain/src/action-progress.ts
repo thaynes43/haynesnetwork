@@ -629,7 +629,10 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
       if (observation.outcome === 'delegated') {
         return { phase: 'checking', label: 'Search left to Sonarr', message: 'The Fix left the search to Sonarr’s Redownload Failed setting.' };
       }
-      if (observation.outcome !== 'grabbed') return { ...episodeFixSearchEnd(observation.outcome, fix.actionsTaken), awaitingSync: true };
+      if (observation.outcome !== 'grabbed') {
+        // The row is still open, so a retry would only meet its lock: offer it once the end is saved.
+        return { ...episodeFixSearchEnd(observation.outcome, fix.actionsTaken), awaitingSync: true, retryAllowed: false };
+      }
       grab = observation;
     }
 

@@ -324,6 +324,7 @@ export async function runFixRequest(input: RunFixRequestInput): Promise<RunFixRe
   const resolveEntry = stepOk('resolve_grab', grabEndpoint, {
     grabHistoryId: grab?.id ?? null,
     ...(grab?.sourceTitle ? { sourceTitle: grab.sourceTitle } : {}),
+    ...(kind === 'sonarr' ? { hadFile: (episodeFileId ?? 0) > 0 } : {}),
   });
 
   let pathTaken: FixPath;
@@ -939,6 +940,7 @@ async function runGuardedFix(
         stepOk('resolve_grab', `GET ${base}/history (plan)`, {
           grabHistoryId: plan.grab.grabId,
           ...(plan.grab.sourceTitle ? { sourceTitle: plan.grab.sourceTitle } : {}),
+          ...(plan.hadFile !== undefined ? { hadFile: plan.hadFile } : {}),
         }),
         redownloadEntry(base, config, {
           ...(plan.grab.releaseSource ? { releaseSource: plan.grab.releaseSource } : {}),
@@ -1172,9 +1174,15 @@ async function runLanguageFix(
     return { id: fixRequestId, status: 'search_triggered', pathTaken, targetLabel, grabbedRelease: release.title };
   } catch (err) {
     if (!(err instanceof ArrError)) throw err;
-    // The *arr refused the grab (the row left its 30-minute cache, the site refused the file): fall back to a search.
+    // A 4xx: the *arr refused the grab (the row left its 30-minute cache, the site refused the file). Anything else may
+    // come after it already took the release, so the record says so and an empty search is not read as "not fixed"
+    // (DESIGN-055 D-15). Either way fall back to a search.
+    const refused = err instanceof ArrHttpError && err.status >= 400 && err.status < 500;
     const searchEndpoint = `POST ${base}/command`;
-    const grabFailed = stepFailed('language_grab', grabEndpoint, err);
+    const grabFailed: FixActionEntry = {
+      ...stepFailed('language_grab', grabEndpoint, err),
+      ...(refused ? {} : { uncertain: true, title: release.title }),
+    };
     try {
       const command =
         kind === 'sonarr'

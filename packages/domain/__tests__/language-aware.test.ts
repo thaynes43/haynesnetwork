@@ -962,6 +962,15 @@ describe('the language-aware Wrong language over embedded Postgres (DESIGN-055 D
         ['language_grab', false],
         ['trigger_search', true],
       ]);
+      expect(fix!.actionsTaken.at(-2)).not.toHaveProperty('uncertain');
+    });
+
+    it('records a grab that got no clear answer as uncertain, with its release, before the fallback search', async () => {
+      const arr = stubArr({ grabStatus: 502 });
+      const result = await runFixRequest({ db: t.db, arr: arr.bundle, requesterId: memberId, ...e05(), reason: 'wrong_language', wantedLanguage: 'eng' });
+      expect(arr.writes().at(-1)).toBe('POST /api/v3/command');
+      const [fix] = await t.db.select().from(fixRequests).where(eq(fixRequests.id, result.id));
+      expect(fix!.actionsTaken.at(-2)).toMatchObject({ step: 'language_grab', ok: false, uncertain: true, title: expect.any(String) });
     });
 
     it('with no English release the library would take, nothing is removed and no row is written', async () => {

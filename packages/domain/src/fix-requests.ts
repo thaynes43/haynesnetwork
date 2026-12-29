@@ -28,6 +28,7 @@ import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './m
 import { resolveFixTarget, type FixScope, type SearchScope } from './action-scope';
 import {
   endLeavesFixOpen,
+  findHeldFixGrab,
   episodeFixSearchEnd,
   episodeSearchObservationAction,
   isObservedEpisodeFix,
@@ -602,25 +603,27 @@ async function reconcileEpisodeFixSearches(input: CompleteFixRequestsInput, sona
   const completed: CompletedFix[] = [];
   for (const fix of targets) {
     if (!isObservedEpisodeFix(fix)) continue;
-    // An end that proved nothing stays as recorded: Sonarr's evidence for a finished search only fades.
-    if (savedEpisodeFixSearchOutcome(fix.actionsTaken)) continue;
     const now = input.asOf ?? new Date();
+    // An end that proved nothing stays as recorded: Sonarr's evidence for a finished search only fades. The Fix is then
+    // held, and only the import of its replacement can still complete it (findHeldFixGrab).
+    const held = endLeavesFixOpen(savedEpisodeFixSearchOutcome(fix.actionsTaken));
     let grab = savedEpisodeSearchGrab(fix.actionsTaken);
-    if (!grab) {
+    if (!grab && !held) {
       const observation = await observeEpisodeFixSearch(fix, sonarr, now);
       if (observation.outcome === 'checking' || observation.outcome === 'searching' || observation.outcome === 'delegated') continue;
       const written = await saveEpisodeSearchObservation(db, fix, episodeSearchObservationAction(observation, now, fix.actionsTaken), now);
-      if (!written || observation.outcome !== 'grabbed') continue;
-      grab = observation;
+      if (!written) continue;
+      if (observation.outcome === 'grabbed') grab = observation;
+      else if (!endLeavesFixOpen(observation.outcome)) continue;
     }
-    const [event] = await db.select({ id: ledgerEvents.id, eventType: ledgerEvents.eventType, payload: ledgerEvents.payload })
+    const [event] = await db.select({ id: ledgerEvents.id, eventType: ledgerEvents.eventType, occurredAt: ledgerEvents.occurredAt, payload: ledgerEvents.payload })
       .from(ledgerEvents).where(and(
         eq(ledgerEvents.mediaItemId, fix.mediaItemId), eq(ledgerEvents.source, 'sonarr'),
-        gt(ledgerEvents.occurredAt, grab.grabbedAt),
+        gt(ledgerEvents.occurredAt, grab?.grabbedAt ?? fix.createdAt),
         sql`${ledgerEvents.payload}->>'arrInstanceId' = ${fix.arrInstanceId}`,
         sql`${ledgerEvents.payload}->>'episodeId' = ${String(fix.targetArrChildId)}`,
         sql`${ledgerEvents.payload}->>'seriesId' = ${String(fix.arrItemId)}`,
-        sql`${ledgerEvents.payload}->>'downloadId' = ${grab.downloadId}`,
+        grab ? sql`${ledgerEvents.payload}->>'downloadId' = ${grab.downloadId}` : eq(ledgerEvents.eventType, 'imported'),
         sql`((${ledgerEvents.eventType} = 'imported'
           AND ${ledgerEvents.payload}->>'rawEventType' = 'downloadFolderImported'
           AND nullif(btrim(${ledgerEvents.payload}->>'downloadClient'), '') IS NOT NULL
@@ -633,6 +636,12 @@ async function reconcileEpisodeFixSearches(input: CompleteFixRequestsInput, sona
         ledgerEvents.id,
       ).limit(1);
     if (!event) continue;
+    if (!grab) {
+      const { downloadId } = event.payload;
+      if (typeof downloadId === 'string' && downloadId) grab = await findHeldFixGrab(fix, downloadId, sonarr);
+      if (!grab || event.occurredAt <= grab.grabbedAt) continue;
+    }
+    const grabbedAt = grab.grabbedAt.getTime();
     const failed = event.eventType === 'download_failed';
     const fileId = event.payload.episodeFileId;
     if (!failed) {
@@ -644,7 +653,7 @@ async function reconcileEpisodeFixSearches(input: CompleteFixRequestsInput, sona
         episode.hasFile && episode.episodeFileId === fileId)) continue;
       const files = await sonarr.listEpisodeFileReleases(fix.arrItemId).catch(() => []);
       if (!files.some((file) => file.id === fileId && file.seriesId === fix.arrItemId && file.size === size &&
-        Date.parse(file.dateAdded ?? '') > grab.grabbedAt.getTime())) continue;
+        Date.parse(file.dateAdded ?? '') > grabbedAt)) continue;
     }
     const download = grab;
     const settled = await inTransaction(db, async (tx) => {

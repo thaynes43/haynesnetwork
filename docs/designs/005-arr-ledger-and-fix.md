@@ -458,7 +458,7 @@ observation window, or a search left to Redownload Failed for as long) is record
 the Fix open, so a second Fix on the episode is refused until the 48-hour sweep closes it (amended
 2026-12-29, OP1559; these ends used to close the Fix). While that Fix is open the page asks the viewer to check back
 later and offers no retry; once the sweep or `fix.close` closes it, the page, the lists and the sweep's `fix_failed`
-event say nothing was confirmed, and the retry is offered. After a successful submission returns, the web server makes up to five short command
+event say nothing was confirmed, and the retry is offered. A proved end offers its retry once it is saved, not before. After a successful submission returns, the web server makes up to five short command
 observations over two and a half minutes to capture the result before Sonarr discards its message.
 A slow read is cancelled before the next observation so later slots can still capture a result.
 Normal sync finishes reconciliation. No extra search or download action is issued.
@@ -471,7 +471,10 @@ client metadata, a file ID and a positive byte count matching the newly added fi
 currently owns. A failed download closes only on that download's native failure history. An independent interactive grab, an untracked
 manual import, another episode's event, and a file already in the library cannot close the Fix.
 Existing open requests are subject to the same evidence checks. Terminal reasons and grab evidence
-are appended to `actions_taken`; the established `failed` status releases the open-Fix lock after a proved end. The
+are appended to `actions_taken`. A Fix held by an unproved end has no recorded grab, so sync looks for one
+from the import side: the newest tracked import for the episode completes it when Sonarr's grab history shows that
+download was grabbed for this episode by a search since the Fix was opened, and the file passes the same current-file,
+size and added-after-the-grab checks. An interactive or RSS grab never does (DESIGN-055 D-15). The established `failed` status releases the open-Fix lock after a proved end. The
 usual import horizon still applies when the tracked download fails to yield verification. A completed
 command with an empty message receives a short grace period for a confirming history read.
 
