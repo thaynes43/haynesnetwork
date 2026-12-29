@@ -26,6 +26,7 @@ import {
   type KapowarrClientBundle,
   booksActivityBundleFromEnv,
   buildArrActivityAdapter,
+  readFixRunDownloads,
   buildKapowarrActivityAdapter,
   resolveArrBaseUrls,
   resolveKapowarrBaseUrl,
@@ -440,7 +441,10 @@ export function resolveActivityBundle(ctx: TRPCContext): BooksActivityBundle {
  * Admin-only downstream link) come from env; a missing one falls back to the in-cluster service DNS.
  */
 export function resolveArrActivityAdapter(ctx: TRPCContext): ActivitySourceAdapter {
-  return buildArrActivityAdapter(resolveArrBundle(ctx).read, { baseUrls: resolveArrBaseUrls() });
+  return buildArrActivityAdapter(resolveArrBundle(ctx).read, {
+    baseUrls: resolveArrBaseUrls(),
+    fixRunDownloads: (downloadIds) => readFixRunDownloads({ db: ctx.db, downloadIds }),
+  });
 }
 
 /**

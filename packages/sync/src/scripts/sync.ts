@@ -20,6 +20,7 @@ import {
 import {
   booksActivityBundleFromEnv,
   buildArrActivityAdapter,
+  readFixRunDownloads,
   buildKapowarrActivityAdapter,
   arrQueueCleanupClientsFromEnv,
   createGbCallMeter,
@@ -496,7 +497,10 @@ async function main(): Promise<number> {
           sonarr: requireClient(arrClients, 'sonarr'),
           lidarr: requireClient(arrClients, 'lidarr'),
         },
-        { baseUrls: resolveArrBaseUrls() },
+        {
+          baseUrls: resolveArrBaseUrls(),
+          fixRunDownloads: (downloadIds) => readFixRunDownloads({ db, downloadIds }),
+        },
       );
     } catch (error) {
       arrActivityAdapter = undefined;

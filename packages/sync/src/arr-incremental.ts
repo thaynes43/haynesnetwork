@@ -5,8 +5,9 @@
 // ingestLedgerEvents, which advances sync_state.history_cursor in the SAME transaction
 // — a mid-run failure before that commit leaves the cursor untouched, so the next run
 // refetches and the (source, source_event_id) dedupe index makes re-delivery a no-op.
+import type { SonarrHistoryRecord } from '@hnet/arr';
 import type { ArrKind, DbClient } from '@hnet/db';
-import { ingestLedgerEvents, type LedgerEventInput } from '@hnet/domain';
+import { ingestLedgerEvents, isFixRunStaging, readFixRunDownloads, type LedgerEventInput } from '@hnet/domain';
 import { requireClient, type SyncClients } from './clients';
 import { mediaItemIdsByArrItemId, readHistoryCursor } from './db-reads';
 import type { SyncLogger } from './logger';
@@ -115,6 +116,10 @@ export async function runArrIncrementalSync(
     arrInstanceId,
     records.map((record) => historyTargetArrItemId(arrKind, record)),
   );
+  // DESIGN-055 D-16: a Fix Run puts its download on a Staging Episode for a minute to check it. That import is not news
+  // about that episode, and must not complete someone's request for it. The run may be over by the time this reads it.
+  const fixRunDownloads =
+    arrKind === 'sonarr' ? await readFixRunDownloads({ db, downloadIds: records.map((r) => r.downloadId) }) : [];
   const events: LedgerEventInput[] = [];
   for (const record of records) {
     const event = historyRecordToLedgerEvent(record, {
@@ -122,7 +127,9 @@ export async function runArrIncrementalSync(
       arrInstanceId,
       mediaItemId: itemIdMap.get(historyTargetArrItemId(arrKind, record)) ?? null,
     });
-    if (event !== null) events.push(event);
+    if (event === null) continue;
+    if (event.eventType === 'imported' && isFixRunStaging(fixRunDownloads, record as SonarrHistoryRecord)) continue;
+    events.push(event);
   }
 
   // Cursor = max source date over EVERYTHING fetched (dropped types included) so they

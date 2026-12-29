@@ -214,3 +214,6 @@ export * from './watch-carries';
 export * from './book-search-cache';
 
 export * from './book-lists';
+// ADR-130 / DESIGN-055 D-16 (migration 0119) — the one-press Fix's Fix Runs and the releases each one tried. Guarded
+// single-writer tables (packages/domain/src/episode-fix-run.ts).
+export * from './episode-fix-runs';

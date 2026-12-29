@@ -246,6 +246,12 @@ export const FIX_REASONS = [
   'other',
 ] as const; // R-45; DDD-001 T-30
 export type FixReason = (typeof FIX_REASONS)[number];
+/**
+ * DESIGN-055 D-16 (ADR-130, migration 0119) — what `fix_requests.reason` may hold: a reason a person picks (FIX_REASONS,
+ * the list every dialog and input check reads) or `auto`, the one-press Fix, whose diagnosis is on its Fix Run.
+ */
+export const FIX_REQUEST_REASONS = [...FIX_REASONS, 'auto'] as const;
+export type FixRequestReason = (typeof FIX_REQUEST_REASONS)[number];
 
 export const FIX_STATUSES = [
   'pending',
@@ -267,7 +273,8 @@ export type FixStatus = (typeof FIX_STATUSES)[number];
 // AC-07 (blocklist_search) vs AC-08 (delete_search); ADR-016/D-19 added 'bazarr_subtitle'
 // — the missing_subtitles Fix routes to Bazarr's subtitle search (no blocklist, no delete,
 // no *arr re-grab; the media file is untouched). Migration 0009 relaxes the CHECK.
-export const FIX_PATHS = ['blocklist_search', 'delete_search', 'bazarr_subtitle'] as const;
+// 'checked_swap' (ADR-130 / DESIGN-055 D-16, migration 0119): a Fix Run replaces the file, old one kept until the end.
+export const FIX_PATHS = ['blocklist_search', 'delete_search', 'bazarr_subtitle', 'checked_swap'] as const;
 export type FixPath = (typeof FIX_PATHS)[number];
 
 // DESIGN-005 D-09 (hierarchy-actions amendment) — the SCOPE a Fix Request targets.
@@ -277,6 +284,32 @@ export type FixPath = (typeof FIX_PATHS)[number];
 // (no fix_requests row — DESIGN-005 D-15), so they are NOT scopes here.
 export const FIX_TARGET_SCOPES = ['item', 'season', 'episode', 'album'] as const;
 export type FixTargetScope = (typeof FIX_TARGET_SCOPES)[number];
+
+/**
+ * ADR-130 / DESIGN-055 D-16 (migration 0119) — a Fix Run's states. The open ones are resumed by the `episode-fix` worker;
+ * the rest are final.
+ */
+export const EPISODE_FIX_OPEN_STATES = [
+  'diagnosing',
+  'remedy',
+  'choosing',
+  'grabbing',
+  'downloading',
+  'staging',
+  'checking',
+  'rejecting',
+  'exchanging',
+  'cleaning',
+] as const;
+export const EPISODE_FIX_FINAL_STATES = ['completed', 'not_fixed', 'stopped', 'superseded', 'needs_staff'] as const;
+export const EPISODE_FIX_STATES = [...EPISODE_FIX_OPEN_STATES, ...EPISODE_FIX_FINAL_STATES] as const;
+export type EpisodeFixOpenState = (typeof EPISODE_FIX_OPEN_STATES)[number];
+export type EpisodeFixFinalState = (typeof EPISODE_FIX_FINAL_STATES)[number];
+export type EpisodeFixState = (typeof EPISODE_FIX_STATES)[number];
+
+/** How one tried release ended: the new file, failed a check, never arrived or could not be staged, or given up. */
+export const EPISODE_FIX_ATTEMPT_OUTCOMES = ['used', 'rejected', 'failed', 'abandoned'] as const;
+export type EpisodeFixAttemptOutcome = (typeof EPISODE_FIX_ATTEMPT_OUTCOMES)[number];
 
 export const RESTORE_RUN_STATUSES = [
   'running',

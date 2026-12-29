@@ -3,18 +3,18 @@ import { sql } from 'drizzle-orm';
 import { users } from './users';
 import { mediaItems } from './media-items';
 import {
-  FIX_REASONS,
+  FIX_REQUEST_REASONS,
   FIX_STATUSES,
   FIX_PATHS,
   FIX_TARGET_SCOPES,
-  type FixReason,
+  type FixRequestReason,
   type FixStatus,
   type FixPath,
   type FixTargetScope,
 } from './enums';
 import { ledgerEvents } from './ledger-events';
 
-const FIX_REASONS_SQL_LIST = FIX_REASONS.map((r) => `'${r}'`).join(',');
+const FIX_REASONS_SQL_LIST = FIX_REQUEST_REASONS.map((r) => `'${r}'`).join(',');
 const FIX_STATUSES_SQL_LIST = FIX_STATUSES.map((s) => `'${s}'`).join(',');
 const FIX_PATHS_SQL_LIST = FIX_PATHS.map((p) => `'${p}'`).join(',');
 const FIX_TARGET_SCOPES_SQL_LIST = FIX_TARGET_SCOPES.map((s) => `'${s}'`).join(',');
@@ -56,7 +56,7 @@ export const fixRequests = pgTable(
     targetScope: text('target_scope').$type<FixTargetScope>().notNull().default('item'),
     targetSeason: integer('target_season'), // sonarr season number for scope='season'; else NULL
     targetLabel: text('target_label'), // e.g. 'S06E02 · Rich' / album title / 'Season 6' — display-durable
-    reason: text('reason').$type<FixReason>().notNull(),
+    reason: text('reason').$type<FixRequestReason>().notNull(),
     reasonText: text('reason_text'),
     status: text('status').$type<FixStatus>().notNull().default('pending'),
     pathTaken: text('path_taken').$type<FixPath>(), // null until actioned
