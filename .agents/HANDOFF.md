@@ -11,14 +11,25 @@
   a copy on its way, honest messages, readable text, a search that points to the right tab). OP1559, OP1563 and OP1564 say
   what is deployed and accepted.
 - `fix-plan` and `fix-census` in `repair-guide.ts` only read. Treat a plan as a hint: its review found faults in the
-  diagnosis and in the spare episodes, and those are fixed on the engine branch.
+  diagnosis and in the spare episodes; those are fixed since v0.133.0.
 - Live since v0.132.0 to v0.132.2 (2026-12-29): a season Fix and Force Search leave out what is already downloading, two
   repairs of the same thing cannot both open, Search Missing works through long collections, and a repair of one episode
   no longer throws away a download another one needs (OP1563, OP1571, OP1572). Nobody has used them yet: not accepted.
-- The engine (the Checked Swap) is draft PR #1123 on `agent/op1562-engine`, off by default. **On hold: do not merge it.**
-  Every web pod runs the migrator at start, so the next ordinary release after a merge would install migration 0119, even
-  with the engine off. Its reviews found nothing serious left. The owner decides twice: install it switched off, then one
-  named episode under supervision with `docs/ops/020-one-press-fix-supervised-run.md` (on that branch).
+- **The engine (the Checked Swap) is live since v0.133.0 and switched off** (`episode_fix_engine`; no CronJob starts it).
+  Owner ruling 2026-12-29: install it, test it and close edge cases without asking each step; report results. v0.133.3,
+  v0.133.6 and v0.133.7 hold the fixes (PRs 1134, 1131, 1141, 1143). It is frozen: change it only for something that can lose
+  a file or leak a secret. ADR-130 stays Proposed until a supervised run is accepted.
+- First live run (2026-12-29, Powerless S01E05): stopped by staff, nothing changed in the library. SABnzbd's job ids are
+  UUIDs and the app refused them; fixed in v0.133.3. After that every case was run against a real SABnzbd 5.2.0 and Sonarr
+  with generated files: no old file lost. Results by commit are in DESIGN-055 D-16 and on OP1562.
+- **No second real download until the replacement source is settled** by the owner or the coordinator (OP1562, condition 5).
+  Then one supervised run with `docs/ops/020-one-press-fix-supervised-run.md`: a checked safe copy first, no restart of
+  Sonarr or SABnzbd meanwhile, engine off again afterwards. Keep both files of run 676d038c in the backup folder.
+- **No schedule and no button yet.** If Sonarr restarts and imports while no pass of the app runs, the old file can be lost,
+  and no schedule closes that. Two candidates, neither designed nor decided: move the old file to the spare episode before
+  the grab, or Sonarr's recycle bin (Q-15, the owner's setting).
+- In work: PR #1144, one shared redaction of service keys for every client. `CLAUDE.md`'s copy of the e2e path list needs
+  `redact` added when it lands; the script has it.
 - The engine refuses shows tagged `mediarequests` (531 of 1,106): Sonarr sends those to SABnzbd-Fast, which the app
   cannot read. The tags are the owner's routing and stay as they are.
 - Open for the owner: the names in the top bar (OP1564), DESIGN-055 Q-15 (recycle bin) and Q-16 (a staging show for shows
