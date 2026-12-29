@@ -3976,3 +3976,139 @@ describe('a client that refuses every connection for a while', () => {
     expect(clock - from).toBeLessThan(33 * MIN);
   });
 });
+
+describe('a download that Sonarr never wrote down, with Sonarr back at once (rig case due_0)', () => {
+  type Hook = (id: string) => void;
+  /** The client, with a look at the clock and at Sonarr right before each request to remove a job. */
+  const watched = (at: number[], first: Hook = () => {}): FixDownloadClient => ({
+    ...s.client,
+    remove: async (id) => {
+      at.push(clock);
+      if (at.length === 1) first(id);
+      return s.client.remove(id);
+    },
+  });
+  /** The grab reaches the client, Sonarr dies before it writes it down, and is up again 3 seconds later. The small job is done by then. */
+  const backAtOnce = async (o: Partial<EpisodeFixEngineDeps>, each: (seconds: number) => void = () => {}) => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    let back = 0;
+    await pass({ maxSteps: 1, ...waiting((sec) => {
+      if (back === 0) {
+        s.finish();
+        s.restart();
+        back = clock;
+      }
+      each(sec);
+    }, o) });
+    return { runId, back };
+  };
+
+  it('is removed in the client within 10 seconds, long before the first round of Sonarr', async () => {
+    const at: number[] = [];
+    const { runId, back } = await backAtOnce({ downloadClient: watched(at) });
+    expect(at).toHaveLength(1);
+    expect(at[0]! - back).toBeLessThanOrEqual(10_000);
+    expect(s.removed).toEqual([nzo('g1')]);
+    s.round();
+    untouched();
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it('waits its 20 seconds when the history of Sonarr cannot be read once more', async () => {
+    const at: number[] = [];
+    const real = s.fetch;
+    let reads = 0;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      // The two reads that look for the grab are answered, the ones after them are not.
+      if (s.jobs.length > 0 && !s.down && String(input).includes('/history/series') && (reads += 1) > 2) throw new TypeError('fetch failed');
+      return real(input as never, init);
+    }) as typeof fetch;
+    const { runId, back } = await backAtOnce({ downloadClient: watched(at) });
+    s.fetch = real;
+    expect(reads).toBeGreaterThan(2);
+    expect(at[0]! - back).toBeGreaterThanOrEqual(20_000);
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  // Sonarr answers a grab after it wrote it down. Only one that was never answered can be written down later than we look.
+  it.each([
+    [2, ['used']],
+    [6, ['failed', 'used']],
+  ])('an unanswered grab that Sonarr writes down %i seconds after the client has it ends as %j', async (late, outcomes) => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.recordGrabOn = [];
+    const real = s.fetch;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const answer = await real(input as never, init);
+      if (init.method === 'POST' && String(input).endsWith('/release')) throw new TypeError('fetch failed');
+      return answer;
+    }) as typeof fetch;
+    let written = false;
+    await pass({ maxSteps: 1, ...waiting((sec) => {
+      if (written || sec < late) return;
+      written = true;
+      s.event('grabbed', s.releases[0]!.title, nzo('g1'), P, { downloadClient: 'SABnzbd', downloadClientName: s.clients[0]!.name });
+    }) });
+    s.fetch = real;
+    s.recordGrabOn = null;
+    expect(s.holds(E)).toBe('OLD');
+    expect((await toEnd(runId)).attempts.map((a) => a.outcome)).toEqual(outcomes);
+  });
+
+  it('is gone only after Sonarr has let go of it, when a round lists it right before our request', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    s.fetching = () => ({ mb: 100, left: 5, speed: 10 });
+    const at: number[] = [];
+    let back = false;
+    await pass({ maxSteps: 1, ...waiting((sec) => {
+      if (!back) s.restart();
+      back = true;
+      if (sec % 60 === 0) s.round();
+    }, { downloadClient: watched(at, () => s.round()) }) });
+    expect(s.jobs).toEqual([]);
+    expect((await read(runId)).attempts[0]!.calls.at(-1)).toMatchObject({ kind: 'remove_job', result: { gone: true } });
+    untouched();
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it('says what became of the old file when Sonarr imported it right before our request', async () => {
+    promise = false;
+    const { runId } = await backAtOnce({ downloadClient: watched([], () => s.round()) });
+    const { run } = await toEnd(runId);
+    expect(run.state).toBe('superseded');
+    expect(run.outcomeReason).toContain(`this Fix's own download (${nzo('g1')})`);
+    expect(s.holds(E)).not.toBe('OLD');
+    expect(sent('POST /release')).toHaveLength(1);
+  });
+
+  it.each(['RefreshMonitoredDownloads', 'ProcessMonitoredDownloads'])('takes no other release while a round that saw the job is still running (%s)', async (name) => {
+    promise = false;
+    let from = 0;
+    let round: (typeof s.commands)[number] | null = null;
+    let job: (typeof s.jobs)[number] | null = null;
+    const first: Hook = () => {
+      from = clock;
+      job = s.jobs[0]!;
+      round = { id: 9_001, name, status: 'started', body: {} } as (typeof s.commands)[number];
+      s.commands.push(round);
+    };
+    const { runId } = await backAtOnce({ downloadClient: watched([], first) }, () => {
+      // It had read the job before our request, and is done with the import half a minute later.
+      if (from === 0 || clock - from < 30_000 || round!.status === 'completed') return;
+      s.jobs.push(job!);
+      s.round();
+      s.jobs = s.jobs.filter((j) => j !== job);
+      round!.status = 'completed';
+    });
+    expect(round!.status).toBe('completed');
+    const { run } = await toEnd(runId);
+    expect(sent('POST /release')).toHaveLength(1);
+    expect(run.state).toBe('superseded');
+    expect(run.outcomeReason).toContain(`this Fix's own download (${nzo('g1')})`);
+  });
+});

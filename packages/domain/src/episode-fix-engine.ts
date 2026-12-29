@@ -590,6 +590,16 @@ class Pass {
   private filesQuiet(run: EpisodeFixRunRow): Promise<boolean> {
     return this.poll(async () => !seriesIsBusy(await this.sonarr.listCommands(), run.seriesId));
   }
+  /**
+   * Wait until no round of Sonarr's is under way. One that read the client before our removal still imports the job. The refresh
+   * queues the import before it ends, so there is no moment between the two. What the episode holds is read after this.
+   */
+  private roundOver(run: EpisodeFixRunRow): Promise<boolean> {
+    return this.poll(async () => {
+      const commands = await this.sonarr.listCommands();
+      return !seriesIsBusy(commands, run.seriesId) && !commands.some((c) => c.name === 'RefreshMonitoredDownloads' && running(c));
+    });
+  }
   /** Wait until no search is queued or running that can take a release for E or for P. What it took is read after this. */
   private searchesQuiet(run: EpisodeFixRunRow): Promise<boolean> {
     const at = {
@@ -986,7 +996,8 @@ class Pass {
     }
     if (this.elsewhere(lastCall(now, 'grab')!)) return this.decide('not_fixed', `Sonarr sent the download to another download client (${String(result.client)}) than it was told, where this app cannot watch it.`);
     const why = result.listed === false ? 'The download client did not list the download that Sonarr had sent to it.' : result.unanswered === true ? 'Sonarr did not answer after the grab, so its download was taken out again.' : NOT_ON_SPARE;
-    return (await this.gone(now.downloadId!)) ? this.nextRelease('failed', why) : wait('our download to leave the queue');
+    if (!(await this.gone(now.downloadId!))) return wait('our download to leave the queue');
+    return (await this.roundOver(run)) ? this.nextRelease('failed', why) : wait('a round of Sonarr that is still running');
   }
 
   /** Write down what is known of the grab's download. `ok`: it is held, and this app can watch it. */
@@ -1250,7 +1261,8 @@ class Pass {
       if (record) {
         if (await this.removeDownload('remove_download', record, downloadId, { loose, elsewhere })) return true;
       } else if (job) {
-        if (loose ? waited >= FIX_LOOSE_LOOK_MS : await this.unlisted(a)) {
+        // One that Sonarr never wrote down is imported by the very round that would list it, so that is not waited for.
+        if (loose ? waited >= FIX_LOOSE_LOOK_MS || (await this.unwritten(a, grab)) : await this.unlisted(a)) {
           if (await this.removeJob(job, proof, { loose })) return true;
         }
       } else if (grab?.result?.imported === true || removed(a)) {
@@ -1267,6 +1279,18 @@ class Pass {
       // Otherwise by the time of this look, not of now: a removal through Sonarr that took longer is still followed by one more.
       if (!looking || this.now().getTime() >= this.until || looked - listed >= FIX_LOOSE_PASS_MS) return false;
       await this.nap();
+    }
+  }
+  /** Sonarr answers, and its history does not have this grab. False when it does not answer in time: then nobody knows. */
+  private async unwritten(a: EpisodeFixAttemptRow, grab: EpisodeFixCall | null): Promise<boolean> {
+    if (grab === null) return false;
+    const { run } = await readEpisodeFixRun({ db: this.deps.db, runId: this.runId });
+    try {
+      const history = await within(FIX_GRAB_READ_MS, 'history/series', (signal) => this.sonarr.getSeriesReleaseHistory(run.seriesId, signal));
+      return this.grabsOf(a, grab, history).length === 0;
+    } catch (err) {
+      if (!isUpstream(err)) throw err;
+      return false;
     }
   }
   /** Sonarr has not listed it for 10 minutes and the client has: it is outside the 60 newest jobs that Sonarr reads there. */
@@ -1921,7 +1945,10 @@ class Pass {
     }
     // A download that nothing holds goes before everything else: it can be imported any minute, or when Sonarr is back.
     const loose = grab.result !== undefined && grab.result.ok !== true && grab.result.imported !== true;
-    if (loose && a.downloadId !== null && !(await this.gone(a.downloadId))) return wait('our download to leave the queue');
+    if (loose && a.downloadId !== null) {
+      if (!(await this.gone(a.downloadId))) return wait('our download to leave the queue');
+      if (!(await this.roundOver(run))) return wait('a round of Sonarr that is still running');
+    }
     if (!(await this.importsQuiet())) return wait('an import that is still running');
     const ourCopy = async (): Promise<FileOnDisk | 'unseen' | null> => {
       const [sides, history] = await Promise.all([this.sides(run), this.sonarr.getSeriesReleaseHistory(run.seriesId)]);
