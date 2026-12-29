@@ -201,7 +201,7 @@ Agent working state lives in `.agents/` (`HANDOFF.md` is the resume point; dated
    on the episode and the old one on the Staging Episode, each with its recorded size. A copy that fails is deleted from the
    Staging Episode, or its own download is removed from the queue; an earlier download stuck for this episode is removed
    without a blocklist; the run's own job that Sonarr does not list is removed in SABnzbd itself (`removeJob`, one id, only
-   when Sonarr's grab record or the exact name and time prove it is the run's); a paused, stalled or moving copy that is not the run's is never touched. A release is marked failed
+   when Sonarr's grab record proves it is the run's, or it is the only job of that name that was not there before the grab); a paused, stalled or moving copy that is not the run's is never touched. A release is marked failed
    (`POST /history/failed`) only when its copy failed the check, or for the replaced file's single-episode grab, and only while
    the *arr's own Redownload Failed is off. Every call has a durable intent first and a read-back after it; a call with an
    unknown result is read back, never repeated blind, and a command's own "successful" proves nothing. Database: the only

@@ -1,6 +1,6 @@
 # OPS-020: One-press Fix, one episode under supervision
 
-- **Status:** Draft (2026-12-29). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). Not run on the live Sonarr yet.
+- **Status:** Draft (2026-12-29, commands written out after the third review). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). Not run on the live Sonarr yet.
 - **Scope:** the first live replacements, one episode at a time, with a person watching each step. No schedule and no button uses this.
 - **Normative basis:** ADR-130, DESIGN-055 D-16.
 - **Repos:** this app. The Sonarr and SABnzbd settings live in those apps.
@@ -9,34 +9,126 @@
 
 ## 1. Before you start
 
-1. **Time.** Keep clear of 04:30 and 04:40 ET: scheduled jobs work on the same shows then. Allow for the whole run, download included. Do not start one after 02:00 ET.
-2. **Nothing else at work.** No other repair on this show, and nobody downloads for it.
-3. **Sonarr.** "Redownload Failed" is off. **Choose a show without the tag `mediarequests`.** Sonarr sends the downloads of a tagged show to `SABnzbd-Fast`, which this app cannot read, so a Fix is refused for now: 531 of 1,106 shows on 2026-12-29. Do not take the tag off, and do not change a client in Sonarr, to get a Fix through. Whether the app may read that client too is a later question for the owner. `fix-plan` reads both: it has to say `Downloads with: SABnzbd`.
-4. **Read the plan:** `tsx /sync/src/scripts/repair-guide.ts fix-plan --tvdb <id> --episode S06E03 --search`. Stop when it would go to staff, or when the place to check the copy surprises you.
-5. **Switch on and start** (section 2). This only records the run. Nothing changes before the first step.
-6. **Copy the old file away before the first step.** `fix-show` prints its exact path and size. Copy it to a place outside the folders of Sonarr and Plex, so no scan finds the copy. Take the checksum of both and keep them with the copy:
+Run every command from one terminal with `kubectl` on the cluster `haynes-ops`, and stay in that terminal: it keeps `OLD` and
+`SAFE`. Each block is complete. Replace only the values in the lines that start with a name and `=`, and the show and episode
+in the engine's commands.
+
+**What needs the owner's yes.** Reading (steps 1 to 6) does not. The switch, the start, the safe copy, every step of the run
+and every way to put the file back do. One yes covers one named episode.
+
+The image that runs must already have this engine. In an older one `fix-show` is not a known command.
+
+1. **Time.** Keep clear of 04:30 and 04:40 ET: scheduled jobs work on the same shows and downloads then. Allow for the whole
+   run, download included. Do not start one after 02:00 ET.
+2. **No rollout and no rollback while a run is open.** This covers a new image, an older image, a merge in haynes-ops that
+   changes this app, and a changed secret, which restarts the pods by itself. An older image does not know that a run holds a
+   download. Its clean-up job (hourly, at :25) can then import the finished download over the episode, and **the old file is
+   lost**. Agree with whoever may merge or release today. If a rollout or rollback cannot wait: stop the run (section 2), take
+   steps until `fix-show` says that it has ended, and only then change the image. Once the two files were exchanged a stop
+   does not end the run: finish it, or put the old file back first (section 4).
+3. **Nothing else at work.** No other repair on this show, and nobody downloads for it. No other run is open:
 
    ```sh
-   sha256sum "<old file>"
-   cp --no-clobber "<old file>" "<safe place>/"
-   sha256sum "<safe place>/<name>"
+   kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-show
    ```
 
-   Go on only when the two sums are the same, and write the sum down with the run's id. Without it nobody can prove later that the right file came back.
+4. **Clocks.** App, Sonarr and SABnzbd must agree to within a few seconds:
+
+   ```sh
+   kubectl exec -n frontend deploy/haynesnetwork-main -c app -- date -u
+   kubectl exec -n media deploy/sonarr -c app -- date -u
+   kubectl exec -n downloads deploy/sabnzbd -c app -- date -u
+   ```
+
+   They were equal to the second at 2026-12-29 10:59Z. The engine tells its own download by its id, not by a time, so a
+   difference costs no file. But a Sonarr that is behind makes it miss the end of its own scan, and the record of the run is
+   hard to read. More than 10 seconds apart: do not start, find out why.
+5. **Sonarr.** "Redownload Failed" is off. **Choose a show without the tag `mediarequests`.** Sonarr sends the downloads of a
+   tagged show to `SABnzbd-Fast`, which this app cannot read, so a Fix is refused for now: 531 of 1,106 shows on 2026-12-29.
+   Do not take the tag off, and do not change a client in Sonarr, to get a Fix through. Whether the app may read that client
+   too is a later question for the owner.
+6. **Read the plan.** It searches the indexers and changes nothing. It has to say `Downloads with: SABnzbd`. Stop when it would
+   go to staff, or when the place to check the copy surprises you.
+
+   ```sh
+   kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-plan --tvdb 12345 --episode S06E03 --search
+   ```
+
+7. **Switch on and start** (section 2). This only records the run. Nothing changes before the first step.
+8. **Copy the old file away before the first step.** `fix-show` prints its exact path and size after `The old file:`. Only the
+   Sonarr pod has the TV library. The copy goes to another storage system, `/data/cephfs-hdd/backup/haynesnetwork-fix/`: outside
+   Sonarr's root folder, and outside the `data` folder that the Plex pods mount, so no scan finds it.
+
+   Put the path between single quotes. Spaces, brackets and `$` are safe in them. An apostrophe in a name is written as
+   `'\''`: `Bob's Burgers` becomes `'…/Bob'\''s Burgers/…'`.
+
+   ```sh
+   OLD='/data/haynestower/Media/TV Shows/Some Show/Season 06/Some Show - S06E03 - The Title.mkv'
+   RUN='00000000-0000-0000-0000-000000000000'
+   SAFE="/data/cephfs-hdd/backup/haynesnetwork-fix/$RUN/old-file.mkv"
+   printf '%s\n' "$OLD" "$SAFE"
+   ```
+
+   The first line printed must be the path from `fix-show`, letter for letter. `RUN` is the id of the run. Keep the file's own
+   ending in `SAFE` when it is not `.mkv`.
+
+   ```sh
+   kubectl exec -n media deploy/sonarr -c app -- stat -c '%s bytes  %n' "$OLD"
+   kubectl exec -n media deploy/sonarr -c app -- df -h /data/cephfs-hdd/backup
+   kubectl exec -n media deploy/sonarr -c app -- mkdir -p "/data/cephfs-hdd/backup/haynesnetwork-fix/$RUN"
+   kubectl exec -n media deploy/sonarr -c app -- cp --no-clobber "$OLD" "$SAFE"
+   kubectl exec -n media deploy/sonarr -c app -- sha256sum "$OLD" "$SAFE"
+   kubectl exec -n media deploy/sonarr -c app -- cmp "$OLD" "$SAFE" && echo 'the copy is the same'
+   ```
+
+   Go on only when the size is the one in `fix-show`, both sums are the same **and** the last line says
+   `the copy is the same`. Write down the sum, `OLD` and `SAFE` with the run's id. Without the sum nobody can prove later that
+   the right file came back. If the terminal is lost, set the three names again from those notes.
 
 ## 2. The commands
 
-All of them run in a pod of the app's image that has the sync job's environment, `SABNZBD_API_KEY` included.
+The engine runs in the pods of the site itself: the image has `tsx` and `/sync`, and the deployment's secret holds
+`DATABASE_URL`, `SONARR_API_KEY`, `RADARR_API_KEY`, `LIDARR_API_KEY`, `BAZARR_API_KEY`, `SABNZBD_API_KEY` and `SEERR_API_KEY`.
+Those are all that these commands read; the addresses are the ones built into the app. (Read from the image definition and
+haynes-ops on 2026-12-29.) `kubectl exec` picks one of the three pods; which one makes no difference.
 
-| What | Command |
-| --- | --- |
-| Switch on, off | `tsx /sync/src/scripts/repair-guide.ts settings --fix-engine on` (or `off`) |
-| Start | `tsx /sync/src/scripts/repair-guide.ts fix-start --tvdb <id> --episode S06E03` |
-| One step | `tsx /sync/src/scripts/sync.ts --mode=episode-fix --max-steps=1` |
-| Look | `tsx /sync/src/scripts/repair-guide.ts fix-show --run <id>` |
-| Stop | `tsx /sync/src/scripts/repair-guide.ts fix-stop --run <id>`, then one step at a time until `fix-show` says `stopped` |
+Switch on, and off:
 
-`--max-steps=1` does one step for every open run and stops, so have only this run open. `fix-show` prints the exact path, size and Sonarr id of the old file, the download client and the job, and `NEXT STEP`. Read `NEXT STEP` before each step.
+```sh
+kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts settings --fix-engine on
+kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts settings --fix-engine off
+```
+
+Start. It prints the run's id:
+
+```sh
+kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-start --tvdb 12345 --episode S06E03
+```
+
+One step:
+
+```sh
+kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/sync.ts --mode=episode-fix --max-steps=1
+```
+
+Look:
+
+```sh
+kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-show --run "$RUN"
+```
+
+Stop, then one step at a time until `fix-show` says `stopped`:
+
+```sh
+kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-stop --run "$RUN"
+```
+
+`--max-steps=1` does one step for every open run and stops, so have only this run open. `fix-show` prints the exact path, size
+and Sonarr id of the old file, the download client and the job, and `NEXT STEP`. Read `NEXT STEP` before each step.
+
+A step can take up to 30 minutes: it waits for Sonarr's copy, and for SABnzbd when that is unpacking a job that has to go. Let
+it finish. If the connection breaks, look with `fix-show` first. The step may still be at work in the pod, and for up to 5
+minutes a new one then does nothing.
 
 ## 3. The run
 
@@ -49,21 +141,73 @@ All of them run in a pod of the app's image that has the sync job's environment,
 5. **One step: the exchange.** One more step reads it back, and then `NEXT STEP` says `THE DELETE`. Sonarr shows the new file on the episode and the old one on the spare episode. Both are on the disk.
 6. **`NEXT STEP: THE DELETE`. Stop and play the episode itself**, in Plex. If anything is wrong, go to section 4 and do not take another step.
 7. **One step: the delete.** Then step until `fix-show` says `completed`. Look at the episode in Sonarr and in Plex once more, and check that the spare episode is empty and the job is gone from SABnzbd.
-8. **Switch off** and keep the safe copy for a week.
+8. **Switch off** and keep the safe copy for a week (section 4).
 
 Record per step: the time, what `fix-show` said, and what you saw. A run that waits says what it waits for. It is no failure, and the next step reads everything again.
 
 ## 4. Putting the old file back
 
-| When | How |
-| --- | --- |
-| Before the exchange | Stop the run (section 2). The old file was never moved. |
-| After the exchange, before the delete | 1. `settings --fix-engine off`: from now on nothing is deleted. 2. In Sonarr, open the show, then **Manage Episodes**. Select the two files and give the old file to the episode and the new one to the spare episode. Import both together, not one after the other. 3. Check in Sonarr that the episode has the old path and size again. 4. `fix-stop`, then one step at a time until `fix-show` says `stopped`. The engine sees the old file on the episode, removes its own copy and ends. It can wait up to 10 minutes for its download, which Sonarr has often cleaned up already. |
-| After the delete | 1. Let the run end, and switch off. 2. In Sonarr, delete the new file of the episode. 3. Compare the checksum of the safe copy with the one you wrote down. Copy it back to the path `fix-show` calls the old file, and compare the checksum there too. 4. Refresh and scan the show in Sonarr. The file's own name puts it on the episode. If Sonarr puts it elsewhere, because the name is wrong, use **Manage Episodes**. |
+**Before the exchange.** Stop the run (section 2). The old file was never moved.
 
-**Tried on the disposable Sonarr, once each (run 019, 2026-12-29).** The old file was copied away with its checksum. It was put back after the exchange and before the delete, and in another run after the delete. Both times Sonarr had it on the episode again, at its old path and size, and the checksum was the same as before the run. The first way was sent as the command that Manage Episodes sends for both files; nobody clicked through the screen. The second was a delete, a copy, a refresh and a scan. Not tried on the live Sonarr or its file server.
+**After the exchange, before the delete.** Both files are in the library.
+
+1. Switch off. From now on nothing is deleted:
+
+   ```sh
+   kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts settings --fix-engine off
+   ```
+
+2. In Sonarr, open the show, then **Manage Episodes**. Select the two files. Give the old file to the episode and the new one to
+   the spare episode. Import both together, not one after the other.
+3. Check in Sonarr that the episode has the old path and size again, and on the disk that it is the same file. The sum must be
+   the one you wrote down:
+
+   ```sh
+   kubectl exec -n media deploy/sonarr -c app -- sha256sum "$OLD"
+   ```
+
+4. `fix-stop`, then one step at a time until `fix-show` says `stopped` (section 2). The engine sees the old file on the episode,
+   removes its own copy and ends. It can wait up to 10 minutes for its download, which Sonarr has often cleaned up already.
+
+**After the delete.** The old file exists only as the safe copy.
+
+1. Take steps until `fix-show` says that the run has ended. Then switch off, with the command above.
+2. In Sonarr, delete the new file of the episode. Then check that nothing is at the old path. This has to say
+   `No such file or directory`:
+
+   ```sh
+   kubectl exec -n media deploy/sonarr -c app -- stat -c '%s bytes  %n' "$OLD"
+   ```
+
+3. Check the safe copy against the sum you wrote down, copy it back, and check it there:
+
+   ```sh
+   kubectl exec -n media deploy/sonarr -c app -- sha256sum "$SAFE"
+   kubectl exec -n media deploy/sonarr -c app -- cp --no-clobber "$SAFE" "$OLD"
+   kubectl exec -n media deploy/sonarr -c app -- sha256sum "$OLD"
+   kubectl exec -n media deploy/sonarr -c app -- cmp "$SAFE" "$OLD" && echo 'the old file is back'
+   ```
+
+   If `cp` says that the folder does not exist, Sonarr removed the empty season folder. Make it, then copy again:
+
+   ```sh
+   FOLDER='/data/haynestower/Media/TV Shows/Some Show/Season 06'
+   kubectl exec -n media deploy/sonarr -c app -- mkdir -p "$FOLDER"
+   ```
+
+4. In Sonarr, **Refresh & Scan** the show. The file's own name puts it on the episode. If Sonarr puts it elsewhere, because the
+   name is wrong, use **Manage Episodes**.
+
+**Tried on the disposable Sonarr, once each (run 019, 2026-12-29).** The old file was copied away with its checksum. It was put
+back after the exchange and before the delete, and in another run after the delete. Both times Sonarr had it on the episode
+again, at its old path and size, and the checksum was the same as before the run. The first way was sent as the command that
+Manage Episodes sends for both files; nobody clicked through the screen. The second was a delete, a copy, a refresh and a scan.
+**The `kubectl` commands on this page were not run:** they were written from the image definition, haynes-ops and what the
+coordinator read in the pods on 2026-12-29. Nothing here was tried on the live Sonarr or its file server.
 
 After the exchange, `fix-stop` alone does not put the old file back. With the switch on, the run then goes on to the delete.
+
+**The safe copy** stays for a week. Then a person deletes that one file, by its full path, typed out. No pattern, no folder.
 
 ## 5. When something is not as it should be
 
@@ -73,10 +217,15 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | `more than one client`, or `Sonarr is avoiding a download client after errors` | Nothing was sent, because it is not certain where the download would go. The second one ends by itself when that client works again. Look at Sonarr's health page. |
 | The download is in the other SABnzbd | Leave it. The engine takes it back through Sonarr, and waits while that client is down. |
 | `the show's folder: Sonarr does not see it` | Do not scan. Find out why the share is missing. A scan now makes Sonarr forget every file of the show. |
-| The run waits for the download to leave the client | Leave the job. An hour after the run's 24 hours are over its report names the job once. Only then remove it by hand, by that id. |
+| The run waits for the download to leave the client | Leave the job. SABnzbd ignores a delete while it verifies, repairs or unpacks, so the engine keeps asking until the job is gone. An hour after the run's 24 hours are over its report names the job once. Only then remove it by hand, by that id. |
+| `superseded`, with "this Fix's own download" | Sonarr imported the engine's download before it could be removed. The old file is gone from the episode and nobody checked the new one. Play it. Put the safe copy back when it is wrong (section 4, after the delete). |
+| `Left on the download disk: ...` | The engine removed a finished job in SABnzbd itself, and SABnzbd keeps that folder. Nothing imports it. A person may delete that one folder later. |
+| A step ends with an error of the app | Nothing is lost by it. Take no other step. `fix-show` says where the run is. Report the error; if it stays, the run's report names it once, an hour after its 24 hours. |
+| Someone has to roll out or roll back | Stop the run and let it end first (section 1, step 2). |
 | `needs_staff` | Nothing more happens by itself. Read the report: it says what is on the episode and on the spare episode. |
 
 ## 6. What the engine cannot see
 
 - **The other SABnzbd.** The app has a key for one client. Jobs in the other one show only in Sonarr's queue, about once a minute, and not at all while that client is down or once they fall outside its 60 newest finished jobs. A Retry pressed there can be imported before the engine sees it.
+- **A job that is being unpacked and that nothing holds.** SABnzbd ignores the delete until it is done. The engine asks every 6 seconds, but Sonarr imports in its first round after the unpacking. When that round comes in those last seconds, Sonarr wins and the old file is gone. The run then says that it was its own download. This needs a grab that went wrong first.
 - **A worker that dies right after the grab** together with a Sonarr that did not write the grab down. If the download finishes before the next step, Sonarr imports it over the episode. The run then ends as `superseded` and says so. This is why the first steps run back to back, and why the safe copy comes first.

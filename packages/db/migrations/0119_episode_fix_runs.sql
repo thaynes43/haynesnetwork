@@ -5,7 +5,9 @@
 -- (2) fix_requests.reason admits 'auto' and fix_requests.path_taken admits 'checked_swap'.
 -- (3) app_settings.key admits 'episode_fix_engine' (absent means off) and sync_runs.run_kind admits 'episode-fix'.
 -- The previous image never writes the new values and never reads the new tables, so it runs unchanged against this
--- schema. A down-migration drops both tables, deletes the fix_requests and app_settings rows with the new values and restores the old CHECKs.
+-- schema. BUT NOT WHILE A FIX RUN IS OPEN: its queue janitor does not know that the run holds a download and can import it over
+-- the episode, which loses the old file. No rollout and no rollback with an open run (episode_fix_runs.finished_at IS NULL):
+-- stop the run and let it end first (docs/ops/020). A down-migration drops both tables, deletes the fix_requests and app_settings rows with the new values and restores the old CHECKs.
 CREATE TABLE "episode_fix_runs" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"fix_request_id" uuid NOT NULL,
