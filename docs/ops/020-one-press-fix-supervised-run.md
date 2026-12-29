@@ -91,8 +91,9 @@ themselves: they refuse the job ids of SABnzbd 5. In an image without the engine
    The first line printed must be the path from `fix-show`, letter for letter. `RUN` is the id of the run. Keep the file's own
    ending in `SAFE` when it is not `.mkv`.
 
-   **If any of the next commands fails, stop.** Take no step: without a proven copy there is no run. Nothing has changed yet, so
-   `fix-stop` and one step end it (section 2).
+   **If any of the next commands fails, take no step of the run:** without a proven copy there is no run. A failed `dd` may be
+   tried once more under a new name (below). If that fails too, end the run: nothing has changed yet, so `fix-stop` and one step
+   do it (section 2).
 
    ```sh
    kubectl exec -n media deploy/sonarr -c app -- stat -c '%s bytes  %n' "$OLD"
@@ -218,14 +219,19 @@ Record per step: the time, what `fix-show` said, and what you saw. A run that wa
    kubectl exec -n media deploy/sonarr -c app -- cmp "$SAFE" "$OLD" && echo 'the old file is back'
    ```
 
-   If any of these fails, stop and leave the safe copy where it is. Only one failure has an answer here. If `dd` says `No such file or directory` for the new file, Sonarr removed the empty season folder. Make it, then copy again:
+   If any of these fails, stop and leave the safe copy where it is. Three failures have an answer here; for any other, ask.
+
+   **`dd` says `File exists` on the first try:** something else came to that path after the check in step 2. It is not a failed
+   copy. Stop and delete nothing: find out what it is first.
+
+   **`dd` says `No such file or directory` for the new file:** Sonarr removed the empty season folder. Make it, then copy again:
 
    ```sh
    FOLDER='/data/haynestower/Media/TV Shows/Some Show/Season 06'
    kubectl exec -n media deploy/sonarr -c app -- mkdir -p "$FOLDER"
    ```
 
-   **A copy that failed here leaves an empty or partial file at the old path, inside the library.** Do not scan the show: Sonarr
+   **`dd` broke off, or the sums or `cmp` differ:** a bad copy is now at the old path, inside the library. Do not scan the show: Sonarr
    would take that file for the episode. Take a new name in the same folder, with ` - 2` before the ending, and run the block of
    this step again with it:
 
@@ -234,8 +240,8 @@ Record per step: the time, what `fix-show` said, and what you saw. A run that wa
    OLD='/data/haynestower/Media/TV Shows/Some Show/Season 06/Some Show - S06E03 - The Title - 2.mkv'
    ```
 
-   When that copy is proven, a person deletes the one failed file by its full path, typed out, and only then goes on. Its size
-   shows which one it is:
+   When that copy is proven, a person deletes the one failed file by its full path, typed out, and only then goes on. Go by
+   the name in `FAILED`, not by the size: a bad copy can have the right size.
 
    ```sh
    kubectl exec -n media deploy/sonarr -c app -- stat -c '%s bytes  %n' "$FAILED" "$OLD"
