@@ -246,8 +246,9 @@ export async function startStubBooks(): Promise<StubBooksServer> {
       if (path === '/api/Image/series-cover') return png(res);
 
       // --- Audiobookshelf ---
+      // ABS 3 answers the login with `accessToken` only; the old `user.token` is gone (OP1552).
       if (path === '/login' && method === 'POST') {
-        return json(res, 200, { user: { token: 'stub-abs-token', username: 'root' }, userDefaultLibraryId: 'abs-lib' });
+        return json(res, 200, { user: { accessToken: 'stub-abs-token', refreshToken: null, username: 'root' }, userDefaultLibraryId: 'abs-lib' });
       }
       if (path === '/api/libraries') {
         return json(res, 200, { libraries: [{ id: 'abs-lib', name: 'Audio Books', mediaType: 'book' }] });

@@ -162,10 +162,17 @@ export const kavitaReadingListItemListSchema = z.array(kavitaReadingListItemSche
 // Audiobookshelf
 // ---------------------------------------------------------------------------
 
-/** `POST /login` → `{ user: { token, username } }` (the token is the Bearer for the API). */
+/**
+ * `POST /login` → `{ user: { accessToken, token, username } }`; the bearer for the API is `accessToken`
+ * (OP1552). ABS 2.26+ returns `accessToken`, a JWT that expires after an hour by default
+ * (`ACCESS_TOKEN_EXPIRY`); 2.x also still returns the old non-expiring `token`, which ABS 3 drops and
+ * no longer accepts as a bearer (verified in the v2.39.0 and v3.0.1 source). Both are optional here so
+ * the client can prefer `accessToken`, fall back to `token`, and refuse an answer that carries neither.
+ */
 export const absLoginSchema = z.object({
   user: z.object({
-    token: z.string(),
+    accessToken: z.string().nullable().optional(),
+    token: z.string().nullable().optional(),
     username: z.string().nullable().optional(),
   }),
 });
