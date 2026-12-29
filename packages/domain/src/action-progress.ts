@@ -22,7 +22,7 @@ import { guardArrCall, listMediaChildren, type MediaChildTarget } from './media-
 import { resolveSearchTarget, type SearchScope } from './action-scope';
 import type { ArrClientBundle } from './arr-clients';
 import { OPEN_FIX_STATUSES } from './fix-requests';
-import { leftOutEpisodeIds } from './fix-guards';
+import { leftOutEpisodeIds, seasonFixLeftOut } from './fix-guards';
 import type { SearchLeftOutEpisode } from './rollup-search';
 import { OPEN_REPAIR_STATUSES } from './repair-requests';
 import { getRepairGuideRemedies } from './repair-guide-settings';
@@ -619,7 +619,7 @@ async function withoutRefusedRetry(
     ...fixes.map((f) => ({
       whole: f.scope === 'item',
       episodes: f.scope === 'episode' ? [f.childId] : [],
-      season: f.scope === 'season' ? f.season : null,
+      season: f.scope === 'season' && !seasonFixLeftOut({ targetScope: f.scope, actionsTaken: f.actions }, [episodeId]) ? f.season : null,
       continues: f.actions.some((a) => a.step === 'wrong_content_replace'),
     })),
     ...repairs.map((r) => ({
@@ -629,7 +629,7 @@ async function withoutRefusedRetry(
       continues: r.kind === 'release_pick' && r.scope === 'episode',
     })),
   ];
-  // Only a season's own request, which holds every episode in it, needs the episode's season.
+  // Only a season's own request, which holds every episode in it that it did not leave out, needs the episode's season.
   let season: number | null = null;
   if (open.some((o) => o.season !== null)) {
     const episodes = await guardArrCall(`sonarr GET /episode?seriesId=${target.arrItemId}`, () =>

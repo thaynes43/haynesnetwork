@@ -1,7 +1,7 @@
 // ADR-109 C-04 / DESIGN-055 D-02 (PLAN-077 P2) — the Repair Request single writer on embedded Postgres: the pending row
 // and its ledger event commit together; the hourly budget is shared with Fix and Force Search; one open repair or fix per
 // grain, checked both ways; transitions; completion read from the ingested import; the 48-hour timeout.
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { fixRequests, ledgerEvents, repairRequests } from '@hnet/db/schema';
 import {
@@ -9,12 +9,15 @@ import {
   FixRateLimitError,
   InvalidFixTransitionError,
   assertFixAllowed,
+  completeFixRequests,
   completeRepairRequests,
   createFixRequest,
   createRepairRequest,
   expireStaleRepairRequests,
+  recordFixAction,
   recordRepairTransition,
   recordSearchRequest,
+  buildArrClientBundle,
   upsertMediaItemsBatch,
   MEDIA_ACTION_BUDGET_FALLBACK,
 } from '../src/index';
@@ -187,5 +190,166 @@ describe('Repair Requests (DESIGN-055 D-02)', () => {
     expect((await expireStaleRepairRequests({ db: t.db, horizonMs: 60_000, asOf: later })).timedOut).toEqual([stale.repairRequestId]);
     // The grain is free again.
     await importRepair({ seasonNumber: 4, targetChildIds: [400] });
+  });
+
+  // OP1571: a season Fix does not hold an episode it left out, so a repair of that episode and the Fix pass each other.
+  describe('a season Fix and a repair on an episode it leaves out', () => {
+    let ben: string;
+    beforeAll(async () => {
+      ben = (await createUser(t.db)).id;
+    });
+    const seasonFix = (o: Partial<Parameters<typeof createFixRequest>[0]> = {}) =>
+      createFixRequest({
+        db: t.db, requesterId: ben, requesterIsAdmin: true, mediaItemId: showId, scope: 'season', seasonNumber: 2, reason: 'wont_play_corrupt',
+        episodeSeasons: new Map([[85214, 2], [85215, 2], [85216, 2]]), ...o,
+      });
+    const LEFT_OUT = [{ episodeId: 85215, label: 'S02E06', state: 'on_its_way' }, { episodeId: 85216, label: 'S02E07', state: 'on_its_way' }];
+    const act = (fixRequestId: string) =>
+      recordFixAction({
+        db: t.db, fixRequestId, transition: 'actioned', pathTaken: 'blocklist_search',
+        actions: [{ step: 'left_out', at: new Date().toISOString(), ok: true, episodes: LEFT_OUT }],
+      });
+    const remap = () => importRepair({ kind: 'remap', scope: 'season', targetChildIds: [85215], seasonEpisodeIds: [85214, 85215, 85216] });
+
+    it('lets the repair open once the Fix has recorded what it left out, and holds everything else', async () => {
+      const { fixRequestId } = await seasonFix({ leftOutEpisodeIds: [85215, 85216] });
+      // Until it acts, the Fix holds the whole season.
+      await expect(importRepair()).rejects.toBeInstanceOf(FixAlreadyOpenError);
+      await act(fixRequestId);
+      for (const kind of ['import_download', 'release_pick'] as const) {
+        await importRepair({ kind, targetChildIds: [85215, 85216] });
+        await t.db.delete(repairRequests);
+        await expect(importRepair({ kind, targetChildIds: [85214] })).rejects.toBeInstanceOf(FixAlreadyOpenError);
+        // One file for an episode it left out and one it did not.
+        await expect(importRepair({ kind, targetChildIds: [85214, 85215] })).rejects.toBeInstanceOf(FixAlreadyOpenError);
+      }
+      // A re-map moves files across the season, so it still waits.
+      await expect(remap()).rejects.toBeInstanceOf(FixAlreadyOpenError);
+      // The episode's own Fix still holds it.
+      await createFixRequest({ db: t.db, requesterId: ben, requesterIsAdmin: true, mediaItemId: showId, scope: 'episode', targetArrChildId: 85215, reason: 'wont_play_corrupt', episodeSeasons: new Map([[85215, 2]]) });
+      await expect(importRepair()).rejects.toBeInstanceOf(FixAlreadyOpenError);
+    });
+
+    it('lets the Fix open beside a repair of episodes it leaves out, and of no other', async () => {
+      await importRepair({ targetChildIds: [85215, 85216] });
+      await expect(seasonFix()).rejects.toThrow('A repair for this season is already open.');
+      await expect(seasonFix({ leftOutEpisodeIds: [85215] })).rejects.toBeInstanceOf(FixAlreadyOpenError);
+      await seasonFix({ leftOutEpisodeIds: [85214, 85215, 85216] });
+      await t.db.update(fixRequests).set({ status: 'closed_manually' });
+      await importRepair({ kind: 'release_pick', targetChildIds: [85214] });
+      await expect(seasonFix({ leftOutEpisodeIds: [85215, 85216] })).rejects.toBeInstanceOf(FixAlreadyOpenError);
+      await t.db.delete(repairRequests);
+      await remap();
+      await expect(seasonFix({ leftOutEpisodeIds: [85214, 85215, 85216] })).rejects.toBeInstanceOf(FixAlreadyOpenError);
+    });
+
+    it('says the same early, from the live queue, and reads nothing when a re-map is open', async () => {
+      const calls: string[] = [];
+      let queued = [85215];
+      const fetchImpl = (async (input: unknown) => {
+        const { pathname } = new URL(String(input));
+        calls.push(pathname);
+        const body = pathname.endsWith('/queue')
+          ? { page: 1, pageSize: 200, totalRecords: queued.length, records: queued.map((episodeId, i) => ({ id: i + 1, seriesId: 864, episodeId, seasonNumber: 2, downloadId: `d-${episodeId}`, title: 'New', status: 'downloading', trackedDownloadStatus: 'ok', trackedDownloadState: 'downloading', size: 100, sizeleft: 40 })) }
+          : [85214, 85215, 85216].map((id, i) => ({ id, seriesId: 864, seasonNumber: 2, episodeNumber: i + 5, title: `E${id}`, hasFile: false, monitored: true }));
+        return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+      }) as typeof fetch;
+      const at = (name: string) => ({ baseUrl: `http://${name}.test`, apiKey: 'k', retryDelayMs: 0, fetchImpl });
+      const arr = buildArrClientBundle({ sonarr: at('sonarr'), radarr: at('radarr'), lidarr: at('lidarr'), bazarr: at('bazarr') });
+      const early = () =>
+        assertFixAllowed({ db: t.db, requesterId: ben, requesterIsAdmin: true, mediaItemId: showId, scope: 'season', targetArrChildId: null, seasonNumber: 2, arr, arrItemId: 864 });
+      await importRepair();
+      await early();
+      queued = [85216];
+      await expect(early()).rejects.toThrow('A repair for this season is already open.');
+      await t.db.delete(repairRequests);
+      await remap();
+      calls.length = 0;
+      await expect(early()).rejects.toThrow('A repair for this season is already open.');
+      expect(calls).toEqual([]);
+    });
+
+    it("the left-out episode's import neither completes nor fails the Fix; another episode's import completes it", async () => {
+      const { fixRequestId } = await seasonFix({ leftOutEpisodeIds: [85215, 85216] });
+      await act(fixRequestId);
+      await recordFixAction({ db: t.db, fixRequestId, transition: 'search_triggered' });
+      const { repairRequestId } = await importRepair();
+      await recordRepairTransition({ db: t.db, repairRequestId, transition: 'actioned' });
+      const imported = (episodeId: number) =>
+        t.db.insert(ledgerEvents).values({ mediaItemId: showId, eventType: 'imported', source: 'sonarr', occurredAt: new Date(Date.now() + 1000), payload: { episodeId } });
+      const status = async () => (await t.db.select().from(fixRequests).where(eq(fixRequests.id, fixRequestId)))[0]!.status;
+      await imported(85215);
+      expect((await completeRepairRequests({ db: t.db })).completed).toEqual([repairRequestId]);
+      expect((await completeFixRequests({ db: t.db })).completed).toEqual([]);
+      expect(await status()).toBe('search_triggered');
+      await imported(85214);
+      expect((await completeFixRequests({ db: t.db })).completed).toMatchObject([{ fixRequestId }]);
+    });
+  });
+
+  // OP1571: the requester lock does not order two people, so both writers also take the title's lock.
+  describe('a Fix and a Repair Request by two people at once', () => {
+    let ben: string;
+    beforeAll(async () => {
+      ben = (await createUser(t.db)).id;
+    });
+    type Db = { db?: typeof t.db };
+    const fix = (o: Partial<Parameters<typeof createFixRequest>[0]>) =>
+      createFixRequest({ db: t.db, requesterId: ben, requesterIsAdmin: true, mediaItemId: showId, reason: 'wont_play_corrupt', ...o });
+    const EPISODE_FIX = { scope: 'episode', targetArrChildId: 85215, episodeSeasons: new Map([[85215, 2]]) } as const;
+    const movieRepair = { scope: 'item' as const, seasonNumber: null, targetChildIds: [] as number[] };
+    const targets = [
+      ['an episode', (o: Db) => fix({ ...EPISODE_FIX, ...o }), (o: Db) => importRepair(o)],
+      ['a season', (o: Db) => fix({ scope: 'season', seasonNumber: 2, ...o }), (o: Db) => importRepair({ kind: 'remap', scope: 'season', targetChildIds: [85210, 85211], ...o })],
+      ['a movie', (o: Db) => fix({ mediaItemId: movieId, scope: 'item', ...o }), (o: Db) => importRepair({ ...movieRepair, mediaItemId: movieId, ...o })],
+    ] as const;
+
+    /** Opens `first` and keeps its transaction open until `second` waits for a lock; what became of `second`. */
+    const during = async (first: (o: Db) => Promise<unknown>, second: (o: Db) => Promise<unknown>) => {
+      const settled: string[] = [];
+      let other: Promise<unknown> = Promise.resolve();
+      await t.db.transaction(async (tx) => {
+        await first({ db: tx as unknown as typeof t.db });
+        other = second({}).then(
+          () => settled.push('created'),
+          (e: unknown) => settled.push(e instanceof FixAlreadyOpenError ? 'refused' : String(e)),
+        );
+        for (let i = 0; i < 100 && settled.length === 0; i += 1) {
+          const { rows } = await t.db.execute<{ n: number }>(
+            sql`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`,
+          );
+          if (rows[0]!.n > 0) break;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        expect(settled).toEqual([]);
+      });
+      await other;
+      return settled;
+    };
+
+    it.each(targets)('on %s: whichever comes second waits, then is refused', async (_name, openFix, openRepair) => {
+      expect(await during(openFix, openRepair)).toEqual(['refused']);
+      await t.db.update(fixRequests).set({ status: 'closed_manually' });
+      expect(await during(openRepair, openFix)).toEqual(['refused']);
+    });
+
+    it('two repairs on one target too', async () => {
+      expect(await during((o) => importRepair(o), (o) => importRepair({ requesterId: ben, ...o }))).toEqual(['refused']);
+    });
+
+    it('on two titles in opposite order: every call ends, with one thing open per title', async () => {
+      for (let round = 0; round < 5; round += 1) {
+        await t.db.delete(repairRequests);
+        await t.db.update(fixRequests).set({ status: 'closed_manually' });
+        const movie = { ...movieRepair, mediaItemId: movieId };
+        const results = await Promise.allSettled([
+          fix(EPISODE_FIX), importRepair({ ...movie }),
+          fix({ mediaItemId: movieId, scope: 'item' }), importRepair(),
+          importRepair({ ...movie, requesterId: null }), importRepair({ requesterId: null }),
+        ]);
+        for (const r of results) if (r.status === 'rejected') expect(r.reason).toBeInstanceOf(FixAlreadyOpenError);
+        expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(2);
+      }
+    });
   });
 });

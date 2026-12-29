@@ -1,7 +1,8 @@
 # DESIGN-043: The collection manager — a first-class `/collections` page, direct-add across all media types
 
 - **Status:** Accepted <!-- revised 2026-07-18 to the direct-add model (ADR-072); was Accepted on the propose→approve model (ADR-070) -->
-- **Last updated:** 2026-07-19 (**D-01/D-02 amend** — the collection-centric "Search Missing" (drill-
+- **Last updated:** 2026-12-29 (**D-01/D-02 amend**, OP1571 — Search Missing on a movies/TV collection reads the
+  download queue first, leaves out what has a copy, and goes on where the last press stopped). Before that 2026-07-19 (**D-01/D-02 amend** — the collection-centric "Search Missing" (drill-
   header pill + grid badge, movies/TV via the new `ledger.forceSearchCollection`, books via #418) +
   the drill-header primary-pill treatment. See the amendment before D-08.)
 - **Amended 2026-07-20 (ADR-075 C-01 / ADR-076 C-01 — surgical):** the manager's separate **Books** +
@@ -390,6 +391,10 @@ Force Search OUT of the `/collections` manager and onto the Library walls:
      `recordSearchRequest` (admins bypass) — NO new grant; the audited `search_requested` ledger event
      is written same-tx as each *arr command (hard rule 6). The grid badge shows only where
      `wantedCount > 0` (a fully-held collection stays undecorated — the gamification cue).
+     **2026-12-29 (OP1571):** it first reads the *arr's queue (100 titles a read), leaves out the movies and episodes that
+     have a copy on its way or stopped, and lists how much per title. When the queue cannot be read it sends nothing more and
+     says so. The cap counts the searches put on record only, the titles never searched go first and the most recently
+     searched last, and the dialog says how many titles the press did not get to. The rules are DESIGN-005 D-15's.
 
 Registry-rendered throughout (`<MediaAction action="forceSearch">` in both looks — the action-anatomy
 guard holds), tokens only, reflow-safe (ADR-015). See the ADR-071 companion note (2026-07-19) for the
