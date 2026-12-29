@@ -481,8 +481,19 @@ as "we do not have it".
 a count: `TV (1 match)`, `Books (3 matches)`. When the open tab itself has matches that its filters, a drill-in or a
 grouped view were hiding, it is listed too, under the name of its full list (`All movies (2 matches)`). When no tab has
 it, the card says so and offers what this account can use: Seerr with the search filled in (the caller's own Seerr
-card), and Book lists. There is no request path for music, so none is offered. If a tab could not be read, the card
-does not claim that the other tabs lack it.
+card), and Book lists. There is no request path for music, so none is offered.
+
+If a tab could not be read, the card says that some tabs could not be checked before it suggests a request. When a
+category chip hides a matching collection, the card names the chip (`Nothing in Holiday collections matches “dune”.`)
+and the first button turns it off and keeps the search (`All collections (1 match)`). An open collection that is empty,
+or a link to one that is gone, says that about the collection, never about the whole tab.
+
+**Answers arrive at different times.** The counts come from our database; the Peloton and YouTube lists are live Plex
+reads that can hang. So those reads travel outside the tRPC batch (`skipBatch`), and count matches show as soon as the
+counts answer. Only "your other tabs don't have it either", with the request it leads to, waits for Plex. It waits
+eight seconds, then says that some tabs could not be checked. Nothing on screen moves for a late answer (ADR-015):
+links are only ever added after the ones shown, so Peloton and YouTube come after the counted tabs, together, and a
+match that turns up after the request suggestion goes below it.
 
 **Access.** The rule is that a tab the person cannot open is never named, not even as a zero.
 

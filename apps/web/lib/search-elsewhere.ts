@@ -9,8 +9,11 @@ export interface SearchTab {
   label: string;
 }
 
-export interface TabMatch extends SearchTab {
+/** One link in the empty search card. */
+export interface SearchMatch {
+  label: string;
   count: number;
+  href: string;
 }
 
 /** The two tabs that are read live from Plex. Their lists are small, so they are matched in the browser. */
@@ -21,30 +24,99 @@ export function showTitleMatches(title: string, query: string): boolean {
   return title.toLowerCase().includes(query.trim().toLowerCase());
 }
 
+/** One source of answers: still asking, could not be read, or read. */
+export type Check<T> = { state: 'pending' } | { state: 'failed' } | { state: 'done'; data: T };
+
+export interface SearchAnswer {
+  /**
+   * `found`: there is somewhere to go. `none`: every tab answered and none has it. `unsure`: none has it so far, but a
+   * tab could not be read. `checking`: too early to say anything.
+   */
+  verdict: 'checking' | 'found' | 'none' | 'unsure';
+  matches: SearchMatch[];
+  /** Matches that arrived after the card had already given up on them. They go below what is on screen. */
+  late: SearchMatch[];
+}
+
 /**
- * The tabs that would find this search, in tab order. Only tabs in `tabs` (the ones this account can open) are ever
+ * What the card says, from whatever has answered so far. Only tabs in `tabs` (the ones this account can open) are ever
  * listed. The open tab is listed too when its own filters or grouped view hid a match, under the name of its full list.
+ *
+ * Hard rule 9: answers arrive at different times, so each group of links only ever goes AFTER the ones already shown:
+ * a match hidden by a category chip (known at once), then the counts in tab order, then Peloton and YouTube together.
  */
-export function tabsWithMatches(input: {
+export function searchAnswer(input: {
   tabs: readonly SearchTab[];
   open: LibraryWallId;
   query: string;
-  counts: LibrarySearchCounts;
-  shows?: Partial<Record<PlexShowTab, readonly string[]>>;
-}): TabMatch[] {
-  return input.tabs.flatMap((tab) => {
-    const count =
-      tab.key === 'peloton' || tab.key === 'youtube'
-        ? (input.shows?.[tab.key] ?? []).filter((title) => showTitleMatches(title, input.query))
-            .length
-        : (input.counts[tab.key] ?? 0);
-    if (count === 0) return [];
-    const label =
-      tab.key === input.open
-        ? (WALL_VIEWS[tab.key].flatLabel ?? `All ${tab.label.toLowerCase()}`)
-        : tab.label;
-    return [{ key: tab.key, label, count }];
-  });
+  counts: Check<LibrarySearchCounts>;
+  /** Only the Plex tabs that were asked. */
+  shows: Partial<Record<PlexShowTab, Check<readonly string[]>>>;
+  /** The card has waited long enough for Plex. */
+  gaveUp: boolean;
+  /** The open tab's own match behind a category chip. */
+  hidden?: SearchMatch | null;
+}): SearchAnswer {
+  const { tabs, open, query, counts, gaveUp } = input;
+  const first = input.hidden ? [input.hidden] : [];
+  if (counts.state === 'pending') {
+    return { verdict: first.length > 0 ? 'found' : 'checking', matches: first, late: [] };
+  }
+
+  const link = (tab: SearchTab, count: number): SearchMatch[] =>
+    count === 0
+      ? []
+      : [
+          {
+            label:
+              tab.key === open
+                ? (WALL_VIEWS[tab.key].flatLabel ?? `All ${tab.label.toLowerCase()}`)
+                : tab.label,
+            count,
+            href: libraryTabHref(tab.key, query),
+          },
+        ];
+  const isPlexTab = (key: LibraryWallId): key is PlexShowTab =>
+    key === 'peloton' || key === 'youtube';
+  const counted = tabs.flatMap((tab) =>
+    isPlexTab(tab.key) || counts.state !== 'done' ? [] : link(tab, counts.data[tab.key] ?? 0),
+  );
+  const shows = Object.values(input.shows);
+  const plexPending = shows.some((s) => s.state === 'pending');
+  const plex = plexPending
+    ? []
+    : tabs.flatMap((tab) => {
+        const list = isPlexTab(tab.key) ? input.shows[tab.key] : undefined;
+        if (list?.state !== 'done') return [];
+        return link(tab, list.data.filter((title) => showTitleMatches(title, query)).length);
+      });
+
+  const now = [...first, ...counted];
+  if (now.length > 0) return { verdict: 'found', matches: [...now, ...plex], late: [] };
+  if (gaveUp) return { verdict: 'unsure', matches: [], late: plex };
+  if (plexPending) return { verdict: 'checking', matches: [], late: [] };
+  if (plex.length > 0) return { verdict: 'found', matches: plex, late: [] };
+  const failed = counts.state === 'failed' || shows.some((s) => s.state === 'failed');
+  return { verdict: failed ? 'unsure' : 'none', matches: [], late: [] };
+}
+
+/** The collection cards on screen, named with the category chip that narrows them ("Holiday collections"). */
+export function collectionsLabel(label: string, category: string | undefined): string {
+  return category === undefined ? label : `${category} ${label.toLowerCase()}`;
+}
+
+/** An empty wall with no search text. An open group is about the group, never about the whole tab. */
+export function emptyWallText(input: {
+  label: string;
+  /** The open group: what to call it, and whether it is known to be gone (a stale or mistyped link). */
+  group: { noun: string; gone: boolean } | null;
+  hasFilters: boolean;
+}): string {
+  if (input.group?.gone) return `This ${input.group.noun} isn’t here any more.`;
+  if (input.hasFilters) return 'Nothing matches your filters.';
+  return input.group === null
+    ? `Nothing in ${input.label} yet.`
+    : `Nothing in this ${input.group.noun} yet.`;
 }
 
 /**

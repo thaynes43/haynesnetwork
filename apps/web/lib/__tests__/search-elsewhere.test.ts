@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { libraryTabHref, requestOffers, tabsWithMatches } from '../search-elsewhere';
+import {
+  collectionsLabel,
+  emptyWallText,
+  libraryTabHref,
+  requestOffers,
+  searchAnswer,
+} from '../search-elsewhere';
 
 const TABS = [
   { key: 'movies', label: 'Movies' },
@@ -8,51 +14,127 @@ const TABS = [
   { key: 'books', label: 'Books' },
 ] as const;
 
-describe('tabsWithMatches (DESIGN-026 D-12)', () => {
-  it('lists the other tabs that have matches, in tab order, and skips the empty ones', () => {
-    expect(
-      tabsWithMatches({
-        tabs: TABS,
-        open: 'movies',
-        query: 'dune',
-        counts: { movies: 0, tv: 1, books: 3 },
-      }),
-    ).toEqual([
-      { key: 'tv', label: 'TV', count: 1 },
-      { key: 'books', label: 'Books', count: 3 },
-    ]);
+/** One settled look at every tab, unless a test says otherwise. */
+const answer = (over: Partial<Parameters<typeof searchAnswer>[0]>) =>
+  searchAnswer({
+    tabs: TABS,
+    open: 'movies',
+    query: 'dune',
+    counts: { state: 'done', data: {} },
+    shows: { peloton: { state: 'done', data: [] } },
+    gaveUp: false,
+    ...over,
+  });
+const names = (list: { label: string; count: number }[]) =>
+  list.map((m) => `${m.label} ${m.count}`);
+const done = <T>(data: T) => ({ state: 'done' as const, data });
+
+describe('searchAnswer (DESIGN-026 D-12)', () => {
+  it('lists the tabs that have matches, in tab order, and skips the empty ones', () => {
+    const a = answer({ counts: done({ movies: 0, tv: 1, books: 3 }) });
+    expect(a.verdict).toBe('found');
+    expect(names(a.matches)).toEqual(['TV 1', 'Books 3']);
   });
 
   it('names the whole open tab when filters or a grouped view were hiding its own matches', () => {
-    const hidden = (open: 'movies' | 'books', counts: { movies?: number; books?: number }) =>
-      tabsWithMatches({ tabs: TABS, open, query: 'dune', counts });
-    expect(hidden('movies', { movies: 2 })).toEqual([
-      { key: 'movies', label: 'All movies', count: 2 },
+    expect(names(answer({ counts: done({ movies: 2 }) }).matches)).toEqual(['All movies 2']);
+    expect(names(answer({ open: 'books', counts: done({ books: 1 }) }).matches)).toEqual([
+      'All books 1',
     ]);
-    expect(hidden('books', { books: 1 })).toEqual([{ key: 'books', label: 'All books', count: 1 }]);
   });
 
   it('never lists a tab the caller does not have, whatever the counts say', () => {
-    expect(
-      tabsWithMatches({
-        tabs: [TABS[0]],
-        open: 'movies',
-        query: 'dune',
-        counts: { tv: 4, books: 2 },
-      }),
-    ).toEqual([]);
+    const a = answer({
+      tabs: [TABS[0]],
+      counts: done({ tv: 4, books: 2 }),
+      shows: { youtube: done(['Dune']) },
+    });
+    expect(a).toEqual({ verdict: 'none', matches: [], late: [] });
   });
 
   it('counts Peloton and YouTube by show title, the way those tabs search', () => {
-    expect(
-      tabsWithMatches({
-        tabs: TABS,
-        open: 'movies',
-        query: ' Yoga ',
-        counts: {},
-        shows: { peloton: ['Yoga', 'Power Yoga', 'Cycling'], youtube: ['Yoga at home'] },
-      }),
-    ).toEqual([{ key: 'peloton', label: 'Peloton', count: 2 }]);
+    const a = answer({
+      query: ' Yoga ',
+      shows: { peloton: done(['Yoga', 'Power Yoga', 'Cycling']) },
+    });
+    expect(names(a.matches)).toEqual(['Peloton 2']);
+  });
+
+  it('shows the count matches at once, while a Plex list still hangs', () => {
+    const a = answer({ counts: done({ tv: 1 }), shows: { peloton: { state: 'pending' } } });
+    expect(a.verdict).toBe('found');
+    expect(names(a.matches)).toEqual(['TV 1']);
+  });
+
+  it('puts a late Plex match after what is already shown, never between', () => {
+    const counts = done({ tv: 1, books: 3 });
+    const before = names(answer({ counts, shows: { peloton: { state: 'pending' } } }).matches);
+    const after = names(answer({ counts, shows: { peloton: done(['Dune']) } }).matches);
+    expect(after.slice(0, before.length)).toEqual(before);
+    expect(after.at(-1)).toBe('Peloton 1');
+  });
+
+  it('two Plex lists arrive together, so the first cannot be pushed aside by the second', () => {
+    const tabs = [...TABS, { key: 'youtube', label: 'YouTube' } as const];
+    const a = answer({
+      tabs,
+      counts: done({ tv: 1 }),
+      shows: { peloton: { state: 'pending' }, youtube: done(['Dune']) },
+    });
+    expect(names(a.matches)).toEqual(['TV 1']);
+  });
+
+  it('waits for the counts before it shows a Plex match, for the same reason', () => {
+    const a = answer({ counts: { state: 'pending' }, shows: { peloton: done(['Dune']) } });
+    expect(a).toEqual({ verdict: 'checking', matches: [], late: [] });
+  });
+
+  it('says "none of them" only when every tab has answered', () => {
+    expect(answer({}).verdict).toBe('none');
+    expect(answer({ shows: { peloton: { state: 'pending' } } }).verdict).toBe('checking');
+    expect(answer({ shows: { peloton: { state: 'failed' } } }).verdict).toBe('unsure');
+    expect(answer({ counts: { state: 'failed' } }).verdict).toBe('unsure');
+  });
+
+  it('stops waiting for a hung Plex list, and keeps a match that turns up later apart', () => {
+    const hung = answer({ shows: { peloton: { state: 'pending' } }, gaveUp: true });
+    expect(hung).toEqual({ verdict: 'unsure', matches: [], late: [] });
+    const later = answer({ shows: { peloton: done(['Dune']) }, gaveUp: true });
+    expect(later.verdict).toBe('unsure');
+    expect(later.matches).toEqual([]);
+    expect(names(later.late)).toEqual(['Peloton 1']);
+  });
+
+  it('puts a match a category chip was hiding first, without waiting for anything', () => {
+    const hidden = { label: 'All collections', count: 1, href: '/library?tab=movies' };
+    const a = answer({ counts: { state: 'pending' }, hidden });
+    expect(a.verdict).toBe('found');
+    expect(names(a.matches)).toEqual(['All collections 1']);
+  });
+});
+
+describe('collectionsLabel', () => {
+  it('names the category chip that is on, so the reason for an empty search is on the page', () => {
+    expect(collectionsLabel('Collections', undefined)).toBe('Collections');
+    expect(collectionsLabel('Collections', 'Holiday')).toBe('Holiday collections');
+  });
+});
+
+describe('emptyWallText', () => {
+  it('is about the open group, not the whole tab, once a group is open', () => {
+    const drilled = (gone: boolean) =>
+      emptyWallText({ label: 'Movies', group: { noun: 'collection', gone }, hasFilters: false });
+    expect(drilled(false)).toBe('Nothing in this collection yet.');
+    expect(drilled(true)).toBe('This collection isn’t here any more.');
+  });
+
+  it('blames the filters before it says the tab is empty', () => {
+    expect(emptyWallText({ label: 'Movies', group: null, hasFilters: true })).toBe(
+      'Nothing matches your filters.',
+    );
+    expect(emptyWallText({ label: 'Movies', group: null, hasFilters: false })).toBe(
+      'Nothing in Movies yet.',
+    );
   });
 });
 

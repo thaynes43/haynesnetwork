@@ -90,6 +90,7 @@ import { ActivityPanel } from './activity-panel';
 import { CHIP_LABELS, DateRangeChip, RatingChip, SelectChip } from '@/components/filter-chips';
 import { LetterJumpBar } from '@/components/letter-jump-bar';
 import { SearchElsewhere, type SearchScope } from '@/components/search-elsewhere';
+import { collectionsLabel, emptyWallText } from '@/lib/search-elsewhere';
 import { YtdlsubBrowser } from './ytdlsub-browser';
 import { BooksBrowser } from './books-browser';
 
@@ -467,6 +468,11 @@ function MediaBrowser({
   // ── URL → state (the URL is the single source of truth) ──
   const qParam = searchParams.get('q') ?? '';
   // Anything in the URL that narrows the wall, for an empty message that names the real reason.
+  const hrefWithoutChip = (() => {
+    const params = new URLSearchParams(searchParams);
+    params.delete('ctype');
+    return `${pathname}?${params.toString()}`;
+  })();
   const hasFilters = [...searchParams.keys()].some(
     (k) => !['tab', 'q', 'view', 'by', 'group', 'sort'].includes(k),
   );
@@ -740,6 +746,21 @@ function MediaBrowser({
         )
       : [...groupsFound].sort((a, b) => a.label.localeCompare(b.label) * groupDir);
   const groupsRefreshing = groupsQuery.isPlaceholderData && groupsQuery.isFetching;
+  // DESIGN-026 D-12 — a search that comes up empty under a category chip: does another category have it? This is the
+  // same read as the "All" chip's, so it is usually already here. Asked only in that one case.
+  const chipMayHide =
+    groupedCards &&
+    ctype !== undefined &&
+    groupQ !== '' &&
+    !groupsQuery.isPending &&
+    groups.length === 0;
+  const allGroups = trpc.ledger.collectionGroups.useQuery(
+    { arrKind: arrKind as 'radarr' | 'sonarr' },
+    { enabled: chipMayHide, refetchOnWindowFocus: false },
+  );
+  const hiddenByChip = chipMayHide
+    ? (allGroups.data?.groups ?? []).filter((g) => g.label.toLowerCase().includes(groupQ)).length
+    : 0;
   // The drill header names the collection (the ?group= key is a ratingKey, not a title).
   const drilledGroup = drilled ? groupList.find((g) => g.key === group) : undefined;
   const drilledLabel = drilledGroup?.label ?? '';
@@ -1097,10 +1118,15 @@ function MediaBrowser({
         ) : groups.length === 0 && groupQ !== '' ? (
           <SearchElsewhere
             open={wall}
-            label={grouping?.selectorLabel ?? label}
+            label={collectionsLabel(grouping?.selectorLabel ?? label, ctype)}
             query={qParam}
-            searching={groupsRefreshing}
+            searching={groupsRefreshing || (chipMayHide && allGroups.isLoading)}
             scope={searchScope}
+            hidden={
+              hiddenByChip > 0
+                ? { label: 'All collections', count: hiddenByChip, href: hrefWithoutChip }
+                : null
+            }
           />
         ) : groups.length === 0 ? (
           <section className="card empty-state" data-testid="collections-empty">
@@ -1170,7 +1196,22 @@ function MediaBrowser({
         />
       ) : items.length === 0 ? (
         <section className="card empty-state">
-          <p>{hasFilters ? 'Nothing matches your filters.' : `Nothing in ${label} yet.`}</p>
+          <p>
+            {emptyWallText({
+              label,
+              // The group list names the open collection, so once it is read a missing name means a stale link.
+              group: drilled
+                ? {
+                    noun: 'collection',
+                    gone:
+                      groupsQuery.data !== undefined &&
+                      !groupsQuery.isPlaceholderData &&
+                      drilledGroup === undefined,
+                  }
+                : null,
+              hasFilters,
+            })}
+          </p>
         </section>
       ) : (
         <PosterGrid refreshing={refreshing}>

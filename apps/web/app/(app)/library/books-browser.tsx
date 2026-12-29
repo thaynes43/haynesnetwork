@@ -84,6 +84,7 @@ import {
 import { WantedCard } from './wanted-card';
 import { CollectionWantForceSearch } from './collection-want-forcesearch';
 import { SearchElsewhere, type SearchScope } from '@/components/search-elsewhere';
+import { collectionsLabel, emptyWallText } from '@/lib/search-elsewhere';
 import type { FacetGates } from './library-client';
 
 // ADR-075 (PLAN-060) — the Audiobooks wall retired: the unified Books wall receives mediaKind
@@ -521,6 +522,19 @@ export function BooksBrowser({
   const groupQ = qParam.trim().toLowerCase();
   const groupsFound =
     groupQ === '' ? groupList : groupList.filter((g) => g.label.toLowerCase().includes(groupQ));
+  // DESIGN-026 D-12 — collections this search would find if the category chip were off.
+  const hiddenByChip =
+    collectionCards && ctype !== undefined && groupQ !== '' && groupsFound.length === 0
+      ? (collectionsQ.data?.groups ?? []).filter((g) => g.label.toLowerCase().includes(groupQ)).length
+      : 0;
+  const hrefWithoutChip = (() => {
+    const params = new URLSearchParams(searchParams);
+    params.delete('ctype');
+    return `${pathname}?${params.toString()}`;
+  })();
+  const hasFilters = [...searchParams.keys()].some(
+    (k) => !['tab', 'q', 'view', 'by', 'group', 'sort'].includes(k),
+  );
   const groupDir = sort.dir === 'desc' ? -1 : 1;
   const groups =
     sort.field === 'count'
@@ -607,6 +621,8 @@ export function BooksBrowser({
     patchParams({ [param]: values.length > 0 ? values : null });
   };
 
+  // What an open group is called: a collection, an author, a genre or a series.
+  const groupNoun = drillDim ?? 'group';
   const showEmpty = groupedCards
     ? !groupsPending && groups.length === 0
     : (!search.isPending && items.length === 0 && !search.error) || drilledMissing;
@@ -948,10 +964,18 @@ export function BooksBrowser({
         ) : showEmpty && qParam.trim() !== '' ? (
           <SearchElsewhere
             open={booksWall}
-            label={grouping?.selectorLabel ?? label}
+            label={collectionsLabel(
+              grouping?.selectorLabel ?? label,
+              collectionCards ? ctype : undefined,
+            )}
             query={qParam}
             searching={groupsRefreshing}
             scope={searchScope}
+            hidden={
+              hiddenByChip > 0
+                ? { label: 'All collections', count: hiddenByChip, href: hrefWithoutChip }
+                : null
+            }
           />
         ) : showEmpty ? (
           <section className="card empty-state">
@@ -1018,7 +1042,7 @@ export function BooksBrowser({
       ) : showEmpty && qParam.trim() !== '' ? (
         <SearchElsewhere
           open={booksWall}
-          label={drilled ? 'this group' : label}
+          label={drilled ? `this ${groupNoun}` : label}
           query={qParam}
           searching={refreshing}
           scope={searchScope}
@@ -1031,7 +1055,11 @@ export function BooksBrowser({
           <p className="muted">
             {wantedState === 'only'
               ? `No wanted ${label.toLowerCase()} right now.`
-              : `No ${label.toLowerCase()} yet.`}
+              : emptyWallText({
+                  label,
+                  group: drilled ? { noun: groupNoun, gone: drilledMissing } : null,
+                  hasFilters,
+                })}
           </p>
         </section>
       ) : (

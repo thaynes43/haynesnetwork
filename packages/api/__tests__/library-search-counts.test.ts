@@ -3,7 +3,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import {
-  mediaItems,
   plexLibraries,
   users,
   SEEDED_PLEX_SERVER_IDS,
@@ -12,9 +11,13 @@ import {
 import {
   assignRole,
   createRole,
+  linkIntegration,
   setRoleLibraries,
   syncBooks,
+  syncFormatPairs,
+  syncGoodreadsIntegration,
   syncPlexMatches,
+  tombstoneMissingItems,
   upsertPlexLibraries,
   type BooksItemInput,
 } from '@hnet/domain';
@@ -58,7 +61,8 @@ const book = (
   wordCount: null,
   durationSeconds: null,
   sizeBytes: null,
-  attrs: {},
+  // What the pairing pass reads: the one book this row holds.
+  attrs: { heldBooks: [{ title, author, isbn: null }] },
   sourceAddedAt: null,
   sourceUpdatedAt: null,
 });
@@ -101,21 +105,28 @@ beforeAll(async () => {
     libraries: [
       { sectionKey: '1', name: 'HNet Movies', mediaType: 'movie' },
       { sectionKey: '2', name: 'HNet TV', mediaType: 'show' },
+      { sectionKey: '3', name: 'HNet Kids Movies', mediaType: 'movie' },
     ],
   });
-  const [moviesLib, tvLib] = [await libraryId('1'), await libraryId('2')];
+  const [moviesLib, tvLib, kidsLib] = [
+    await libraryId('1'),
+    await libraryId('2'),
+    await libraryId('3'),
+  ];
 
   const dune = await seedMediaItem(t.db, 'radarr', { title: 'Dune', onDiskFileCount: 1 });
   const partTwo = await seedMediaItem(t.db, 'radarr', {
     title: 'Dune: Part Two',
     onDiskFileCount: 1,
   });
-  await seedMediaItem(t.db, 'radarr', { title: 'Dune Messiah', onDiskFileCount: 0 }); // wanted, no Plex match
-  const gone = await seedMediaItem(t.db, 'radarr', { title: 'Dune Drifter' });
-  await t.db
-    .update(mediaItems)
-    .set({ deletedFromArrAt: new Date() })
-    .where(eq(mediaItems.id, gone.id));
+  // Wanted, so it has no Plex match yet.
+  const wanted = await seedMediaItem(t.db, 'radarr', { title: 'Dune Messiah', onDiskFileCount: 0 });
+  // Same title in a second movie library. Its tab is open to anyone with a movie library, the title is not.
+  const kids = await seedMediaItem(t.db, 'radarr', { title: 'Dune for Kids', onDiskFileCount: 1 });
+  await seedMediaItem(t.db, 'radarr', { title: 'Dune Drifter' });
+  // "Dune Drifter" is gone from Radarr: the sync did not see it.
+  const live = [dune, partTwo, wanted, kids].map((m) => m.arrItemId);
+  await tombstoneMissingItems({ db: t.db, arrKind: 'radarr', seenArrItemIds: live });
   const prophecy = await seedMediaItem(t.db, 'sonarr', {
     title: 'Dune: Prophecy',
     onDiskFileCount: 6,
@@ -126,9 +137,10 @@ beforeAll(async () => {
     matches: [
       { mediaItemId: dune.id, plexLibraryId: moviesLib, ratingKey: '1', matchedVia: 'tmdb' },
       { mediaItemId: partTwo.id, plexLibraryId: moviesLib, ratingKey: '2', matchedVia: 'tmdb' },
+      { mediaItemId: kids.id, plexLibraryId: kidsLib, ratingKey: '4', matchedVia: 'tmdb' },
       { mediaItemId: prophecy.id, plexLibraryId: tvLib, ratingKey: '3', matchedVia: 'tvdb' },
     ],
-    scopedLibraryIds: [moviesLib, tvLib],
+    scopedLibraryIds: [moviesLib, tvLib, kidsLib],
   });
   await syncBooks({
     db: t.db,
@@ -137,8 +149,44 @@ beforeAll(async () => {
       book('audiobookshelf', 'audiobook', 'Heretics of Dune', 'Frank Herbert'),
       book('kavita', 'comic', 'Dune: House Atreides', 'Brian Herbert'),
       book('kavita', 'book', 'Hyperion', 'Dan Simmons'),
+      // One work in two formats: one tile on the wall, so one match.
+      book('kavita', 'book', 'Emma', 'Jane Austen'),
+      book('audiobookshelf', 'audiobook', 'Emma', 'Jane Austen'),
     ],
     syncedSources: ['kavita', 'audiobookshelf'],
+  });
+  expect((await syncFormatPairs({ db: t.db })).added).toBe(1);
+
+  // Wanted books and comics are tiles on the walls too: one per request, before anything has landed.
+  const reader = await createUser(t.db, {});
+  const { integration } = await linkIntegration({
+    db: t.db,
+    userId: reader.id,
+    provider: 'goodreads',
+    externalUserId: '1001',
+    profileRef: '1001',
+    actorId: reader.id,
+  });
+  const want = (externalBookId: string, title: string, author: string, isComic: boolean) => ({
+    shelf: 'to-read' as const,
+    externalBookId,
+    title,
+    author,
+    isbn: null,
+    gbVolumeId: isComic ? null : `gb-${externalBookId}`,
+    coverUrl: null,
+    shelvedAt: new Date('2026-07-10T00:00:00Z'),
+    isComic,
+  });
+  await syncGoodreadsIntegration({
+    db: t.db,
+    integrationId: integration.id,
+    items: [
+      want('w1', 'Children of Dune', 'Frank Herbert', false),
+      want('w2', 'Dune: The Waters of Kanly', 'Brian Herbert', true),
+    ],
+    syncedShelves: ['to-read', 'currently-reading', 'read', 'did-not-finish'],
+    pacer: async () => {},
   });
 
   moviesRole = (await createRole({ db: t.db, name: 'movies-only', actorId: null })).roleId;
@@ -154,31 +202,61 @@ describe('library.searchCounts', () => {
   it('counts every tab for an admin, tombstones excluded', async () => {
     const api = await callerFor('admin');
     expect((await api.library.searchCounts({ query: 'dune' })).counts).toEqual({
-      movies: 3,
+      movies: 4,
       tv: 1,
       music: 0,
-      books: 2,
-      comics: 1,
+      books: 3,
+      comics: 2,
     });
   });
 
+  const QUERIES = ['dune', 'DUNE:', 'amelie', 'herbert', 'emma', '100%', 'nothing like this'];
+  const wallCounts = async (api: Caller, query: string, tabs: string[]) => {
+    const arr = async (arrKind: 'radarr' | 'sonarr' | 'lidarr') =>
+      (await api.ledger.search({ query, arrKind, limit: 100 })).items.length;
+    const books = async (mediaKind: 'book' | 'comic') =>
+      (await api.books.search({ query, mediaKind, limit: 100 })).items.length;
+    const all: Record<string, () => Promise<number>> = {
+      movies: () => arr('radarr'),
+      tv: () => arr('sonarr'),
+      music: () => arr('lidarr'),
+      books: () => books('book'),
+      comics: () => books('comic'),
+    };
+    const out: Record<string, number> = {};
+    for (const tab of tabs) out[tab] = await all[tab]!();
+    return out;
+  };
+
   it('agrees with what each tab shows for the same search', async () => {
     const api = await callerFor('admin');
-    for (const query of ['dune', 'DUNE:', 'amelie', 'herbert', '100%', 'nothing like this']) {
+    for (const query of QUERIES) {
       const { counts } = await api.library.searchCounts({ query });
-      const arr = async (arrKind: 'radarr' | 'sonarr' | 'lidarr') =>
-        (await api.ledger.search({ query, arrKind, limit: 100 })).items.length;
-      const books = async (mediaKind: 'book' | 'comic') =>
-        (await api.books.search({ query, mediaKind, limit: 100 })).items.length;
       expect({ query, ...counts }).toEqual({
         query,
-        movies: await arr('radarr'),
-        tv: await arr('sonarr'),
-        music: await arr('lidarr'),
-        books: await books('book'),
-        comics: await books('comic'),
+        ...(await wallCounts(api, query, ['movies', 'tv', 'music', 'books', 'comics'])),
       });
     }
+  });
+
+  it('agrees for a role that has only some of the movie libraries', async () => {
+    const api = await callerFor(moviesRole, 'read_only');
+    for (const query of [...QUERIES, 'for kids']) {
+      const { counts } = await api.library.searchCounts({ query });
+      expect({ query, ...counts }).toEqual({
+        query,
+        ...(await wallCounts(api, query, ['movies', 'books', 'comics'])),
+      });
+    }
+    // The tab is open, the title is not: it counts as nothing, and does not show up as "1 match".
+    expect((await api.library.searchCounts({ query: 'for kids' })).counts.movies).toBe(0);
+  });
+
+  it('counts a book held in both formats once, and a wanted book like any other tile', async () => {
+    const api = await callerFor('admin');
+    expect((await api.library.searchCounts({ query: 'emma' })).counts.books).toBe(1);
+    expect((await api.library.searchCounts({ query: 'children of dune' })).counts.books).toBe(1);
+    expect((await api.library.searchCounts({ query: 'kanly' })).counts.comics).toBe(1);
   });
 
   it('leaves out every tab the caller cannot open, rather than reporting a zero', async () => {
@@ -192,8 +270,8 @@ describe('library.searchCounts', () => {
     const reader = await callerFor(moviesRole, 'read_only');
     expect((await reader.library.searchCounts({ query: 'dune' })).counts).toEqual({
       movies: 3,
-      books: 2,
-      comics: 1,
+      books: 3,
+      comics: 2,
     });
   });
 

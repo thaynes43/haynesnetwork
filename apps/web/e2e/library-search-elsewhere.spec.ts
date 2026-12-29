@@ -52,10 +52,19 @@ test('a search no tab can answer offers to request the title', async ({ page }) 
   await expect(page.getByTestId('search-elsewhere')).toHaveCount(0);
 });
 
-test('the YouTube tab keeps its search in the address', async ({ page }) => {
+test('typing in the YouTube tab puts the search in the address', async ({ page }) => {
   await signIn(page, 'admin');
-  await page.goto('/library?tab=youtube&q=breaking');
+  await page.goto('/library?tab=youtube');
+  const box = page.getByLabel('Search YouTube');
+  await box.fill('breaking');
+  await expect(page).toHaveURL(/tab=youtube&q=breaking/);
   await expect(
     page.getByTestId('search-empty').getByRole('link', { name: 'TV (1 match)' }),
   ).toBeVisible();
+
+  // Opening that address fills the box, and clearing the box clears the address.
+  await page.reload();
+  await expect(box).toHaveValue('breaking');
+  await box.fill('');
+  await expect(page).not.toHaveURL(/q=/);
 });
