@@ -113,9 +113,10 @@ export function endLeavesFixOpen(outcome: unknown): boolean {
   );
 }
 
+/** Only what the Fix recorded: `hadFile` is set when the episode had a file and the Fix left it alone. */
 function fileAfterFix(actions: FixActionEntry[]): string {
   const removal = actions.find((action) => action.step === 'delete_file' && action.ok === true);
-  if (!removal) return ' Your current file was not changed.';
+  if (!removal) return actions.some((action) => action.hadFile === true) ? ' Your current file was not changed.' : '';
   return removal.skipped === true ? '' : ' The old file was removed, so the episode is missing for now.';
 }
 
@@ -212,8 +213,55 @@ export function episodeSearchObservationAction(
   };
 }
 
-/** A receipt gives this Fix one command and a bounded opportunity to confirm its download. */
+/** The release a Language Replace tried to grab without a clear answer: Sonarr may hold it although the Fix searched. */
+function uncertainGrabTitle(actions: FixActionEntry[]): string | null {
+  const grab = actions.find((action) => action.step === 'language_grab' && action.uncertain === true);
+  return typeof grab?.title === 'string' && grab.title ? grab.title : null;
+}
+
+/**
+ * DESIGN-055 D-15 — the grab behind an import that may complete a Fix whose own search end proved nothing. Sonarr must
+ * have grabbed that download for this episode since the Fix was opened, by a search (`Search` is the one Redownload
+ * Failed runs) and not by hand or from the feed. A Language Replace's own unanswered grab counts by its release name.
+ */
+export async function findHeldFixGrab(
+  fix: FixTarget & { targetArrChildId: number },
+  downloadId: string,
+  sonarr: Pick<EpisodeFixSearchReader, 'getEpisodeGrabHistory'>,
+): Promise<SearchGrab | null> {
+  const history = await sonarr.getEpisodeGrabHistory(fix.targetArrChildId).catch(() => null);
+  // Sonarr reports whole seconds.
+  const since = Math.floor(fix.createdAt.getTime() / 1000) * 1000;
+  const ownTitle = uncertainGrabTitle(fix.actionsTaken);
+  const record = history?.records.find(
+    (r) =>
+      r.eventType === 'grabbed' &&
+      r.seriesId === fix.arrItemId &&
+      r.episodeId === fix.targetArrChildId &&
+      r.downloadId === downloadId &&
+      Date.parse(r.date) >= since &&
+      (r.data?.releaseSource === 'UserInvokedSearch' ||
+        r.data?.releaseSource === 'Search' ||
+        (ownTitle !== null && r.sourceTitle === ownTitle)),
+  );
+  return record ? { downloadId, grabbedAt: new Date(record.date), grabHistoryId: record.id } : null;
+}
+
+/**
+ * A receipt gives this Fix one command and a bounded opportunity to confirm its download. While an earlier grab of this
+ * Fix is unanswered, an empty or failed search proves nothing: Sonarr skips a release it already has in its queue.
+ */
 export async function observeEpisodeFixSearch(
+  ...input: Parameters<typeof observeSearchCommand>
+): Promise<SearchObservation> {
+  const observation = await observeSearchCommand(...input);
+  if (uncertainGrabTitle(input[0].actionsTaken) === null) return observation;
+  if (observation.outcome === 'no_download') return { ...observation, outcome: 'no_confirmed_download' };
+  if (observation.outcome === 'search_failed') return { ...observation, outcome: 'unconfirmed' };
+  return observation;
+}
+
+async function observeSearchCommand(
   fix: FixTarget & { targetArrChildId: number },
   sonarr: EpisodeFixSearchReader,
   now: Date,
