@@ -4,7 +4,7 @@
 // GB for English by the want's own title and author, never by ISBN), the park, the once-per-quota-day rationing, the
 // daily call budget and the breaker (a refusal is not a lookup), another volume or work being refused, a park lifting
 // when LL's book is fixed, the pairing and collection wants, the goodreads push guard, and the re-key guard.
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import {
   bookRequests,
@@ -15,6 +15,7 @@ import {
   gbCallBudget,
   gbQuotaState,
   integrationShelfItems,
+  llFormatReleases,
   permissionAudit,
   userIntegrations,
 } from '@hnet/db';
@@ -36,6 +37,12 @@ import {
   type LazyLibrarianClientBundle,
   type LlSnapshotRow,
 } from '../src';
+import { GoogleBooksClient } from '@hnet/goodreads';
+import {
+  capturedWork,
+  replayFetch,
+  type CapturedWork,
+} from '../../goodreads/__tests__/fixtures/google-books-replay';
 import { bootMigratedDb, createUser, type TestDb } from './helpers';
 
 let t: TestDb;
@@ -886,5 +893,167 @@ describe('goodreads-sync push — never queues a non-English LazyLibrarian book'
     expect(ll.calls.map((c) => c.cmd)).toEqual(['addBook']);
     const [row] = await t.db.select().from(bookRequests);
     expect(row).toMatchObject({ ebookStatus: 'missing', audioStatus: 'missing' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// OP1567 — a list row's English lookup walks with its own identity check (real Google Books answers replayed).
+// ---------------------------------------------------------------------------
+
+describe('runEnglishEditionPass — list rows walk with their own identity (OP1567)', () => {
+  const replayClient = (fetchImpl: typeof fetch) =>
+    new GoogleBooksClient({ baseUrl: 'http://fixture.invalid/books/v1', apiKey: 'fixture', retries: 0, fetchImpl });
+  /** A recording seam over the real client, so a test can read what each lookup asked. */
+  const recording = (fetchImpl: typeof fetch) => {
+    const client = replayClient(fetchImpl);
+    const queries: Array<Parameters<GoogleBooksClient['resolveVolume']>[0]> = [];
+    return {
+      queries,
+      gb: {
+        resolveVolume: (query: Parameters<GoogleBooksClient['resolveVolume']>[0]) => {
+          queries.push(query);
+          return client.resolveVolume(query);
+        },
+      },
+    };
+  };
+  let order = 0;
+  async function seedListRequest(set: {
+    title: string;
+    author: string;
+    llBookId: string;
+    workKey?: string;
+    format?: 'ebook' | 'audiobook';
+    status?: 'requested' | 'wanted';
+    userId?: string;
+  }) {
+    const userId = set.userId ?? (await createUser(t.db)).id;
+    const format = set.format ?? 'ebook';
+    const [row] = await t.db
+      .insert(bookRequests)
+      .values({
+        origin: 'list',
+        listUserId: userId,
+        listWorkKey: set.workKey ?? `OL${++seq}W`,
+        listFormat: format,
+        title: set.title,
+        author: set.author,
+        llBookId: set.llBookId,
+        ebookStatus: format === 'ebook' ? (set.status ?? 'requested') : 'landed',
+        audioStatus: format === 'audiobook' ? (set.status ?? 'requested') : 'landed',
+        createdAt: new Date(NOW.getTime() - 60_000 + ++order),
+      })
+      .returning({ id: bookRequests.id });
+    return { id: row!.id, userId };
+  }
+  const foreignBooks = (ids: string[], title = 'Dune', author = 'Frank Herbert') =>
+    snapshotOf(Object.fromEntries(ids.map((id) => [id, { title, author, language: 'fr', ebookStatus: 'Wanted', audioStatus: 'Skipped' }])));
+  const releasesOf = (requestId: string) =>
+    t.db.select().from(llFormatReleases).where(eq(llFormatReleases.requestId, requestId));
+  const search = 'search en intitle:Dune+inauthor:Frank Herbert';
+
+  it('two list rows with one normalized title and author but another exact title do not share an answer', async () => {
+    // Both read `dune|frank herbert` by the shared key; each asks with its own identity.
+    const plain = await seedListRequest({ title: 'Dune', author: 'Frank Herbert', llBookId: 'foreign-a' });
+    const tieIn = await seedListRequest({ title: 'Dune (Movie Tie-In)', author: 'Frank Herbert', llBookId: 'foreign-b' });
+    const { fetchImpl, calls } = replayFetch(capturedWork('Dune'));
+    const report = await runEnglishEditionPass({
+      db: t.db,
+      now: NOW,
+      snapshot: foreignBooks(['foreign-a', 'foreign-b']),
+      resolver: { gb: replayClient(fetchImpl), consumer: 'goodreads' },
+    });
+    expect(report).toMatchObject({ looked: 2, reused: 0, switched: 2, parked: 0 });
+    expect((await getRequest(plain.id)).llBookId).toBe('74t50gEACAAJ');
+    expect((await getRequest(tieIn.id)).llBookId).toBe('q_5WzQEACAAJ');
+    expect(calls).toEqual([search, 'volume 74t50gEACAAJ', search, 'volume q_5WzQEACAAJ']);
+  });
+
+  it('a list row and a goodreads row of one work in one pass do not affect each other', async () => {
+    const goodreads = await seedGoodreadsRequest({
+      title: 'Dune',
+      author: 'Frank Herbert',
+      llBookId: 'foreign-gr',
+      createdAt: new Date(NOW.getTime() - 120_000),
+    });
+    const list = await seedListRequest({ title: 'Dune', author: 'Frank Herbert', llBookId: 'foreign-list' });
+    const { fetchImpl, calls } = replayFetch(capturedWork('Dune'));
+    const gb = recording(fetchImpl);
+    const report = await runEnglishEditionPass({
+      db: t.db,
+      now: NOW,
+      snapshot: foreignBooks(['foreign-gr', 'foreign-list']),
+      resolver: { gb: gb.gb, consumer: 'goodreads' },
+    });
+    expect(report).toMatchObject({ looked: 2, reused: 0, switched: 2 });
+    // The goodreads row asks exactly as before (no check, no confirm) and takes the first English edition.
+    expect(gb.queries[0]).toEqual({ title: 'Dune', author: 'Frank Herbert', language: 'en' });
+    expect((await getRequest(goodreads.id)).llBookId).toBe('q_5WzQEACAAJ');
+    expect(gb.queries[1]).toMatchObject({ confirmComic: true, accept: expect.any(Function) });
+    expect((await getRequest(list.id)).llBookId).toBe('74t50gEACAAJ');
+    expect(calls).toEqual([search, search, 'volume 74t50gEACAAJ']);
+  });
+
+  it('a list row whose hits are all another edition or work is refused as before, not parked', async () => {
+    const sapiens = capturedWork('Sapiens');
+    const ebook = await seedListRequest({
+      title: sapiens.title,
+      author: sapiens.author,
+      llBookId: 'foreign-sapiens',
+      workKey: 'OL-sapiens',
+      status: 'wanted',
+    });
+    const audio = await seedListRequest({
+      title: sapiens.title,
+      author: sapiens.author,
+      llBookId: 'foreign-sapiens',
+      workKey: 'OL-sapiens',
+      format: 'audiobook',
+      userId: ebook.userId,
+    });
+    const { fetchImpl } = replayFetch(sapiens);
+    const info = vi.fn();
+    const report = await runEnglishEditionPass({
+      db: t.db,
+      now: NOW,
+      snapshot: foreignBooks(['foreign-sapiens'], sapiens.title, sapiens.author),
+      resolver: { gb: replayClient(fetchImpl), consumer: 'goodreads' },
+      log: { info },
+    });
+    // One lookup; the other format of the same request reuses the answer.
+    expect(report).toMatchObject({ looked: 1, reused: 1, switched: 0, parked: 0 });
+    for (const { id } of [ebook, audio]) {
+      expect(await getRequest(id)).toMatchObject({
+        llBookId: 'foreign-sapiens',
+        unroutableReason: null,
+        englishEditionTriedAt: NOW,
+      });
+      expect(info).toHaveBeenCalledWith('english_edition_refused', { requestId: id, reason: 'unverified_list_work' });
+    }
+    // Nothing is released in LazyLibrarian, and it looks again on the next quota-day.
+    expect(await releasesOf(ebook.id)).toEqual([]);
+    expect(await getRequest(ebook.id)).toMatchObject({ ebookStatus: 'wanted' });
+  });
+
+  it('a list row with no English hit at all is still parked no_english_edition', async () => {
+    const none: CapturedWork = { ...capturedWork('Sapiens'), english: [] };
+    const row = await seedListRequest({
+      title: none.title,
+      author: none.author,
+      llBookId: 'foreign-none',
+      status: 'wanted',
+    });
+    const { fetchImpl } = replayFetch(none);
+    const report = await runEnglishEditionPass({
+      db: t.db,
+      now: NOW,
+      snapshot: foreignBooks(['foreign-none'], none.title, none.author),
+      resolver: { gb: replayClient(fetchImpl), consumer: 'goodreads' },
+    });
+    expect(report).toMatchObject({ looked: 1, parked: 1 });
+    expect(await getRequest(row.id)).toMatchObject({ unroutableReason: 'no_english_edition', englishEditionTriedAt: NOW });
+    expect((await releasesOf(row.id)).map((r) => `${r.format} ${r.reason}`)).toEqual([
+      'ebook parked:no_english_edition',
+    ]);
   });
 });

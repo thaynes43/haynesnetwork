@@ -7,9 +7,20 @@
 // - re-linking a file in the series folder gives it a new id and moves no bytes; with a download id it deletes the old file;
 // - a finished download whose grab names another episode is held, and imported the moment that no longer applies;
 // - a scan links a stray file to the episode its name says, and is the only thing that sees a change made by hand;
+// - its first download client is SABnzbd 5.2.0 as its source has it, asked by the app's own SabnzbdWriteClient;
 // - it has two SABnzbd clients: a show with the second one's tag goes there unless the grab names a client by id
 //   (DownloadService.DownloadReport), and a client that is down is missing from the queue without an error;
 // - a scan while the show's folder is not there drops every file record of the show (DiskScanService.Scan).
+import { createHash } from 'node:crypto';
+import { SabnzbdWriteClient } from '@hnet/downloads/write';
+import { sabnzbdFixClient } from '../src/index';
+
+/** The job id SABnzbd 5 gives (`str(uuid.uuid4())`, nzbqueue.py), the same one for the same label. */
+export const nzo = (label: string): string => {
+  const h = createHash('sha1').update(label).digest('hex');
+  return [h.slice(0, 8), h.slice(8, 12), `4${h.slice(13, 16)}`, `a${h.slice(17, 20)}`, h.slice(20, 32)].join('-');
+};
+
 export interface Content {
   /** What the bytes are: the test's own label. */
   what: string;
@@ -87,6 +98,7 @@ export interface Release {
 }
 
 const ROOT = '/tv/Some Show';
+const SAB_URL = 'http://sab.downloads.svc.cluster.local:8080';
 const Q = (name: string) => ({ quality: { id: 3, name, source: 'web', resolution: name.includes('1080') ? 1080 : 720 }, revision: { version: 1, real: 0 } });
 const EN = [{ id: 1, name: 'English' }];
 
@@ -146,6 +158,8 @@ export class StubSonarr {
   asked: string[] = [];
   private stale: Job[] = [];
   now: () => Date = () => new Date();
+  /** The id of the job a grab makes, by the release's guid. */
+  idOf = nzo;
   private ids = 1000;
   private killAt: { match: (method: string, path: string, body: Record<string, unknown>) => boolean; after: boolean; hit: () => void } | null = null;
 
@@ -197,20 +211,36 @@ export class StubSonarr {
   event(eventType: string, sourceTitle: string, downloadId: string | null, episodeId: number, data: Record<string, string> = {}): void {
     this.history.push({ id: this.ids++, eventType, date: this.now().toISOString(), sourceTitle, downloadId, episodeId, data });
   }
-  /** What the download client itself lists. Sonarr's queue is a view of it that can be late. */
-  client = {
-    address: { host: 'sab.downloads.svc.cluster.local', port: 8080 },
-    jobs: async () => this.jobs.filter((j) => (j.client ?? 1) === 1).map((j) => ({ id: j.downloadId, name: j.title, ...(j.state === 'done' ? { folder: `/dl/${j.downloadId}` } : {}), ...((j.state === 'downloading' || j.state === 'paused') && !this.busy(j) ? { downloading: true } : {}) })),
-    remove: async (id: string) => {
-      if (this.refuse.has('job')) return; // It answers the same for a job it keeps.
-      this.asked.push(id);
-      if (this.jobs.some((j) => j.downloadId === id && this.busy(j))) return;
-      this.removed.push(id);
+  /**
+   * SABnzbd's own API (api.py, nzbqueue.py, postproc.py, database.py of 5.2.0). Its queue has what is still fetched, its
+   * history the rest, also a job it is still working on, which has no folder yet. A delete asks each list for its own jobs,
+   * takes a comma-separated list or a word such as `all`, and compares ids letter by letter. The history answers an unknown
+   * id and a job it is working on with success, and does nothing.
+   */
+  private sab = (async (input: unknown) => {
+    const q = new URL(String(input)).searchParams;
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    const mode = q.get('mode');
+    const fetching = (j: Job) => (j.state === 'downloading' || j.state === 'paused') && !this.busy(j);
+    const own = this.jobs.filter((j) => (j.client ?? 1) === 1 && fetching(j) === (mode === 'queue'));
+    if (q.get('name') === 'delete') {
+      const value = q.get('value') ?? '';
+      if (mode === 'queue' && !this.refuse.has('job')) this.asked.push(value);
+      const words = mode === 'queue' ? ['all'] : ['all', 'failed', 'completed'];
+      const ids = value.split(',').map((x) => x.trim());
+      const hit = this.refuse.has('job') ? [] : own.filter((j) => (words.includes(value.toLowerCase()) || ids.includes(j.downloadId)) && !this.busy(j));
+      this.removed.push(...hit.map((j) => j.downloadId));
       // Sonarr knows nothing of it, and shows the job until its next round (rig run 021).
-      this.stale.push(...this.jobs.filter((j) => j.downloadId === id && this.lists(j)));
-      this.jobs = this.jobs.filter((j) => j.downloadId !== id || (j.client ?? 1) !== 1);
-    },
-  };
+      this.stale.push(...hit.filter((j) => this.lists(j)));
+      this.jobs = this.jobs.filter((j) => !hit.includes(j));
+      return json(mode === 'queue' ? { status: hit.length > 0, nzo_ids: hit.map((j) => j.downloadId) } : { status: true });
+    }
+    if (mode === 'queue') return json({ queue: { slots: own.map((j) => ({ nzo_id: j.downloadId, filename: j.title, percentage: '40', status: j.state === 'paused' ? 'Paused' : 'Downloading', cat: 'tv' })) } });
+    const status = (j: Job) => (this.busy(j) ? 'Extracting' : j.state === 'failed' ? 'Failed' : 'Completed');
+    return json({ history: { slots: own.map((j) => ({ nzo_id: j.downloadId, name: j.title, status: status(j), category: 'tv', storage: status(j) === 'Completed' ? `/dl/${j.downloadId}` : '', fail_message: '', completed: Math.floor(this.now().getTime() / 1000) })) } });
+  }) as typeof fetch;
+  /** What the download client itself lists. Sonarr's queue is a view of it that can be late. */
+  client = sabnzbdFixClient(new SabnzbdWriteClient({ baseUrl: SAB_URL, apiKey: 'test', fetchImpl: this.sab }), SAB_URL);
   /** Stop the worker at its next matching request: it never hears back. Resolves when that happens. */
   kill(what: string, after: boolean): Promise<void> {
     return new Promise((resolve) => {
@@ -447,12 +477,12 @@ export class StubSonarr {
     if (method === 'POST' && path === '/release') {
       if (this.refuse.has('grab')) return json({ message: 'refused' }, 409);
       const r = this.releases.find((x) => x.guid === body.guid)!;
-      this.grab(r.title, r.content, this.recordGrabOn ?? (body.episodeIds as number[]), `nzo-${r.guid}`, r.inner, this.ignoresClient ? 2 : ((body.downloadClientId as number | null) ?? (this.showTags.includes(5) ? 2 : 1)));
+      this.grab(r.title, r.content, this.recordGrabOn ?? (body.episodeIds as number[]), this.idOf(r.guid), r.inner, this.ignoresClient ? 2 : ((body.downloadClientId as number | null) ?? (this.showTags.includes(5) ? 2 : 1)));
       this.jobs.at(-1)!.unlisted = true;
       if (this.crash === 'unwritten') {
         // Stopped after the client took it and before the grab was written down: nothing holds this download.
         this.crash = null;
-        this.history = this.history.filter((h) => h.downloadId !== `nzo-${r.guid}`);
+        this.history = this.history.filter((h) => h.downloadId !== this.idOf(r.guid));
         this.down = true;
         return json({}, 503);
       }

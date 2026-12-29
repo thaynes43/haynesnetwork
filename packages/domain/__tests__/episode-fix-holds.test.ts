@@ -35,7 +35,7 @@ import { bootMigratedDb, type TestDb } from './helpers';
 const SERIES = 77;
 const E = 7703;
 const P = 7705;
-const OURS = 'SABnzbd_nzo_ours';
+const OURS = '2bfe0b03-d7a8-4058-a4b4-bc27513e0958';
 const RELEASE = 'Some.Show.S01E03.1080p.WEB-DL.H.264-GRP';
 const NOW = new Date('2026-12-29T12:00:00Z');
 

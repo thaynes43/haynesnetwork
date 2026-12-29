@@ -92,14 +92,14 @@ it('shows the download client, the job and the next step, with the paths as they
     releaseTitle: 'Some.Show.S01E03-NEW',
     outcome: null,
     outcomeReason: null,
-    downloadId: 'SABnzbd_nzo_x',
+    downloadId: '2bfe0b03-d7a8-4058-a4b4-bc27513e0958',
     stagedPath: '/tv/Some Show/S01E05.mkv',
     stagedSize: 2000,
     calls: [{ id: 'grab-1', kind: 'grab', at: '2026-12-29T12:00:00Z', intent: { client: { id: 1, name: 'SABnzbd' } }, result: { ok: true } }, { id: 'remove_job-2', kind: 'remove_job', at: '2026-12-29T13:00:00Z', intent: {}, result: { gone: true, folder: '/dl/Some.Show' } }],
   } as unknown as (typeof rec.attempts)[number];
   const text = formatFixRun({ ...rec, run: { ...rec.run, stopRequestedAt: null, state: 'exchanging' }, attempts: [attempt], current: attempt }, true);
   expect(text).toContain('NEXT STEP: THE EXCHANGE');
-  expect(text).toContain('Its download: job SABnzbd_nzo_x in SABnzbd (client 1 in Sonarr)');
+  expect(text).toContain('Its download: job 2bfe0b03-d7a8-4058-a4b4-bc27513e0958 in SABnzbd (client 1 in Sonarr)');
   expect(text).toContain('The copy on the spare episode: /tv/Some Show/S01E05.mkv (2000 bytes)');
   expect(text).toContain('Left on the download disk: /dl/Some.Show.');
 });

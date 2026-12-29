@@ -31,7 +31,7 @@ import {
   type FixDownloadClient,
 } from '../src/index';
 import { bootMigratedDb, createUser, type TestDb } from './helpers';
-import { StubSonarr, type Content, type Release } from './stub-sonarr';
+import { nzo, StubSonarr, type Content, type Release } from './stub-sonarr';
 
 const E = 103;
 const P = 105;
@@ -301,18 +301,18 @@ describe('found on the disposable Sonarr', () => {
   it('ends without touching E when the same release appears under another download id', async () => {
     const runId = await held();
     // A Retry in the download client: the job comes back under a new id, which Sonarr never grabbed.
-    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: 'nzo-retry', state: 'downloading', sizeLeft: 9 });
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: nzo('retry'), state: 'downloading', sizeLeft: 9 });
     await pass();
     const { run } = await read(runId);
     expect(run).toMatchObject({ state: 'not_fixed' });
-    expect(run.report).toContain('nzo-retry');
-    expect(s.jobs.map((j) => j.downloadId)).toEqual(['nzo-retry']); // Only ours was removed.
+    expect(run.report).toContain(nzo('retry'));
+    expect(s.jobs.map((j) => j.downloadId)).toEqual([nzo('retry')]); // Only ours was removed.
     untouched();
   });
 
   it('sees that second copy in the download client before Sonarr lists it', async () => {
     const runId = await held();
-    const jobs: FixDownloadClient = { ...s.client, jobs: async () => [...(await s.client.jobs()), { id: 'nzo-retry', name: s.releases[0]!.title }] };
+    const jobs: FixDownloadClient = { ...s.client, jobs: async () => [...(await s.client.jobs()), { id: nzo('retry'), name: s.releases[0]!.title }] };
     await pass({ downloadClient: jobs });
     expect((await read(runId)).run).toMatchObject({ state: 'not_fixed' });
     untouched();
@@ -325,12 +325,12 @@ describe('found on the disposable Sonarr', () => {
     const rec = await toEnd(runId);
     expect(rec.run.state).toBe('completed');
     expect(rec.attempts).toHaveLength(1);
-    expect(s.jobs.map((j) => j.downloadId)).toEqual(['nzo-old']);
+    expect(s.jobs.map((j) => j.downloadId)).toEqual([nzo('old')]);
   });
 
   it('ends without touching E when anything is grabbed for E while a download is held', async () => {
     const runId = await held();
-    s.grab('Some.Show.S01E03.720p-OTHER', content('OTHER', 9, '1:00'), [E], 'nzo-other');
+    s.grab('Some.Show.S01E03.720p-OTHER', content('OTHER', 9, '1:00'), [E], nzo('other'));
     s.jobs.at(-1)!.state = 'failed'; // It may already have left the queue; the history still says so.
     s.jobs.pop();
     await pass();
@@ -630,7 +630,7 @@ describe('the general failure table', () => {
     const { attempts } = await read(runId);
     expect(attempts[0]!.calls.filter((c) => c.kind === 'stage')).toHaveLength(2);
     expect(attempts[0]).toMatchObject({ outcome: 'failed' });
-    expect(s.jobs.map((j) => j.downloadId)).toEqual(['nzo-g2']);
+    expect(s.jobs.map((j) => j.downloadId)).toEqual([nzo('g2')]);
     expect(s.blocked).toEqual([]);
     s.refuse.clear();
     expect((await toEnd(runId)).run.state).toBe('completed');
@@ -826,11 +826,11 @@ describe('downloads', () => {
     clock += FIX_NO_PROGRESS_MS - 30 * MIN;
     await pass();
     expect((await read(runId)).attempts).toHaveLength(1);
-    expect(s.jobs.map((j) => j.downloadId)).toEqual(['nzo-g1']);
+    expect(s.jobs.map((j) => j.downloadId)).toEqual([nzo('g1')]);
     clock += 30 * MIN;
     await pass();
     expect((await read(runId)).attempts[0]).toMatchObject({ outcome: 'failed' });
-    expect(s.jobs.some((j) => j.downloadId === 'nzo-g1')).toBe(false);
+    expect(s.jobs.some((j) => j.downloadId === nzo('g1'))).toBe(false);
     expect(s.blocked).toEqual([]);
   });
 
@@ -867,7 +867,7 @@ describe('downloads', () => {
   });
 
   it('removes a stuck earlier download of the episode first, without blocking it', async () => {
-    s.grab('Some.Show.S01E03.480p-STUCK', content('STUCK', 9, '1:00'), [104], 'nzo-stuck'); // Held for another reason.
+    s.grab('Some.Show.S01E03.480p-STUCK', content('STUCK', 9, '1:00'), [104], nzo('stuck')); // Held for another reason.
     s.finish();
     const { run } = await toEnd(await press());
     expect(run.state).toBe('completed');
@@ -877,7 +877,7 @@ describe('downloads', () => {
 
   it('does not choose a stuck download again that it has just removed, however old its grab is', async () => {
     const stuck = release(1);
-    s.grab(stuck.title, stuck.content, [104], 'nzo-stuck');
+    s.grab(stuck.title, stuck.content, [104], nzo('stuck'));
     for (const h of s.history) h.date = '2026-01-01T00:00:00Z';
     s.finish();
     s.releases = [stuck, release(2, { content: content('OLD', 1_300_000, '23:03') }), release(3)];
@@ -890,9 +890,9 @@ describe('downloads', () => {
     ['holds an episode of another show too', { episodeId: 9001, seriesId: 78 }],
     ['has a part that Sonarr matched to no episode', { episodeId: undefined, seasonNumber: undefined }],
   ])('never removes a stuck download that %s', async (_, other) => {
-    s.grab('Some.Show.S01E03.480p-STUCK', content('STUCK', 9, '1:00'), [104], 'nzo-stuck');
+    s.grab('Some.Show.S01E03.480p-STUCK', content('STUCK', 9, '1:00'), [104], nzo('stuck'));
     s.finish();
-    s.alsoQueued = [{ downloadId: 'nzo-stuck', ...other }];
+    s.alsoQueued = [{ downloadId: nzo('stuck'), ...other }];
     const { run, attempts } = await toEnd(await press());
     expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('may also hold other episodes') as string });
     expect(attempts).toEqual([]);
@@ -902,7 +902,7 @@ describe('downloads', () => {
 
   it('never removes a download that was in the client before its own grab', async () => {
     const [r] = s.releases;
-    s.event('downloadFolderImported', r!.title, `nzo-${r!.guid}`, 104); // A torrent keeps its id: this one is still seeding.
+    s.event('downloadFolderImported', r!.title, nzo(r!.guid), 104); // A torrent keeps its id: this one is still seeding.
     const { run } = await toEnd(await press());
     expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('already had this release') as string });
     expect(s.jobs).toHaveLength(1);
@@ -911,7 +911,7 @@ describe('downloads', () => {
   });
 
   it('starts nothing while a copy is already coming', async () => {
-    s.grab('Some.Show.S01E03.480p-COMING', content('COMING', 9, '1:00'), [E], 'nzo-coming');
+    s.grab('Some.Show.S01E03.480p-COMING', content('COMING', 9, '1:00'), [E], nzo('coming'));
     const runId = await press();
     for (let i = 0; i < 5; i += 1) await pass();
     expect((await read(runId)).run.state).toBe('diagnosing');
@@ -921,7 +921,7 @@ describe('downloads', () => {
   it.each(['before the release is chosen', 'right before the grab'])('downloads and removes nothing beside a copy whose download was paused: %s', async (when) => {
     const runId = await press();
     if (when === 'right before the grab') await before(runId, 'grabbing');
-    s.grab('Some.Show.S01E03.480p-PAUSED', content('PAUSED', 9, '1:00'), [E], 'nzo-paused');
+    s.grab('Some.Show.S01E03.480p-PAUSED', content('PAUSED', 9, '1:00'), [E], nzo('paused'));
     s.jobs[0]!.state = 'paused';
     await pass();
     const { run } = await read(runId);
@@ -1096,11 +1096,11 @@ describe('endings (review of #1562)', () => {
     s.crash = 'unwritten';
     await pass({ maxSteps: 1, passMs: 1_000 });
     s.restart();
-    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: 'nzo-twice' });
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: nzo('twice') });
     await pass();
     const { run } = await read(runId);
     expect(run.state).toBe('not_fixed');
-    expect(run.report).toContain('nzo-g1, nzo-twice');
+    expect(run.report).toContain(`${nzo('g1')}, ${nzo('twice')}`);
     expect(s.jobs).toHaveLength(2);
   });
 
@@ -1110,11 +1110,11 @@ describe('endings (review of #1562)', () => {
     s.crash = 'unwritten';
     await pass({ maxSteps: 1, passMs: 1_000 });
     s.restart();
-    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: 'nzo-twice' });
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: nzo('twice') });
     await stopNow(runId);
     const { run } = await follow(runId);
     expect(run).toMatchObject({ state: 'stopped', ticketId: expect.any(String) as string });
-    expect(run.report).toContain('nzo-g1, nzo-twice');
+    expect(run.report).toContain(`${nzo('g1')}, ${nzo('twice')}`);
     expect(run.report).toContain('Either may still replace the current file when it finishes.');
     expect(s.asked).toEqual([]);
   });
@@ -1152,7 +1152,7 @@ describe('endings (review of #1562)', () => {
   it('takes a download out that Sonarr left in the client after the import', async () => {
     const runId = await press();
     await before(runId, 'cleaning');
-    s.grab('Some.Show.S01E03.The.Third.Story.1080p.WEB-DL-NEW1', content('NEW1', 2_000_001, '25:00'), [P], 'nzo-g1');
+    s.grab('Some.Show.S01E03.The.Third.Story.1080p.WEB-DL-NEW1', content('NEW1', 2_000_001, '25:00'), [P], nzo('g1'));
     s.finish();
     expect((await toEnd(runId)).run.state).toBe('completed');
     expect(s.jobs).toEqual([]);
@@ -1273,7 +1273,7 @@ describe('the low points of the review', () => {
     await pass({ maxSteps: 3 });
     expect((await read(runId)).attempts[0]!.calls.at(-1)!.kind).toBe('stage');
     s.put([P], { ...partial(), partOf: undefined });
-    s.event('downloadFolderImported', 'Other', 'nzo-theirs', P, { fileId: String(s.ep(P).episodeFileId) });
+    s.event('downloadFolderImported', 'Other', nzo('theirs'), P, { fileId: String(s.ep(P).episodeFileId) });
     if (when === 'its end') await stop(runId);
     const { run } = await toEnd(runId);
     expect(run.state).toBe(when === 'its end' ? 'stopped' : 'not_fixed');
@@ -1599,13 +1599,13 @@ describe('a Force Search while a download is held (D-07)', () => {
     pair();
     s.releases = [release(2, { title: 'Some.Show.S01E03E04.1080p.WEB-DL-PAIR' })];
     s.ep(105).monitored = false;
-    s.grab('Some.Show.S01E07.1080p.WEB-DL-PACK', content('PACK', 9_000_000, '25:00'), [107], 'nzo-pack');
+    s.grab('Some.Show.S01E07.1080p.WEB-DL-PACK', content('PACK', 9_000_000, '25:00'), [107], nzo('pack'));
     s.jobs[0]!.state = 'failed';
     expect((await plan(107, viewer)).state).toBe('remove_and_search');
     const runId = await press();
     await until(runId, 'downloading');
     expect((await read(runId)).run.stagingEpisodeIds).toEqual([105, 106]);
-    s.alsoQueued = [{ downloadId: 'nzo-pack', episodeId, seasonNumber: 1 }];
+    s.alsoQueued = [{ downloadId: nzo('pack'), episodeId, seasonNumber: 1 }];
     expect(await plan(107, viewer)).toMatchObject({ state: 'staff', otherRepair: true });
   });
 });
@@ -1633,18 +1633,18 @@ describe('a Fix of another episode while a download is held (OP1572)', () => {
       s.event('grabbed', `Release of ${downloadId}`, downloadId, id);
       s.event('downloadFolderImported', `Release of ${downloadId}`, downloadId, id, { fileId: String(s.ep(id).episodeFileId) });
     };
-    from(101, 'nzo-one');
-    from(201, 'nzo-two');
-    from(202, 'nzo-two');
+    from(101, nzo('one'));
+    from(201, nzo('two'));
+    from(202, nzo('two'));
   };
   const run = (o: Partial<Parameters<typeof runFixRequest>[0]>) =>
     runFixRequest({ db: t.db, arr: deps().arr, mediaItemId, requesterId: viewer, requesterIsAdmin: true, reason: 'wrong_language', ...o });
   const fixes = [
-    ['a Fix', 'nzo-one', { scope: 'episode', targetChildId: 101 }, []],
-    ['a guarded Fix', 'nzo-one', { scope: 'episode', targetChildId: 101 }, ['season_guard']],
-    ['a season Fix', 'nzo-two', { scope: 'season', seasonNumber: 2 }, []],
-    ['a guarded season Fix', 'nzo-two', { scope: 'season', seasonNumber: 2 }, ['season_guard']],
-    ['a Language Replace', 'nzo-one', { scope: 'episode', targetChildId: 101, wantedLanguage: 'eng' }, ['language_search', 'language_check']],
+    ['a Fix', nzo('one'), { scope: 'episode', targetChildId: 101 }, []],
+    ['a guarded Fix', nzo('one'), { scope: 'episode', targetChildId: 101 }, ['season_guard']],
+    ['a season Fix', nzo('two'), { scope: 'season', seasonNumber: 2 }, []],
+    ['a guarded season Fix', nzo('two'), { scope: 'season', seasonNumber: 2 }, ['season_guard']],
+    ['a Language Replace', nzo('one'), { scope: 'episode', targetChildId: 101, wantedLanguage: 'eng' }, ['language_search', 'language_check']],
   ] as const;
   const remedies = (names: readonly string[], on: boolean) => setRepairGuideRemedies({ db: t.db, actorId: null, remedies: Object.fromEntries(names.map((n) => [n, on])) } as never);
   const failedIds = () => sent('POST /history/failed/').map((x) => s.history.find((h) => h.id === Number(x.what.split('/').at(-1)))!.downloadId);
@@ -1659,11 +1659,11 @@ describe('a Fix of another episode while a download is held (OP1572)', () => {
       const [fix] = await t.db.select().from(fixRequests).where(sql`${fixRequests.id} = ${id}`);
       expect(new Set(failedIds())).toEqual(new Set([own]));
       expect(fix!.actionsTaken.filter((a) => ['search_others', 'left_out'].includes(a.step))).toEqual([]);
-      expect(JSON.stringify(fix!.actionsTaken)).not.toContain('nzo-g1');
+      expect(JSON.stringify(fix!.actionsTaken)).not.toContain(nzo('g1'));
       const searched = sent('Search').flatMap((x) => (x.body as { episodeIds?: number[] }).episodeIds ?? []);
       expect(searched.filter((e) => e === E || e === P)).toEqual([]);
       expect(sent('DELETE /queue')).toEqual([]);
-      expect(s.jobs.map((j) => j.downloadId)).toContain('nzo-g1');
+      expect(s.jobs.map((j) => j.downloadId)).toContain(nzo('g1'));
       s.sent = s.sent.filter((x) => x.what !== `DELETE /episodefile/${theirs}`);
     } finally {
       await remedies(on, false);
@@ -1733,7 +1733,7 @@ describe('the switch', () => {
     const { off, paused, passes } = await advanceEpisodeFixRuns(deps());
     expect({ off, paused, waiting: passes.map((p) => p.waiting) }).toEqual({
       off: true,
-      paused: [{ runId, state, episode: 'S01E03 · The Third Story', release: s.releases[0]!.title, downloadId: 'nzo-g1' }],
+      paused: [{ runId, state, episode: 'S01E03 · The Third Story', release: s.releases[0]!.title, downloadId: nzo('g1') }],
       waiting: ['the engine is off'],
     });
     expect((await read(runId)).run.state).toBe(state);
@@ -1816,7 +1816,7 @@ describe('the switch', () => {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /** An older job of the first release, which Sonarr no longer lists. */
-const oldJob = (id = 'nzo-old') => void s.jobs.push({ queueId: 7, downloadId: id, title: s.releases[0]!.title, file: { path: `/dl/${id}/x.mkv`, content: content('OLDER', 5, '1:00') }, sizeLeft: 0, state: 'done', agedOut: true });
+const oldJob = (id = nzo('old')) => void s.jobs.push({ queueId: 7, downloadId: id, title: s.releases[0]!.title, file: { path: `/dl/${id}/x.mkv`, content: content('OLDER', 5, '1:00') }, sizeLeft: 0, state: 'done', agedOut: true });
 /** Every pass until the run ends, or `max` of them. Downloads stay as they are. */
 async function follow(runId: string, max = 40, o: Partial<EpisodeFixEngineDeps> = {}) {
   let passes = 0;
@@ -1953,9 +1953,9 @@ describe('two download clients (N1)', () => {
     await pass({ downloadClient: empty });
     await pass({ downloadClient: empty });
     const rec = await read(runId);
-    expect(rec.attempts[0]).toMatchObject({ outcome: 'failed', downloadId: 'nzo-g1' });
+    expect(rec.attempts[0]).toMatchObject({ outcome: 'failed', downloadId: nzo('g1') });
     expect(rec.attempts[0]!.calls[0]!.result).toMatchObject({ ok: false, listed: false, client: 'SABnzbd' });
-    expect(s.jobs.some((j) => j.downloadId === 'nzo-g1')).toBe(false);
+    expect(s.jobs.some((j) => j.downloadId === nzo('g1'))).toBe(false);
   });
 });
 
@@ -1998,7 +1998,7 @@ describe('a download client that answers late', () => {
     const lists: Array<Awaited<ReturnType<typeof s.client.jobs>>> = [];
     const late = { ...s.client, jobs: async () => (lists.push(await s.client.jobs()), lists[Math.max(0, lists.length - 4)]!) };
     for (let i = 0; i < 3; i += 1) await pass({ downloadClient: late, maxSteps: 1 });
-    expect(s.jobs.some((j) => j.downloadId === 'nzo-g1')).toBe(false);
+    expect(s.jobs.some((j) => j.downloadId === nzo('g1'))).toBe(false);
     untouched();
   });
 });
@@ -2019,10 +2019,10 @@ describe('a download that nothing holds (N3)', () => {
     await before(runId, 'grabbing');
     s.recordGrabOn = [E];
     await pass({ maxSteps: 1 });
-    expect(s.removed).toEqual(['nzo-g1']);
+    expect(s.removed).toEqual([nzo('g1')]);
     expect(sent('DELETE /queue')).toEqual([]);
     const call = (await read(runId)).attempts[0]!.calls.at(-1)!;
-    expect(call).toMatchObject({ kind: 'remove_job', intent: { downloadId: 'nzo-g1', proof: 'grab' }, result: { gone: true } });
+    expect(call).toMatchObject({ kind: 'remove_job', intent: { downloadId: nzo('g1'), proof: 'grab' }, result: { gone: true } });
     s.recordGrabOn = null;
     expect((await toEnd(runId)).attempts.map((a) => a.outcome)).toEqual(['failed', 'used']);
   });
@@ -2050,7 +2050,7 @@ describe('a download that nothing holds (N3)', () => {
       for (const j of s.jobs) if (!j.busyUntil) Object.assign(j, { unlisted: false, busyUntil: new Date(from + MIN) });
     }) });
     expect(sent('DELETE /queue')).toHaveLength(1);
-    expect(s.removed).toEqual(['nzo-g1']);
+    expect(s.removed).toEqual([nzo('g1')]);
     expect(clock - from).toBeLessThan(5 * MIN);
   });
 
@@ -2065,7 +2065,7 @@ describe('a download that nothing holds (N3)', () => {
       // It tries now, the client is still busy, and Sonarr lets go of it.
       if (sec > 200 && s.refuse.delete('remove')) s.jobs.forEach((j) => (j.busyUntil = new Date(from + 5 * MIN)));
     }) });
-    expect(s.removed).toEqual(['nzo-g1']);
+    expect(s.removed).toEqual([nzo('g1')]);
     expect((await read(runId)).attempts[0]!.calls.at(-1)).toMatchObject({ kind: 'remove_job', result: { gone: true } });
   });
 
@@ -2110,13 +2110,25 @@ describe('a download that nothing holds (N3)', () => {
     untouched();
   });
 
+  it('removes a job with an id from before SABnzbd 5 as well', async () => {
+    s.idOf = (guid) => `SABnzbd_nzo_${guid}x7_k`;
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    await pass();
+    expect([s.jobs, s.removed]).toEqual([[], ['SABnzbd_nzo_g1x7_k']]);
+    s.restart();
+    s.round();
+    untouched();
+  });
+
   it('removes it when Sonarr stays away, because it would be imported when Sonarr comes back (N8)', async () => {
     const runId = await press();
     await before(runId, 'grabbing');
     s.crash = 'unwritten';
     await pass();
     expect(s.jobs).toEqual([]);
-    expect(s.removed).toEqual(['nzo-g1']);
+    expect(s.removed).toEqual([nzo('g1')]);
     s.restart();
     s.round();
     untouched();
@@ -2158,7 +2170,7 @@ describe('a download that nothing holds (N3)', () => {
       if (sec === 600) s.finish();
       expect(s.jobs).toHaveLength(1);
     }) });
-    expect([s.jobs, s.removed]).toEqual([[], ['nzo-g1']]);
+    expect([s.jobs, s.removed]).toEqual([[], [nzo('g1')]]);
     expect(last).toBeGreaterThanOrEqual(600);
     expect(last).toBeLessThan(630);
     s.restart();
@@ -2196,7 +2208,7 @@ describe('a download that nothing holds (N3)', () => {
       if (listed && sec === 3) s.jobs.forEach((j) => Object.assign(j, { agedOut: false, unlisted: false, state: 'downloading' }));
       if (listed && sec === 3) s.round();
     }) });
-    expect(s.jobs.map((j) => j.downloadId)).toEqual(['nzo-old']);
+    expect(s.jobs.map((j) => j.downloadId)).toEqual([nzo('old')]);
     if (!back) s.restart();
     s.round();
     untouched();
@@ -2206,16 +2218,16 @@ describe('a download that nothing holds (N3)', () => {
     const runId = await press({ requesterId: viewer });
     await before(runId, 'grabbing');
     s.crash = 'unwritten';
-    await pass({ ...waiting((sec) => sec === 3 && oldJob('nzo-second')) });
+    await pass({ ...waiting((sec) => sec === 3 && oldJob(nzo('second'))) });
     expect((await read(runId)).run.finishedAt).toBeNull();
     s.restart();
     const { run } = await follow(runId);
     expect(run).toMatchObject({ state: 'not_fixed', ticketId: expect.any(String) as string });
-    expect(run.outcomeReason).toContain('nzo-second');
+    expect(run.outcomeReason).toContain(nzo('second'));
     expect(run.outcomeReason).toContain('Either may still replace the current file');
     expect(run.report).toContain('The current file is still there for now, but a download that was left alone may still replace it.');
     expect(s.asked).toEqual([]);
-    expect(s.jobs.map((j) => j.downloadId).sort()).toEqual(['nzo-g1', 'nzo-second']);
+    expect(s.jobs.map((j) => j.downloadId).sort()).toEqual([nzo('g1'), nzo('second')].sort());
   });
 
   it('reads the grab again when the worker stopped between its two notes about it', async () => {
@@ -2232,8 +2244,8 @@ describe('a download that nothing holds (N3)', () => {
   it('keeps to its own download when another copy of the release lands on the episode', async () => {
     const runId = await press();
     await before(runId, 'grabbing');
-    await unheard(() => pass({ maxSteps: 1 }), () => s.event('downloadFolderImported', s.releases[0]!.title, 'nzo-other', E));
-    expect((await read(runId)).attempts[0]).toMatchObject({ downloadId: 'nzo-g1', grabbed: true });
+    await unheard(() => pass({ maxSteps: 1 }), () => s.event('downloadFolderImported', s.releases[0]!.title, nzo('other'), E));
+    expect((await read(runId)).attempts[0]).toMatchObject({ downloadId: nzo('g1'), grabbed: true });
   });
 
   it('says that Sonarr put it on the episode when the worker was gone for too long (N8)', async () => {
@@ -2360,7 +2372,7 @@ describe('a delete that the download client ignores while it unpacks (M4)', () =
     const { run } = await follow(runId);
     expect(run).toMatchObject({ state: 'superseded', ticketId: expect.any(String) as string });
     for (const text of [run.outcomeReason, run.report]) {
-      expect(text).toContain("this Fix's own download (nzo-g1)");
+      expect(text).toContain(`this Fix's own download (${nzo('g1')})`);
       expect(text).not.toContain('another way');
     }
   });
@@ -2377,7 +2389,7 @@ describe('a delete that the download client ignores while it unpacks (M4)', () =
     await stopNow(runId);
     const { run } = await follow(runId);
     expect(run.state).toBe('superseded');
-    expect(run.outcomeReason).toContain("this Fix's own download (nzo-g1)");
+    expect(run.outcomeReason).toContain(`this Fix's own download (${nzo('g1')})`);
   });
 });
 
@@ -2386,30 +2398,30 @@ describe('the folder of a finished job that was removed in the client itself (L5
     const runId = await held({ requesterId: viewer });
     s.jobs[0]!.agedOut = true;
     // A second copy of the release: the run ends for staff.
-    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: 'nzo-retry', state: 'downloading', sizeLeft: 9, agedOut: false });
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: nzo('retry'), state: 'downloading', sizeLeft: 9, agedOut: false });
     const { run } = await follow(runId, 10);
-    expect(s.removed).toEqual(['nzo-g1']);
-    expect(run.report).toContain('/dl/nzo-g1');
-    expect(run.report).not.toContain('/dl/nzo-retry');
+    expect(s.removed).toEqual([nzo('g1')]);
+    expect(run.report).toContain(`/dl/${nzo('g1')}`);
+    expect(run.report).not.toContain(`/dl/${nzo('retry')}`);
   });
 
   it('is named also when the job finished while it was being removed', async () => {
     const runId = await held({ requesterId: viewer });
     Object.assign(s.jobs[0]!, { state: 'downloading', sizeLeft: 5, agedOut: true, busyUntil: new Date(clock + 20 * MIN) });
-    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: 'nzo-retry', agedOut: false, busyUntil: undefined });
-    await follow(runId, 10, waiting(() => clock >= s.jobs[0]!.busyUntil!.getTime() && s.jobs[0]!.downloadId === 'nzo-g1' && s.finish(s.jobs[0]!.title)));
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: nzo('retry'), agedOut: false, busyUntil: undefined });
+    await follow(runId, 10, waiting(() => clock >= s.jobs[0]!.busyUntil!.getTime() && s.jobs[0]!.downloadId === nzo('g1') && s.finish(s.jobs[0]!.title)));
     const { run } = await read(runId);
-    expect(s.removed).toEqual(['nzo-g1']);
-    expect(run.report).toContain('/dl/nzo-g1');
+    expect(s.removed).toEqual([nzo('g1')]);
+    expect(run.report).toContain(`/dl/${nzo('g1')}`);
   });
 
   it('is not when the job had not finished', async () => {
     const runId = await press({ requesterId: viewer });
     await until(runId, 'downloading');
     s.jobs[0]!.agedOut = true;
-    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: 'nzo-retry', agedOut: false });
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: nzo('retry'), agedOut: false });
     const { run } = await follow(runId, 10);
-    expect(s.removed).toEqual(['nzo-g1']);
+    expect(s.removed).toEqual([nzo('g1')]);
     expect(run.report).not.toContain('/dl/');
   });
 });
@@ -2431,7 +2443,7 @@ describe('a held download that Sonarr does not list any more (N2)', () => {
     expect(s.removed).toEqual([]);
     const { run } = await follow(runId, 5);
     expect(run.state).toBe('stopped');
-    expect(s.removed).toEqual(['nzo-g1']);
+    expect(s.removed).toEqual([nzo('g1')]);
     untouched();
   });
 
@@ -2466,10 +2478,10 @@ describe('a held download that Sonarr does not list any more (N2)', () => {
     expect(filed).toHaveLength(1);
     const { run } = await read(runId);
     expect(run).toMatchObject({ finishedAt: null, ticketId: filed[0]!.id });
-    expect(run.report).toContain('nzo-g1');
+    expect(run.report).toContain(nzo('g1'));
     expect(run.report).toContain('SABnzbd');
     // The job is still there, so its folder is not left over yet.
-    expect((await read(runId)).attempts[0]!.calls.some((c) => c.result?.gone === false && c.result.folder === '/dl/nzo-g1')).toBe(true);
+    expect((await read(runId)).attempts[0]!.calls.some((c) => c.result?.gone === false && c.result.folder === `/dl/${nzo('g1')}`)).toBe(true);
     expect(run.report).not.toContain('Left on the download disk');
     expect(await t.db.select().from(ticketReplies)).toEqual([]);
     // Once it is gone the run ends, and says so on the same ticket.
@@ -2559,7 +2571,7 @@ describe('a run past its end (N4)', () => {
     clock += 26 * 60 * MIN;
     await pass();
     const { run } = await read(runId);
-    expect(run).toMatchObject({ finishedAt: null, ticketId: null, report: expect.stringContaining('nzo-g1') as string });
+    expect(run).toMatchObject({ finishedAt: null, ticketId: null, report: expect.stringContaining(nzo('g1')) as string });
     expect(await t.db.select().from(tickets)).toEqual([]);
   });
 });
@@ -2680,7 +2692,7 @@ describe('the low points of the second review', () => {
 
 describe('another download that may land on the episode or the spare one (edge cases of #1562)', () => {
   /** Somebody sends one; its name says the episodes. */
-  const send = (episodes: number[], id = 'nzo-theirs') =>
+  const send = (episodes: number[], id = nzo('theirs')) =>
     s.grab(`Some.Show.S01${episodes.map((n) => `E0${n - 100}`).join('')}.720p-THEIRS`, content('THEIRS', 9_000, '1:00'), episodes, id);
   const kinds = async (runId: string) => (await read(runId)).attempts.flatMap((a) => a.calls.map((c) => c.kind));
   /** Passes until the run has ended, with every download as it is. */
@@ -2688,7 +2700,7 @@ describe('another download that may land on the episode or the spare one (edge c
     for (let n = 0; n < max && !(await read(runId)).run.finishedAt; n += 1) await pass();
     return (await read(runId)).run;
   };
-  const onlyTheirs = () => expect(s.jobs.map((j) => j.downloadId)).toEqual(['nzo-theirs']);
+  const onlyTheirs = () => expect(s.jobs.map((j) => j.downloadId)).toEqual([nzo('theirs')]);
   /** The next time the run asks for `what`, this happens right after Sonarr's answer. */
   const after = (what: string, then: () => void) => {
     const real = s.fetch;
@@ -2730,7 +2742,7 @@ describe('another download that may land on the episode or the spare one (edge c
       send(on);
       await pass();
       const { run } = await read(runId);
-      expect(run).toMatchObject({ state: 'not_fixed', report: expect.stringContaining('nzo-theirs') as string });
+      expect(run).toMatchObject({ state: 'not_fixed', report: expect.stringContaining(nzo('theirs')) as string });
       onlyTheirs();
       untouched();
     },
@@ -2747,7 +2759,7 @@ describe('another download that may land on the episode or the spare one (edge c
 
   it('is seen when Sonarr matched it to no episode of the season of the spare one', async () => {
     const runId = await held();
-    s.grab('Some Show pack', content('THEIRS', 9_000, '1:00'), [], 'nzo-theirs');
+    s.grab('Some Show pack', content('THEIRS', 9_000, '1:00'), [], nzo('theirs'));
     await pass();
     expect((await read(runId)).run.state).toBe('not_fixed');
     untouched();
@@ -2757,7 +2769,7 @@ describe('another download that may land on the episode or the spare one (edge c
     const runId = await press();
     await before(runId, 'exchanging');
     send(on);
-    expect(await ends(runId)).toMatchObject({ state: 'not_fixed', report: expect.stringContaining('nzo-theirs') as string });
+    expect(await ends(runId)).toMatchObject({ state: 'not_fixed', report: expect.stringContaining(nzo('theirs')) as string });
     expect(swaps()).toEqual([]);
     onlyTheirs();
     untouched();
@@ -2782,7 +2794,7 @@ describe('another download that may land on the episode or the spare one (edge c
     send(on);
     const run = await ends(runId);
     expect((await kinds(runId)).filter((k) => /exchange|undo/.test(k))).toEqual(['exchange', 'undo']);
-    expect(run).toMatchObject({ state: 'not_fixed', report: expect.stringContaining('nzo-theirs') as string });
+    expect(run).toMatchObject({ state: 'not_fixed', report: expect.stringContaining(nzo('theirs')) as string });
     onlyTheirs();
     untouched();
   });
@@ -2791,11 +2803,11 @@ describe('another download that may land on the episode or the spare one (edge c
     const runId = await press();
     await before(runId, 'cleaning');
     send([E]);
-    for (let i = 0; i < 8; i += 1) expect((await pass())?.waiting).toContain('nzo-theirs');
+    for (let i = 0; i < 8; i += 1) expect((await pass())?.waiting).toContain(nzo('theirs'));
     expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
     // The folder is not scanned again on every pass for that.
     expect((await kinds(runId)).filter((k) => k === 'rescan')).toHaveLength(1);
-    s.jobs = s.jobs.filter((j) => j.downloadId !== 'nzo-theirs');
+    s.jobs = s.jobs.filter((j) => j.downloadId !== nzo('theirs'));
     clock += 10 * MIN;
     expect((await toEnd(runId)).run.state).toBe('completed');
     expect(s.onDisk('OLD')).toEqual([]);
@@ -2807,7 +2819,7 @@ describe('another download that may land on the episode or the spare one (edge c
     send([E]);
     for (let i = 0; i < 1_000 && !(await read(runId)).run.finishedAt; i += 1) await pass();
     const { run } = await read(runId);
-    expect(run).toMatchObject({ state: 'needs_staff', outcomeReason: expect.stringContaining('nzo-theirs') as string });
+    expect(run).toMatchObject({ state: 'needs_staff', outcomeReason: expect.stringContaining(nzo('theirs')) as string });
     expect(clock - run.createdAt.getTime()).toBeGreaterThan(FIX_CLEANING_MS);
     expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
   });
@@ -2817,7 +2829,7 @@ describe('another download that may land on the episode or the spare one (edge c
     await before(runId, 'cleaning');
     send([E, P]);
     await pass();
-    expect((await read(runId)).run).toMatchObject({ state: 'needs_staff', outcomeReason: expect.stringContaining('nzo-theirs') as string });
+    expect((await read(runId)).run).toMatchObject({ state: 'needs_staff', outcomeReason: expect.stringContaining(nzo('theirs')) as string });
     expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
   });
 

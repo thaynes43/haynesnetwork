@@ -10,6 +10,7 @@
 // clear-on-success / trip-on-429). The `@hnet/goodreads` client itself stays dumb (no DB) —
 // classification here is STRUCTURAL (status + body text), so this package gains no new dependency.
 import { gbQuotaState, type DbClient } from '@hnet/db';
+import type { GbHitNaming } from '@hnet/goodreads';
 import { eq, isNotNull, or } from 'drizzle-orm';
 import { inTransaction, resolveDb } from './db-client';
 import { consoleDomainLogger, type DomainLogger } from './domain-logger';
@@ -222,6 +223,8 @@ export interface GbQuotaGuardedResolver<T extends { volumeId: string }> {
     author?: string | null;
     /** Issue #719 — restrict the resolve to one language (the English-edition lookup). */
     language?: string | null;
+    /** OP1567 — the caller's identity check, applied in the language-restricted walk only. */
+    accept?: (hit: GbHitNaming) => boolean;
   }): Promise<T | null>;
 }
 
@@ -244,7 +247,14 @@ export type GuardedGbResolveResult<T extends { volumeId: string }> =
 export async function guardedGbResolve<T extends { volumeId: string }>(input: {
   db?: DbClient;
   gb: GbQuotaGuardedResolver<T>;
-  query: { confirmComic?: boolean; isbn?: string | null; title: string; author?: string | null; language?: string | null };
+  query: {
+    confirmComic?: boolean;
+    isbn?: string | null;
+    title: string;
+    author?: string | null;
+    language?: string | null;
+    accept?: (hit: GbHitNaming) => boolean;
+  };
   now?: Date;
   /** The estate consumer making this call — carried onto the `gb_quota_trip` log line (issue #674). */
   consumer?: GbConsumer;
