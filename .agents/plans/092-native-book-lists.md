@@ -1,7 +1,7 @@
 # PLAN-092: Native book lists (OP1504)
 
 - **Status:** Installed 2026-12-28 in v0.129.0. Personal acceptance is open. Execution: `haynesnetwork-1228-174752`.
-- **Design:** ADR-127, DESIGN-056. Coordinator: `haynesnetwork-1225-134723`. The tracker item is OP1504; progress and evidence live there.
+- **Design:** ADR-127, ADR-128 (a request looks for both formats, 2026-12-29), DESIGN-056. Coordinator: `haynesnetwork-1225-134723`. The tracker item is OP1504; progress and evidence live there.
 
 | Slice | Scope | Depends on |
 |---|---|---|
@@ -40,9 +40,18 @@ S3 also closes a gap found on 2026-12-28: a Kavita series holding several books 
 
 ### Still open
 
-- **Personal acceptance.** Nobody has signed in and used the live page yet. Check: search, save, reload, ask for one format, then see it move on after the hourly run (:41).
+- **Personal acceptance.** Nobody has signed in and used the live page yet. Check: search, save, reload, request the book, then see both formats move on after the hourly run (:41). Since ADR-128 the page has one Request book button per book (see below).
 - **Ebooks, OP1539.** The app has read nothing from Kavita since 2026-12-19, because Kavita 0.9.2.0 refuses the admin password. Ebooks added since then do not match, and an ebook request cannot turn to "In your library". Audiobooks are not affected. The sign-in choice is with the owner.
 - **Who sees it.** The page sits behind the `integrations` section. Opening it to more roles is the owner's decision.
+
+## Both formats, one row per book (ADR-128, 2026-12-29)
+
+Owner ruling, 2026-12-29: "We should always look for both regardless of what is requested that's how we built haynetwork already". It supersedes ADR-127 C-04's one-format part and the S3 brief's "request the audiobook only" check below.
+
+- **Server.** `requestListBook({ userId, workKey })` makes both rows in one transaction and returns them; the API's `request` takes `{ workKey }` and ignores a `format` an older open page still sends. The hourly pass first adds the missing format to any one-format list request (`fillListRequestTwins`, `list_twin_minted`, nothing beside a parked row), and a twin reuses its other format's LazyLibrarian book when it still matches the work, so a press costs one Google Books lookup, one `addBook`, a `queueBook` per format and one `searchBook`. No migration.
+- **Page.** One "Request book" per book in Find and My lists, the two formats' states side by side, and the line on what a press does; My requests is one row per book, newest first request first, with no buttons. DESIGN-056 D-04 to D-06, D-08, D-09; PRD R-273; glossary T-351.
+- **Rollout.** Old pages keep working (a `format` is accepted and ignored). An older pod during the rollout can still make one-format rows; the next pass adds their twins. Live rows from v0.129.x, if any, get their twins at the first run after release.
+- **Open check, not changed here.** Format pairing is out of this change's scope. Its want check reads only `pairing` rows (and its id reuse only `goodreads` and `pairing`), so once a list request's ebook lands in the library, pairing may add its own audiobook want beside the list's open audiobook row. That was already possible for a one-format list request before ADR-128; whether it doubles a queue or a search should be checked before the next pairing change.
 
 ## State at the 2026-12-25 pause (historical)
 
@@ -86,7 +95,7 @@ digest `sha256:266b93c7…`. Web 3/3, all 26 CronJob templates on it, no older p
 
 Owner decision, not blocking: the pages sit behind the `integrations` section, so only roles that have it will see them.
 
-## S3 brief
+## S3 brief (historical; ADR-128 replaced its one-format request)
 
 Router, pages, hub card and e2e (D-06, D-07, D-08). Check their real signatures in @hnet/domain before you start. As announced:
 - searchBooks({db,client,query,now?,sleep?}), openLibraryCoverUrl; client from @hnet/openlibrary, resolved in the tRPC context like the other clients.
