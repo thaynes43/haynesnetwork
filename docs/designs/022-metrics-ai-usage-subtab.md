@@ -1,7 +1,7 @@
 # DESIGN-022: Metrics → AI usage sub-tab (Open WebUI)
 
 - **Status:** Accepted
-- **Last updated:** 2026-07-10
+- **Last updated:** 2026-12-29 (D-06: Open WebUI 0.14.3 chat shape, OpenProject #1577)
 - **Satisfies:** PRD-001 R-141, R-142, R-143; governed by ADR-044 (AI usage ingestion + level-gated
   attribution), ADR-037 (Metrics level model), ADR-015 (reflow-free interaction).
 
@@ -39,7 +39,8 @@ it on a bounded cadence. READ-ONLY against OWUI (ADR-044 C-04).
 - `GET /api/v1/chats/all/db` → every chat: `{ id, user_id, title, created_at, updated_at, archived,
   chat:{ models, messages:[{ role, model?, timestamp, content, files?:[{type,url}], usage? }] } }`.
   `created_at`/`updated_at` are epoch seconds; assistant `usage` carries `total_tokens` +
-  `total_duration` (ns).
+  `total_duration` (ns). (2026-12-29: Open WebUI 0.14.3 no longer sends `messages`; which messages are
+  read, in both versions, is D-06.)
 - `GET /api/v1/users/` → `{ users:[{ id, name, email, role, … }] }` (a bare array is tolerated).
 - **Image generation** = an assistant-role message file of `type === 'image'`. Only assistant files
   count, so user uploads (user-role files) never inflate the number. `total_duration_ms` = summed
@@ -72,6 +73,40 @@ Gated by the Metrics section visibility (`metricsProcedure`); input `{ range?: '
 - A `synced_at` freshness footnote. Bounded 60s poll, paused when the tab is hidden/inactive; dims in
   place via `placeholderData`.
 
+### D-06 — the counted messages across Open WebUI 0.7.2 and 0.14.3 (2026-12-29, OpenProject #1577)
+
+Open WebUI 0.14.3 (haynes-ops PR 5613) keeps messages in its own `chat_message` table. For
+`GET /api/v1/chats/all/db` it rebuilds only `chat.history` from them, `{ currentId, messages:{ [id]:{ id,
+parentId, role, model?, timestamp, content, files?, usage? } } }`, and no longer sends `chat.messages`.
+0.7.2 sends both: `history.messages` holds every branch (answers regenerated away, edited questions and
+their answers), `messages` only the current branch. Verified in the 0.14.3 source: routers `chats.py`
+(`/all/db`), models `chats.py` (`_with_histories`), models `chat_messages.py` (the message shape), and
+migration `5e7a2c9d4b13` (it moves every history message with its `parentId`, `files` and original `usage`,
+and keeps `currentId`).
+
+- **What counts is the current branch**, the conversation the person sees, as before: the `messages` list
+  was only that branch, and nothing in ADR-044 or this design counts abandoned branches. The sync reads
+  it from `history`: from `currentId` up through each `parentId` to the first message, first message
+  first (the primary-model tie-break keeps the same order). So the counts of one and the same chat do not
+  change when the field disappears.
+- **Order of sources.** `history.messages` when it holds messages. If its `currentId` names no message, the
+  `messages` list when the chat has one (0.7.2), else Open WebUI's own fallback, the newest leaf (its
+  migration `9a1b2c3d4e5f`). An id stored with the `<chatId>-` row prefix is accepted. A parent loop ends
+  the walk. An empty `history.messages` is a chat with no messages, counted as zero, unless a `messages`
+  list holds some.
+- **Neither field present** (a shape this sync does not know): the chat is left out of the upsert, so its
+  stored row, counts included, stays as it was. It is an error for that chat: logged with its id and
+  returned as `aiUsageChatErrors` in the run's report. A missing field is never written as zero. If chats
+  came back and none had a field, the run fails (`aiUsageError`, nonzero exit), so a further format change
+  shows in the CronJob history.
+- **A parity check on live 0.7.2 data.** While both fields are present, the sync also totals the `messages`
+  list. A chat whose totals differ from its history branch is counted from history and reported:
+  `aiUsageBranchMismatches` in the report, a warning with up to 20 chat ids in the log. Zero on the live
+  instance before the upgrade shows the switch moves no numbers.
+- Unchanged: the image-generation heuristic (D-03), the users read, the upsert (D-01), and no write to Open
+  WebUI. Out of scope: rows of chats Open WebUI no longer lists (0.14.3 keeps shared copies in their own
+  table, so they leave `/all/db`); the mirror never deleted rows and still does not.
+
 ## Alternatives considered
 
 Per-message-grain rows (finer, but chat-message arrays are edited/regenerated in OWUI, making idempotent
@@ -84,12 +119,20 @@ per-chat mirror carries enough for both the aggregate trend and the admin attrib
 - **Unit (domain)** — `syncAiUsage` upsert idempotency + attribution; `getAiUsage` level seam
   (limited omits `byUser`/`byModel`/`activeUsers`; full includes) + range windowing.
 - **Unit (sync)** — the OWUI normalizer: the image-gen heuristic (assistant-only), ns→ms duration, model
-  union/primary, tolerant users-endpoint shape, best-effort user degrade, api-key config error.
+  union/primary, tolerant users-endpoint shape, best-effort user degrade, api-key config error. D-06: the
+  0.7.2 and 0.14.3 shapes give one chat the same counts, a branched chat counts only its current branch,
+  an empty chat counts zero, a chat with neither field yields no row and an error, the fallbacks
+  (`currentId` missing, prefixed, a parent loop) and the mismatch report
+  (`packages/sync/__tests__/openwebui.test.ts`).
+- **Mode (sync, Postgres)** — `ai-usage-sync` keeps a branched chat's stored counts across the switch from
+  the 0.7.2 to the 0.14.3 shape, keeps the stored counts of a chat with neither field and reports it, and
+  fails the run when no chat has one (`packages/sync/__tests__/ai-usage-sync-mode.test.ts`).
 - **tRPC** — `metrics.aiUsage` returns full detail to an admin, aggregate-only to a limited member, and
   FORBIDDEN when the section is disabled (`packages/api/__tests__/metrics.test.ts`).
 - **Migration** — `ai_usage_chats` columns/indexes + the `sync_runs.run_kind` CHECK relax.
 - **e2e** — a stub OWUI usage API (mirrors the *arr stubs) + the `ai-usage-sync` seed; the AI tab renders
-  real counts; screenshots at desktop + 390px (admin + member personas).
+  real counts; screenshots at desktop + 390px (admin + member personas). Its chats use all three shapes
+  (D-06): a bare list, 0.7.2 with an abandoned image answer that must not count, and 0.14.3.
 
 ## Open questions
 

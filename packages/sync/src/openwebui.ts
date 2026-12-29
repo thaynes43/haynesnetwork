@@ -2,10 +2,13 @@
 // `ai-usage-sync` mode uses. READ-ONLY by construction: only GETs OWUI's admin endpoints with the
 // api-key bearer; it never mutates Open WebUI (CLAUDE.md rule 4 discipline for a non-*arr source).
 //
-// The two endpoints (verified against the running instance, OWUI 0.7.2):
+// The two endpoints (verified against the running instance, OWUI 0.7.2, and the 0.14.3 source):
 //   • GET /api/v1/chats/all/db — every chat: { id, user_id, title, created_at, updated_at, archived,
-//     chat:{ models:[…], messages:[{ role, model?, timestamp, content, files?:[{type,url}], usage? }] } }.
-//     created_at/updated_at are epoch SECONDS.
+//     chat:{ models:[…], history:{ currentId, messages:{ [id]:{ id, parentId, role, model?, timestamp,
+//     content, files?:[{type,url}], usage? } } }, messages?:[…] } }. created_at/updated_at are epoch SECONDS.
+//     0.7.2 sends both `history.messages` (every branch: regenerated and edited answers too) and `messages`
+//     (the current branch only). 0.14.3 keeps messages in its own `chat_message` table and rebuilds only
+//     `history` for this response; `messages` is gone (DESIGN-022 D-06).
 //   • GET /api/v1/users/       — { users:[{ id, name, email, role, … }] } (admin list; used to attribute
 //     each chat's user_id to a name/email/role — surfaced only at the `full`/admin metrics level).
 //
@@ -14,6 +17,12 @@
 // such entry. Only assistant-role messages are counted, so a user IMAGE UPLOAD (which attaches to a
 // user-role message) is never miscounted as a generation. Verified: 27/27 observed image file entries
 // were on assistant messages.
+//
+// WHICH MESSAGES COUNT (DESIGN-022 D-06): the chat's CURRENT BRANCH, the conversation as the person
+// sees it, never the abandoned branches. It is read from `history`: from `currentId` up through each
+// `parentId` to the first message. That is the same list 0.7.2 sends as `messages`, so a chat's counts do
+// not move when Open WebUI drops that field. A chat with neither field is left out (its stored row is
+// kept) and reported as an error for that chat: a missing field is never counted as zero messages.
 import type { AiUsageChatInput, AiUsageUserInput } from '@hnet/domain';
 
 /** In-cluster default (the OWUI service DNS); overridable via OPENWEBUI_URL. */
@@ -37,12 +46,21 @@ export interface OpenWebUiClientConfig {
 
 // ── Raw OWUI wire shapes (only the fields we read) ────────────────────────────────────────────────
 interface RawOwuiMessage {
+  id?: string;
+  /** The message this one answers or follows; null/absent on the first message (the root). */
+  parentId?: string | null;
   role?: string;
   model?: string;
   content?: string;
   timestamp?: number;
   files?: Array<{ type?: string; url?: string } | null> | null;
   usage?: { total_tokens?: number; total_duration?: number } | null;
+}
+interface RawOwuiHistory {
+  /** The leaf of the branch the person sees. */
+  currentId?: string | null;
+  /** Every message of every branch, keyed by message id. */
+  messages?: Record<string, RawOwuiMessage | null> | null;
 }
 interface RawOwuiChat {
   id?: string;
@@ -51,7 +69,12 @@ interface RawOwuiChat {
   created_at?: number;
   updated_at?: number;
   archived?: boolean;
-  chat?: { models?: string[] | null; messages?: RawOwuiMessage[] | null } | null;
+  chat?: {
+    models?: string[] | null;
+    history?: RawOwuiHistory | null;
+    /** 0.7.2 only: the current branch as a list. */
+    messages?: RawOwuiMessage[] | null;
+  } | null;
 }
 interface RawOwuiUser {
   id?: string;
@@ -122,15 +145,113 @@ function secondsToDate(seconds: number | undefined, fallback: Date): Date {
   return new Date(seconds * 1000);
 }
 
-/**
- * Reduce one raw OWUI chat to the aggregates the mirror stores (the image-gen heuristic + duration/token
- * sums). Skips a chat with no id (returns null). `primaryModel` = the most-used assistant model, else the
- * chat's first declared model.
- */
-export function normalizeOwuiChat(raw: RawOwuiChat, now: Date = new Date()): AiUsageChatInput | null {
-  if (!raw.id || typeof raw.id !== 'string') return null;
-  const messages = Array.isArray(raw.chat?.messages) ? raw.chat!.messages! : [];
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
+/** Where a chat's counted messages came from. */
+export type OwuiMessageSource = 'history' | 'messages';
+
+export interface OwuiChatMessages {
+  source: OwuiMessageSource;
+  /** The current branch, first message first. */
+  messages: RawOwuiMessage[];
+}
+
+/** Look a message id up in the history map; tolerates an id stored with the `<chatId>-` row prefix. */
+function historyKey(
+  map: Record<string, RawOwuiMessage | null>,
+  id: unknown,
+  chatId: string,
+): string | null {
+  if (typeof id !== 'string' || !id) return null;
+  if (Object.hasOwn(map, id)) return id;
+  const prefix = `${chatId}-`;
+  if (id.startsWith(prefix) && Object.hasOwn(map, id.slice(prefix.length)))
+    return id.slice(prefix.length);
+  return null;
+}
+
+/** The branch ending at `leafId`, first message first. Stops at a missing parent or a parent loop. */
+function branchTo(
+  map: Record<string, RawOwuiMessage | null>,
+  leafId: string,
+  chatId: string,
+): RawOwuiMessage[] {
+  const branch: RawOwuiMessage[] = [];
+  const seen = new Set<string>();
+  let key: string | null = leafId;
+  while (key !== null && !seen.has(key)) {
+    seen.add(key);
+    const message: RawOwuiMessage | null | undefined = map[key];
+    if (!isRecord(message)) break;
+    branch.push(message);
+    key = historyKey(map, message.parentId, chatId);
+  }
+  return branch.reverse();
+}
+
+/** Open WebUI's own choice when `currentId` is missing (its migration 9a1b2c3d4e5f): the newest leaf. */
+function newestLeaf(map: Record<string, RawOwuiMessage | null>, chatId: string): string | null {
+  const keys = Object.keys(map).filter((k) => isRecord(map[k]));
+  if (keys.length === 0) return null;
+  const parents = new Set<string>();
+  for (const k of keys) {
+    const parent = historyKey(map, map[k]!.parentId, chatId);
+    if (parent !== null) parents.add(parent);
+  }
+  const leaves = keys.filter((k) => !parents.has(k));
+  const pool = leaves.length > 0 ? leaves : keys;
+  const time = (k: string): number => {
+    const t = map[k]!.timestamp;
+    return typeof t === 'number' && Number.isFinite(t) ? t : 0;
+  };
+  // The first of equals wins (Python's max does the same), so the choice is stable.
+  return pool.reduce((best, k) => (time(k) > time(best) ? k : best));
+}
+
+/**
+ * DESIGN-022 D-06 — the messages to count for one chat: its CURRENT BRANCH, first message first.
+ *
+ * `history.messages` is used when it holds messages: the branch runs from `history.currentId` up through
+ * each `parentId`. When `currentId` does not name a message, the legacy `messages` list is used if the chat
+ * has one (0.7.2), else Open WebUI's own fallback, the newest leaf. An empty `history.messages` is a chat
+ * with no messages yet, unless a legacy list holds some. Returns null when the chat has neither field
+ * (a shape this client does not know): the caller must keep what it stored, never count zero.
+ */
+export function owuiChatMessages(raw: RawOwuiChat): OwuiChatMessages | null {
+  const chat = isRecord(raw.chat) ? raw.chat : null;
+  if (chat === null) return null;
+  const chatId = typeof raw.id === 'string' ? raw.id : '';
+  const list = Array.isArray(chat.messages) ? chat.messages : null;
+  const history = isRecord(chat.history) ? (chat.history as RawOwuiHistory) : null;
+  const map =
+    history !== null && isRecord(history.messages)
+      ? (history.messages as Record<string, RawOwuiMessage | null>)
+      : null;
+
+  if (map !== null && Object.keys(map).length > 0) {
+    const current = historyKey(map, history!.currentId, chatId);
+    if (current !== null) return { source: 'history', messages: branchTo(map, current, chatId) };
+    if (list !== null) return { source: 'messages', messages: list };
+    const leaf = newestLeaf(map, chatId);
+    return { source: 'history', messages: leaf === null ? [] : branchTo(map, leaf, chatId) };
+  }
+  if (list !== null) return { source: 'messages', messages: list };
+  if (map !== null) return { source: 'history', messages: [] };
+  return null;
+}
+
+interface MessageTotals {
+  messageCount: number;
+  imageCount: number;
+  totalTokens: number;
+  totalDurationNs: number;
+  /** Assistant model → assistant messages, in first-use order (the primary-model tie-break). */
+  modelCounts: Map<string, number>;
+}
+
+function totalsOf(messages: ReadonlyArray<RawOwuiMessage | null>): MessageTotals {
   const modelCounts = new Map<string, number>();
   let imageCount = 0;
   let totalTokens = 0;
@@ -152,17 +273,55 @@ export function normalizeOwuiChat(raw: RawOwuiChat, now: Date = new Date()): AiU
       }
     }
   }
+  return { messageCount: messages.length, imageCount, totalTokens, totalDurationNs, modelCounts };
+}
+
+/** Why a chat was left out of this cycle's upsert (its stored row stays as it is). */
+export type OwuiChatProblem = 'no-messages-field';
+
+export type OwuiChatParse =
+  | {
+      ok: true;
+      chat: AiUsageChatInput;
+      source: OwuiMessageSource;
+      /** 0.7.2 only: the history's current branch and the `messages` list give different totals. */
+      branchMismatch: boolean;
+    }
+  | { ok: false; owuiChatId: string | null; problem: 'no-id' | OwuiChatProblem };
+
+/**
+ * Reduce one raw OWUI chat to the aggregates the mirror stores (the image-gen heuristic + duration/token
+ * sums over the current branch, D-06). A chat with no id, or with neither `history.messages` nor
+ * `messages`, is not ok: it yields no row. `primaryModel` = the most-used assistant model, else the
+ * chat's first declared model.
+ */
+export function parseOwuiChat(raw: RawOwuiChat, now: Date = new Date()): OwuiChatParse {
+  if (!raw.id || typeof raw.id !== 'string')
+    return { ok: false, owuiChatId: null, problem: 'no-id' };
+  const read = owuiChatMessages(raw);
+  if (read === null) return { ok: false, owuiChatId: raw.id, problem: 'no-messages-field' };
+
+  const totals = totalsOf(read.messages);
+  let branchMismatch = false;
+  if (read.source === 'history' && Array.isArray(raw.chat?.messages)) {
+    const legacy = totalsOf(raw.chat!.messages!);
+    branchMismatch =
+      legacy.messageCount !== totals.messageCount ||
+      legacy.imageCount !== totals.imageCount ||
+      legacy.totalTokens !== totals.totalTokens ||
+      legacy.totalDurationNs !== totals.totalDurationNs;
+  }
 
   // Distinct models: the chat's declared list ∪ the per-assistant-message models.
   const declared = Array.isArray(raw.chat?.models)
     ? raw.chat!.models!.filter((x): x is string => typeof x === 'string' && x.length > 0)
     : [];
-  const models = Array.from(new Set([...declared, ...modelCounts.keys()]));
+  const models = Array.from(new Set([...declared, ...totals.modelCounts.keys()]));
 
   // Primary = the most-used assistant model; else the first declared model; else null.
   let primaryModel: string | null = declared[0] ?? null;
   let best = -1;
-  for (const [model, n] of modelCounts) {
+  for (const [model, n] of totals.modelCounts) {
     if (n > best) {
       best = n;
       primaryModel = model;
@@ -173,19 +332,33 @@ export function normalizeOwuiChat(raw: RawOwuiChat, now: Date = new Date()): AiU
   const updatedAt = secondsToDate(raw.updated_at, createdAt);
 
   return {
-    owuiChatId: raw.id,
-    owuiUserId: typeof raw.user_id === 'string' ? raw.user_id : '',
-    title: typeof raw.title === 'string' ? raw.title : null,
-    models,
-    primaryModel,
-    messageCount: messages.length,
-    imageCount,
-    totalTokens,
-    totalDurationMs: Math.round(totalDurationNs / 1_000_000),
-    chatCreatedAt: createdAt,
-    chatUpdatedAt: updatedAt,
-    archived: raw.archived === true,
+    ok: true,
+    source: read.source,
+    branchMismatch,
+    chat: {
+      owuiChatId: raw.id,
+      owuiUserId: typeof raw.user_id === 'string' ? raw.user_id : '',
+      title: typeof raw.title === 'string' ? raw.title : null,
+      models,
+      primaryModel,
+      messageCount: totals.messageCount,
+      imageCount: totals.imageCount,
+      totalTokens: totals.totalTokens,
+      totalDurationMs: Math.round(totals.totalDurationNs / 1_000_000),
+      chatCreatedAt: createdAt,
+      chatUpdatedAt: updatedAt,
+      archived: raw.archived === true,
+    },
   };
+}
+
+/** The mirror row for one raw chat, or null when it yields none (no id, or no messages field). */
+export function normalizeOwuiChat(
+  raw: RawOwuiChat,
+  now: Date = new Date(),
+): AiUsageChatInput | null {
+  const parsed = parseOwuiChat(raw, now);
+  return parsed.ok ? parsed.chat : null;
 }
 
 export function normalizeOwuiUser(raw: RawOwuiUser): AiUsageUserInput | null {
@@ -201,6 +374,11 @@ export function normalizeOwuiUser(raw: RawOwuiUser): AiUsageUserInput | null {
 export interface OwuiUsageFetch {
   chats: AiUsageChatInput[];
   users: AiUsageUserInput[];
+  /** Chats left out of this cycle's upsert, each an error for that chat: its stored row (counts included)
+   *  is kept as it is. A chat with no id is not listed (it has nothing to key a row on). */
+  chatErrors: Array<{ owuiChatId: string; problem: OwuiChatProblem }>;
+  /** 0.7.2 only: chats whose history branch and `messages` list disagree (counted from history). */
+  branchMismatches: string[];
 }
 
 /** Fetch + normalize the OWUI usage snapshot (chats + users) the `ai-usage-sync` mode hands to the
@@ -217,11 +395,21 @@ export async function fetchOwuiUsage(
   } catch {
     rawUsers = []; // attribution unavailable this cycle — chats still sync
   }
-  const chats = rawChats
-    .map((c) => normalizeOwuiChat(c, now))
-    .filter((c): c is AiUsageChatInput => c !== null);
+  const chats: AiUsageChatInput[] = [];
+  const chatErrors: OwuiUsageFetch['chatErrors'] = [];
+  const branchMismatches: string[] = [];
+  for (const raw of rawChats) {
+    if (!raw || typeof raw !== 'object') continue;
+    const parsed = parseOwuiChat(raw, now);
+    if (parsed.ok) {
+      chats.push(parsed.chat);
+      if (parsed.branchMismatch) branchMismatches.push(parsed.chat.owuiChatId);
+    } else if (parsed.problem !== 'no-id' && parsed.owuiChatId !== null) {
+      chatErrors.push({ owuiChatId: parsed.owuiChatId, problem: parsed.problem });
+    }
+  }
   const users = rawUsers
     .map((u) => normalizeOwuiUser(u))
     .filter((u): u is AiUsageUserInput => u !== null);
-  return { chats, users };
+  return { chats, users, chatErrors, branchMismatches };
 }

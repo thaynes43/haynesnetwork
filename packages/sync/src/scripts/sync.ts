@@ -930,6 +930,10 @@ async function main(): Promise<number> {
     ...(report.posterGuardError !== undefined ? { posterGuardError: report.posterGuardError } : {}),
     ...(report.aiUsage ? { aiUsage: report.aiUsage } : {}),
     ...(report.aiUsageError !== undefined ? { aiUsageError: report.aiUsageError } : {}),
+    ...(report.aiUsageChatErrors ? { aiUsageChatErrors: report.aiUsageChatErrors } : {}),
+    ...(report.aiUsageBranchMismatches !== undefined
+      ? { aiUsageBranchMismatches: report.aiUsageBranchMismatches }
+      : {}),
     ...(report.plexMatch
       ? {
           plexMatch: {
