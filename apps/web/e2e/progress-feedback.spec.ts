@@ -278,8 +278,15 @@ test.describe('live *arr action feedback (ADR-028 / PLAN-015)', () => {
         await expect(row.getByRole('button', { name: 'Fix' })).toBeVisible({ timeout: 20_000 });
       } else {
         await expect(row.locator('.phase-chip')).toHaveText(search.chip, { timeout: 20_000 });
-        await expect(row.getByTestId('held-fix-note')).toBeVisible();
-        await expect(row.getByTestId('held-fix-note')).toContainText('A new copy may still arrive, so check back later.');
+        // The sentence comes with the first load after the server has saved the end (its checks run at 1, 8, 30 and 75 seconds).
+        const note = row.getByTestId('held-fix-note');
+        await expect(async () => {
+          await page.reload();
+          await expandSeason(page, 'Season 1');
+          await expect(note).toBeVisible({ timeout: 4_000 });
+        }).toPass({ timeout: 90_000, intervals: [5_000] });
+        await expect(note).toContainText('A new copy may still arrive, so check back later.');
+        await expect(row.locator('.phase-chip')).toHaveText(search.chip, { timeout: 20_000 });
         await expect(row.getByRole('button')).toHaveCount(0);
         const second = await page.request.post('/api/trpc/fix.create', {
           data: { mediaItemId, targetChildId: search.episodeId, reason: 'wont_play_corrupt' },
