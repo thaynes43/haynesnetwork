@@ -20,6 +20,7 @@ import {
 import {
   booksActivityBundleFromEnv,
   buildArrActivityAdapter,
+  readFixRunDownloads,
   buildKapowarrActivityAdapter,
   arrQueueCleanupClientsFromEnv,
   createGbCallMeter,
@@ -33,6 +34,7 @@ import {
   seerrEnrollClientsFromEnv,
   seerrIssueSyncClientsFromEnv,
   seerrBridgeFromEnv,
+  episodeFixDepsFromEnv,
   titleCheckSonarrFromEnv,
   mislabelBlockSonarrFromEnv,
   watchlistRegistrySourcesFromEnv,
@@ -136,6 +138,12 @@ const USAGE = `Usage: sync.ts --mode=${SYNC_RUN_KINDS.join('|')} [--source=${SYN
                            file has left its episodes; then the Mislabel Block upkeep (ADR-110 C-04): expire
                            terms past 365 days and repair drift in its ONE Sonarr release profile, the only
                            Sonarr write. Needs SONARR_API_KEY (URL defaults in-cluster). No --source. Writes no
+                           sync_runs row.
+  --mode=episode-fix       advance every open one-press Fix by one pass (ADR-130 / DESIGN-055 D-16, the Checked Swap): one
+                           worker per run by a lease, the only mode that replaces an episode file. Does nothing
+                           while the audited episode_fix_engine setting is off. --max-steps=<n> stops each run after
+                           n steps (a planned stop, for the live proof). Needs SONARR_, RADARR_, LIDARR_, BAZARR_ and
+                           SABNZBD_API_KEY (SEERR_API_KEY optional; URLs default in-cluster). No --source. Writes no
                            sync_runs row.
   --mode=books-sync        mirror the BOOK servers' libraries READ-ONLY (ADR-046): page Kavita series + the
                            Audiobookshelf items into the books_items mirror (reconcile scoped to the
@@ -281,6 +289,8 @@ interface CliArgs {
   mode: SyncRunKind;
   sources: SyncSource[];
   forceTombstones: boolean;
+  /** episode-fix only: stop each run after this many steps. */
+  maxSteps?: number;
 }
 
 class CliUsageError extends Error {}
@@ -289,6 +299,7 @@ function parseArgs(argv: string[]): CliArgs | 'help' {
   let mode: SyncRunKind | undefined;
   const sources: SyncSource[] = [];
   let forceTombstones = false;
+  let maxSteps: number | undefined;
 
   for (const arg of argv) {
     if (arg === '--help' || arg === '-h') return 'help';
@@ -300,6 +311,10 @@ function parseArgs(argv: string[]): CliArgs | 'help' {
         throw new CliUsageError(`invalid --mode "${value}" (expected ${SYNC_RUN_KINDS.join('|')})`);
       }
       mode = value as SyncRunKind;
+    } else if (arg.startsWith('--max-steps=')) {
+      const value = arg.slice('--max-steps='.length);
+      if (!/^[1-9]\d{0,2}$/.test(value)) throw new CliUsageError('--max-steps needs a whole number from 1 to 999');
+      maxSteps = Number(value);
     } else if (arg.startsWith('--source=')) {
       const value = arg.slice('--source='.length);
       if (!(SYNC_SOURCES as readonly string[]).includes(value)) {
@@ -333,11 +348,13 @@ function parseArgs(argv: string[]): CliArgs | 'help' {
       mode === 'watch' ||
       mode === 'watchlist-registry' ||
       mode === 'seerr-issues' ||
-      mode === 'title-check') &&
+      mode === 'title-check' ||
+      mode === 'episode-fix') &&
     sources.length > 0
   ) {
     throw new CliUsageError(`--source is not valid for --mode=${mode}`);
   }
+  if (maxSteps !== undefined && mode !== 'episode-fix') throw new CliUsageError('--max-steps is for --mode=episode-fix');
   // metadata-refresh defaults to the *arr kinds (Seerr has no metadata); trash-batch-sweep +
   // space-policy + notify-outbox + smart-alerts use no *arr SOURCE loop at all (they drive Maintainerr /
   // read diskspace / drain the outbox / read Prometheus directly); other modes default to all sources.
@@ -361,7 +378,8 @@ function parseArgs(argv: string[]): CliArgs | 'help' {
     mode === 'watch' ||
     mode === 'watchlist-registry' ||
     mode === 'seerr-issues' ||
-    mode === 'title-check'
+    mode === 'title-check' ||
+    mode === 'episode-fix'
       ? []
       : mode === 'metadata-refresh'
         ? [...ARR_KINDS]
@@ -370,6 +388,7 @@ function parseArgs(argv: string[]): CliArgs | 'help' {
     mode,
     sources: sources.length > 0 ? [...new Set(sources)] : defaultSources,
     forceTombstones,
+    ...(maxSteps !== undefined ? { maxSteps } : {}),
   };
 }
 
@@ -496,7 +515,10 @@ async function main(): Promise<number> {
           sonarr: requireClient(arrClients, 'sonarr'),
           lidarr: requireClient(arrClients, 'lidarr'),
         },
-        { baseUrls: resolveArrBaseUrls() },
+        {
+          baseUrls: resolveArrBaseUrls(),
+          fixRunDownloads: (downloadIds) => readFixRunDownloads({ db, downloadIds }),
+        },
       );
     } catch (error) {
       arrActivityAdapter = undefined;
@@ -574,6 +596,8 @@ async function main(): Promise<number> {
     args.mode === 'title-check'
       ? { sonarr: titleCheckSonarrFromEnv(), mislabelBlock: mislabelBlockSonarrFromEnv() }
       : undefined;
+  // ADR-130 / DESIGN-055 D-16 — the Checked Swap's worker clients (the *arr bundle and SABNZBD_API_KEY required).
+  const episodeFix = args.mode === 'episode-fix' ? { ...episodeFixDepsFromEnv(), maxSteps: args.maxSteps } : undefined;
   // ADR-093 C-11 / DESIGN-052 D-17 — the Seerr enrollment clients (null without SEERR_API_KEY ⇒ the step is skipped).
   const seerrEnroll = args.mode === 'watchlist-registry' ? seerrEnrollClientsFromEnv() : undefined;
   // ADR-068 / DESIGN-049 D-09 — the `watch` mode's Tautulli instances (each skip-if-unconfigured: a missing
@@ -776,6 +800,7 @@ async function main(): Promise<number> {
     ...(seerrEnroll ? { seerrEnroll } : {}),
     ...(seerrIssues ? { seerrIssues } : {}),
     ...(titleCheck ? { titleCheck } : {}),
+    ...(episodeFix ? { episodeFix } : {}),
     ...(collectionsRadarr ? { collectionsRadarr } : {}),
     ...(openWebUi ? { openWebUi } : {}),
     ...(authentik ? { authentik } : {}),

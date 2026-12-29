@@ -1,7 +1,8 @@
 # DESIGN-043: The collection manager — a first-class `/collections` page, direct-add across all media types
 
 - **Status:** Accepted <!-- revised 2026-07-18 to the direct-add model (ADR-072); was Accepted on the propose→approve model (ADR-070) -->
-- **Last updated:** 2026-12-29 (**D-01/D-02 amend**, OP1571 — Search Missing on a movies/TV collection reads the
+- **Last updated:** 2026-12-29 (**D-02 amend**, OP1562 — Search Missing leaves out the episodes an open one-press Fix
+  holds). Before that 2026-12-29 (**D-01/D-02 amend**, OP1571 — Search Missing on a movies/TV collection reads the
   download queue first, leaves out what has a copy, and goes on where the last press stopped). Before that 2026-07-19 (**D-01/D-02 amend** — the collection-centric "Search Missing" (drill-
   header pill + grid badge, movies/TV via the new `ledger.forceSearchCollection`, books via #418) +
   the drill-header primary-pill treatment. See the amendment before D-08.)
@@ -395,6 +396,8 @@ Force Search OUT of the `/collections` manager and onto the Library walls:
      have a copy on its way or stopped, and lists how much per title. When the queue cannot be read it sends nothing more and
      says so. The cap counts the searches put on record only, the titles never searched go first and the most recently
      searched last, and the dialog says how many titles the press did not get to. The rules are DESIGN-005 D-15's.
+     **2026-12-29 (OP1562):** the episodes an open one-press Fix holds are left out and counted too (`beingRepaired`,
+     DESIGN-055 D-16), queued or not. One more read of our own database per 100 titles.
 
 Registry-rendered throughout (`<MediaAction action="forceSearch">` in both looks — the action-anatomy
 guard holds), tokens only, reflow-safe (ADR-015). See the ADR-071 companion note (2026-07-19) for the

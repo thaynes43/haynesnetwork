@@ -73,6 +73,19 @@ describe('SABnzbd janitor calls', () => {
     expect(String(err.message)).not.toContain('sab-secret');
     await expect(refused.deleteHistoryJob('  ')).rejects.toBeInstanceOf(DownloadsHttpError);
   });
+
+  it('removeJob (DESIGN-055 D-16) removes one job from the queue and the history with its files, and takes nothing but one job id', async () => {
+    const calls: URL[] = [];
+    const sab = new SabnzbdWriteClient({ baseUrl: 'http://sab.test', apiKey: 'sab-secret', fetchImpl: sabStub({ status: false, nzo_ids: [] }, calls) });
+    await sab.removeJob('SABnzbd_nzo_a1_b2');
+    const sent = (u: URL) => ['mode', 'name', 'value', 'del_files'].map((k) => u.searchParams.get(k));
+    expect(calls.map(sent)).toEqual([
+      ['queue', 'delete', 'SABnzbd_nzo_a1_b2', '1'],
+      ['history', 'delete', 'SABnzbd_nzo_a1_b2', '1'],
+    ]);
+    for (const id of ['', 'all', 'failed', 'completed', 'SABnzbd_nzo_a,SABnzbd_nzo_b', ' SABnzbd_nzo_a']) await expect(sab.removeJob(id)).rejects.toBeInstanceOf(DownloadsHttpError);
+    expect(calls).toHaveLength(2);
+  });
 });
 
 describe('the janitor paths on a real filesystem', () => {

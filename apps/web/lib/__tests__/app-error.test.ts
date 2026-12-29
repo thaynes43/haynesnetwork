@@ -79,6 +79,7 @@ describe('appCode error surfacing (DESIGN-003 D-13)', () => {
   it('OP1559 M3: a refusal over a copy in the queue is told apart from a failure, and a stopped one from a moving one', () => {
     expect(copyInQueue({ data: { appCode: 'FIX_REFUSED', refusal: 'download_stopped' } })).toBe('download_stopped');
     expect(copyInQueue({ data: { appCode: 'FIX_REFUSED', refusal: 'on_its_way' } })).toBe('on_its_way');
+    expect(copyInQueue({ data: { appCode: 'FIX_REFUSED', refusal: 'being_repaired' } })).toBe('being_repaired');
     expect(copyInQueue({ data: { appCode: 'FIX_REFUSED', refusal: 'no_safe_replacement' } })).toBeNull();
     expect(copyInQueue({ data: { appCode: 'FIX_REFUSED' } })).toBeNull();
     expect(copyInQueue(null)).toBeNull();

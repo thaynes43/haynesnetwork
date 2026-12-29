@@ -177,6 +177,12 @@ describe('the Episode Re-map surface (DESIGN-055 D-04)', () => {
     expect(stub.calls[0]!.body).toEqual({ name: 'RenameFiles', seriesId: 1061, files: [78968, 78962] });
   });
 
+  it('RescanSeries names one series', async () => {
+    const stub = stubFetch([{ method: 'POST', path: '/api/v3/command', status: 201, body: { id: 11, name: 'RescanSeries' } }]);
+    await new SonarrWriteClient({ ...SONARR, fetchImpl: stub.fetchImpl }).rescanSeries(1061);
+    expect(stub.calls[0]!.body).toEqual({ name: 'RescanSeries', seriesId: 1061 });
+  });
+
   it('a library-file ManualImport carries its episodeFileId and no download id, importMode move', async () => {
     const stub = stubFetch([{ method: 'POST', path: '/api/v3/command', status: 201, body: { id: 10, name: 'ManualImport' } }]);
     const [c] = fixture('sonarr.manualimport-season-lost-tapes-s01') as Array<Record<string, unknown>>;

@@ -29,6 +29,7 @@ import { ARR_CLUSTER_URL_DEFAULTS, ArrConfigError, ArrHttpError, type SonarrImpo
 import { SonarrClient } from '@hnet/arr/read';
 import { and, asc, count, eq, gte, inArray, isNull, max, sql } from 'drizzle-orm';
 import { inTransaction, resolveDb } from './db-client';
+import { isFixRunStaging, readFixRunDownloads } from './episode-fix-holds';
 import {
   episodeTitleEvidence,
   TITLE_EVIDENCE_VERSION,
@@ -563,7 +564,10 @@ export async function runTitleCheck(input: {
     ? new Date(last.getTime() - TITLE_CHECK_CURSOR_OVERLAP_MS)
     : new Date(now.getTime() - TITLE_CHECK_FIRST_WINDOW_MS);
 
-  const records = await input.sonarr.getImportHistorySince(since);
+  const history = await input.sonarr.getImportHistorySince(since);
+  // DESIGN-055 D-16: a Fix Run's copy sits on a Staging Episode while it is checked. Its name says another episode by design.
+  const fixRunDownloads = await readFixRunDownloads({ db, downloadIds: history.map((r) => r.downloadId) });
+  const records = history.filter((r) => !isFixRunStaging(fixRunDownloads, r));
   const files = groupImportsByFile(records, now);
   const result: TitleCheckRunResult = {
     since: since.toISOString(),

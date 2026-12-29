@@ -1,4 +1,5 @@
 import {
+  episodeFixRuns,
   fixRequests,
   ledgerEvents,
   mediaItems,
@@ -9,10 +10,11 @@ import {
   type FixActionEntry,
   type FixPath,
   type FixReason,
+  type FixRequestReason,
   type FixStatus,
   type Transaction,
 } from '@hnet/db';
-import { and, eq, gt, gte, inArray, ne, notInArray, sql } from 'drizzle-orm';
+import { and, eq, gt, gte, inArray, isNull, ne, notExists, notInArray, sql } from 'drizzle-orm';
 import type { SonarrClient } from '@hnet/arr/read';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -23,13 +25,14 @@ import {
   NotFoundError,
 } from './errors';
 import { inTransaction, resolveDb } from './db-client';
+import { hasOpenFixRunOn } from './episode-fix-holds';
 import { seerrIssueLinkFor } from './seerr-issue-link';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
 import { resolveFixTarget, type FixScope, type SearchScope } from './action-scope';
 import type { ArrClientBundle } from './arr-clients';
 import { actedOnEpisodeIds, leftOutEpisodeIds, markedDownloadIds, otherEpisodeIds } from './fix-guards';
 import { guardArrCall } from './media-children';
-import { leftOutStates, readQueuedCopies } from './queued-copies';
+import { leftOutStates, readLeftOutCopies } from './queued-copies';
 import {
   endLeavesFixOpen,
   findHeldFixGrab,
@@ -130,12 +133,15 @@ export async function mediaActionBudgetSpent(input: { db?: DbClient; requesterId
 async function openRepairsForFix(
   tx: Transaction,
   grain: { mediaItemId: string; scope: string; targetArrChildId: number | null; seasonNumber: number | null },
+  /** A Fix Run's episode: its season. A re-map moves files across the season, also through an episode it does not name. */
+  runSeason?: number,
 ): Promise<OpenRepair[]> {
+  const season = runSeason === undefined ? sql`false` : sql`(${repairRequests.scope} = 'season' AND ${repairRequests.seasonNumber} = ${runSeason})`;
   const grainMatch =
     grain.scope === 'season' && grain.seasonNumber !== null
       ? sql`${repairRequests.seasonNumber} = ${grain.seasonNumber}`
       : grain.targetArrChildId !== null && Number.isInteger(grain.targetArrChildId)
-        ? sql`${repairRequests.targetChildIds} @> ${sql.raw(`ARRAY[${grain.targetArrChildId}]::integer[]`)}`
+        ? sql`(${repairRequests.targetChildIds} @> ${sql.raw(`ARRAY[${grain.targetArrChildId}]::integer[]`)} OR ${season})`
         : sql`true`;
   return tx
     .select({ scope: repairRequests.scope, targetChildIds: repairRequests.targetChildIds })
@@ -163,10 +169,28 @@ function repairHoldsFix(repair: OpenRepair, fixScope: string, leftOut: readonly 
  * DESIGN-005 D-19 (OP1559) — a subtitle request touches no video file, so it and a file repair never hold each other up.
  * Two subtitle requests on one target do, and so do two file repairs.
  */
-function sameWork(reason: FixReason | undefined) {
+function sameWork(reason: FixRequestReason | undefined) {
   return reason === 'missing_subtitles'
     ? eq(fixRequests.reason, 'missing_subtitles')
     : ne(fixRequests.reason, 'missing_subtitles');
+}
+
+/**
+ * DESIGN-055 D-16: an open Fix Run holds up a file repair on any episode of its file or its Staging Episode, and on their
+ * seasons, except a season Fix that leaves out every episode the run holds.
+ */
+async function fixRunInTheWay(
+  tx: Transaction,
+  t: { mediaItemId: string; scope: FixScope; targetArrChildId: number | null; seasonNumber: number | null; reason?: FixRequestReason; askingRunId?: string; leftOutEpisodeIds?: readonly number[] },
+): Promise<boolean> {
+  if (t.reason === 'missing_subtitles') return false;
+  return hasOpenFixRunOn(tx, {
+    mediaItemId: t.mediaItemId,
+    episodeIds: t.scope === 'episode' && t.targetArrChildId !== null ? [t.targetArrChildId] : [],
+    seasonNumber: t.scope === 'season' ? t.seasonNumber : null,
+    exceptRunId: t.askingRunId,
+    leavingOut: t.scope === 'season' ? t.leftOutEpisodeIds : undefined,
+  });
 }
 
 /** The live episode list's seasons, by episode id: read from Sonarr by the caller, never taken from a client. */
@@ -243,12 +267,40 @@ export function wrongContentSlot(carries: ReadonlyArray<{ detail: unknown }>, fi
   return [...new Set(ids.filter((id): id is number => Number.isInteger(id) && id > 0))].sort((a, b) => a - b);
 }
 
+const recordedIds = (actions: readonly FixActionEntry[], key: 'alsoReplaces' | 'alsoSearches'): number[] =>
+  actions.flatMap((a) => (a.step === 'created' && Array.isArray(a[key]) ? (a[key] as number[]) : []));
+
+/**
+ * The episodes that the title's open Fixes work on beside the one they name: a Wrong-Content Replace removes the files of
+ * several (`replaces`), and a Fix can search for the other missing episodes of a download it marked (`searches`, OP1572).
+ */
+export async function openFixesBeside(db: DbClient, mediaItemId: string): Promise<{ replaces: ReadonlySet<number>; searches: ReadonlySet<number> }> {
+  const open = await db
+    .select({ id: fixRequests.id, actionsTaken: fixRequests.actionsTaken })
+    .from(fixRequests)
+    .where(and(eq(fixRequests.mediaItemId, mediaItemId), inArray(fixRequests.status, [...OPEN_FIX_STATUSES]), sameWork(undefined)));
+  const carries =
+    open.length > 0
+      ? await db
+          .select({ detail: watchCarries.detail })
+          .from(watchCarries)
+          .where(and(eq(watchCarries.mediaItemId, mediaItemId), eq(watchCarries.kind, 'wrong_content')))
+      : [];
+  return {
+    replaces: new Set(open.flatMap((f) => [...recordedIds(f.actionsTaken, 'alsoReplaces'), ...wrongContentSlot(carries, f.id)])),
+    searches: new Set(open.flatMap((f) => [...recordedIds(f.actionsTaken, 'alsoSearches'), ...otherEpisodeIds(f.actionsTaken)])),
+  };
+}
+
 /**
  * Whether an open file Fix of the title still waits for one of these episodes (OP1571, OP1572): what a Force Search on
  * `askedEpisodeId` would touch when it removes or imports a download. The asked episode's own Fix does not count for that
  * episode: a removal searches for it again, and an import brings its file. A Fix of one episode also waits for the others
  * its wrong-content replacement removed. An episode, or a season, that is not known counts as waited for. A Fix does not
  * wait for a download it marked failed itself, so `removing` that one is not held up by it.
+ *
+ * An open Fix Run (DESIGN-055 D-16) counts on every episode of its file and on its Staging Episodes, the asked one too: the
+ * search after a removal, or the import, could put a file there that the run did not check.
  */
 export async function openFixWaitsFor(input: {
   db?: DbClient;
@@ -261,6 +313,10 @@ export async function openFixWaitsFor(input: {
   removing?: string | null;
 }): Promise<boolean> {
   const db = resolveDb(input.db);
+  const known = input.episodes.flatMap((e) => (e.episodeId === null ? [] : [e.episodeId]));
+  const unknownIn = new Set(input.episodes.flatMap((e) => (e.episodeId === null ? [e.seasonNumber] : [])));
+  const asks = [...(known.length > 0 ? [{ episodeIds: known, seasonNumber: null }] : []), ...[...unknownIn].map((seasonNumber) => ({ episodeIds: [], seasonNumber }))];
+  for (const ask of asks) if (await hasOpenFixRunOn(db, { mediaItemId: input.mediaItemId, ...ask })) return true;
   const open = await db
     .select({
       id: fixRequests.id,
@@ -293,7 +349,7 @@ export async function openFixWaitsFor(input: {
       );
     }
     if (fix.scope !== 'episode' || fix.episodeId === null) return true;
-    const waited = [...new Set([fix.episodeId, ...wrongContentSlot(carries, fix.id)])].filter((id) => id !== input.askedEpisodeId);
+    const waited = [...new Set([fix.episodeId, ...wrongContentSlot(carries, fix.id), ...recordedIds(fix.actionsTaken, 'alsoReplaces')])].filter((id) => id !== input.askedEpisodeId);
     return input.episodes.some((e) => {
       if (e.episodeId !== null) return waited.includes(e.episodeId);
       return waited.some((id) => e.seasonNumber === null || (input.seasons.get(id) ?? e.seasonNumber) === e.seasonNumber);
@@ -400,8 +456,9 @@ function targetNoun(scope: FixScope): string {
 /**
  * DESIGN-005 D-09 / DESIGN-055 D-02 — the locks a new Fix or Repair Request opens under, held to the end of its
  * transaction: the requester's, for the hourly budget, then the title's, so two people on one title take turns and the
- * second sees what the first opened (OP1563, OP1571). Only createFixRequest and createRepairRequest call it, and it is the
- * first thing in the transaction, also where a caller passes its own, so whoever waits here holds no row.
+ * second sees what the first opened (OP1563, OP1571). createFixRequest, createRepairRequest and startEpisodeFixRun call it,
+ * and it is the first thing in the transaction, also where a caller passes its own, so whoever waits here holds no row. A
+ * Fix Run that takes a Staging Episode (DESIGN-055 D-16) opens no request, so it takes only the title's, also first.
  * One caller takes another advisory lock after these: the Seerr bridge smoke test, its own (`seerr-bridge-smoke`). Whoever
  * holds that one reads and writes the smoke test's app setting, ends, and never waits for these two. So no two can wait for
  * each other.
@@ -410,7 +467,12 @@ export async function lockForNewRequest(tx: Transaction, input: { requesterId: s
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock(hashtext('fix_requests'), hashtext(${input.requesterId ?? 'staff-tool'}))`,
   );
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fix_titles'), hashtext(${input.mediaItemId}))`);
+  await lockTitleRequests(tx, input.mediaItemId);
+}
+
+/** The title's half of `lockForNewRequest`: while it is held, no Fix, repair or Fix Run opens on the title. */
+export async function lockTitleRequests(tx: Transaction, mediaItemId: string): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('fix_titles'), hashtext(${mediaItemId}))`);
 }
 
 export interface CreateFixRequestInput {
@@ -439,11 +501,20 @@ export interface CreateFixRequestInput {
    * Without it such a Fix is refused while the other kind is open on the title.
    */
   episodeSeasons?: EpisodeSeasons;
+  /** A Fix Run (DESIGN-055 D-16): every episode of the target's file. */
+  fileEpisodeIds?: readonly number[];
+  /**
+   * Episodes this Fix works on beside its target: those whose files it removes too, and those it searches for too (OP1572).
+   * On record from the start, so that no Fix Run takes one afterwards, and refused while one has it (DESIGN-055 D-16).
+   */
+  alsoReplaces?: readonly number[];
+  alsoSearches?: readonly number[];
   /** Season: the episodes this Fix leaves out (D-15, OP1563). An open Fix on one of them does not hold it up. */
   leftOutEpisodeIds?: readonly number[];
   /** Display-durable label, e.g. 'S06E02 · Rich' / album title / 'Season 6'. */
   targetLabel?: string | null;
-  reason: FixReason;
+  /** `auto` is a one-press Fix's (DESIGN-055 D-16): stored, and never offered to a person. */
+  reason: FixRequestReason;
   /** Required iff reason === 'other' — backstopped by the D-09 CHECK (SQLSTATE 23514). */
   reasonText?: string | null;
   /**
@@ -456,6 +527,56 @@ export interface CreateFixRequestInput {
 export interface CreateFixRequestResult {
   fixRequestId: string;
   status: FixStatus; // 'pending'
+}
+
+/**
+ * Refuses while another Fix, repair or Fix Run holds this target. It is only as good as the title's lock
+ * (`lockTitleRequests`), which the caller holds: without it, one could open right after the look.
+ */
+export async function assertNothingOpen(
+  tx: Transaction,
+  t: {
+    mediaItemId: string;
+    scope: FixScope;
+    targetArrChildId: number | null;
+    seasonNumber: number | null;
+    reason: FixRequestReason;
+    leftOutEpisodeIds?: readonly number[];
+    episodeSeasons?: EpisodeSeasons;
+    /** The Fix Run that asks: it is not in its own way. */
+    askingRunId?: string;
+  },
+): Promise<void> {
+  // One open fix per (item, scope, child, season): the scope + season keep two
+  // different SEASONS of one show from colliding (both carry a null child id).
+  const [open] = await tx
+    .select({ id: fixRequests.id })
+    .from(fixRequests)
+    .where(
+      and(
+        eq(fixRequests.mediaItemId, t.mediaItemId),
+        eq(fixRequests.targetScope, t.scope),
+        sql`${fixRequests.targetArrChildId} IS NOT DISTINCT FROM ${t.targetArrChildId}`,
+        sql`${fixRequests.targetSeason} IS NOT DISTINCT FROM ${t.seasonNumber}`,
+        inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+        sameWork(t.reason),
+      ),
+    );
+  if (open || (await fixRunInTheWay(tx, t))) {
+    throw new FixAlreadyOpenError(`A fix for this ${targetNoun(t.scope)} is already open.`);
+  }
+  if (t.reason === 'missing_subtitles') return;
+  const runSeason = t.reason === 'auto' && t.targetArrChildId !== null ? t.episodeSeasons?.get(t.targetArrChildId) : undefined;
+  if ((await openRepairsForFix(tx, t, runSeason)).some((r) => repairHoldsFix(r, t.scope, t.leftOutEpisodeIds ?? []))) {
+    throw new FixAlreadyOpenError(`A repair for this ${targetNoun(t.scope)} is already open.`);
+  }
+  refuseOverlap(await openFixesOfOtherGrain(tx, t.mediaItemId, t), t, t.episodeSeasons);
+  if (t.reason !== 'auto' || t.targetArrChildId === null) return;
+  // Only a Fix Run asks for more than the episode a Fix names. A spare episode must not be searched for either.
+  const { replaces, searches } = await openFixesBeside(tx, t.mediaItemId);
+  if (replaces.has(t.targetArrChildId) || (t.askingRunId !== undefined && searches.has(t.targetArrChildId))) {
+    throw new FixAlreadyOpenError('A fix that covers this episode is already open.');
+  }
 }
 
 /**
@@ -534,36 +655,16 @@ export async function createFixRequest(
       }
     }
 
-    // One open fix per (item, scope, child, season): the scope + season keep two
-    // different SEASONS of one show from colliding (both carry a null child id).
-    const [open] = await tx
-      .select({ id: fixRequests.id })
-      .from(fixRequests)
-      .where(
-        and(
-          eq(fixRequests.mediaItemId, input.mediaItemId),
-          eq(fixRequests.targetScope, scope),
-          sql`${fixRequests.targetArrChildId} IS NOT DISTINCT FROM ${targetArrChildId}`,
-          sql`${fixRequests.targetSeason} IS NOT DISTINCT FROM ${seasonNumber}`,
-          inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
-          sameWork(input.reason),
-        ),
-      );
-    if (open) {
-      throw new FixAlreadyOpenError(`A fix for this ${targetNoun(scope)} is already open.`);
+    // A Fix Run replaces the whole file, so nothing may be open on any episode of it.
+    const { mediaItemId, reason, leftOutEpisodeIds, episodeSeasons } = input;
+    for (const child of new Set([targetArrChildId, ...(input.fileEpisodeIds ?? [])])) {
+      await assertNothingOpen(tx, { mediaItemId, scope, targetArrChildId: child, seasonNumber, reason, leftOutEpisodeIds, episodeSeasons });
     }
-    const openRepairs = input.reason === 'missing_subtitles' ? [] : await openRepairsForFix(tx, {
-      mediaItemId: input.mediaItemId,
-      scope,
-      targetArrChildId,
-      seasonNumber,
-    });
-    if (openRepairs.some((r) => repairHoldsFix(r, scope, input.leftOutEpisodeIds ?? []))) {
-      throw new FixAlreadyOpenError(`A repair for this ${targetNoun(scope)} is already open.`);
-    }
-    if (input.reason !== 'missing_subtitles') {
-      const grain = { scope, targetArrChildId, seasonNumber, leftOutEpisodeIds: input.leftOutEpisodeIds };
-      refuseOverlap(await openFixesOfOtherGrain(tx, input.mediaItemId, grain), grain, input.episodeSeasons);
+
+    const [alsoReplaces, alsoSearches] = [[...(input.alsoReplaces ?? [])], [...(input.alsoSearches ?? [])]];
+    const beside = [...alsoReplaces, ...alsoSearches];
+    if (beside.length > 0 && (await hasOpenFixRunOn(tx, { mediaItemId, episodeIds: beside, seasonNumber: null }))) {
+      throw new FixAlreadyOpenError('Another episode that this fix would touch is being repaired right now. Try again once that is done.');
     }
 
     const createdSnapshot: FixActionEntry = {
@@ -572,6 +673,8 @@ export async function createFixRequest(
       requester: requester
         ? { email: requester.email, displayName: requester.displayName }
         : { staffTool: 'repair-guide.ts' },
+      ...(alsoReplaces.length > 0 ? { alsoReplaces } : {}),
+      ...(alsoSearches.length > 0 ? { alsoSearches } : {}),
     };
     const [fix] = await tx
       .insert(fixRequests)
@@ -668,7 +771,8 @@ export async function assertFixAllowed(input: {
           sameWork(input.reason),
         ),
       );
-    if (open) {
+    // A season's plan leaves out what a run holds; its Fix is checked against that when it is recorded.
+    if (open || (!(input.scope === 'season' && readable) && (await fixRunInTheWay(tx, input)))) {
       throw new FixAlreadyOpenError(`A fix for this ${targetNoun(input.scope)} is already open.`);
     }
     if (input.reason === 'missing_subtitles') return { others: [], repairs: [] };
@@ -686,9 +790,9 @@ export async function assertFixAllowed(input: {
   const episodes = await guardArrCall(`sonarr GET /episode?seriesId=${arrItemId}`, () =>
     arr.read.sonarr.listEpisodes(arrItemId),
   );
-  // An episode with a copy in the queue is left out of a season Fix, so its own open Fix does not hold the season up.
+  // An episode with a copy in the queue, or being repaired, is left out of a season Fix, so its own open Fix does not hold the season up.
   const files = episodes.map((e) => ({ arrChildId: e.id, episodeFileId: e.episodeFileId ?? null }));
-  const leftOut = input.scope === 'season' ? leftOutStates(await readQueuedCopies(arr, arrItemId), files) : new Map();
+  const leftOut = input.scope === 'season' ? leftOutStates(await readLeftOutCopies({ db: input.db, arr, mediaItemId: input.mediaItemId, seriesId: arrItemId }), files) : new Map();
   if (repairs.some((r) => repairHoldsFix(r, input.scope, [...leftOut.keys()]))) refuseRepair();
   refuseOverlap(
     others,
@@ -1143,6 +1247,13 @@ export async function expireStaleFixRequests(
         and(
           inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
           sql`${fixRequests.createdAt} < ${ref} - (interval '1 millisecond' * ${horizonMs})`,
+          // An open Fix Run has its own deadline, and may still have to delete or rename a file (DESIGN-055 D-16).
+          notExists(
+            tx
+              .select({ id: episodeFixRuns.id })
+              .from(episodeFixRuns)
+              .where(and(eq(episodeFixRuns.fixRequestId, fixRequests.id), isNull(episodeFixRuns.finishedAt))),
+          ),
         ),
       )
       .for('update');

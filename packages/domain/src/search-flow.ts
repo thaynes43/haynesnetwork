@@ -15,6 +15,7 @@
 //
 // OP1563: a Force Search on a season or a whole show reads the queue first too (rollup-search.ts). Nothing of it queued
 // sends SeasonSearch or SeriesSearch as above; otherwise only what has no copy yet is searched, and nothing when all has.
+// The episodes an open Fix Run holds are left out the same way, whether or not its download is in the queue (DESIGN-055 D-16).
 //
 // Lives in packages/domain so @hnet/arr/write stays confined here (D-12/D-18 guard).
 import { mediaItems, type DbClient } from '@hnet/db';
@@ -60,7 +61,10 @@ export interface RunForceSearchInput {
    * or a removal it never showed).
    */
   searchOnly?: boolean;
-  /** With `searchOnly`: the show's copies in a queue read once for the whole collection. They are left out (OP1571). */
+  /**
+   * With `searchOnly`: the show's copies in a queue read once for the whole collection, and its episodes being repaired. They
+   * are left out (OP1571).
+   */
   copies?: QueuedCopies;
   /** Called once the search is on record (`search_requested`, one unit of the budget), before it is sent (OP1571). */
   onRecorded?: () => void;
@@ -86,7 +90,7 @@ export interface RunForceSearchResult {
   commandName: string | null;
   /** On its way: the download that is already there (DESIGN-055 D-07, OP1559). */
   download?: ForceSearchDownload | null;
-  /** Season or show: the episodes with a copy in the queue, which were not searched (OP1563). */
+  /** Season or show: the episodes with a copy in the queue or being repaired, which were not searched (OP1563). */
   leftOut?: SearchLeftOutEpisode[];
   /** Season or show: the seasons with a copy, by label, where only missing episodes are searched for (OP1563). */
   missingOnly?: string[];
@@ -133,7 +137,8 @@ export async function runForceSearch(input: RunForceSearchInput): Promise<RunFor
         rollup = await planRollupSearch({ db: input.db, arr: input.arr, item: row, seasonNumber: resolved.seasonNumber, copies: input.copies });
       }
       if (rollup && rollup.episodes.length === 0 && rollup.seasons.length === 0) {
-        // Nothing left to search: nothing is sent, so nothing is recorded and no budget is used.
+        // Nothing left to search: nothing is sent, so nothing is recorded and no budget is used. `leftOut` says why, also for
+        // episodes that are being repaired.
         const { leftOut, unplaced } = rollup;
         return {
           outcome: [...leftOut, ...unplaced].some((e) => e.state === 'stopped') ? 'stopped' : 'on_its_way',

@@ -188,6 +188,26 @@ Agent working state lives in `.agents/` (`HANDOFF.md` is the resume point; dated
    episodes), deletes the file and grabs, with the plain `{guid, indexerId}` body, the first release the *arr would take
    that it parsed as carrying the language. With no such release nothing is removed. Through `@hnet/arr/write` from
    `packages/domain` only.
+   **ADR-130 (Proposed) adds the Checked Swap** (DESIGN-055 D-16; OpenProject #1562), staff only and off: the audited
+   `episode_fix_engine` setting is off by default; while it is off no run starts and no
+   grab, staging import, new exchange or delete of an old file is sent (a run still takes back or finishes what it started), and nothing here may run
+   for a viewer until ADR-130 is Accepted. For one Sonarr episode file, started with `repair-guide.ts fix-start` and advanced
+   by the sync mode `episode-fix`, one worker per run by a lease, the app may: grab one release at a time (`POST /release`,
+   override body, naming the download client Sonarr itself would choose for the show, and only when that is certain and is the SABnzbd this app reads; so no Fix for a `mediarequests` show for now) for a Staging Episode (an episode of the same series with no file), Usenet releases only; import it there with one `ManualImport`;
+   exchange it with the current file through one two-entry `ManualImport` that re-links both and never carries a download id;
+   send `RescanSeries` (also before a staging import, and before an empty Staging Episode is believed); rename the new file; and ask Bazarr for subtitles once. A series with no such episode goes to staff
+   before anything is downloaded. The staged file must be exactly as large as the download and pass the Copy Check. The
+   current file is deleted (`DELETE /episodefile`) only after that `RescanSeries` has finished and one read shows the new file
+   on the episode and the old one on the Staging Episode, each with its recorded size. A copy that fails is deleted from the
+   Staging Episode, or its own download is removed from the queue; an earlier download stuck for this episode is removed
+   without a blocklist; the run's own job that Sonarr does not list is removed in SABnzbd itself (`removeJob`, one id, only
+   when Sonarr's grab record proves it is the run's, or it is the only job of that name that was not there before the grab); a paused, stalled or moving copy that is not the run's is never touched. A release is marked failed
+   (`POST /history/failed`) only when its copy failed the check, or for the replaced file's single-episode grab, and only while
+   the *arr's own Redownload Failed is off. Every call has a durable intent first and a read-back after it; a call with an
+   unknown result is read back, never repeated blind, and a command's own "successful" proves nothing. Database: the only
+   writer of `episode_fix_runs`, `episode_fix_attempts` and that Fix Request's status and trail is `episode-fix-run.ts`; the
+   engine is `episode-fix-engine.ts`. No scan is sent while Sonarr does not see the show's folder. Supervised runs: `docs/ops/020`.
+   Through `@hnet/arr/write` and `@hnet/downloads/write` from `packages/domain` only.
 5. **Auth is Authentik OIDC only.** No email/password, no invite tokens. Admin role is
    bootstrapped by matching the OIDC email against the `BOOTSTRAP_ADMIN_EMAILS` allowlist.
 6. Role/permission mutations must write audit rows in the same transaction (see

@@ -13,6 +13,10 @@ import {
 import {
   diskSpaceSchema,
   downloadClientConfigSchema,
+  arrDownloadClientSchema,
+  arrHealthSchema,
+  arrIndexerClientSchema,
+  arrFolderSchema,
   pagedSchema,
   qualityProfileSchema,
   rootFolderSchema,
@@ -20,6 +24,9 @@ import {
   tagSchema,
   type ArrDiskSpace,
   type ArrDownloadClientConfig,
+  type ArrDownloadClient,
+  type ArrHealth,
+  type ArrFolder,
   type ArrPage,
   type ArrQualityProfile,
   type ArrRootFolder,
@@ -284,6 +291,26 @@ abstract class ArrReadClientBase {
    */
   getDownloadClientConfig(): Promise<ArrDownloadClientConfig> {
     return this.http.requestJson('GET', 'config/downloadclient', downloadClientConfigSchema);
+  }
+
+  /** ADR-130 / DESIGN-055 D-16 — `GET /downloadclient`: the clients the *arr can send a download to, without their keys. */
+  listDownloadClients(): Promise<ArrDownloadClient[]> {
+    return this.http.requestJson('GET', 'downloadclient', z.array(arrDownloadClientSchema));
+  }
+
+  /** DESIGN-055 D-16 — the download client one indexer is set to; 0: none, the *arr chooses. */
+  async getIndexerDownloadClient(id: number): Promise<number> {
+    return (await this.http.requestJson('GET', `indexer/${id}`, arrIndexerClientSchema)).downloadClientId;
+  }
+
+  /** DESIGN-055 D-16 — `GET /health`. */
+  listHealth(): Promise<ArrHealth[]> {
+    return this.http.requestJson('GET', 'health', z.array(arrHealthSchema));
+  }
+
+  /** DESIGN-055 D-16 — `GET /filesystem`: what the *arr sees in one folder. Both lists empty: not there, empty or not readable. */
+  listFolder(path: string): Promise<ArrFolder> {
+    return this.http.requestJson('GET', 'filesystem', arrFolderSchema, { query: { path: `${path.replace(/\/+$/, '')}/`, includeFiles: true } });
   }
 
   /**

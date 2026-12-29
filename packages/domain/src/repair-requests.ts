@@ -29,6 +29,7 @@ import {
   LedgerItemTombstonedError,
   NotFoundError,
 } from './errors';
+import { hasOpenFixRunOn } from './episode-fix-holds';
 import { inTransaction } from './db-client';
 import { seerrIssueLinkFor } from './seerr-issue-link';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
@@ -222,7 +223,10 @@ export async function createRepairRequest(input: CreateRepairRequestInput): Prom
     if (openRepair) {
       throw new FixAlreadyOpenError(`A repair for this ${input.scope === 'item' ? 'movie' : 'season'} is already open.`);
     }
-    const openFix = input.kind === 'audio_preference' ? undefined : await findOpenFixForRepair(tx, grain, input.scope === 'episode' ? input.targetChildIds : []);
+    const openFix =
+      input.kind !== 'audio_preference' &&
+      ((await findOpenFixForRepair(tx, grain, input.scope === 'episode' ? input.targetChildIds : [])) !== undefined ||
+        (await hasOpenFixRunOn(tx, { mediaItemId: grain.mediaItemId, episodeIds: grain.episodeIds.filter(Number.isInteger), seasonNumber: input.scope === 'season' ? grain.seasonNumber : null })));
     if (openFix) {
       throw new FixAlreadyOpenError(`A fix for this ${input.scope === 'item' ? 'movie' : 'season'} is already open.`);
     }

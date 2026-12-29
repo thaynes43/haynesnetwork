@@ -353,6 +353,8 @@ export interface AppSettingValueMap {
   // ADR-119 / DESIGN-052 D-31 — library-fill dates stop extending the Age Guard. Boolean, default false, so a
   // missing or non-boolean row keeps the 2026-10-03 newest Plex date. The no-match verdict is unknown either way.
   age_guard_ignore_library_fill: boolean;
+  // ADR-130 / DESIGN-055 D-16 (OpenProject #1562) — the Checked Swap's engine, staff only for now.
+  episode_fix_engine: boolean;
 }
 
 /** DESIGN-055 P7 decision 11: durable staff-test ownership, checkpoints and the recoverable external-call intent. */
@@ -470,6 +472,8 @@ export const APP_SETTING_DEFAULTS: AppSettingValueMap = {
   seerr_issue_bridge_smoke: null,
   // ADR-119 — off until story 823 turns it on. Off keeps the 2026-10-03 newest Plex date.
   age_guard_ignore_library_fill: false,
+  // ADR-130 — off until the owner has seen it work on a live episode.
+  episode_fix_engine: false,
 };
 
 /**

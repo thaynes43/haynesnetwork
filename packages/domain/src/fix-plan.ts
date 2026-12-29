@@ -39,6 +39,7 @@ import {
   leftOutStates,
   needsRedownloadSetting,
   queuedLabels,
+  readLeftOutCopies,
   readQueuedCopies,
   refuseUnplacedCopy,
   restOfDownload,
@@ -424,7 +425,8 @@ export async function planFixWithEpisodes(
   if (item.arrKind === 'radarr') return { plan: await planMovie(input, item.arrItemId), children: [] };
 
   // Read before anything else: planning can take a minute, and a season with only copies on their way needs no more.
-  const queued = resolved.scope === 'season' ? await readQueuedCopies(input.arr, item.arrItemId, known) : undefined;
+  // An episode that an open Fix Run holds is left out like one with a copy (DESIGN-055 D-16).
+  const queued = resolved.scope === 'season' ? await readLeftOutCopies({ db, arr: input.arr, mediaItemId: item.id, seriesId: item.arrItemId }, known) : undefined;
   const children = await listMediaChildren({ db: input.db, arr: input.arr, mediaItemId: item.id });
   const history = await guardArrCall(`sonarr GET /history/series?seriesId=${item.arrItemId}`, () =>
     input.arr.read.sonarr.getSeriesReleaseHistory(item.arrItemId),
@@ -740,8 +742,10 @@ async function planSeason(
   refuseUnplacedCopy(queued, seasonNumber);
   const copies = leftOutStates(queued, children);
   const chosenIds = wantedIds.filter((id) => !copies.has(id));
-  const leftOut = (named ? seasonEpisodes.filter((c) => wantedIds.includes(c.arrChildId)) : seasonEpisodes).flatMap((c) => {
+  // One that is being repaired is named even when it was not chosen: the Fix has to say it does not cover it.
+  const leftOut = seasonEpisodes.flatMap((c) => {
     const state = copies.get(c.arrChildId);
+    if (named && state !== 'being_repaired' && !wantedIds.includes(c.arrChildId)) return [];
     return state ? [{ episodeId: c.arrChildId, label: c.label, state }] : [];
   });
   // Every episode on disk has a copy: a Fix of the whole season still looks for the missing ones, as a season search does.
@@ -749,7 +753,9 @@ async function planSeason(
   // What is on disk, and what is missing: monitored, and aired, or no copy of it can exist yet.
   const wanted = seasonEpisodes.filter((c) => (c.hasFile || (c.monitored && hasAired(c))) && !copies.has(c.arrChildId));
   const missing = wanted.some((c) => !c.hasFile);
-  if (onlyMissing && !(wholeSeason && missing)) throw seasonCopiesRefusal(leftOut);
+  if (onlyMissing && !(wholeSeason && missing)) {
+    throw seasonCopiesRefusal(named ? leftOut.filter((e) => wantedIds.includes(e.episodeId)) : leftOut);
+  }
   // Guard off: every backing download is marked and episodes without a record are simply searched (today's Fix).
   // A left-out episode was not "marked fine", so its download is judged below and not by this split.
   const split = splitSeasonByDownload(latest, onDisk, wantedIds);

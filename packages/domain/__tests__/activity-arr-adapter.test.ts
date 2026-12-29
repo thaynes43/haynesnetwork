@@ -289,7 +289,7 @@ describe('buildArrActivityAdapter — reads the WHOLE queue (issue #556)', () =>
     const sonarr = Array.from({ length: 212 }, (_, i) => blocked(i + 1, { seriesId: 1000 + i, episodeId: 50_000 + i }));
     const radarr = Array.from({ length: 10 }, (_, i) => blocked(900 + i, { movieId: 600 + i }));
     const stub = stubArrHosts({ sonarr, radarr, lidarr: [] });
-    const items = await buildArrActivityAdapter(stub.read, { now: () => NOW }).list();
+    const items = await buildArrActivityAdapter(stub.read, { now: () => NOW, fixRunDownloads: async () => [] }).list();
 
     const failed = items.filter((i) => i.stage === 'failed');
     expect(failed.filter((i) => i.sourceApp === 'sonarr')).toHaveLength(212);
@@ -306,7 +306,7 @@ describe('buildArrActivityAdapter — reads the WHOLE queue (issue #556)', () =>
   it('follows the pages past 250 until totalRecords', async () => {
     const sonarr = Array.from({ length: 530 }, (_, i) => blocked(i + 1, { seriesId: 1000 + i, episodeId: 50_000 + i }));
     const stub = stubArrHosts({ sonarr, radarr: [], lidarr: [] });
-    const items = await buildArrActivityAdapter(stub.read, { now: () => NOW }).list();
+    const items = await buildArrActivityAdapter(stub.read, { now: () => NOW, fixRunDownloads: async () => [] }).list();
     expect(items.filter((i) => i.sourceApp === 'sonarr' && i.stage === 'failed')).toHaveLength(530);
     const sonarrPages = stub.queueCalls.filter((u) => u.host.startsWith('sonarr')).map((u) => u.searchParams.get('page'));
     expect(sonarrPages).toEqual(['1', '2', '3']);

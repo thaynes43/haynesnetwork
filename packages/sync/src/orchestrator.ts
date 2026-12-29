@@ -122,6 +122,10 @@ import {
   type SeerrIssueEpisodeReader,
   type SeerrIssueReader,
   type SyncSeerrIssuesResult,
+  // ADR-130 / DESIGN-055 D-16 (OpenProject #1562) — the Checked Swap's worker (`episode-fix` mode).
+  advanceEpisodeFixRuns,
+  type EpisodeFixEngineDeps,
+  type EpisodeFixWorkerResult,
   // ADR-110 C-03 / DESIGN-055 D-05 (PLAN-077 P4) — the Title Check census (`title-check` mode).
   runTitleCheck,
   mislabelBlockUpkeep,
@@ -285,6 +289,9 @@ export interface RunSyncOptions {
     /** ADR-110 C-04 — the Mislabel Block's profile reader and writer for its hourly upkeep (absent ⇒ no upkeep). */
     mislabelBlock?: MislabelBlockWriter | null;
   };
+  /** ADR-130 / DESIGN-055 D-16 — the `episode-fix` mode's clients, worker name and planned stop. Required only for that
+   *  mode; tests inject a stub. */
+  episodeFix?: Omit<EpisodeFixEngineDeps, 'db'>;
   /** ADR-046 / DESIGN-024 — the read-only Kavita + Audiobookshelf clients + public deep-link bases the
    *  `books-sync` mode pages. Required only for that mode; tests inject fetch-stubbed clients. */
   books?: BooksSyncBundle;
@@ -418,6 +425,8 @@ export interface SyncReport {
   mislabelBlock?: MislabelBlockUpkeep | null;
   /** The title-check run's error (Sonarr's import history could not be read) — sets totalFailure for the CLI exit. */
   titleCheckError?: string;
+  /** DESIGN-055 D-16 — the `episode-fix` passes. A run whose pass broke off sets totalFailure; one that waits does not. */
+  episodeFix?: EpisodeFixWorkerResult;
   /** ADR-046 — the `books-sync` result (null for every other mode / when it errored). ADR-053 folds the
    *  per-user ABS listening-progress read (absProgress) in as an isolated sub-step. */
   booksSync?:
@@ -1417,6 +1426,30 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
       mislabelBlock: mislabelBlockResult,
       ...(titleCheckError !== undefined ? { titleCheckError } : {}),
       totalFailure: titleCheckError !== undefined,
+    };
+  }
+
+  // ADR-130 / DESIGN-055 D-16 (OpenProject #1562) — the `episode-fix` mode: one pass over every open Fix Run, through the
+  // domain engine. While the audited `episode_fix_engine` setting is off it
+  // only finishes or takes back what was started, and warns about every run that waits. Standalone: no *arr source loop
+  // and NO sync_runs row (its trail is the Fix Run). Sonarr being down is a run that waits, not a failure of the job.
+  if (options.mode === 'episode-fix') {
+    const startedAt = new Date();
+    if (!options.episodeFix) throw new Error('episode-fix requires its clients (episodeFix)');
+    const result = await advanceEpisodeFixRuns({ ...options.episodeFix, db });
+    for (const f of result.failed) logger.error('episode-fix run broke off', f);
+    for (const p of result.paused) logger.warn('episode-fix run is paused: the engine is off, and its download stays hidden', { ...p });
+    for (const p of result.passes) if (p.overdue) logger.warn('episode-fix run is past its end and still open: fix-show has its report', { runId: p.runId, state: p.state, waiting: p.waiting });
+    logger.info('episode-fix complete', { off: result.off, passes: result.passes });
+    return {
+      mode: options.mode,
+      startedAt,
+      finishedAt: new Date(),
+      sources: [],
+      backfill: null,
+      fixesCompleted: null,
+      episodeFix: result,
+      totalFailure: result.failed.length > 0,
     };
   }
 

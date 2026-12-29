@@ -50,6 +50,13 @@ import { setAppSetting } from './app-settings';
 import { resolveDb } from './db-client';
 import { deferredWrongContentFailures, WRONG_CONTENT_RETRY_HOLD } from './wrong-content-retry';
 import { selectedWrongContentQueueHolds } from './wrong-content-parts';
+import {
+  FIX_RUN_HOLD_REASON,
+  isFixRunFailure,
+  isHeldByFixRun,
+  readFixRunDownloads,
+  type FixRunDownload,
+} from './episode-fix-holds';
 import { QueueCleanupConfigInvalidError } from './errors';
 import {
   JANITOR_BLOCK_KINDS,
@@ -2346,8 +2353,13 @@ async function retryFailedDownloads(ctx: {
 
   // D-055 P4 decision 39: a verified replacement owns its actual GRAB download, even when Sonarr reparses
   // its failure onto other episode numbers. The hold records the configured mode and spends no search budget.
+  // DESIGN-055 D-16: the same for a Fix Run's download, open or ended. Sonarr records the failure on the Staging
+  // Episode, so a search here would fetch an episode nobody asked for.
   let ownedHolds: Map<string, string>;
+  let fixRunDownloads: FixRunDownload[];
   try {
+    fixRunDownloads =
+      instance === 'sonarr' ? await readFixRunDownloads({ db, downloadIds: fresh.map((f) => f.downloadId) }) : [];
     ownedHolds =
       instance === 'sonarr'
         ? await deferredWrongContentFailures({ db, failures: fresh })
@@ -2357,7 +2369,9 @@ async function retryFailedDownloads(ctx: {
     return out;
   }
   const retryable = fresh.filter((f) => {
-    const holdReason = ownedHolds.get(`${f.downloadId ?? ''}\u0000${f.parentId}`);
+    const holdReason = isFixRunFailure(fixRunDownloads, { downloadId: f.downloadId, seriesId: f.parentId })
+      ? FIX_RUN_HOLD_REASON
+      : ownedHolds.get(`${f.downloadId ?? ''}\u0000${f.parentId}`);
     if (!holdReason) return true;
     out.rows.push({
       instance,
@@ -2566,6 +2580,13 @@ export async function evaluateQueueCleanup(input: {
     report.read = true;
     anyRead = true;
 
+    // DESIGN-055 D-16: an open Fix Run's download is that run's to import or remove. No action, no Import Check, and no
+    // search, whatever its class. Read after the queue, so a run that grabbed just now is seen.
+    const fixRunDownloads = instance === 'sonarr' && items.length > 0 ? await readFixRunDownloads({ db }) : [];
+    const heldByFixRun = new Set(
+      items.filter((i) => isHeldByFixRun(fixRunDownloads, { ...i, seriesId: i.parentId })),
+    );
+
     // 1. Each record's own verdict: class (with escalation), the mode in effect, the age rail, and what it wants.
     const verdicts = new Map<QueueCleanupQueueItem, RecordVerdict>();
     const priorRuns = new Map<string, Promise<number>>();
@@ -2596,12 +2617,13 @@ export async function evaluateQueueCleanup(input: {
       // D-23: a bad release the *arr is failing right now (`failedPending`) is its own handling's this run; the next
       // run sees it failed (removed without a search, the failed-download retry searches once) or gone.
       const pending = actionClass === 'bad_release' && arrFailureState(item) === 'pending';
-      const wants = !young && !pending ? cellClass : null;
+      const held = heldByFixRun.has(item);
+      const wants = !young && !pending && !held ? cellClass : null;
       verdicts.set(item, {
         item,
         actionClass,
         mode,
-        reason: classified.reason,
+        reason: held ? FIX_RUN_HOLD_REASON : classified.reason,
         young,
         wants,
         loop: false,
@@ -2613,7 +2635,8 @@ export async function evaluateQueueCleanup(input: {
     //     is checked once; `importable` or `title_mismatch` replaces `unknown` for all of its records.
     let importChecks = new Map<string, SonarrImportCheck | RadarrImportCheck>();
     try {
-      importChecks = await applyImportChecks({ instance, client, items, verdicts, config, now, logger: input.logger });
+      const checkable = items.filter((i) => !heldByFixRun.has(i));
+      importChecks = await applyImportChecks({ instance, client, items: checkable, verdicts, config, now, logger: input.logger });
     } catch (err) {
       // Never the run's failure: each read already fails soft; this catches the unexpected. A download left `importable`
       // without its check is never imported (the enforce step finds no check and records an error).
@@ -2724,6 +2747,10 @@ export async function evaluateQueueCleanup(input: {
       const setAll = (r: RecordResult) => {
         for (const m of members) results.set(m.item, r);
       };
+      if (members.some((m) => heldByFixRun.has(m.item))) {
+        setAll(result('none'));
+        continue;
+      }
       if (
         members.some((m) => selectedPartHolds.has(`${m.item.downloadId}\u0000${m.item.parentId}\u0000${m.item.title}`))
       ) {

@@ -57,6 +57,7 @@ import {
   heldPacksRefusal,
   leftOutStates,
   needsRedownloadSetting,
+  readLeftOutCopies,
   readQueuedCopies,
   refuseUnplacedCopy,
   restOfDownload,
@@ -140,6 +141,8 @@ export interface RunFixRequestResult {
   leftOut?: LeftOutEpisode[];
   /** Season Fix: episodes searched without blocking their pack, which also holds a left-out episode. */
   packKept?: string[];
+  /** `packKept`: at least one of those left-out episodes is being repaired (DESIGN-055 D-16). */
+  packKeptForRepair?: true;
   /** Other missing episodes of a blocked download, whose copy there was stuck: searched for too (OP1572). */
   alsoSearched?: string[];
   /** Those of them whose search could not be sent. */
@@ -214,6 +217,9 @@ function leftInQueue(base: string, episodes: readonly string[]): FixActionEntry 
 
 /** The marked download, by id: Sonarr leaves it in its queue, and a removal is not held up by the Fix that marked it. */
 const marked = (downloadId: string | null | undefined) => (downloadId ? { downloadId } : {});
+
+/** Those that a Fix searches for too, for its record: no Fix Run may take one of them then (DESIGN-055 D-16). */
+const searchedToo = (stuck: readonly PackStuck[] | undefined) => (stuck ?? []).filter((e) => e.search).map((e) => e.episodeId);
 
 type OthersSearched = Pick<RunFixRequestResult, 'alsoSearched' | 'notAlsoSearched' | 'packNotSearched'>;
 
@@ -817,7 +823,8 @@ async function runSeasonFix(
   /** By download id: the left-out episodes that keep it from being marked. */
   let held: Map<string, number[]>;
   for (;;) {
-    const now = await readQueuedCopies(input.arr, item.arrItemId, queued);
+    // DESIGN-055 D-16: the last look also leaves out what an open Fix Run holds.
+    const now = await readLeftOutCopies({ db: input.db, arr: input.arr, mediaItemId: item.id, seriesId: item.arrItemId }, queued);
     refuseUnplacedCopy(now, seasonNumber);
     const grew = now.episodes.size > queued.episodes.size || now.downloads.size > queued.downloads.size;
     queued = now;
@@ -887,6 +894,7 @@ async function runSeasonFix(
     seasonNumber,
     episodeSeasons: seasonsOf(children),
     leftOutEpisodeIds: [...copies.keys()],
+    alsoSearches: searchedToo(packStuck),
     targetLabel,
     reason: input.reason,
     reasonText: input.reasonText ?? null,
@@ -944,7 +952,7 @@ async function runSeasonFix(
       stepOk('mark_failed', `POST ${base}/history/failed`, {
         skipped: true,
         episodes: packKept,
-        note: 'marking their download would disturb a copy in the download queue: search only',
+        note: 'marking their download would disturb a copy in the download queue or an open repair: search only',
       }),
     );
   }
@@ -953,6 +961,7 @@ async function runSeasonFix(
     fileRemoved: actions.some((a) => a.step === 'delete_file' && a.skipped !== true),
     ...(leftOut.length > 0 ? { leftOut } : {}),
     ...(packKept.length > 0 ? { packKept } : {}),
+    ...(packKept.length > 0 && [...held.values()].flat().some((id) => copies.get(id) === 'being_repaired') ? { packKeptForRepair: true as const } : {}),
   });
 
   let pathTaken: FixPath;
@@ -1201,6 +1210,7 @@ async function runGuardedFix(
     seasonNumber: resolved.seasonNumber,
     episodeSeasons: seasonsOf(children),
     leftOutEpisodeIds: resolved.scope === 'season' && copies ? [...leftOutStates(copies, children).keys()] : [],
+    alsoSearches: plan.kind === 'delete' ? [] : searchedToo(plan.packStuck),
     targetLabel,
     reason: input.reason,
     reasonText: input.reasonText ?? null,
@@ -1527,6 +1537,7 @@ async function runLanguageFix(
     targetArrChildId: resolved.targetChildId,
     seasonNumber: resolved.seasonNumber,
     episodeSeasons,
+    alsoSearches: searchedToo(plan.packStuck),
     targetLabel,
     reason: input.reason,
     reasonText: input.reasonText ?? null,

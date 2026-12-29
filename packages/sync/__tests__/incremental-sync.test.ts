@@ -3,10 +3,19 @@
 // exactly-once cursor advance under a mid-run failure (events + cursor share one tx).
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  claimEpisodeFixRun,
+  finishEpisodeFixRun,
+  moveEpisodeFixRun,
+  openEpisodeFixAttempt,
+  patchEpisodeFixAttempt,
+  startEpisodeFixRun,
+} from '@hnet/domain';
 import { ledgerEvents, mediaItems, syncState } from '@hnet/db/schema';
 import { runSync } from '../src/index';
 import {
   bootMigratedDb,
+  createUser,
   fixture,
   historyPage,
   seriesJson,
@@ -200,5 +209,36 @@ describe('incremental sync (DESIGN-005 D-14)', () => {
       .where(eq(ledgerEvents.sourceEventId, '300'));
     expect(event!.mediaItemId).toBeNull();
     expect(event!.payload).toMatchObject({ seriesId: 999 });
+  });
+
+  it("drops a Fix Run's import onto its Staging Episode, even after the run has ended (DESIGN-055 D-16)", async () => {
+    const poll = async (id: number) => {
+      const staged = sonarrHistoryJson(id, 'downloadFolderImported', '2026-07-03T14:00:00Z', 42, { episodeId: 4205, downloadId: 'nzo-run' });
+      const real = sonarrHistoryJson(id + 1, 'downloadFolderImported', '2026-07-03T14:00:01Z', 42, { episodeId: 4205, downloadId: 'nzo-other' });
+      const report = await runSync({
+        mode: 'incremental',
+        sources: ['sonarr'],
+        db: t.db,
+        clients: { sonarr: sonarrStub([{ path: '/api/v3/history/since', body: [staged, real] }]) },
+      });
+      return report.sources[0]!.stats;
+    };
+    expect(await poll(400)).toMatchObject({ eventsIngested: 2 }); // no run: both land
+
+    const user = await createUser(t.db);
+    const own = { db: t.db, owner: 'test' };
+    const { runId } = await startEpisodeFixRun({
+      db: t.db, mediaItemId: seriesRowId, requesterId: user.id, seriesId: 42, seasonNumber: 1, episodeId: 4203, episodeIds: [4203],
+      oldFile: { id: 1, path: '/tv/x.mkv', size: 1 }, label: 'S01E03',
+    });
+    await claimEpisodeFixRun(own);
+    await moveEpisodeFixRun({ ...own, runId, to: 'choosing' });
+    await openEpisodeFixAttempt({ ...own, runId, stagingEpisodeIds: [4205], stagingSeasonNumber: 1, release: { guid: 'g', indexerId: 1, title: 'x', body: {} } });
+    await patchEpisodeFixAttempt({ ...own, runId, set: { downloadId: 'nzo-run' } });
+    await finishEpisodeFixRun({ ...own, runId, state: 'stopped', reason: 'test', report: null });
+    expect(await poll(410)).toMatchObject({ eventsIngested: 1, eventsDropped: 1 });
+    const kept = (await sonarrEvents(t)).map((e) => e.sourceEventId);
+    expect(kept).toContain('411');
+    expect(kept).not.toContain('410');
   });
 });

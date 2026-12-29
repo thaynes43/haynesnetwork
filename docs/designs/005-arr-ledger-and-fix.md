@@ -1,7 +1,9 @@
 # DESIGN-005: *arr media ledger, Fix, and failsafe Restore — Phase 2
 
 - **Status:** Accepted
-- **Last updated:** 2026-12-29 (**D-09/D-15**, OP1572: a Fix on one episode leaves its file's download alone while
+- **Last updated:** 2026-12-29 (**D-15**, OP1562: a season Fix and a search of a season, show or collection leave out the
+  episodes that an open one-press Fix holds).
+  Before that 2026-12-29 (**D-09/D-15**, OP1572: a Fix on one episode leaves its file's download alone while
   another episode's copy in it is still coming, and searches for the missing episodes too when their copy in it is stuck;
   Force Search leaves a download to staff while any open Fix waits for another episode in it, but not for the Fix that
   marked that download failed itself).
@@ -548,13 +550,20 @@ are blocked. The refusal says that a fix that covers this, or part of it, is ope
   touch (`openFixWaitsFor`, DESIGN-055 D-07). A Fix does not wait for a download it marked failed itself: each
   `mark_failed` step records the `downloadId`, and a removal of that download is not held up by it. A Fix from before that
   was recorded is waited for as before. A Fix that would mark a download with a stuck copy of a missing episode asks
-  the same, of open Repair Requests too (`openWorkWaitsFor`, D-15 rule 5).
+  the same, of open Repair Requests too (`openWorkWaitsFor`, D-15 rule 5). An open one-press Fix counts on every episode of
+  its file and on its Staging Episode, whoever asks and whichever download it is (DESIGN-055 D-16).
+- *What a Fix works on beside its target* (OP1562). `createFixRequest` takes `alsoReplaces`, the other episodes whose files
+  a Wrong-Content Replace or a Second-Copy Fix removes, and `alsoSearches`, the other missing episodes it searches for (D-15
+  rule 5). Both go on the `created` step. Under the title lock the Fix is refused when an open one-press Fix has one of
+  them, and a one-press Fix does not start on the first kind or take either kind as its Staging Episode.
 - *Two people at once.* The requester lock does not order two people, so `createFixRequest` takes a second
   `pg_advisory_xact_lock` per title (`fix_titles`, media item id), always straight after the requester lock.
   `createRepairRequest` takes the same two (`lockForNewRequest`, OP1571), so a Fix and a Repair Request also take turns, and
-  each checks for the other's open rows after that: whichever comes second waits, then is refused. Nothing else takes the
-  title lock. Both writers take the locks first in their transaction, also where a staff tool passes its own (the
-  Wrong-Content Replace, the Seerr bridge smoke test), so a caller that waits holds no row. One of them takes another
+  each checks for the other's open rows after that: whichever comes second waits, then is refused. A one-press Fix takes
+  them too before it looks for an open run (`startEpisodeFixRun`), and takes the title lock alone, also first, when it takes
+  a Staging Episode (DESIGN-055 D-16). Nothing else takes the title lock. The writers take the locks first in their
+  transaction, also where a staff tool passes its own (the Wrong-Content Replace, the Seerr bridge smoke test), so a caller
+  that waits holds no row. One of them takes another
   advisory lock while it holds the title lock: the smoke test, when it saves its state (`seerr-bridge-smoke`). Whoever
   holds that lock reads and writes the smoke test's own app setting, ends, and never waits for a requester or title lock.
   So no two can wait for each other.
@@ -928,6 +937,17 @@ deletes and marks nothing. When the queue cannot be read, nothing is sent.
 9. The live status (D-20) follows the plan. A season's plan is one command, so a failure there is an error and nothing is
    followed. A show has one headline and no line per season, so a failed season is never shown as searching by itself; when
    nothing is grabbed the headline ends as `nothing_found` after the usual 15 minutes, failed seasons or not.
+
+**The episodes an open one-press Fix holds are left out too (2026-12-29, OP1562, DESIGN-055 D-16, Proposed).** That is every
+episode of the file being fixed, and the spare episode it uses. It holds for all three: a season Fix, a Force Search on a
+season or show, and a collection's Search Missing.
+
+- They count like episodes with a copy, by the same rules, whether or not a download for them is in the queue. Their state is
+  `being_repaired`, whatever the queue says of them, because the queue lists the one-press Fix's own download as a copy.
+- A season Fix or a search that leaves out everything answers with that: `FIX_REFUSED` with `being_repaired`, or `on_its_way`
+  with the episodes in `leftOut`. No event is written and no budget is used. A collection counts them (`beingRepaired`).
+- With no one-press Fix open on the title nothing changes: the same requests to Sonarr, and one more read of our own database
+  (one per 100 titles for a collection).
 
 Known limit: rule 2 does not cover an open Fix of one episode, or a season Fix that completed on its first import while its
 other episodes still wait. An episode of those that is on disk is not searched beside a copy.

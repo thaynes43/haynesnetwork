@@ -20,7 +20,8 @@
 //
 // OP1571: it reads the *arr's queue first, for 100 titles at a time. A movie with a copy on its way or stopped is left out,
 // and so are such episodes of a show (rollup-search.ts). Nothing queued for a title sends exactly the search above. A title
-// left out whole does not count towards the cap. The router puts the titles never searched first and the most recently
+// left out whole does not count towards the cap. The episodes an open Fix Run holds are left out too, queued or not
+// (DESIGN-055 D-16), after one read of the runs per batch. The router puts the titles never searched first and the most recently
 // searched last, so pressing again goes on with the ones a press did not get to.
 import { mediaItems, type DbClient } from '@hnet/db';
 import { and, inArray, isNull } from 'drizzle-orm';
@@ -28,7 +29,8 @@ import { resolveDb } from './db-client';
 import { consoleDomainLogger } from './domain-logger';
 import { FixRateLimitError } from './errors';
 import { mediaActionBudgetSpent } from './fix-requests';
-import { copiesIn, type QueuedCopies } from './queued-copies';
+import { episodesHeldByFixRuns } from './episode-fix-holds';
+import { copiesIn, withHeldByRun, type QueuedCopies } from './queued-copies';
 import { leadQueueState } from './queue-state';
 import { runForceSearch } from './search-flow';
 import type { ArrClientBundle } from './arr-clients';
@@ -81,6 +83,8 @@ export interface CollectionNotSearched {
   /** Episodes with a copy on its way, or stopped. For a movie, 1 in the one that applies. */
   onItsWay: number;
   stopped: number;
+  /** A show: the episodes that open Fix Runs hold (DESIGN-055 D-16). Absent: none. */
+  beingRepaired?: number;
   /** A show: a queued download there names no episode, so what it may hold was not searched. Its state. */
   unplaced: 'on_its_way' | 'stopped' | null;
   /** A show: the seasons whose search failed when another one of it was sent (OP1563). */
@@ -118,9 +122,11 @@ async function readCollectionQueue(input: { db?: DbClient; arr: ArrClientBundle;
   };
 
   const series = await read('sonarr', () => input.arr.read.sonarr.getQueueOf(of('sonarr').map((i) => i.arrItemId)));
+  const held = await episodesHeldByFixRuns({ db: input.db, mediaItemIds: of('sonarr').map((i) => i.id) });
   for (const item of of('sonarr')) {
     const records = series.filter((r) => r.seriesId === item.arrItemId);
-    if (records.length > 0) shows.set(item.id, { title: item.title, copies: copiesIn(records) });
+    const repaired = held.get(item.id);
+    if (records.length > 0 || repaired) shows.set(item.id, { title: item.title, copies: withHeldByRun(copiesIn(records), repaired) });
   }
   const films = await read('radarr', () => input.arr.read.radarr.getQueueOf(of('radarr').map((i) => i.arrItemId)));
   for (const item of of('radarr')) {
@@ -201,12 +207,14 @@ export async function forceSearchArrCollection(
       unrecorded = 0;
       if (result.outcome === 'searched') report.searched += 1;
       const { leftOut = [], unplaced = [], failed = [] } = result;
+      const beingRepaired = leftOut.filter((e) => e.state === 'being_repaired').length;
       if (show && leftOut.length + unplaced.length + failed.length > 0) {
         report.notSearched.push({
           mediaItemId,
           title: show.title,
           onItsWay: leftOut.filter((e) => e.state === 'on_its_way').length,
           stopped: leftOut.filter((e) => e.state === 'stopped').length,
+          ...(beingRepaired > 0 ? { beingRepaired } : {}),
           unplaced: unplaced.some((u) => u.state === 'stopped') ? 'stopped' : unplaced.length > 0 ? 'on_its_way' : null,
           failedSeasons: failed.length,
         });

@@ -4208,4 +4208,20 @@ describe('migration journal integrity (_journal.json — the incremental-apply i
     expect(sqlText).toContain("'recently_added','saved'");
     expect(sqlText).toContain('SET "exclusion_confirmed_at" = COALESCE("last_relinked_at", "saved_at")');
   });
+
+  it('lists 0119_episode_fix_runs at idx 112, strictly after 0117_native_book_lists', () => {
+    const entry = journal.entries.find((e) => e.tag === '0119_episode_fix_runs');
+    const prev = journal.entries.find((e) => e.tag === '0117_native_book_lists');
+    expect(entry?.idx).toBe(112);
+    expect(entry!.when).toBeGreaterThan(prev!.when);
+    const sqlText = readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, '0119_episode_fix_runs.sql'), 'utf8');
+    expect(sqlText).toContain('CREATE UNIQUE INDEX "episode_fix_runs_open_uq"');
+    // Additive: the only things dropped are the four CHECKs it widens.
+    expect(sqlText.match(/\bDROP\b[^;]*/g)).toEqual([
+      'DROP CONSTRAINT "fix_requests_reason_enum"',
+      'DROP CONSTRAINT "fix_requests_path_enum"',
+      'DROP CONSTRAINT "app_settings_key_enum"',
+      'DROP CONSTRAINT "sync_runs_run_kind_enum"',
+    ]);
+  });
 });

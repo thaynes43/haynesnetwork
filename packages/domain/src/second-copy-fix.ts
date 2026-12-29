@@ -272,6 +272,7 @@ export async function runSecondCopyFix(input: RunSecondCopyFixInput): Promise<Se
       targetArrChildId: plan.episode.id,
       episodeSeasons: new Map([[plan.episode.id, input.seasonNumber]]),
       targetLabel: plan.episode.label,
+      alsoReplaces: plan.slotEpisodes.map((e) => e.id).filter((id) => id !== plan.episode.id),
       reason: 'wrong_content',
     }));
   } catch (err) {

@@ -269,11 +269,17 @@ export function noMarkNote(state: FileGrab['state']): string | null {
   }
 }
 
-/** An episode a season Fix leaves out, because a copy of it is already in the download queue (DESIGN-005 D-15, OP1563). */
+/** Where an episode's copy in the download queue stands. */
+export type CopyState = 'on_its_way' | 'stopped';
+
+/**
+ * An episode a season Fix or a season search leaves out: a copy of it is already in the download queue (DESIGN-005 D-15,
+ * OP1563), or an open Fix Run holds it, as the episode being fixed or as its Staging Episode (DESIGN-055 D-16).
+ */
 export interface LeftOutEpisode {
   episodeId: number;
   label: string;
-  state: 'on_its_way' | 'stopped';
+  state: CopyState | 'being_repaired';
 }
 
 /** The episodes a season Fix's audit trail says it left out. */
@@ -528,6 +534,11 @@ export function parseAudioLanguages(value: string | null | undefined): string[] 
     out.push(code);
   }
   return out;
+}
+
+/** Does a track carry no language label (`und`, or an empty place in the list)? What it is cannot be told then. */
+export function hasUnlabelledTrack(value: string | null | undefined): boolean {
+  return !!value && value.split(/[/,]/).some((part) => ['', 'und'].includes(canonicalLanguageCode(part)));
 }
 
 /** D-08 rule 3's test: the wanted language is among the file's audio tracks. */

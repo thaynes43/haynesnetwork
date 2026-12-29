@@ -115,9 +115,10 @@ interface DoneState {
   /** What was done before the search. */
   grabBlocked?: boolean;
   fileRemoved?: boolean;
-  /** DESIGN-005 D-15 (OP1563) — a season Fix's episodes with a new copy already found, and any pack left unblocked. */
+  /** DESIGN-005 D-15 (OP1563) — a season Fix's episodes with a new copy already found or being repaired, and any pack left unblocked. */
   leftOut?: LeftOutEpisode[];
   packKept?: string[];
+  packKeptForRepair?: boolean;
   /** OP1572 — the other missing episodes of a blocked download, searched for too (or not, when that failed). */
   alsoSearched?: string[];
   notAlsoSearched?: string[];
@@ -189,6 +190,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, onSearched
         fileRemoved: result.fileRemoved,
         leftOut: result.leftOut,
         packKept: result.packKept,
+        packKeptForRepair: result.packKeptForRepair,
         alsoSearched: result.alsoSearched,
         notAlsoSearched: result.notAlsoSearched,
         packNotSearched: result.packNotSearched,
@@ -335,7 +337,7 @@ function ClassicFixDialog({ open, onClose, item, target, onSubmitted, onSearched
             {fixDoneLead({ ...done, language: null, foundInQueue: onItsWay !== null })}
           </p>
           {done.targetLabel ? <p className="muted">Target: {done.targetLabel}</p> : null}
-          <SeasonLeftOut mediaItemId={item.id} leftOut={retried || onItsWay ? undefined : done.leftOut} packKept={done.packKept} />
+          <SeasonLeftOut mediaItemId={item.id} leftOut={retried || onItsWay ? undefined : done.leftOut} packKept={done.packKept} packKeptForRepair={done.packKeptForRepair} />
           <AlsoSearched done={done} />
           {isSubtitlePath ? (
             <p className="muted">

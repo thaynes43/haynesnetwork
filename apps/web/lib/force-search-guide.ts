@@ -413,7 +413,7 @@ export type SearchLeftOut = Pick<RouterOutputs['fix']['forceSearch'], 'leftOut' 
 const NAMED_AT_MOST = 6;
 
 /**
- * The episodes a season or show search did not search, because a copy was already found. `stopped`: whom "Ask staff" is
+ * The episodes a season or show search did not search, because a copy was already found or they are being repaired. `stopped`: whom "Ask staff" is
  * about on that line. `label` is the season or show, for a line about too many episodes to name.
  */
 export function searchLeftOutLines(
@@ -428,7 +428,11 @@ export function searchLeftOutLines(
   };
   const coming = leftOut.filter((e) => e.state === 'on_its_way');
   const stopped = leftOut.filter((e) => e.state === 'stopped');
+  const repaired = leftOut.filter((e) => e.state === 'being_repaired');
   return [
+    ...(repaired.length > 0
+      ? [{ text: `${names(repaired)} ${repaired.length === 1 ? 'is being repaired, so it was' : 'are being repaired, so they were'} not searched.`, stopped: null }]
+      : []),
     ...(coming.length > 0
       ? [
           {
@@ -463,10 +467,12 @@ export function searchLeftOutLines(
 }
 
 /** What the press searched beside those, and which seasons' searches failed (one that timed out may still have started). */
-export function searchNotes({ missingOnly = [], fixing, failed = [] }: SearchLeftOut): string[] {
+export function searchNotes({ leftOut = [], missingOnly = [], fixing, failed = [] }: SearchLeftOut): string[] {
+  const repaired = leftOut.filter((e) => e.state === 'being_repaired').length;
+  const why = repaired === 0 ? 'a copy is in the queue' : repaired === leftOut.length ? 'an episode is being repaired' : 'a copy is in the queue or an episode is being repaired';
   return [
     ...(missingOnly.length > 0
-      ? [`While a copy is in the queue, only missing episodes ${fixing ? 'and the ones being fixed ' : ''}are searched for in ${andList(missingOnly)}.`]
+      ? [`While ${why}, only missing episodes ${fixing ? 'and the ones being fixed ' : ''}are searched for in ${andList(missingOnly)}.`]
       : []),
     ...(failed.length > 0
       ? [
@@ -519,7 +525,7 @@ export function collectionNotSearchedText(
   isShow: boolean,
 ): string {
   if (!isShow) return row.stopped > 0 ? 'a new copy was found, but its download has stopped.' : 'a new copy is already on its way.';
-  const { onItsWay, stopped, unplaced, failedSeasons } = row;
+  const { onItsWay, stopped, beingRepaired = 0, unplaced, failedSeasons } = row;
   const parts = [
     ...(onItsWay > 0
       ? [onItsWay === 1 ? '1 episode already has a new copy on its way.' : `${onItsWay} episodes already have new copies on their way.`]
@@ -527,6 +533,7 @@ export function collectionNotSearchedText(
     ...(stopped > 0
       ? [stopped === 1 ? '1 episode has a copy whose download has stopped.' : `${stopped} episodes have copies whose downloads have stopped.`]
       : []),
+    ...(beingRepaired > 0 ? [beingRepaired === 1 ? '1 episode is being repaired.' : `${beingRepaired} episodes are being repaired.`] : []),
     ...(unplaced !== null
       ? [`A download ${unplaced === 'stopped' ? 'that has stopped ' : ''}does not say which episodes it holds, so what it may hold was not searched.`]
       : []),

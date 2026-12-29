@@ -1,7 +1,7 @@
 // OP1563 / DESIGN-005 D-15 — a season Fix and the download queue, end to end (router, domain, embedded Postgres 16, a
 // fetch-stubbed Sonarr). An episode with a copy on its way, or found with its download stopped, is left out: its file is
 // not deleted, its download is not marked failed, and it is not searched again. Both season paths, guards on and off.
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import * as schema from '@hnet/db/schema';
 import {
@@ -13,7 +13,7 @@ import {
   resetReleaseSearchState,
   setRepairGuideRemedies,
 } from '@hnet/domain';
-import { bootMigratedDb, caller, createUser, makeCtx, seedMediaItem, sessionUser, wireShape, type TestDb } from './helpers';
+import { bootMigratedDb, caller, createUser, makeCtx, openFixRun, seedMediaItem, sessionUser, wireShape, type TestDb } from './helpers';
 import { episodeJson, grabHistoryJson, historyPage, stubArrBundle, type ArrStubRoute } from './arr-stubs';
 
 let tdb: TestDb;
@@ -417,6 +417,8 @@ describe.each([
     expect(t.marked()).toEqual([t.grab('pack')]);
     expect(t.searched()).toEqual(searched(t));
     const [row] = await t.fixes();
+    // On record from the start, before the search: no one-press Fix takes that episode (DESIGN-055 D-16).
+    expect(row!.actionsTaken[0]).toMatchObject({ step: 'created', alsoSearches: [t.id(22)] });
     expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'search_others', ok: true, episodes: [{ episodeId: t.id(22), label: expect.stringMatching(/^S02E02/) }] }));
     expect(row!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'mark_failed', ok: true, downloadId: 'pack' }));
     // Its import is not the Fix's own.
@@ -466,6 +468,84 @@ describe.each([
     await ingestLedgerEvents({ db: tdb.db, source: 'sonarr', events: [imported(3)] });
     await completeFixRequests({ db: tdb.db });
     expect(await status()).toBe('completed');
+  });
+
+  describe('while a one-press Fix is at work on an episode (DESIGN-055 D-16)', () => {
+    let end = async () => {};
+    afterEach(async () => {
+      await end();
+      end = async () => {};
+    });
+    const held = async (on: number[], spare: number, input: Parameters<typeof season>[0] = {}) => {
+      const t = await season({ grabs: SOLO, ...input });
+      const seasonOf = (n: number) => (n > 20 ? 2 : 1);
+      end = await openFixRun(tdb.db, { mediaItemId: t.item.id, seriesId: t.series, seasonNumber: seasonOf(on[0]!), episodeIds: on.map(t.id), spare: { episodeId: t.id(spare), seasonNumber: seasonOf(spare) } });
+      return t;
+    };
+    const repaired = (t: Awaited<ReturnType<typeof season>>, n: number) => ({ episodeId: t.id(n), label: `S01E0${n} · Episode ${n}`, state: 'being_repaired' });
+    const own = async (t: Awaited<ReturnType<typeof season>>) => (await t.fixes()).filter((f) => f.targetScope === 'season');
+
+    it.each<{ queue: string; records: Queued[] }>([
+      { queue: 'does not show', records: [] },
+      { queue: 'shows downloading', records: [{ episode: 2 }] },
+      { queue: 'shows finished', records: [{ episode: 2, status: 'completed', state: 'importBlocked', tracked: 'warning' }] },
+    ])('leaves out that episode and the spare one, whose download the queue $queue', async ({ records }) => {
+      const t = await held([2], 4, { queue: () => records });
+      if (guards === 'on') expect((await t.api.fix.preview(t.target)).plan).toMatchObject({ leftOut: [repaired(t, 2), repaired(t, 4)], wholeSeason: false });
+      const result = await t.fix();
+      expect(result.leftOut).toEqual([repaired(t, 2), repaired(t, 4)]);
+      expect([t.marked(), t.deleted()]).toEqual([[t.grab('a'), t.grab('c')], []]);
+      expect(t.searched()).toEqual([{ name: 'EpisodeSearch', episodeIds: [t.id(1), t.id(3)] }]);
+      expect((await own(t))[0]!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'left_out', episodes: [repaired(t, 2), repaired(t, 4)] }));
+    });
+
+    it('deletes no file of that episode, nor one it shares', async () => {
+      const t = await held([2, 3], 4, { grabs: {}, files: { 3: 2 } });
+      await t.fix();
+      expect([t.marked(), t.deleted()]).toEqual([[], [1]]);
+      expect(t.searched()).toEqual([{ name: 'EpisodeSearch', episodeIds: [t.id(1)] }]);
+    });
+
+    it('leaves out the spare episode of a run in another season', async () => {
+      const t = await held([21], 4);
+      expect((await t.fix()).leftOut).toEqual([repaired(t, 4)]);
+      expect(t.searched()).toEqual([{ name: 'EpisodeSearch', episodeIds: [t.id(1), t.id(2), t.id(3)] }]);
+    });
+
+    it('is as ever in a season the run has nothing in', async () => {
+      const t = await held([21], 22);
+      expect(await t.fix()).not.toHaveProperty('leftOut');
+      expect(t.searched()).toEqual([{ name: 'SeasonSearch', seriesId: t.series, seasonNumber: 1 }]);
+    });
+
+    it('writes nothing when nothing else is left, and says why', async () => {
+      const t = await held([1, 2, 3], 4);
+      const err = await t.fix().catch((e: unknown) => e);
+      expect(wireShape(err, 'fix.create')).toMatchObject({
+        message: 'These episodes are being repaired right now, so nothing was changed. If one is still wrong after that, use Fix again.',
+        data: { appCode: 'FIX_REFUSED', refusal: 'being_repaired' },
+      });
+      expect([t.marked(), t.deleted(), t.searched(), await own(t)]).toEqual([[], [], [], []]);
+    });
+
+    it('does not mark a pack that Sonarr would answer with a search for that episode', async () => {
+      const t = await held([2], 4, { grabs: { 1: ['pack'], 2: ['pack'], 3: ['c'] }, redownload: true });
+      const result = await t.fix();
+      expect(t.marked()).toEqual([t.grab('c')]);
+      if (guards === 'off') expect(result).toMatchObject({ packKept: ['S01E01 · Episode 1'], packKeptForRepair: true });
+      const searches = t.searched().flatMap((s): Array<string | number> => (s as { episodeIds?: number[] }).episodeIds ?? ['a whole season']);
+      expect(searches.filter((s) => s === 'a whole season' || s === t.id(2) || s === t.id(4))).toEqual([]);
+    });
+
+    it('is refused when the pack is all there is, and names the episode', async () => {
+      const t = await held([2], 4, { grabs: { 1: ['pack'], 2: ['pack'], 3: ['pack'] }, redownload: true });
+      const err = await t.fix().catch((e: unknown) => e);
+      expect(wireShape(err, 'fix.create')).toMatchObject({
+        message: 'Nothing in this season can be fixed safely right now. It came in the same pack as S01E02 · Episode 2, which is being repaired. Use Fix again once that is done.',
+        data: { refusal: 'being_repaired' },
+      });
+      expect([t.marked(), t.searched(), await own(t)]).toEqual([[], [], []]);
+    });
   });
 
   it('refuses a season while an episode in it is being fixed, before any release search, and the reverse', async () => {
@@ -554,6 +634,24 @@ describe('a pack held for the copy of an episode that was not picked', () => {
     const err = await t.api.fix.create({ ...picked, reason: 'wont_play_corrupt' }).catch((e: unknown) => e);
     expect(wireShape(err, 'fix.create').data).toMatchObject({ appCode: 'FIX_REFUSED', refusal });
     expect([t.marked(), t.searched()]).toEqual([[], []]);
+  });
+});
+
+describe('picked episodes beside one that is being repaired (DESIGN-055 D-16)', () => {
+  it('records that one as left out, and gives only the picked ones as a reason to refuse', async () => {
+    await setRepairGuideRemedies({ db: tdb.db, remedies: GUARDS_ON, actorId: null });
+    resetReleaseSearchState();
+    const t = await season({ grabs: SOLO, queue: () => [{ episode: 3 }] });
+    const end = await openFixRun(tdb.db, { mediaItemId: t.item.id, seriesId: t.series, seasonNumber: 1, episodeIds: [t.id(2)], spare: { episodeId: t.id(22), seasonNumber: 2 } });
+    const pick = (n: number) => t.api.fix.create({ ...t.target, episodeIds: [t.id(n)], reason: 'wont_play_corrupt' });
+    const errs = [await pick(3).catch((e: unknown) => e), await pick(2).catch((e: unknown) => e)];
+    const done = await pick(1).finally(end);
+    expect(errs.map((e) => wireShape(e, 'fix.create'))).toMatchObject([
+      { message: ON_ITS_WAY, data: { refusal: 'on_its_way' } },
+      { message: 'This episode is being repaired right now, so nothing was changed. If it is still wrong after that, use Fix again.', data: { refusal: 'being_repaired' } },
+    ]);
+    expect(done.leftOut).toMatchObject([{ episodeId: t.id(2), state: 'being_repaired' }]);
+    expect([t.marked(), t.searched()]).toEqual([[t.grab('a')], [{ name: 'EpisodeSearch', episodeIds: [t.id(1)] }]]);
   });
 });
 

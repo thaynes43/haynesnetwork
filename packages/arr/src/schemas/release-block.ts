@@ -117,10 +117,11 @@ export const arrFileMediaInfoSchema = z
     /**
      * DESIGN-055 D-16 — the file's own length, whole seconds (`"21:12"`, `"1:02:03"`: Sonarr 4.0.20.3012's
      * `MediaInfoResource.FormatRuntime` drops the fraction), its audio track count and its picture size (`"0x0"`: none).
+     * Other jobs read this shape too, so a value of another kind reads as absent and never fails the file.
      */
-    runTime: z.string().nullish(),
-    audioStreamCount: z.number().int().nullish(),
-    resolution: z.string().nullish(),
+    runTime: z.string().nullish().catch(undefined),
+    audioStreamCount: z.number().int().nullish().catch(undefined),
+    resolution: z.string().nullish().catch(undefined),
   })
   .nullish();
 export type ArrFileMediaInfo = z.infer<typeof arrFileMediaInfoSchema>;
@@ -208,6 +209,8 @@ export const arrReleaseHistoryRecordSchema = z
        * *arr's own Redownload Failed searches after the grab is marked failed.
        */
       releaseSource: str('releaseSource'),
+      /** DESIGN-055 D-16 — the name of the download client a grab went to. Absent when the *arr does not say. */
+      ...(str('downloadClientName') !== null ? { downloadClientName: str('downloadClientName')! } : {}),
     };
   });
 export type ArrReleaseHistoryRecord = z.infer<typeof arrReleaseHistoryRecordSchema>;

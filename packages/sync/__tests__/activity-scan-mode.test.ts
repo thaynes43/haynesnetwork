@@ -82,7 +82,7 @@ describe('runSync --mode=activity-scan (issue #556)', () => {
         { path: '/api/v1/queue', body: pagedQueue(() => []) },
         { path: '/api/v1/history', body: emptyHistory },
       ]),
-    });
+    }, { fixRunDownloads: async () => [] });
     const scan = () =>
       runSync({ mode: 'activity-scan', clients: {} as SyncClients, db: t.db, arrActivityAdapter: adapter });
 

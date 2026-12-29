@@ -1048,6 +1048,8 @@ describe('the language-aware Wrong language over embedded Postgres (DESIGN-055 D
         expect(arr.writes()).toEqual(['POST /api/v3/history/failed/501', `DELETE /api/v3/episodefile/${E05.fileId}`, 'POST /api/v3/release', 'POST /api/v3/command']);
         expect(searches(arr)).toEqual([[E12.id]]);
         const fix = await steps(result.id);
+        // On record from the start, before the search: no one-press Fix takes that episode (DESIGN-055 D-16).
+        expect(fix.actionsTaken[0]).toMatchObject({ step: 'created', alsoSearches: [E12.id] });
         expect(fix.actionsTaken).toContainEqual(expect.objectContaining({ step: 'search_others', ok: true, episodes: [{ episodeId: E12.id, label: expect.stringMatching(/^S01E12/) }] }));
         expect(fix.actionsTaken).toContainEqual(expect.objectContaining({ step: 'mark_failed', ok: true, downloadId: 'dl-pt' }));
         // It is not the Fix's own search: a Language Replace is followed by its grab.

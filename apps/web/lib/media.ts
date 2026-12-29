@@ -104,6 +104,26 @@ export const FIX_REASON_LABELS: Record<string, string> = {
   missing_subtitles: 'Missing subtitles',
   wrong_content: 'Wrong content entirely',
   other: 'Other',
+  auto: 'Not asked (one-press Fix)',
+};
+
+/** Where a one-press Fix's run stands (DESIGN-055 D-16; mirrors @hnet/db EPISODE_FIX_STATES), for staff. */
+export const FIX_RUN_LABELS: Record<string, string> = {
+  diagnosing: 'Finding out what is wrong',
+  remedy: 'Trying another repair',
+  choosing: 'Choosing a release',
+  grabbing: 'Asking for the download',
+  downloading: 'Downloading a new copy',
+  staging: 'Putting the new copy on a spare episode',
+  checking: 'Checking the new copy',
+  rejecting: 'Removing a copy that failed a check',
+  exchanging: 'Swapping it in',
+  cleaning: 'Removing the old file',
+  completed: 'Replaced',
+  not_fixed: 'Not fixed',
+  stopped: 'Stopped',
+  superseded: 'Changed by someone else',
+  needs_staff: 'Needs a person',
 };
 
 /** The full R-45 reason taxonomy, in display order (mirrors @hnet/db FIX_REASONS). */
@@ -149,6 +169,7 @@ export type BadgeTone = 'info' | 'ok' | 'warn' | 'danger' | 'muted';
  */
 export function fixPathText(fix: { pathTaken: string; actionsTaken: ReadonlyArray<Record<string, unknown>> }): string {
   if (fix.pathTaken === 'bazarr_subtitle') return 'bazarr subtitles';
+  if (fix.pathTaken === 'checked_swap') return 'new copy checked, then swapped in';
   const [step, text] = fix.pathTaken === 'blocklist_search' ? ['mark_failed', 'blocklist+search'] : ['delete_file', 'delete+search'];
   const taken = fix.actionsTaken.filter((a) => a.step === step);
   return taken.length > 0 && taken.every((a) => a.skipped === true) ? 'search only' : text;

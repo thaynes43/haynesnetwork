@@ -741,6 +741,10 @@ describe('the Watch Carry flow (ADR-114)', () => {
       expect.objectContaining({ guid: 'three', episodeIds: [403], shouldOverride: true }),
     ]);
     expect(result.grabbed.map((g) => g.lands)).toEqual([['S01E02 · Bravo Night'], ['S01E03 · Charlie Comes Home']]);
+    // On record from the start, before a file is deleted: no one-press Fix takes the second episode (DESIGN-055 D-16).
+    const [fix] = await t.db.select().from(fixRequests);
+    expect(fix).toMatchObject({ targetArrChildId: 402 });
+    expect(fix!.actionsTaken[0]).toMatchObject({ step: 'created', alsoReplaces: [403] });
     expect(result.carry).toMatchObject({ status: 'verified' });
     // The staff run kept its one search: the next slot plans from the same list.
     await planWrongContentReplace({ ...target, episodeNumber: 4, alsoEpisodes: [] });

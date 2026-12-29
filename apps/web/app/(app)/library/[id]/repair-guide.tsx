@@ -52,6 +52,8 @@ import {
   fixDoneLead,
   goneLinesFor,
   heldBackText,
+  leftOutHeading,
+  onlyMissingText,
   languageUnblockedText,
   packQueuedText,
   packStaysWith,
@@ -139,9 +141,10 @@ interface DoneState {
   grabBlocked?: boolean;
   fileRemoved?: boolean;
   mayFindOldRelease?: boolean;
-  /** DESIGN-005 D-15 (OP1563) — a season Fix's episodes with a new copy already found, and any pack left unblocked. */
+  /** DESIGN-005 D-15 (OP1563) — a season Fix's episodes with a new copy already found or being repaired, and any pack left unblocked. */
   leftOut?: LeftOutEpisode[];
   packKept?: string[];
+  packKeptForRepair?: boolean;
   /** OP1572 — the other missing episodes of a blocked download, searched for too (or not, when that failed). */
   alsoSearched?: string[];
   notAlsoSearched?: string[];
@@ -365,6 +368,7 @@ export function RepairGuide({
         mayFindOldRelease: result.mayFindOldRelease,
         leftOut: result.leftOut,
         packKept: result.packKept,
+        packKeptForRepair: result.packKeptForRepair,
         alsoSearched: result.alsoSearched,
         notAlsoSearched: result.notAlsoSearched,
         packNotSearched: result.packNotSearched,
@@ -1201,7 +1205,7 @@ export function RepairGuide({
               })}
             </p>
             {done.targetLabel ? <p className="muted">Target: {done.targetLabel}</p> : null}
-            <SeasonLeftOut mediaItemId={item.id} leftOut={retried || onItsWay ? undefined : done.leftOut} packKept={done.packKept} />
+            <SeasonLeftOut mediaItemId={item.id} leftOut={retried || onItsWay ? undefined : done.leftOut} packKept={done.packKept} packKeptForRepair={done.packKeptForRepair} />
             <AlsoSearched done={done} />
             {isSubtitlePath ? (
               <p className="muted">Subtitle downloads finish on their own.</p>
@@ -1582,11 +1586,11 @@ function PlanView({
         </section>
       ) : null}
       {plan.actionable && plan.marks.length + plan.deletes.length === 0 ? (
-        <p>Only the missing episodes are searched for, because every episode here already has a new copy found.</p>
+        <p>{onlyMissingText(plan.leftOut)}</p>
       ) : null}
       {plan.leftOut.length > 0 ? (
         <section className="repair-guide__group">
-          <h4>Left alone: a new copy was already found</h4>
+          <h4>{leftOutHeading(plan.leftOut)}</h4>
           <LeftOutEpisodes mediaItemId={mediaItemId} leftOut={plan.leftOut} />
         </section>
       ) : null}

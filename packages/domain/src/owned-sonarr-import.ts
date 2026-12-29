@@ -9,6 +9,7 @@ import {
 import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, inArray, ne } from 'drizzle-orm';
 import {
+  episodeFixRuns,
   fixRequests,
   mediaItems,
   repairRequests,
@@ -30,6 +31,7 @@ import {
 import { checkSonarrImport, queueTexts, type SonarrImportCheck } from './import-check';
 import { leadQueueState, queueRecordState } from './queue-state';
 import { getRepairGuideRemedies } from './repair-guide-settings';
+import { hasOpenFixRunOn } from './episode-fix-holds';
 
 /** Read-only proof that an ignored event is this parent's own post-verified neutral queue forget. */
 export async function isVerifiedOwnedQueueForget(input: {
@@ -410,6 +412,9 @@ async function assertNoOtherParent(
           (f.targetScope === 'season' && seasons.includes(f.targetSeason ?? -1) && !seasonFixLeftOut(f, targetIds))),
     )
   )
+    refuse('Another Fix owns these episodes.');
+  // A Fix Run's request names one episode of its file, and nothing names its Staging Episodes (DESIGN-055 D-16).
+  if (await hasOpenFixRunOn(db, { mediaItemId: p.mediaItemId, episodeIds: targetIds, seasonNumber: null }))
     refuse('Another Fix owns these episodes.');
   const repairs = await db
     .select()
@@ -1203,11 +1208,20 @@ export async function findOwnedSonarrImport(input: {
   ]);
   const target = episodes.find((e) => e.id === input.targetEpisodeId);
   if (!target) refuse('The intended episode disappeared.');
+  // A Fix Run covers every episode of its file, its held download waits under any of them, and it holds its Staging
+  // Episodes too (DESIGN-055 D-16).
+  const runs = fs.length
+    ? await db
+        .select({ fixRequestId: episodeFixRuns.fixRequestId, episodeIds: episodeFixRuns.episodeIds, stagingEpisodeIds: episodeFixRuns.stagingEpisodeIds })
+        .from(episodeFixRuns)
+        .where(inArray(episodeFixRuns.fixRequestId, fs.map((f) => f.id)))
+    : [];
   for (const f of fs) {
     const slot = wrongContentSlot(carries, f.id);
     const matches =
       f.targetArrChildId === target.id ||
       slot.includes(target.id) ||
+      runs.some((r) => r.fixRequestId === f.id && [...r.episodeIds, ...r.stagingEpisodeIds].includes(target.id)) ||
       f.targetScope === 'item' ||
       (f.targetScope === 'season' && f.targetSeason === target.seasonNumber && !seasonFixLeftOut(f, [target.id]));
     if (!matches) continue;

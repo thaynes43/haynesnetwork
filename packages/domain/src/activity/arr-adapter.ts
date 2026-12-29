@@ -14,6 +14,7 @@ import type {
   SonarrHistoryRecord,
   SonarrQueueRecord,
 } from '@hnet/arr';
+import { isFixRunStaging, isHeldByFixRun, type FixRunDownload } from '../episode-fix-holds';
 import type { ActivityFailureKind, ActivityItem, ActivitySourceAdapter, ActivityStage } from './contract';
 
 /** The *arr adapter's family name (the failure ledger `source` column — one family across all three). */
@@ -364,6 +365,12 @@ export interface ArrActivityReadClients {
 }
 
 export interface ArrActivityAdapterOptions {
+  /**
+   * DESIGN-055 D-16 — the Fix Runs' own downloads (`readFixRunDownloads`). Sonarr lists a held one as a stuck import of
+   * the episode being fixed, and its staging as a new episode; neither is something to show or alert on. Required, so no
+   * caller can forget it.
+   */
+  fixRunDownloads: (downloadIds: Array<string | null | undefined>) => Promise<FixRunDownload[]>;
   baseUrls?: { radarr?: string | null; sonarr?: string | null; lidarr?: string | null };
   completedHorizonMs?: number;
   /** Recent-history page size (bounded — one small page per *arr; default 30). */
@@ -393,7 +400,7 @@ export function resolveArrBaseUrls(env: Record<string, string | undefined> = pro
  */
 export function buildArrActivityAdapter(
   clients: ArrActivityReadClients,
-  opts: ArrActivityAdapterOptions = {},
+  opts: ArrActivityAdapterOptions,
 ): ActivitySourceAdapter {
   const historyPageSize = opts.historyPageSize ?? 30;
   return {
@@ -408,10 +415,14 @@ export function buildArrActivityAdapter(
           clients.lidarr.getQueueAll(),
           clients.lidarr.getHistory({ pageSize: historyPageSize }),
         ]);
+      const own = await opts.fixRunDownloads(sonarrHistory.records.map((r) => r.downloadId));
       return buildArrActivity(
         {
           radarr: { queue: radarrQueue, history: radarrHistory.records },
-          sonarr: { queue: sonarrQueue, history: sonarrHistory.records },
+          sonarr: {
+            queue: sonarrQueue.filter((r) => !isHeldByFixRun(own, r)),
+            history: sonarrHistory.records.filter((r) => !isFixRunStaging(own, r)),
+          },
           lidarr: { queue: lidarrQueue, history: lidarrHistory.records },
         },
         {

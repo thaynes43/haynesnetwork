@@ -139,15 +139,21 @@ export class ProwlarrWriteClient extends ProwlarrReadClient {
 // packages/domain like every @hnet/downloads/write export (the arr-write-import-guard test).
 // ---------------------------------------------------------------------------
 
-/** SAB's answer to a history delete: `{ status: true }` (it says true for an unknown id too). */
+/** SAB's answer to a delete: `{ status: true }`. A history delete says true for an unknown id too, a queue delete false. */
 const sabStatusSchema = z.object({ status: z.boolean().optional() }).passthrough();
 
+/** SAB's own job ids. Its delete also takes the words all, failed and completed, and lists: none of those may pass. */
+const SAB_JOB_ID = /^SABnzbd_nzo_\w+$/;
+
 /**
- * The confined SABnzbd WRITE client. Its ONE method deletes a job from SABnzbd's history (`mode=history&name=delete
- * &value=<nzo_id>`), which SABnzbd archives (its default). That is the janitor's LazyLibrarian `bad_release`: once
- * SABnzbd no longer shows the job, LazyLibrarian reads the snatch as 0% and aborts it after its task age (Failed, the
- * format Wanted again). It never passes `del_files` and never touches a completed folder (SABnzbd 5.1.3 would only
- * remove the incomplete one anyway); the folder is the `leftover` class's business.
+ * The confined SABnzbd WRITE client, with one method for each of its two callers.
+ *
+ * `deleteHistoryJob` deletes a job from SABnzbd's history (`mode=history&name=delete&value=<nzo_id>`), which SABnzbd
+ * archives (its default). That is the janitor's LazyLibrarian `bad_release`: once SABnzbd no longer shows the job,
+ * LazyLibrarian reads the snatch as 0% and aborts it after its task age (Failed, the format Wanted again). It never passes
+ * `del_files` and never touches a completed folder; the folder is the `leftover` class's business.
+ *
+ * `removeJob` is the Checked Swap's (ADR-130 / DESIGN-055 D-16 decision 11).
  */
 export class SabnzbdWriteClient extends SabnzbdReadClient {
   constructor(options: SabnzbdReadClientOptions) {
@@ -161,6 +167,19 @@ export class SabnzbdWriteClient extends SabnzbdReadClient {
     if (data.status === false) {
       throw new DownloadsHttpError(`${this.base}/api?mode=history&name=delete`, undefined, 'SABnzbd refused the delete');
     }
+  }
+
+  /**
+   * Remove one job, running or finished, with its files: the two calls Sonarr itself makes (`mode=queue` and `mode=history`,
+   * `name=delete&del_files=1`). Both are sent, because the job may finish in between; the one that does not know the id does
+   * nothing. SABnzbd deletes the files of a running or failed job, never the folder of a completed one, and it ignores the
+   * delete of a job it is verifying, repairing or unpacking. It answers all of these with success, so the caller reads the
+   * lists again and repeats the request. Its one caller, episode-fix-engine.ts, sends only an id proved to be
+   * the download of its own grab.
+   */
+  async removeJob(nzoId: string): Promise<void> {
+    if (!SAB_JOB_ID.test(nzoId)) throw new DownloadsHttpError(`${this.base}/api?name=delete`, undefined, 'not the id of one SABnzbd job');
+    for (const mode of ['queue', 'history']) await this.getJson({ mode, name: 'delete', del_files: 1, value: nzoId }, sabStatusSchema);
   }
 }
 

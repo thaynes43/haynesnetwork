@@ -1,5 +1,5 @@
 import type { SonarrClient } from '@hnet/arr/read';
-import type { ArrKind, FixActionEntry, FixPath, FixReason, FixStatus, FixTargetScope } from '@hnet/db';
+import type { ArrKind, FixActionEntry, FixPath, FixReason, FixRequestReason, FixStatus, FixTargetScope } from '@hnet/db';
 
 export type EpisodeFixSearchReader = Pick<
   SonarrClient,
@@ -11,7 +11,7 @@ interface FixTarget {
   arrItemId: number;
   targetScope: FixTargetScope;
   targetArrChildId: number | null;
-  reason: FixReason;
+  reason: FixRequestReason;
   pathTaken: FixPath | null;
   createdAt: Date;
   actionsTaken: FixActionEntry[];
@@ -36,7 +36,7 @@ export function isObservedEpisodeFix<T extends FixTarget>(
     fix.arrKind === 'sonarr' &&
     fix.targetScope === 'episode' &&
     fix.targetArrChildId !== null &&
-    OBSERVED_EPISODE_FIX_REASONS.includes(fix.reason) &&
+    (OBSERVED_EPISODE_FIX_REASONS as readonly FixRequestReason[]).includes(fix.reason) &&
     fix.actionsTaken.some((action) => action.step === 'trigger_search' && action.ok === true) &&
     (fix.pathTaken === null ||
       fix.pathTaken === 'blocklist_search' ||

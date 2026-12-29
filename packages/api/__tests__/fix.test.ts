@@ -7,8 +7,11 @@ import { and, asc, eq } from 'drizzle-orm';
 import * as schema from '@hnet/db/schema';
 import {
   carryTitleCheckForward,
+  claimEpisodeFixRun,
+  finishEpisodeFixRun,
   MEDIA_ACTION_BUDGET_FALLBACK,
   setRepairGuideRemedies,
+  startEpisodeFixRun,
   tombstoneMissingItems,
 } from '@hnet/domain';
 import {
@@ -1069,6 +1072,28 @@ describe('fix.myFixes / fix.adminList (R-46)', () => {
     // Status filter narrows.
     const searchTriggered = await adminApi.fix.adminList({ status: 'search_triggered' });
     expect(searchTriggered.items.every((f) => f.status === 'search_triggered')).toBe(true);
+    expect(memberRow.run).toBeNull();
+  });
+
+  it("shows staff a one-press Fix's run, and the report of a run staff started", async () => {
+    const admin = await createUser(tdb.db, { admin: true });
+    const item = await seedMediaItem(tdb.db, 'sonarr', { title: 'Eta Show', arrItemId: 559 });
+    const { runId, fixRequestId } = await startEpisodeFixRun({
+      db: tdb.db,
+      mediaItemId: item.id,
+      requesterId: null,
+      seriesId: 559,
+      seasonNumber: 1,
+      episodeId: 987_654,
+      episodeIds: [987_654],
+      oldFile: { id: 1, path: '/tv/a.mkv', size: 1 },
+      label: 'S01E01',
+    });
+    await claimEpisodeFixRun({ db: tdb.db, owner: 'w' });
+    await finishEpisodeFixRun({ db: tdb.db, runId, owner: 'w', state: 'not_fixed', reason: 'No other release.', report: { title: 'T', body: 'What was tried.', season: 1, episode: 1 } });
+    const api = caller(makeCtx(tdb.db, sessionUser(admin), stubArrBundle([]).bundle));
+    const row = (await api.fix.adminList({})).items.find((f) => f.id === fixRequestId)!;
+    expect(row).toMatchObject({ requester: null, reason: 'auto', run: { state: 'not_fixed', reason: 'No other release.', report: expect.stringContaining('What was tried.') } });
   });
 
   it('rejects reasonText without reason=other at the schema edge', async () => {

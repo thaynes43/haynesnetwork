@@ -6,6 +6,7 @@ import type { ArrRelease } from '@hnet/arr';
 import {
   audioLanguageName,
   fileHasLanguage,
+  hasUnlabelledTrack,
   normalizeReleaseName,
   parseAudioLanguages,
   releaseHasLanguage,
@@ -13,7 +14,7 @@ import {
   type CurrentFileIdentity,
 } from './fix-guards';
 import type { QueueRecordState } from './queue-state';
-import { classifyReleases, releaseKey, type ReleasePickRow, type ReleasePickTarget } from './release-pick';
+import { classifyReleases, releaseKey, type ReleasePickOffer, type ReleasePickRow, type ReleasePickTarget } from './release-pick';
 import { episodeTitleEvidence, parseReleaseName, type TitleVerdict } from './title-evidence';
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -34,7 +35,7 @@ export const RUNTIME_NEAR_SECONDS = 1;
 export const RUNTIME_VOID_NEIGHBOURS = 2;
 /** Below this share of the season's middle length a file is cut short. */
 export const SHORT_RUNTIME_RATIO = 0.4;
-const SHORT_RUNTIME_MIN_FILES = 3;
+export const SHORT_RUNTIME_MIN_FILES = 3;
 
 const DAY_MS = 86_400_000;
 export const SPARE_AIRED_WITHIN_MS = DAY_MS;
@@ -127,11 +128,19 @@ export function runtimeNeighbours(file: Measured, others: readonly Measured[]): 
   ).length;
 }
 
-function median(values: readonly number[]): number | null {
+export function median(values: readonly number[]): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.floor(sorted.length / 2)]!;
 }
+
+/** What a name says, in words. */
+export const NAME_SAYS: Record<TitleVerdict, string> = {
+  agrees: "the name has this episode's title",
+  disagrees: "the name has another episode's title",
+  ambiguous: 'the name fits more than one episode',
+  silent: 'the name has no episode title',
+};
 
 /** What a file's own names say about the episodes it is on: any `agrees`, else the first `disagrees`, and so on. */
 export function fileTitleVerdict(
@@ -166,7 +175,7 @@ export type SpareExclusion =
   | 'named_by_a_file'
   /** Someone is still waiting for this season in Seerr: a file here for a minute can tell them it is ready. */
   | 'season_awaited_in_seerr'
-  /** Seerr could not be read, and this is the season's only missing episode. */
+  /** Seerr could not be read for this show, and this is the season's only missing episode. */
   | 'would_complete_season';
 
 export interface SpareRules {
@@ -181,6 +190,8 @@ export interface SpareRules {
   unmonitoredOnly?: boolean;
   /** Seasons an unfinished Seerr request includes. Absent: Seerr was not read, so no spare may complete its season. */
   awaitedSeasons?: ReadonlySet<number>;
+  /** Seerr was read, and what it says about this show is not complete: both rules apply. */
+  seerrUnsure?: boolean;
 }
 
 /** An episode with no file that is not in its airing window: the plain count the coordinator measured on 2026-12-29. */
@@ -216,7 +227,7 @@ export function spareEpisodes(
               ? 'named_by_a_file'
               : rules.awaitedSeasons?.has(e.seasonNumber)
                 ? 'season_awaited_in_seerr'
-                : !rules.awaitedSeasons && missingBySeason.get(e.seasonNumber) === 1
+                : (!rules.awaitedSeasons || rules.seerrUnsure) && missingBySeason.get(e.seasonNumber) === 1
                   ? 'would_complete_season'
                   : rules.unmonitoredOnly && e.monitored
                     ? 'monitored'
@@ -238,6 +249,15 @@ export function spareEpisodes(
   return { usable, excluded };
 }
 
+/** The spare episodes for one file: as many as it has episodes, all of one season (Sonarr imports a file into one). */
+export function chooseStagingEpisodes(usable: ReadonlyArray<{ episodeId: number; seasonNumber: number }>, count: number): number[] | null {
+  for (const first of usable) {
+    const season = usable.filter((u) => u.seasonNumber === first.seasonNumber);
+    if (season.length >= count) return season.slice(0, count).map((u) => u.episodeId);
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Diagnosis
 // ---------------------------------------------------------------------------------------------------------------------
@@ -247,10 +267,13 @@ export type FixCause =
   | 'download_stopped'
   | 'search_running'
   | 'stuck_download'
+  /** Stuck, and it also holds other episodes, or Sonarr does not say which: a person's to sort out. */
+  | 'download_not_only_ours'
   | 'missing'
   | 'same_as_another_episode'
   | 'named_for_another_episode'
   | 'broken_file'
+  | 'much_shorter_than_the_others'
   | 'audio_starts_in_another_language'
   | 'audio_missing'
   | 'no_english_subtitles'
@@ -280,8 +303,15 @@ export interface FixDiagnosis {
   remedy: FixRemedy;
   /** The current file is believed to hold another episode: the new one must be named for this one. */
   wrongContent: boolean;
+  /**
+   * The current file's own name says so too. Only then is a new copy turned away for being as long as the current one, and
+   * its release blocked: a Twin File alone is a hint.
+   */
+  nameDisagrees: boolean;
   /** A language the new copy must carry (one of them), when the current file lacks them. */
   needsLanguages: string[];
+  /** A Fix finished here in the last 30 days and did not settle it. */
+  repeat: boolean;
   /** Done first, before the remedy. */
   before: string[];
   evidence: FixEvidence[];
@@ -294,11 +324,19 @@ export interface FixDiagnosisInput {
   /** The episode Fix was pressed on. */
   episodeId: number;
   /** `held`: accepted by Sonarr and not sent to the downloader yet, which its searches count as 0 downloaded. */
-  queue: ReadonlyArray<{ episodeId: number | null; title: string | null; state: QueueRecordState; held?: 'delay' | 'no_downloader' }>;
+  queue: ReadonlyArray<{
+    episodeId: number | null;
+    /** Sonarr matched it to no episode, and it may be this one. */
+    mayBeThis?: boolean;
+    downloadId?: string | null;
+    title: string | null;
+    state: QueueRecordState;
+    held?: 'delay' | 'no_downloader';
+  }>;
   /** Running or queued Sonarr searches that could take this episode. */
   runningSearches: readonly string[];
-  /** Fix Requests on this episode in the last 30 days, newest first. */
-  recentFixes: ReadonlyArray<{ reason: string; status: string; at: string }>;
+  /** Fix Requests on this episode or its whole season in the last 30 days, newest first. */
+  recentFixes: ReadonlyArray<{ reason: string; status: string; at: string; wholeSeason?: boolean }>;
   originalLanguage: string | null;
   /** Failed plays of the SHOW in the last 48 hours (the stored events do not name the episode). */
   playbackErrors: number;
@@ -314,6 +352,34 @@ export function fixSlot(episodes: readonly FixPlanEpisode[], episodeId: number):
     .sort((a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber);
 }
 
+const FIX_REASON_WORDS: Record<string, string> = {
+  wont_play_corrupt: "won't play",
+  wrong_language: 'wrong language',
+  wrong_version_quality: 'wrong version or quality',
+  missing_subtitles: 'missing subtitles',
+  wrong_content: 'wrong content',
+  other: 'something else',
+  auto: 'no reason asked',
+};
+const OPEN_FIX_WORDS = 'still open';
+const FIX_STATUS_WORDS: Record<string, string> = {
+  pending: OPEN_FIX_WORDS,
+  actioned: OPEN_FIX_WORDS,
+  search_triggered: OPEN_FIX_WORDS,
+  completed: 'finished',
+  failed: 'did not work',
+  timed_out: 'ended without a result',
+  closed_manually: 'closed by a person',
+};
+
+/** Sonarr's own numbers in a name, when they are not the ones of these episodes. */
+function otherNumbers(name: string | null, slot: readonly FixPlanEpisode[]): string | null {
+  const said = name === null ? null : parseReleaseName(name);
+  if (!said || said.season === null || said.episodes.length === 0) return null;
+  const same = slot.every((e) => e.seasonNumber === said.season) && [...said.episodes].sort((a, b) => a - b).join() === slot.map((e) => e.episodeNumber).join();
+  return same ? null : said.episodes.map((n) => episodeCodeOf({ seasonNumber: said.season!, episodeNumber: n })).join(' + ');
+}
+
 const labelOf = (eps: readonly FixPlanEpisode[]) => eps.map(episodeCodeOf).join(' + ');
 const bytes = (n: number) => `${n.toLocaleString('en-US')} bytes`;
 
@@ -325,11 +391,15 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
   const evidence: FixEvidence[] = [];
   const before: string[] = [];
   const twins: FixDiagnosis['twins'] = [];
+  const own = file ? fileTitleVerdict(file, input.episodes) : null;
+  const repeat = input.recentFixes.some((f) => f.status === 'completed' && !f.wholeSeason);
   const done = (cause: FixCause, remedy: FixRemedy, extra: Partial<FixDiagnosis> = {}): FixDiagnosis => ({
     cause,
     remedy,
     wrongContent: false,
+    nameDisagrees: own?.verdict === 'disagrees',
     needsLanguages: [],
+    repeat,
     before,
     evidence,
     twins,
@@ -337,10 +407,13 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
   });
 
   // 1. The queue
-  const queued = input.queue.filter((q) => q.episodeId !== null && slotIds.has(q.episodeId));
+  const isOurs = (id: number | null) => id !== null && slotIds.has(id);
+  const queued = input.queue.filter((q) => isOurs(q.episodeId) || (q.episodeId === null && q.mayBeThis));
+  /** Every record of the same download is this file's episode. Anything else is not this Fix's to remove. */
+  const onlyOurs = (q: (typeof queued)[number]) => !!q.downloadId && input.queue.every((x) => x.downloadId !== q.downloadId || isOurs(x.episodeId));
   const coming = queued.find((q) => q.state === 'on_its_way');
   if (coming) {
-    evidence.push({ source: 'queue', finding: `${coming.held === 'no_downloader' ? 'waiting in Sonarr until the downloader answers' : coming.held === 'delay' ? 'waiting in Sonarr for its set delay' : 'downloading now'}: ${coming.title ?? 'unnamed'}`, proves: 'a copy is already coming' });
+    evidence.push({ source: 'queue', finding: `${coming.held === 'no_downloader' ? 'waiting in Sonarr until the downloader answers' : coming.held === 'delay' ? 'waiting in Sonarr for its set delay' : 'downloading now'}${coming.episodeId === null ? ', and Sonarr does not say for which episode' : ''}: ${coming.title ?? 'unnamed'}`, proves: 'a copy is already coming' });
     return done('on_its_way', 'wait');
   }
   // Paused, or stalled in the client: waiting does not end that, and nothing is written beside it (D-07, D-15).
@@ -351,6 +424,15 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
   }
   const stuck = queued.find((q) => q.state === 'stuck');
   const failed = queued.find((q) => q.state === 'failed');
+  const shared = [stuck, failed].find((q) => q && !onlyOurs(q));
+  if (shared) {
+    evidence.push({
+      source: 'queue',
+      finding: `a download is stuck that ${shared.episodeId === null ? 'Sonarr matched to no episode' : 'may also hold other episodes'}: ${shared.title ?? 'unnamed'}`,
+      proves: 'nothing about this file; removing it could take a copy from another episode',
+    });
+    return done('download_not_only_ours', 'staff');
+  }
   if (stuck && !file) {
     evidence.push({ source: 'queue', finding: `finished and not imported: ${stuck.title ?? 'unnamed'}`, proves: 'a copy is here and waiting' });
     return done('stuck_download', 'import_check');
@@ -373,23 +455,29 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
   }
 
   // 3. Earlier Fixes
-  const repeat = input.recentFixes.some((f) => f.status === 'completed');
   if (input.recentFixes.length > 0) {
     evidence.push({
       source: 'earlier_fixes',
-      finding: input.recentFixes.map((f) => `${f.at.slice(0, 10)} ${f.reason}: ${f.status}`).join('; '),
-      proves: repeat ? 'a Fix finished and did not settle it: only a new file is tried now' : 'earlier tries did not end in a new file',
+      finding: input.recentFixes
+        .map((f) => `${f.at.slice(0, 10)}, ${FIX_REASON_WORDS[f.reason] ?? f.reason}${f.wholeSeason ? ', the whole season' : ''}: ${FIX_STATUS_WORDS[f.status] ?? f.status}`)
+        .join('; '),
+      proves: repeat
+        ? 'a Fix finished and did not settle it: only a new file is tried now'
+        : input.recentFixes.some((f) => f.status === 'completed')
+          ? 'a Fix of the whole season finished; whether it changed this file is not known'
+          : input.recentFixes.every((f) => FIX_STATUS_WORDS[f.status] === OPEN_FIX_WORDS)
+            ? 'a Fix is at work here now'
+            : 'earlier tries did not end in a new file',
     });
   }
 
   // 4. No file
-  if (!file) {
+  if (!file || !own) {
     evidence.push({ source: 'file', finding: 'no file', proves: 'the episode is missing' });
     return done('missing', 'get_a_copy');
   }
 
   // 5. Twin Files
-  const own = fileTitleVerdict(file, input.episodes);
   let twinSaysReplace = false;
   for (const pair of twinFiles(input.files).pairs) {
     if (!pair.some((f) => f.id === file.id)) continue;
@@ -404,7 +492,7 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
     if (!twinIsWrong) twinSaysReplace = true;
     evidence.push({
       source: 'twin',
-      finding: `same length and ${bytes(difference)} apart from ${label}'s file (names: this one ${own.verdict}, that one ${theirs.verdict})`,
+      finding: `same length and ${bytes(difference)} apart from ${label}'s file (this one: ${NAME_SAYS[own.verdict]}; that one: ${NAME_SAYS[theirs.verdict]})`,
       proves: twinIsWrong
         ? `the two are likely the same, and by its name ${label}'s file is the misplaced one: tell staff about ${label}`
         : 'the two are likely the same, not proof; the person pressing Fix here says this is the misplaced one',
@@ -414,15 +502,32 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
 
   // 6. The name, then the media itself
   const named = own.namedEpisodeId === null ? null : (input.episodes.find((e) => e.id === own.namedEpisodeId) ?? null);
+  const number = otherNumbers(own.name, slot);
+  const hasNumber = own.name !== null && parseReleaseName(own.name).episodes.length > 0;
+  const says =
+    own.verdict === 'disagrees' && named
+      ? `the name has the title of ${episodeCodeOf(named)}`
+      : own.verdict !== 'silent'
+        ? NAME_SAYS[own.verdict]
+        : hasNumber
+          ? 'the name has the right number and no episode title'
+          : 'the name has no episode number and no episode title';
   evidence.push({
     source: 'title',
-    finding: own.name === null ? 'no release name is known' : `the name ${own.verdict === 'disagrees' && named ? `says ${episodeCodeOf(named)}` : own.verdict}: ${own.name}`,
+    finding:
+      own.name === null
+        ? 'no release name is known'
+        : own.verdict === 'silent' && number
+          ? `the number in the name is ${number}, not ${labelOf(slot)}: ${own.name}`
+          : `${says}${number ? `, and its number is ${number}, not ${labelOf(slot)}` : ''}: ${own.name}`,
     proves:
       own.verdict === 'disagrees'
         ? 'the file is very likely another episode'
         : own.verdict === 'agrees'
           ? 'only that it was posted as this episode'
-          : 'nothing',
+          : number
+            ? 'it may be another episode, or only posted under another numbering'
+            : 'nothing about the content',
   });
   if (own.verdict === 'disagrees') {
     if (named && named.episodeFileId === null) {
@@ -435,25 +540,32 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
     (f) => f.id !== file.id && input.episodes.some((e) => e.episodeFileId === f.id && e.seasonNumber === slot[0]!.seasonNumber),
   );
   const middle = median(seasonFiles.flatMap((f) => (f.runtimeSeconds === null ? [] : [f.runtimeSeconds])));
-  const cutShort =
+  // Specials have any length, so it says nothing there.
+  const short =
+    slot[0]!.seasonNumber !== 0 &&
     file.runtimeSeconds !== null &&
     middle !== null &&
     seasonFiles.filter((f) => f.runtimeSeconds !== null).length >= SHORT_RUNTIME_MIN_FILES &&
     file.runtimeSeconds < middle * SHORT_RUNTIME_RATIO;
-  const broken = file.audioStreamCount === 0 ? 'no sound' : file.resolution === '0x0' ? 'no picture' : cutShort ? `only ${file.runtimeSeconds} seconds long, where the season's middle length is ${middle}` : null;
+  const broken = file.audioStreamCount === 0 ? 'no sound' : file.resolution === '0x0' ? 'no picture' : null;
   evidence.push({
     source: 'media',
-    finding: broken ?? (file.runtimeSeconds === null ? 'Sonarr has no length for the file' : `${file.runtimeSeconds} seconds, ${file.size === null ? 'size unknown' : bytes(file.size)}`),
-    proves: broken ? 'the file is broken' : 'nothing wrong that can be measured',
+    finding: broken ?? (short ? `${file.runtimeSeconds} seconds; the season's middle length is ${middle} seconds` : file.runtimeSeconds === null ? 'Sonarr has no length for the file' : `${file.runtimeSeconds} seconds, ${file.size === null ? 'size unknown' : bytes(file.size)}`),
+    proves: broken ? 'the file is broken' : short ? 'it is much shorter than the others' : 'nothing wrong that can be measured',
   });
   if (broken) return done('broken_file', 'replace');
+  if (short) return done('much_shorter_than_the_others', 'replace');
 
   // 7. Audio
   const audio = parseAudioLanguages(file.audioLanguages);
   const original = input.originalLanguage;
   const wanted = [...new Set(['eng', ...(original ? [original] : [])])];
   const names = (codes: readonly string[]) => codes.map(audioLanguageName).join(', ');
-  if (audio.length === 0) {
+  const unlabelled = hasUnlabelledTrack(file.audioLanguages);
+  if (unlabelled) {
+    // It could be the wanted language, so nothing is said to be missing, and nothing about which one plays first.
+    evidence.push({ source: 'audio', finding: `a sound track has no language label${audio.length > 0 ? `; the others are ${names(audio)}` : ''}`, proves: 'nothing: which languages are there could not be told' });
+  } else if (audio.length === 0) {
     evidence.push({ source: 'audio', finding: 'no language is written on the sound', proves: 'nothing' });
   } else {
     const carried = wanted.filter((w) => fileHasLanguage(audio, w));
@@ -470,14 +582,15 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
 
   // 8. Subtitles
   const subs = parseAudioLanguages(file.subtitles);
-  if (audio.length > 0 && !fileHasLanguage(audio, 'eng')) {
+  if (audio.length > 0 && !unlabelled && !fileHasLanguage(audio, 'eng')) {
     const has = fileHasLanguage(subs, 'eng');
+    const unsure = !has && hasUnlabelledTrack(file.subtitles);
     evidence.push({
       source: 'subtitles',
-      finding: has ? 'English subtitles are in the file' : 'no English subtitles in the file (subtitle files beside it are not read here)',
-      proves: has ? 'nothing wrong' : 'someone who does not speak the language cannot follow it, unless there is a subtitle file beside it',
+      finding: has ? 'English subtitles are in the file' : unsure ? 'subtitles without a language label are in the file' : 'no English subtitles in the file (subtitle files beside it are not read here)',
+      proves: has ? 'nothing wrong' : unsure ? 'nothing: they may be English' : 'someone who does not speak the language cannot follow it, unless there is a subtitle file beside it',
     });
-    if (!has && !repeat) return done('no_english_subtitles', 'subtitle_search');
+    if (!has && !unsure && !repeat) return done('no_english_subtitles', 'subtitle_search');
   }
 
   // 9. Playback: supports, never decides
@@ -497,6 +610,7 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
 
 export type ReleaseDrop =
   | 'not_allowed'
+  | 'not_usenet'
   | 'needs_override'
   | 'pack_or_other_episodes'
   | 'same_release'
@@ -508,6 +622,7 @@ export type ReleaseDrop =
 
 export const RELEASE_DROP_TEXT: Record<ReleaseDrop, string> = {
   not_allowed: 'Sonarr or the hard-refusal list would not take it even with no file there',
+  not_usenet: 'is a torrent, or Sonarr does not say; this Fix takes only Usenet releases for now',
   needs_override: 'needs an override, which an episode with a file never gets',
   pack_or_other_episodes: 'does not hold exactly this episode',
   same_release: 'is the release the current file came from',
@@ -527,6 +642,8 @@ export interface PlannedRelease {
   indexer: string | null;
   titleVerdict: TitleVerdict | 'none' | null;
   override: boolean;
+  /** What the grab sends. */
+  offer: ReleasePickOffer;
 }
 
 export interface ReleaseChoice {
@@ -544,6 +661,7 @@ export interface ReleaseChoiceInput {
   current: CurrentFileIdentity | null;
   /** Release names grabbed for the slot in the last 30 days. */
   tried: readonly string[];
+  triedGuids?: readonly string[];
   wrongContent: boolean;
   needsLanguages: readonly string[];
 }
@@ -572,12 +690,14 @@ export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
     }
     if (row.reasons.some((r) => r.code === 'title_names_other_episode')) return 'named_for_another_episode';
     if (row.state === 'not_allowed') return 'not_allowed';
+    // A torrent keeps its id, goes on seeding and is copied or linked, none of which the Checked Swap was proven with.
+    if (release.protocol?.toLowerCase() !== 'usenet') return 'not_usenet';
     if (row.state === 'override' && onDisk) return 'needs_override';
     if (input.current && sameReleaseBasis(input.current, release)) return 'same_release';
     if (input.current && same(input.current.releaseGroup, release.releaseGroup) && same(input.current.qualityName, release.qualityName)) {
       return 'same_group_and_quality';
     }
-    if (tried.has(normalizeReleaseName(release.title))) return 'tried_before';
+    if (tried.has(normalizeReleaseName(release.title)) || input.triedGuids?.includes(release.guid)) return 'tried_before';
     const verdict = row.evidence?.verdict ?? 'silent';
     if (verdict === 'ambiguous' || verdict === 'disagrees') return 'named_for_another_episode';
     if (input.wrongContent && verdict !== 'agrees') return 'name_does_not_confirm';
@@ -591,7 +711,9 @@ export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
     const release = byKey.get(row.key);
     if (!release) return;
     const drop = why(row, release);
-    if (drop === null) kept.push({ row, at });
+    // Every row that may be taken has its offer; without one there is nothing to send.
+    if (drop === null && offerByKey.has(row.key)) kept.push({ row, at });
+    else if (drop === null) dropped.push({ title: row.title, indexer: row.indexer, why: 'not_allowed', detail: null });
     else dropped.push({ title: row.title, indexer: row.indexer, why: drop, detail: drop === 'not_allowed' || drop === 'needs_override' ? row.reasons.map((r) => r.text).join('; ') || null : null });
   });
   const agrees = (r: ReleasePickRow) => (r.evidence?.verdict === 'agrees' ? 0 : 1);
@@ -608,6 +730,7 @@ export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
       indexer: row.indexer,
       titleVerdict: row.evidence?.verdict ?? null,
       override: row.state === 'override',
+      offer: offerByKey.get(row.key)!,
     })),
     dropped,
     otherEpisodes: counts.dropped,

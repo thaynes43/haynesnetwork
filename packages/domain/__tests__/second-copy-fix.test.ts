@@ -147,6 +147,8 @@ describe('Second-Copy Fix (DESIGN-055 P4 decision 25)', () => {
       originals: [expect.objectContaining({ fileId: 6005 })],
       slotEpisodeIds: [303, 304],
     });
+    // On record from the start, before the file is deleted: no one-press Fix takes the second episode (DESIGN-055 D-16).
+    expect(row!.actionsTaken[0]).toMatchObject({ step: 'created', alsoReplaces: [304] });
   });
 
   it('refuses the only copy, a file another one claims the slot of, and a name that agrees', async () => {
