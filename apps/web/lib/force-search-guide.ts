@@ -6,6 +6,7 @@
 import { MEDIA_ACTIONS } from '@hnet/ui';
 import type { RouterOutputs } from './trpc-client';
 import { formatBytes, type ActionTarget } from './media';
+import { andList } from './repair-guide';
 
 /** What `fix.searchPlan` returns (DESIGN-055 D-07). */
 export type SearchPlan = RouterOutputs['fix']['searchPlan'];
@@ -395,6 +396,73 @@ export interface FoundDownload {
   download: SearchPlanDownload | null;
   /** When the press answered (epoch ms). It names this press's own readings, so none from before it is ever shown. */
   at: number;
+  /** A season or show: there is no one download to follow, only what was not searched (OP1563). */
+  leftOut?: SearchLeftOut['leftOut'];
+  unplaced?: SearchLeftOut['unplaced'];
+}
+
+// ---------------------------------------------------------------------------
+// DESIGN-005 D-17 (OP1563): what a season or show search left out
+// ---------------------------------------------------------------------------
+
+export type SearchLeftOut = Pick<RouterOutputs['fix']['forceSearch'], 'leftOut' | 'unplaced'>;
+
+/** Above this many, the episodes of a list are counted by season instead of named. */
+const NAMED_AT_MOST = 6;
+
+/**
+ * The episodes a season or show search did not search, because a copy was already found. `stopped`: whom "Ask staff" is
+ * about on that line. `label` is the season or show, for a line about too many episodes to name.
+ */
+export function searchLeftOutLines(
+  { leftOut = [], unplaced = [] }: SearchLeftOut,
+  label: string,
+): Array<{ text: string; stopped: { label: string; episodeId: number | null } | null }> {
+  const names = (episodes: typeof leftOut) => {
+    if (episodes.length <= NAMED_AT_MOST) return andList(episodes.map((e) => e.label));
+    const count = new Map<number | null, number>();
+    for (const e of episodes) count.set(e.seasonNumber, (count.get(e.seasonNumber) ?? 0) + 1);
+    return andList([...count].map(([season, n]) => `${n} ${n === 1 ? 'episode' : 'episodes'} of Season ${season}`));
+  };
+  const coming = leftOut.filter((e) => e.state === 'on_its_way');
+  const stopped = leftOut.filter((e) => e.state === 'stopped');
+  return [
+    ...(coming.length > 0
+      ? [
+          {
+            text: `${names(coming)} already ${coming.length === 1 ? 'has a new copy on its way, so it was' : 'have new copies on their way, so they were'} not searched again.`,
+            stopped: null,
+          },
+        ]
+      : []),
+    ...(stopped.length > NAMED_AT_MOST
+      ? [
+          {
+            text: `New copies of ${names(stopped)} were found, but their downloads have stopped, so they were not searched again. Staff can get them going again.`,
+            stopped: { label, episodeId: null },
+          },
+        ]
+      : stopped.map((e) => ({
+          text: `A new copy of ${e.label} was found, but its download has stopped, so it was not searched again. Staff can get it going again.`,
+          stopped: { label: e.label, episodeId: e.episodeId },
+        }))),
+    ...unplaced.map((u) =>
+      u.state === 'stopped'
+        ? {
+            text: `A download for ${u.label} has stopped, and the media manager does not say which episodes it holds, so ${u.label} was not searched. Staff can get it going again.`,
+            stopped: { label: u.label, episodeId: null },
+          }
+        : {
+            text: `A download for ${u.label} is on its way, but the media manager does not say which episodes it holds, so ${u.label} was not searched. Use Force Search again once it is in.`,
+            stopped: null,
+          },
+    ),
+  ];
+}
+
+/** The line above those when the press searched nothing at all. */
+export function nothingSearchedText(found: SearchLeftOut, label: string): string {
+  return (found.unplaced ?? []).length > 0 ? 'Nothing was searched.' : `Nothing was searched. There was nothing else to look for in ${label}.`;
 }
 
 /**

@@ -13,6 +13,9 @@
 // nothing; a stuck one gets the Import Check (an import is a Repair Request); a failed or defective one is removed with
 // blocklist and searched once. The bulk collection search stays search-only (`searchOnly`).
 //
+// OP1563: a Force Search on a season or a whole show reads the queue first too (rollup-search.ts). Nothing of it queued
+// sends SeasonSearch or SeriesSearch as above; otherwise only what has no copy yet is searched, and nothing when all has.
+//
 // Lives in packages/domain so @hnet/arr/write stays confined here (D-12/D-18 guard).
 import { mediaItems, type DbClient } from '@hnet/db';
 import { eq } from 'drizzle-orm';
@@ -23,6 +26,7 @@ import { recordSearchRequest } from './search-requests';
 import { type ArrClientBundle } from './arr-clients';
 import { listMediaChildren } from './media-children';
 import { resolveSearchTarget, type SearchScope } from './action-scope';
+import { planRollupSearch, type RollupSearch, type SearchLeftOutEpisode, type UnplacedDownload } from './rollup-search';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 import { queueAwareEligible, runQueueAwareForceSearch, type ForceSearchDownload, type ForceSearchOutcome } from './queue-aware-search';
 
@@ -76,13 +80,24 @@ export interface RunForceSearchResult {
   commandName: string | null;
   /** On its way: the download that is already there (DESIGN-055 D-07, OP1559). */
   download?: ForceSearchDownload | null;
+  /** Season or show: the episodes with a copy in the queue, which were not searched (OP1563). */
+  leftOut?: SearchLeftOutEpisode[];
+  /** Season or show: what was not searched because a queued download there names no episode (OP1563). */
+  unplaced?: UnplacedDownload[];
 }
 
 export async function runForceSearch(input: RunForceSearchInput): Promise<RunForceSearchResult> {
   const db = resolveDb(input.db);
+  let rollup: RollupSearch | null = null;
   if (!input.searchOnly) {
     const [row] = await db
-      .select({ arrKind: mediaItems.arrKind })
+      .select({
+        id: mediaItems.id,
+        arrKind: mediaItems.arrKind,
+        arrItemId: mediaItems.arrItemId,
+        title: mediaItems.title,
+        deletedFromArrAt: mediaItems.deletedFromArrAt,
+      })
       .from(mediaItems)
       .where(eq(mediaItems.id, input.mediaItemId));
     if (row) {
@@ -102,10 +117,35 @@ export async function runForceSearch(input: RunForceSearchInput): Promise<RunFor
       ) {
         return runQueueAwareForceSearch(input, (opts) => searchOnce(input, opts));
       }
+      if (row.arrKind === 'sonarr' && row.deletedFromArrAt === null && (resolved.scope === 'season' || resolved.scope === 'show')) {
+        rollup = await planRollupSearch({ db: input.db, arr: input.arr, item: row, seasonNumber: resolved.seasonNumber });
+      }
+      if (rollup && rollup.episodeIds.length === 0 && rollup.seasons.length === 0) {
+        // Nothing left to search: nothing is sent, so nothing is recorded and no budget is used.
+        const { leftOut, unplaced } = rollup;
+        return {
+          outcome: [...leftOut, ...unplaced].some((e) => e.state === 'stopped') ? 'stopped' : 'on_its_way',
+          eventId: null,
+          repairRequestId: null,
+          fixRequestId: null,
+          targetLabel: resolved.seasonNumber === null ? row.title : `Season ${resolved.seasonNumber}`,
+          commandName: null,
+          leftOut,
+          unplaced,
+        };
+      }
     }
   }
-  const r = await searchOnce(input, {});
-  return { outcome: 'searched', eventId: r.eventId, repairRequestId: null, fixRequestId: null, targetLabel: r.targetLabel, commandName: r.commandName };
+  const r = await searchOnce(input, { rollup });
+  return {
+    outcome: 'searched',
+    eventId: r.eventId,
+    repairRequestId: null,
+    fixRequestId: null,
+    targetLabel: r.targetLabel,
+    commandName: r.commandName,
+    ...(rollup ? { leftOut: rollup.leftOut, unplaced: rollup.unplaced } : {}),
+  };
 }
 
 /**
@@ -117,6 +157,7 @@ async function searchOnce(
   opts: {
     queueRemoval?: { downloadId: string | null; title: string | null; why: 'failed' | 'defect' } | null;
     beforeSearch?: () => Promise<void>;
+    rollup?: RollupSearch | null;
   },
 ): Promise<{ eventId: string; targetLabel: string | null; commandName: string }> {
   const db = resolveDb(input.db);
@@ -175,6 +216,7 @@ async function searchOnce(
     seasonNumber,
     targetLabel,
     queueRemoval: opts.queueRemoval ?? null,
+    rollup: opts.rollup ?? null,
   });
 
   // DESIGN-055 D-07: a failed or defective download is removed (with blocklist, skipRedownload) before the one search.
@@ -183,6 +225,12 @@ async function searchOnce(
   // Search only — no mark-failed, no delete (ADR-008: this is the whole point).
   try {
     const write = input.arr.write;
+    if (opts.rollup) {
+      const { episodeIds, seasons } = opts.rollup;
+      let sent = episodeIds.length > 0 ? await write.sonarr.searchEpisodes(episodeIds) : null;
+      for (const season of seasons) sent = await write.sonarr.searchSeason(item.arrItemId, season);
+      return { eventId, targetLabel, commandName: sent!.name };
+    }
     const command =
       scope === 'episode'
         ? await write.sonarr.searchEpisodes([targetChildId!])

@@ -168,6 +168,7 @@ export {
   type ParsedReleaseName as TitleEvidenceParsedName,
 } from './title-evidence';
 export * from './search-requests';
+export * from './rollup-search';
 export * from './search-flow';
 // ADR-071 owner ruling 2026-07-19 — the bulk movies/TV collection Force Search (fans out the per-item
 // runForceSearch over a collection's missing members, capped; gated exactly as the per-item path).

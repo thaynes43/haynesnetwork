@@ -59,6 +59,7 @@ import {
   readQueuedCopies,
   refuseUnplacedCopy,
   seasonCopiesRefusal,
+  withJustGrabbed,
 } from './queued-copies';
 import { languagePlanApplies, readLanguagePlan } from './language-replace';
 import { languageVerdict, readFileAudio } from './language-check';
@@ -74,7 +75,7 @@ import { resolveDb } from './db-client';
 import { assertFixAllowed, createFixRequest, recordFixAction, type EpisodeSeasons } from './fix-requests';
 import { arrApiBasePath, type ArrClientBundle } from './arr-clients';
 import type { ArrDownloadClientConfig } from '@hnet/arr';
-import { guardArrCall, listMediaChildren, type MediaChildTarget } from './media-children';
+import { guardArrCall, hasAired, listMediaChildren, type MediaChildTarget } from './media-children';
 import { resolveFixTarget, type FixScope, type SearchScope } from './action-scope';
 
 export interface RunFixRequestInput {
@@ -709,10 +710,17 @@ async function runSeasonFix(
     );
     grabs.set(arrChildId, page.records[0] ?? null);
   }
-  const readHistory = () =>
-    guardArrCall(`sonarr GET /history/series?seriesId=${item.arrItemId}`, () =>
+  queued = withJustGrabbed(
+    queued,
+    [...grabs].flatMap(([episodeId, g]) => (g ? [{ episodeId, downloadId: g.downloadId, date: g.date }] : [])),
+  );
+  const readHistory = async () => {
+    const records = await guardArrCall(`sonarr GET /history/series?seriesId=${item.arrItemId}`, () =>
       input.arr.read.sonarr.getSeriesReleaseHistory(item.arrItemId),
     );
+    queued = withJustGrabbed(queued, records.filter((h) => h.eventType === 'grabbed'));
+    return records;
+  };
   // Which episodes a download was grabbed for matters only beside a queued copy, so it is read only then.
   let history = queued.episodes.size > 0 ? await readHistory() : [];
   let config: ArrDownloadClientConfig | null = null;
@@ -755,7 +763,7 @@ async function runSeasonFix(
   });
   const onDisk = filesInSeason.filter((c) => !copies.has(c.arrChildId));
   // What a season search would look for, without the episodes left out.
-  const rest = seasonEpisodes.filter((c) => (c.hasFile || c.monitored) && !copies.has(c.arrChildId));
+  const rest = seasonEpisodes.filter((c) => (c.hasFile || (c.monitored && hasAired(c))) && !copies.has(c.arrChildId));
   if (leftOut.length > 0 && rest.length === 0) throw seasonCopiesRefusal(leftOut);
   const recorded = onDisk.flatMap((c) => grabs.get(c.arrChildId) ?? []);
   if (recorded.length > 0 && recorded.every((g) => g.downloadId && held.has(g.downloadId))) {
@@ -943,7 +951,7 @@ async function runSeasonFix(
         await fail(stepFailed('resolve_coverage', `${base}/history (season coverage)`, err), err);
       throw err;
     }
-    leftForFix = seasonEpisodes.map((e) => e.arrChildId).filter((id) => !covered.has(id) && !copies.has(id));
+    leftForFix = leftForFix.filter((id) => !covered.has(id));
     if (leftForFix.length === 0) {
       await recordFixAction({
         db: input.db,
@@ -1503,8 +1511,7 @@ function refuseUnsafePlan(plan: FixPlan, remedies: RepairGuideRemedies, input: R
   if (plan.kind === 'season' && !plan.actionable) {
     const held = plan.heldBack.flatMap((h) => (h.copyFound ? h.others : []));
     if (held.length > 0) {
-      const state = (id: number) => plan.leftOut.find((e) => e.episodeId === id)?.state ?? 'on_its_way';
-      throw heldPacksRefusal([...new Map(held.map((e) => [e.episodeId, { label: e.label, state: state(e.episodeId) }])).values()]);
+      throw heldPacksRefusal([...new Map(held.map((e) => [e.episodeId, { label: e.label, state: e.state ?? 'on_its_way' }])).values()]);
     }
     throw new FixRefusedError(
       'nothing_safe',

@@ -445,15 +445,20 @@ export class SonarrClient extends ArrReadClientBase {
    * record back to its episode/season target via `episodeId`/`seasonNumber`. Returns just the
    * records (percent = `(size - sizeleft) / size`). Every page: a show with several packs queued has one record per
    * episode, and a Fix must not miss one (DESIGN-005 D-15, OP1563).
+   *
+   * Sorted by title, because Sonarr's default is the time left, which changes between two pages. `title` is one of the
+   * sort keys `QueueController.GetQueue` allows (Sonarr 4.0.20.3012); `id` is not. The queue can still move between two
+   * pages, so a record is kept once. A page past the end is the last page again there, which adds nothing and ends it.
    */
   async getQueue(seriesId: number): Promise<SonarrQueueRecord[]> {
-    const all: SonarrQueueRecord[] = [];
+    const byId = new Map<number, SonarrQueueRecord>();
     for (let page = 1; ; page += 1) {
       const res = await this.http.requestJson('GET', 'queue', pagedSchema(sonarrQueueRecordSchema), {
-        query: { page, pageSize: QUEUE_PAGE_SIZE, seriesIds: seriesId },
+        query: { page, pageSize: QUEUE_PAGE_SIZE, seriesIds: seriesId, sortKey: 'title', sortDirection: 'ascending' },
       });
-      all.push(...res.records);
-      if (res.records.length === 0 || all.length >= res.totalRecords) return all;
+      const before = byId.size;
+      for (const record of res.records) if (!byId.has(record.id)) byId.set(record.id, record);
+      if (byId.size === before || byId.size >= res.totalRecords) return [...byId.values()];
     }
   }
 

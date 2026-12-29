@@ -29,7 +29,7 @@ import { ConsumeLink } from '@hnet/ui';
 import { trpc, type RouterOutputs } from '@/lib/trpc-client';
 import { ticketComposeHref } from '@/lib/ticket-compose-link';
 import { appCodeOf, canTryAgain, copyInQueue, describeGuideError } from '@/lib/app-error';
-import type { FoundDownload } from '@/lib/force-search-guide';
+import type { FoundDownload, SearchLeftOut } from '@/lib/force-search-guide';
 import {
   FIX_REASON_LABELS,
   fixReasonsForKind,
@@ -79,7 +79,7 @@ import {
   type SearchProgressInput,
 } from '@/components/action-progress';
 import { EpisodeRemap } from './episode-remap';
-import { AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue, LeftOutEpisodes, SeasonLeftOut } from './queued-download';
+import { AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue, LeftOutEpisodes, SearchLeftOutEpisodes, SeasonLeftOut } from './queued-download';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
 export type { GuideRemedies };
@@ -139,6 +139,8 @@ interface DoneState {
   /** DESIGN-005 D-15 (OP1563) — a season Fix's episodes with a new copy already found, and any pack left unblocked. */
   leftOut?: LeftOutEpisode[];
   packKept?: string[];
+  /** What "Search again" on a season left out (DESIGN-005 D-17, OP1563). */
+  searchedAgain?: SearchLeftOut;
 }
 
 type AudioPreview = RouterOutputs['fix']['audioPreference'];
@@ -375,11 +377,17 @@ export function RepairGuide({
       if (here) setError(null);
       if (result.outcome === 'on_its_way' || result.outcome === 'stopped') {
         // Nothing was searched, so there is no new search to follow: follow what is already there.
-        if (here) setOnItsWay({ state: result.outcome, download: result.download ?? null, at: Date.now() });
+        if (here) {
+          const { leftOut, unplaced } = result;
+          setOnItsWay({ state: result.outcome, download: result.download ?? null, at: Date.now(), leftOut, unplaced });
+        }
         onSubmitted();
         return;
       }
-      if (here) setRetried(true);
+      if (here) {
+        setRetried(true);
+        setDone((d) => d && { ...d, searchedAgain: { leftOut: result.leftOut, unplaced: result.unplaced } });
+      }
       void utils.fix.searchProgress.invalidate();
       onSearched({ input: grainOf(variables) });
     },
@@ -1197,6 +1205,7 @@ export function RepairGuide({
                   />
                 ) : (
                   <>
+                    <SearchLeftOutEpisodes mediaItemId={item.id} found={done.searchedAgain ?? {}} label={done.targetLabel ?? item.title} />
                     <ActionProgressBlock
                       progress={live.progress}
                       pending={live.pending}

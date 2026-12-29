@@ -690,6 +690,42 @@ describe('queue read client (getQueue, PLAN-015 D-20)', () => {
     }
   });
 
+  // OP1563 N4 — Sonarr's default order is the time left, which changes between two pages.
+  it('sonarr getQueue asks for a fixed order, and returns a record served on two pages once', async () => {
+    const all = Array.from({ length: 450 }, (_, i) => queueRecord({ id: i + 1, seriesId: 587, episodeId: 50_000 + i }));
+    // A record that came in first moved everything down by one before the second page was read.
+    const shifted = [queueRecord({ id: 999, seriesId: 587, episodeId: 60_000 }), ...all];
+    const q = pagingQueue(all);
+    const client = new SonarrClient({
+      baseUrl: 'http://sonarr.test:8989',
+      fetchImpl: ((input: unknown) =>
+        new URL(String(input)).searchParams.get('page') === '1' ? q.fetchImpl(String(input)) : later.fetchImpl(String(input))) as typeof fetch,
+      ...TEST_OPTS,
+    });
+    const later = pagingQueue(shifted);
+    const ids = (await client.getQueue(587)).map((r) => r.id);
+    expect(ids).toEqual(all.map((r) => (r as { id: number }).id));
+    for (const u of [...q.calls, ...later.calls]) {
+      expect(u.searchParams.get('sortKey')).toBe('title');
+      expect(u.searchParams.get('sortDirection')).toBe('ascending');
+    }
+  });
+
+  it('sonarr getQueue stops when a page past the end is the last page again, as Sonarr answers', async () => {
+    const last = Array.from({ length: 3 }, (_, i) => queueRecord({ id: i + 1, seriesId: 587, episodeId: 1 + i }));
+    let calls = 0;
+    const client = new SonarrClient({
+      baseUrl: 'http://sonarr.test:8989',
+      fetchImpl: (async () => {
+        if ((calls += 1) > 5) throw new Error('runaway paging');
+        return new Response(JSON.stringify({ ...paged(last), totalRecords: 4 }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }) as typeof fetch,
+      ...TEST_OPTS,
+    });
+    expect(await client.getQueue(587)).toHaveLength(3);
+    expect(calls).toBe(2);
+  });
+
   it('getQueueAll stops on an empty page even when totalRecords over-counts (no runaway paging)', async () => {
     const all = Array.from({ length: 3 }, (_, i) => queueRecord({ id: i + 1, movieId: 10 + i }));
     const q = pagingQueue(all, 999); // the envelope claims far more than exists

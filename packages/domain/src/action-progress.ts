@@ -23,6 +23,7 @@ import { resolveSearchTarget, type SearchScope } from './action-scope';
 import type { ArrClientBundle } from './arr-clients';
 import { OPEN_FIX_STATUSES } from './fix-requests';
 import { leftOutEpisodeIds } from './fix-guards';
+import type { SearchLeftOutEpisode } from './rollup-search';
 import { OPEN_REPAIR_STATUSES } from './repair-requests';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 import {
@@ -875,8 +876,11 @@ export async function computeSearchProgress(
 
   const now = new Date();
   const anchorAt = match.occurredAt;
-  const queue = await readNormalizedQueue(input.arr, kind, item.arrItemId);
-  const events = await loadMilestones(db, input.mediaItemId, anchorAt);
+  // OP1563: a season or show search that left episodes out follows only what it searched, not the copies it found there.
+  const part = (match.payload ?? {}) as { leftOut?: SearchLeftOutEpisode[]; searchedEpisodeIds?: number[] };
+  const mine = (childId: number | null) => !part.leftOut || (childId !== null && !part.leftOut.some((e) => e.episodeId === childId));
+  const queue = (await readNormalizedQueue(input.arr, kind, item.arrItemId)).filter((r) => mine(r.childId));
+  const events = (await loadMilestones(db, input.mediaItemId, anchorAt)).filter((e) => mine(e.childId));
 
   // Season / artist roll-up — per-child phases (episodes of the season / the artist's albums).
   if (resolved.scope === 'season' && resolved.seasonNumber !== null) {
@@ -885,7 +889,10 @@ export async function computeSearchProgress(
       arr: input.arr,
       mediaItemId: input.mediaItemId,
     });
-    const seasonChildren = children.filter((c) => c.seasonNumber === resolved.seasonNumber);
+    const searched = part.searchedEpisodeIds;
+    const seasonChildren = children.filter(
+      (c) => c.seasonNumber === resolved.seasonNumber && (!searched || searched.includes(c.arrChildId)),
+    );
     if (seasonChildren.length > 0) return projectRollup(seasonChildren, queue, events, now, anchorAt);
   }
   if (resolved.scope === 'artist') {

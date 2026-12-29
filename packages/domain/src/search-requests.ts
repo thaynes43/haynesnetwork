@@ -13,6 +13,7 @@ import { inTransaction } from './db-client';
 import { countRecentFixBudget } from './fix-requests';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
 import { resolveSearchTarget, type SearchScope } from './action-scope';
+import type { RollupSearch } from './rollup-search';
 
 export interface CreateSearchRequestInput {
   db?: DbClient;
@@ -41,6 +42,8 @@ export interface CreateSearchRequestInput {
    * *arr call like the search itself.
    */
   queueRemoval?: { downloadId: string | null; title: string | null; why: 'failed' | 'defect' } | null;
+  /** D-17 (OP1563): a season or show search that leaves out what is already in the queue. Recorded in the payload. */
+  rollup?: RollupSearch | null;
 }
 
 export interface CreateSearchRequestResult {
@@ -128,6 +131,14 @@ export async function recordSearchRequest(
           requesterId: input.requesterId,
           arrKind: item.arrKind,
           ...(input.queueRemoval ? { queueRemoval: input.queueRemoval } : {}),
+          ...(input.rollup
+            ? {
+                leftOut: input.rollup.leftOut,
+                unplaced: input.rollup.unplaced,
+                searchedEpisodeIds: input.rollup.episodeIds,
+                searchedSeasons: input.rollup.seasons,
+              }
+            : {}),
         },
       })
       .returning({ id: ledgerEvents.id });

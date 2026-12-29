@@ -16,6 +16,8 @@ export interface QueuedCopies {
   downloads: ReadonlyMap<string, readonly number[]>;
   /** Copies whose record names no episode: any episode of the season (or, with no season, of the show) may be in it. */
   unplaced: ReadonlyArray<{ seasonNumber: number | null; state: CopyState }>;
+  /** Every download id in the queue, whatever its state. */
+  listed: ReadonlySet<string>;
 }
 
 /** Reads the whole queue of the series, after `known` when a Fix reads it again: a copy seen once stays left out. */
@@ -24,11 +26,13 @@ export async function readQueuedCopies(
   seriesId: number,
   known?: QueuedCopies,
 ): Promise<QueuedCopies> {
+  const listed = new Set(known?.listed);
   const queue = await guardArrCall(`sonarr GET /queue?seriesIds=${seriesId}`, () => arr.read.sonarr.getQueue(seriesId));
   const episodes = new Map(known?.episodes);
   const downloads = new Map(known?.downloads);
   const unplaced: Array<QueuedCopies['unplaced'][number]> = [];
   for (const record of queue) {
+    if (record.downloadId) listed.add(record.downloadId);
     const state = queueRecordState(record);
     if (state !== 'on_its_way' && state !== 'stopped') continue;
     if (record.episodeId == null) {
@@ -40,7 +44,26 @@ export async function readQueuedCopies(
       downloads.set(record.downloadId, [...new Set([...(downloads.get(record.downloadId) ?? []), record.episodeId])]);
     }
   }
-  return { episodes, downloads, unplaced };
+  return { episodes, downloads, unplaced, listed };
+}
+
+/** The *arr records a grab in its history before its queue shows it: a grab this new is a copy on its way. */
+const JUST_GRABBED_MS = 2 * 60_000;
+
+/** The copies with those grabbed a moment ago, which the queue may not show yet. A download it does show is judged there. */
+export function withJustGrabbed(
+  copies: QueuedCopies,
+  grabs: ReadonlyArray<{ episodeId: number | null; downloadId?: string | null; date: string | null }>,
+): QueuedCopies {
+  const episodes = new Map(copies.episodes);
+  const downloads = new Map(copies.downloads);
+  for (const { episodeId, downloadId, date } of grabs) {
+    if (episodeId === null || date === null || !(Date.now() - Date.parse(date) < JUST_GRABBED_MS)) continue;
+    if (downloadId && copies.listed.has(downloadId)) continue;
+    if (!episodes.has(episodeId)) episodes.set(episodeId, 'on_its_way');
+    if (downloadId) downloads.set(downloadId, [...new Set([...(downloads.get(downloadId) ?? []), episodeId])]);
+  }
+  return { ...copies, episodes, downloads };
 }
 
 /** The episodes a Fix leaves out: those with a copy, and any that shares a file with one, which would lose it too. */
