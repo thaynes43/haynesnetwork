@@ -142,7 +142,7 @@ export const arrCommandStatusSchema = z.object({
     episodeIds: z.array(z.number().int()).nullish(),
     seriesId: z.number().int().nullish(),
     /** The refresh, move and rename commands name several series. */
-    seriesIds: z.array(z.number().int()).nullish(),
+    seriesIds: z.array(z.number().int()).nullish().catch(undefined),
     seasonNumber: z.number().int().nullish(),
   }).nullish(),
 });

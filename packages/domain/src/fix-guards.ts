@@ -465,6 +465,11 @@ export function parseAudioLanguages(value: string | null | undefined): string[] 
   return out;
 }
 
+/** Does a track carry no language label (`und`, or an empty place in the list)? What it is cannot be told then. */
+export function hasUnlabelledTrack(value: string | null | undefined): boolean {
+  return !!value && value.split(/[/,]/).some((part) => ['', 'und'].includes(canonicalLanguageCode(part)));
+}
+
 /** D-08 rule 3's test: the wanted language is among the file's audio tracks. */
 export function fileHasLanguage(fileLanguages: readonly string[], wanted: string): boolean {
   return fileLanguages.includes(canonicalLanguageCode(wanted));

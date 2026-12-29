@@ -37,8 +37,8 @@ export const seerrRequestSchema = z.object({
     status: z.number().int(),
   }),
   requestedBy: seerrRequestedBySchema,
-  /** DESIGN-055 D-16: the seasons a series request includes. */
-  seasons: z.array(z.object({ seasonNumber: z.number().int() })).nullish(),
+  /** DESIGN-055 D-16: the seasons a series request includes. Other jobs read this shape too, so an odd value reads as absent. */
+  seasons: z.array(z.object({ seasonNumber: z.number().int() })).nullish().catch(undefined),
 });
 export type SeerrRequest = z.infer<typeof seerrRequestSchema>;
 

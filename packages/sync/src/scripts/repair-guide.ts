@@ -160,6 +160,8 @@ import {
   runFixCensus,
   seerrIssueReaderFromEnv,
   RELEASE_DROP_TEXT,
+  NAME_SAYS,
+  audioLanguageName,
   type EpisodeFixPlan,
   type EpisodeFixRunRecord,
   episodeFixEngineOn,
@@ -931,10 +933,12 @@ const FIX_CAUSE_TEXT: Record<FixCause, string> = {
   download_stopped: 'a copy was found and its download has stopped',
   search_running: 'Sonarr is searching for it now',
   stuck_download: 'a finished download is stuck',
+  download_not_only_ours: 'a download is stuck that may also hold other episodes',
   missing: 'the episode is missing',
   same_as_another_episode: 'the file is likely the same as another episode',
   named_for_another_episode: 'the file is named for another episode',
   broken_file: 'the file is broken',
+  much_shorter_than_the_others: 'the file is much shorter than the others of its season',
   audio_starts_in_another_language: 'the sound starts in another language',
   audio_missing: "neither English nor the show's own language is in the file",
   no_english_subtitles: 'the sound is not English and the file has no English subtitles',
@@ -965,7 +969,7 @@ export function formatFixPlan(plan: EpisodeFixPlan): string {
   lines.push(`What is wrong: ${FIX_CAUSE_TEXT[d.cause]}`, `Fix would: ${FIX_REMEDY_TEXT[d.remedy]}`);
   for (const b of d.before) lines.push(`First: ${b}`);
   if (d.wrongContent) lines.push('The new copy must be named for this episode.');
-  if (d.needsLanguages.length > 0) lines.push(`The new copy must have one of: ${d.needsLanguages.join(', ')}`);
+  if (d.needsLanguages.length > 0) lines.push(`The new copy must have one of: ${d.needsLanguages.map(audioLanguageName).join(', ')}`);
   lines.push('', 'Evidence:');
   for (const e of d.evidence) lines.push(`  ${e.source}: ${e.finding}. Shows: ${e.proves}.`);
 
@@ -973,7 +977,7 @@ export function formatFixPlan(plan: EpisodeFixPlan): string {
     const { ranked, dropped, otherEpisodes, searched } = plan.releases;
     lines.push('', `Releases: ${searched} listed, ${ranked.length} could be used, ${dropped.length} dropped, ${otherEpisodes} for other episodes.`);
     ranked.slice(0, 5).forEach((r, i) =>
-      lines.push(`  ${i === 0 ? 'would take' : `then ${i + 1}`}: ${r.title} (${r.quality ?? 'unknown quality'}, ${inMiB(r.sizeBytes)}, ${r.indexer ?? 'unknown indexer'}; name ${r.titleVerdict ?? 'silent'}${r.override ? '; needs an override' : ''})`),
+      lines.push(`  ${i === 0 ? 'would take' : `then ${i + 1}`}: ${r.title} (${r.quality ?? 'unknown quality'}, ${inMiB(r.sizeBytes)}, ${r.indexer ?? 'unknown indexer'}; ${NAME_SAYS[r.titleVerdict === null || r.titleVerdict === 'none' ? 'silent' : r.titleVerdict]}${r.override ? '; needs an override' : ''})`),
     );
     if (ranked.length === 0) lines.push('  None can be used: the run would end with a ticket, and the current file would stay.');
     const byReason = new Map<ReleaseDrop, typeof dropped>();
@@ -989,7 +993,8 @@ export function formatFixPlan(plan: EpisodeFixPlan): string {
   if (p.kind !== 'not_needed') {
     lines.push('');
     if (p.kind === 'spare') {
-      lines.push(`Checked on: ${p.episode.label} (episode ${p.episode.episodeId}, ${p.episode.monitored ? 'monitored' : 'not monitored'}, ${p.episode.aired ? 'aired' : 'not aired'}); ${p.alternatives} other spare episode(s).`);
+      const on = p.episodes.map((e) => `${e.label} (episode ${e.episodeId}, ${e.monitored ? 'monitored' : 'not monitored'}, ${e.aired ? 'aired' : 'not aired'})`);
+      lines.push(`Checked on: ${on.join(' and ')}; ${p.alternatives} other spare episode(s).`);
     } else {
       lines.push(`No place to check a copy: ${p.why}. This would go to staff before anything is downloaded.`);
     }
@@ -998,7 +1003,8 @@ export function formatFixPlan(plan: EpisodeFixPlan): string {
   }
   const s = plan.settings;
   const onOff = (v: boolean | null) => (v === null ? 'unknown' : v ? 'on' : 'off');
-  lines.push('', `Sonarr: media info ${onOff(s.mediaInfoOn)}, recycle bin ${s.recycleBinSet ? 'set' : 'not set'}, unmonitor deleted episodes ${onOff(s.unmonitorsDeleted)}, hard links ${onOff(s.hardlinksOn)}`);
+  lines.push('', `Sonarr: media info ${onOff(s.mediaInfoOn)}, recycle bin ${s.recycleBinSet ? 'set' : 'not set'}, unmonitor deleted episodes ${onOff(s.unmonitorsDeleted)}, hard links ${onOff(s.hardlinksOn)}, search again after a failure ${onOff(s.searchesAfterFailure)}`);
+  if (s.searchesAfterFailure) lines.push('  A Fix cannot start while Sonarr searches again by itself: a copy it turns away would make Sonarr search for the spare episode.');
   if (plan.couldNotTell.length > 0) {
     lines.push('', 'Could not tell:');
     for (const c of plan.couldNotTell) lines.push(`  ${c}`);
@@ -1038,6 +1044,7 @@ export function formatFixCensus(c: FixCensus): string {
     `  usable (also not queued${c.spares.seerrRead ? ', and nobody waits for the season in Seerr' : '; Seerr was not read, so none that would complete a season'}): ${c.spares.seriesWithUsable} show(s)`,
     ...(c.spares.seerrRead ? [`    of these, ${c.spares.usableOnlyByCompletingASeason} only have a spare that would complete its season`] : []),
     `  none usable: ${c.spares.seriesWithNone} show(s) (${c.spares.continuingWithNone} not ended), ${c.spares.filesInSeriesWithNone} file(s)`,
+    `  files with no place to check a new copy: ${c.spares.filesWithNoPlace}, of which ${c.spares.multiEpisodeFilesWithNoPlace} hold several episodes (they need a spare for each)`,
     ...c.spares.largestWithNone.map((s) => `    ${s.title}: ${s.files} file(s)`),
     '',
     'Lengths',

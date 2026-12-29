@@ -220,12 +220,58 @@ describe('the normal path', () => {
     expect(s.blocked).toEqual(['Some.Show.S01E03.720p-OLD']);
   });
 
-  it('does not block anything while Sonarr searches after a failure by itself', async () => {
+  it('does not start while Sonarr searches after a failure by itself, takes no new copy once that is on, and blocks nothing', async () => {
     s.redownloadFailed = true;
+    await expect(press()).rejects.toThrow('Redownload Failed');
+    s.redownloadFailed = false;
+    const early = await press();
+    s.redownloadFailed = true;
+    expect(await toEnd(early)).toMatchObject({ run: { state: 'not_fixed', outcomeReason: expect.stringContaining('Redownload Failed') as string }, attempts: [] });
+    s.redownloadFailed = false;
     s.event('grabbed', 'Some.Show.S01E03.720p-OLD', 'dl-old', E);
     s.event('downloadFolderImported', 'Some.Show.S01E03.720p-OLD', 'dl-old', E, { fileId: String(s.records.find((r) => r.path === OLD_PATH)!.id) });
-    await toEnd(await press());
+    const runId = await held();
+    s.redownloadFailed = true;
+    expect((await toEnd(runId)).run.state).toBe('completed');
     expect(s.blocked).toEqual([]);
+  });
+});
+
+describe('a Twin File', () => {
+  /** E01 looks like E03: the same length and nearly the same size. */
+  const twin = () => void s.put([101], content('ONE', 1_300_100, '23:03'));
+  const name = (title: string) => {
+    s.event('grabbed', title, 'dl-old', E);
+    s.event('downloadFolderImported', title, 'dl-old', E, { fileId: String(s.records.find((r) => r.path === OLD_PATH)!.id) });
+  };
+  const asLong = (n: number) => release(n, { content: content(`NEW${n}`, 2_000_000 + n, '23:03') });
+
+  it('starts a replacement, and alone never turns a copy away for its length', async () => {
+    twin();
+    s.releases = [asLong(1)];
+    const { run, attempts } = await toEnd(await press());
+    expect(run).toMatchObject({ state: 'completed', diagnosis: { cause: 'same_as_another_episode', nameDisagrees: false } });
+    expect(attempts.map((a) => a.outcome)).toEqual(['used']);
+  });
+
+  it('still turns away the very same file, without blocking its release in Sonarr', async () => {
+    twin();
+    s.releases = [release(1, { content: content('ONE', 1_300_100, '23:03') }), release(2)];
+    const { attempts } = await toEnd(await press());
+    expect(attempts.map((a) => a.outcome)).toEqual(['rejected', 'used']);
+    expect(attempts[0]!.checks).toMatchObject({ failed: [{ check: 'same_file' }] });
+    expect(s.blocked).toEqual([]);
+  });
+
+  it("turns away and blocks a copy as long as the old file when the old file's own name is wrong too", async () => {
+    twin();
+    name('Some.Show.S01E03.The.First.Story.720p-BAD');
+    s.releases = [asLong(1), release(2)];
+    const { run, attempts } = await toEnd(await press());
+    expect(run.diagnosis).toMatchObject({ nameDisagrees: true });
+    expect(attempts.map((a) => a.outcome)).toEqual(['rejected', 'used']);
+    expect(attempts[0]!.checks).toMatchObject({ failed: [{ check: 'runtime' }] });
+    expect(s.blocked).toContain(s.releases[0]!.title);
   });
 });
 
@@ -638,7 +684,7 @@ describe('the general failure table', () => {
     expect(run.state).toBe('not_fixed');
     expect(attempts).toHaveLength(3); // Three downloads per press.
     expect(run.outcomeReason).toContain('may be right already');
-    expect(s.blocked).toHaveLength(3);
+    expect(s.blocked).toEqual([]); // The releases may be right too.
     untouched();
   });
 
@@ -753,6 +799,41 @@ describe('downloads', () => {
     expect(run.state).toBe('completed');
     expect(sent('DELETE /queue')[0]!.body).toEqual({ removeFromClient: 'true', blocklist: 'false', skipRedownload: 'true' });
     expect(s.blocked).toEqual([]);
+  });
+
+  it('does not choose a stuck download again that it has just removed, however old its grab is', async () => {
+    const stuck = release(1);
+    s.grab(stuck.title, stuck.content, [104], 'nzo-stuck');
+    for (const h of s.history) h.date = '2026-01-01T00:00:00Z';
+    s.finish();
+    s.releases = [stuck, release(2, { content: content('OLD', 1_300_000, '23:03') }), release(3)];
+    const { attempts } = await toEnd(await press());
+    expect(attempts.map((a) => a.releaseTitle.slice(-4))).toEqual(['NEW2', 'NEW3']);
+  });
+
+  it.each([
+    ['holds another episode of the show too', { episodeId: 104 }],
+    ['holds an episode of another show too', { episodeId: 9001, seriesId: 78 }],
+    ['has a part that Sonarr matched to no episode', { episodeId: undefined, seasonNumber: undefined }],
+  ])('never removes a stuck download that %s', async (_, other) => {
+    s.grab('Some.Show.S01E03.480p-STUCK', content('STUCK', 9, '1:00'), [104], 'nzo-stuck');
+    s.finish();
+    s.alsoQueued = [{ downloadId: 'nzo-stuck', ...other }];
+    const { run, attempts } = await toEnd(await press());
+    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('may also hold other episodes') as string });
+    expect(attempts).toEqual([]);
+    expect(s.jobs).toHaveLength(1);
+    untouched();
+  });
+
+  it('never removes a download that was in the client before its own grab', async () => {
+    const [r] = s.releases;
+    s.event('downloadFolderImported', r!.title, `nzo-${r!.guid}`, 104); // A torrent keeps its id: this one is still seeding.
+    const { run } = await toEnd(await press());
+    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('already had this release') as string });
+    expect(s.jobs).toHaveLength(1);
+    expect(sent('DELETE /queue')).toEqual([]);
+    untouched();
   });
 
   it('starts nothing while a copy is already coming', async () => {

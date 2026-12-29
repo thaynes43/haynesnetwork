@@ -94,6 +94,8 @@ export class StubSonarr {
   down = false;
   /** Where the grab is recorded, when not where it was asked. */
   recordGrabOn: number[] | null = null;
+  /** More records of a job, for episodes its name does not give. Another show's are only in the whole queue. */
+  alsoQueued: Array<{ downloadId: string; episodeId?: number; seasonNumber?: number; seriesId?: number }> = [];
   /**
    * What happens once inside the next ManualImport: `cut` stops the copy, `unrecorded` stops it after the copy
    * and the clean-up of the download, before the file is recorded, and `between` stops after its first entry.
@@ -341,7 +343,7 @@ export class StubSonarr {
       }
       if (path === '/config/mediamanagement') return json({ recycleBin: '', enableMediaInfo: this.mediaInfoOn, autoUnmonitorPreviouslyDownloadedEpisodes: false, copyUsingHardlinks: true });
       if (path === '/config/downloadclient') return json({ autoRedownloadFailed: this.redownloadFailed });
-      if (path === '/queue') return page(this.forgets ? [] : this.jobs.flatMap((j) => this.queueRecords(j)));
+      if (path === '/queue') return page(this.forgets ? [] : this.jobs.flatMap((j) => this.queueRecords(j)).filter((r) => !q.get('seriesIds') || r.seriesId === Number(q.get('seriesIds'))));
       if (path === '/release') return json(this.releases.map((r) => this.release(r)));
       if (path === '/rename') {
         return json(this.records.filter((r) => r.seasonNumber === Number(q.get('seasonNumber')) && this.proper(r) !== r.path).map((r) => ({ seriesId: 77, seasonNumber: r.seasonNumber, episodeNumbers: [], episodeFileId: r.id, existingPath: r.path, newPath: this.proper(r) })));
@@ -416,11 +418,13 @@ export class StubSonarr {
   private queueRecords(j: Job) {
     const ids = this.namedBy(j.title) ?? [undefined];
     const moving = j.state === 'downloading' || j.state === 'paused';
-    return ids.map((id) => ({
-      id: j.queueId,
-      seriesId: 77,
-      episodeId: id,
-      seasonNumber: id === undefined ? undefined : this.ep(id).seasonNumber,
+    const records = [
+      ...ids.map((id) => ({ seriesId: 77, episodeId: id, seasonNumber: id === undefined ? undefined : this.ep(id).seasonNumber })),
+      ...this.alsoQueued.filter((x) => x.downloadId === j.downloadId).map((x) => ({ seriesId: x.seriesId ?? 77, episodeId: x.episodeId, seasonNumber: x.seasonNumber })),
+    ];
+    return records.map((r, i) => ({
+      ...r,
+      id: i === 0 ? j.queueId : 900_000 + j.queueId * 10 + i,
       downloadId: j.downloadId,
       title: j.title,
       size: j.file.content.size,

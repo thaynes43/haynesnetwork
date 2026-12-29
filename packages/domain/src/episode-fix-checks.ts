@@ -1,6 +1,6 @@
 // ADR-130 (Proposed) / DESIGN-055 D-16 decision 8 — THE COPY CHECK, PURE: what can be said about a new copy while it
 // sits on the Staging Episode and the current file is still in place. It never proves the picture is the right episode.
-import { audioLanguageName, fileHasLanguage, parseAudioLanguages } from './fix-guards';
+import { audioLanguageName, fileHasLanguage, hasUnlabelledTrack, parseAudioLanguages } from './fix-guards';
 import {
   episodeCodeOf,
   isTwin,
@@ -46,12 +46,16 @@ export interface CopyCheckInput {
   releaseTitle: string;
   /** The name of the file inside the download. */
   innerName: string | null;
-  wrongContent: boolean;
+  /** The current file's own name says that it is another episode. A Twin File alone is not enough to reject a copy. */
+  nameDisagrees: boolean;
   repeat: boolean;
   needsLanguages: readonly string[];
   /** The Twin Files the diagnosis found. */
   twinFileIds: readonly number[];
 }
+
+/** Checks that only say how much a copy looks like a file we have. Without the current file's own name saying so too, that is a hint. */
+export const LIKENESS_CHECKS: ReadonlySet<CopyCheckName> = new Set(['same_file', 'twin', 'runtime']);
 
 export function checkCopy(input: CopyCheckInput): CopyCheckResult {
   const { copy, current } = input;
@@ -76,12 +80,12 @@ export function checkCopy(input: CopyCheckInput): CopyCheckResult {
   }
   for (const f of [current, ...others].filter((x) => isTwin(copy, x) && !same(x))) {
     const text = `It has the length of ${labelOf(f)} and is ${Math.abs(copy.size! - f.size!).toLocaleString('en-US')} bytes apart from it`;
-    if (input.wrongContent && (f.id === current.id || twins.includes(f))) fail('twin', `${text}: likely the same wrong episode again.`);
+    if (input.nameDisagrees && (f.id === current.id || twins.includes(f))) fail('twin', `${text}: likely the same wrong episode again.`);
     else notes.push(`${text}. A look-alike only, so the copy was not rejected for it.`);
   }
 
-  if (input.wrongContent || input.repeat) {
-    const season = new Set(input.episodes.filter((e) => input.episodeIds.includes(e.id)).map((e) => e.seasonNumber));
+  const season = new Set(input.episodes.filter((e) => input.episodeIds.includes(e.id)).map((e) => e.seasonNumber));
+  if (input.nameDisagrees || input.repeat) {
     const seasonFiles = others.filter((f) => !twins.includes(f) && input.episodes.some((e) => e.episodeFileId === f.id && season.has(e.seasonNumber)));
     const neighbours = runtimeNeighbours(current, seasonFiles);
     if (neighbours >= RUNTIME_VOID_NEIGHBOURS) {
@@ -92,18 +96,23 @@ export function checkCopy(input: CopyCheckInput): CopyCheckResult {
     }
   }
 
-  const middle = median(others.flatMap((f) => (f.runtimeSeconds === null ? [] : [f.runtimeSeconds])));
+  // Specials have any length: they are not compared, and nothing is compared with them.
+  const special = new Set(input.episodes.filter((e) => e.seasonNumber === 0).map((e) => e.episodeFileId));
+  const lengths = season.has(0) ? [] : others.flatMap((f) => (f.runtimeSeconds === null || special.has(f.id) ? [] : [f.runtimeSeconds]));
+  const middle = median(lengths);
   if (copy.runtimeSeconds === null) fail('media', 'Sonarr could not read its length.');
   else if (copy.audioStreamCount === 0) fail('media', 'It has no sound.');
   else if (copy.resolution === '0x0') fail('media', 'It has no picture.');
-  else if (middle !== null && others.length >= SHORT_RUNTIME_MIN_FILES && copy.runtimeSeconds < middle * SHORT_RUNTIME_RATIO) {
-    fail('media', `It is only ${copy.runtimeSeconds} seconds long; this show's middle length is ${middle}.`);
+  else if (middle !== null && lengths.length >= SHORT_RUNTIME_MIN_FILES && copy.runtimeSeconds < middle * SHORT_RUNTIME_RATIO) {
+    fail('media', `It is much shorter than the others: ${copy.runtimeSeconds} seconds, where this show's middle length is ${middle}.`);
   }
 
   if (input.needsLanguages.length > 0) {
     const audio = parseAudioLanguages(copy.audioLanguages);
     if (!input.needsLanguages.some((l) => fileHasLanguage(audio, l))) {
-      fail('language', `Its sound is not in ${input.needsLanguages.map(audioLanguageName).join(' or ')}.`);
+      const wanted = input.needsLanguages.map(audioLanguageName).join(' or ');
+      if (audio.length === 0 || hasUnlabelledTrack(copy.audioLanguages)) notes.push(`Whether it has sound in ${wanted} could not be told: a sound track has no language label.`);
+      else fail('language', `Its sound is not in ${wanted}.`);
     }
   }
 

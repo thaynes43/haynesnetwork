@@ -1,7 +1,7 @@
 // ADR-130 (Proposed) / DESIGN-055 D-16 step 1 — the reads behind the one-press Fix's plan and its library census.
 // READ-ONLY by construction: every *arr call here is a GET on the read client and every database call is a SELECT. The
 // release list is an interactive search (it costs every indexer a hit), so it runs only when the caller asks for it.
-import { and, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, ne, or, sql } from 'drizzle-orm';
 import { fixRequests, mediaItems, notifications, repairRequests, titleChecks, type DbClient } from '@hnet/db';
 import type { ArrReleaseHistoryRecord, SonarrConnection, SonarrEpisode, SonarrEpisodeFileRelease, SonarrMediaManagement } from '@hnet/arr';
 import type { SeerrClient } from '@hnet/arr/read';
@@ -9,6 +9,7 @@ import type { ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
 import {
   chooseReplacement,
+  chooseStagingEpisodes,
   diagnoseEpisode,
   episodeCodeOf,
   episodesNamedBy,
@@ -26,6 +27,7 @@ import {
   type FixPlanFile,
   type ReleaseChoice,
   type SpareExclusion,
+  type SpareRules,
 } from './episode-fix-plan';
 import { FixTargetRequiredError, LedgerItemTombstonedError, NotFoundError } from './errors';
 import { languageCodeFromArrName, parseAudioLanguages } from './fix-guards';
@@ -87,8 +89,8 @@ export interface PlannedPlace {
 }
 
 export type FixPlace =
-  /** A spare episode of the same show. */
-  | { kind: 'spare'; episode: PlannedPlace; alternatives: number; usable: PlannedPlace[] }
+  /** Spare episodes of the same show: one for each episode of the file, all in one season. */
+  | { kind: 'spare'; episodes: PlannedPlace[]; alternatives: number; usable: PlannedPlace[] }
   /** The show has no usable spare episode: staff, before anything is downloaded. Another real show is never borrowed. */
   | { kind: 'none'; why: string }
   /** The remedy needs no new file. */
@@ -106,7 +108,8 @@ export interface EpisodeFixPlan {
   place: FixPlace;
   /** File-less episodes of the show that were left out, by reason. */
   sparesLeftOut: Partial<Record<SpareExclusion | 'monitored', number>>;
-  settings: SonarrMediaManagement;
+  /** `searchesAfterFailure`: Sonarr's Redownload Failed. With it on, a blocked copy makes Sonarr search for the spare episode. */
+  settings: SonarrMediaManagement & { searchesAfterFailure: boolean };
   /** Plain sentences: what this plan could not tell. */
   couldNotTell: string[];
 }
@@ -122,6 +125,8 @@ export interface PlanEpisodeFixInput {
   search?: boolean;
   /** Releases earlier Fix Runs tried: their grabs name the spare episode, so this episode's history does not show them. */
   tried?: { titles: readonly string[]; guids: readonly string[] };
+  /** The Fix Request of the run that asks: it is not an earlier Fix. */
+  exceptFixRequestId?: string;
   now?: Date;
 }
 
@@ -138,23 +143,40 @@ export type SeerrRequestReader = Pick<SeerrClient, 'getRequests'>;
 const SEERR_FINISHED = new Set([3, 5]);
 const SEERR_PAGES_MAX = 50;
 
+/** What Seerr's unfinished series requests say, by show. */
+interface SeerrWaiting {
+  seasons: Map<number, Set<number>>;
+  /** Shows with a request that does not say which seasons, by TVDB id, and by TMDB id when it has no TVDB id. */
+  unsureTvdb: Set<number>;
+  unsureTmdb: Set<number>;
+  /** A request that names no show at all: it could be any. */
+  unsureAny: boolean;
+}
+
 /**
  * The seasons an unfinished Seerr request includes, by the show's TVDB id. Seerr marks a season available the moment its
  * episodes are all there, and then tells the requester so; a file on a spare episode for a minute can cause that. Null
  * when Seerr is absent or cannot be read to the end.
  */
-export async function awaitedSeerrSeasons(seerr: SeerrRequestReader | null | undefined): Promise<Map<number, Set<number>> | null> {
+export async function awaitedSeerrSeasons(seerr: SeerrRequestReader | null | undefined): Promise<SeerrWaiting | null> {
   if (!seerr) return null;
-  const out = new Map<number, Set<number>>();
+  const out: SeerrWaiting = { seasons: new Map(), unsureTvdb: new Set(), unsureTmdb: new Set(), unsureAny: false };
   let skip = 0;
   try {
     for (let page = 0; page < SEERR_PAGES_MAX; page += 1) {
       const body = await seerr.getRequests({ take: 100, skip });
       for (const r of body.results) {
-        if (r.type !== 'tv' || SEERR_FINISHED.has(r.status) || r.media.tvdbId == null) continue;
-        const seasons = out.get(r.media.tvdbId) ?? new Set<number>();
+        if (r.type !== 'tv' || SEERR_FINISHED.has(r.status)) continue;
+        const { tvdbId, tmdbId } = r.media;
+        if (tvdbId == null) {
+          if (tmdbId == null) out.unsureAny = true;
+          else out.unsureTmdb.add(tmdbId);
+          continue;
+        }
+        if (!r.seasons || r.seasons.length === 0) out.unsureTvdb.add(tvdbId);
+        const seasons = out.seasons.get(tvdbId) ?? new Set<number>();
         for (const s of r.seasons ?? []) seasons.add(s.seasonNumber);
-        out.set(r.media.tvdbId, seasons);
+        out.seasons.set(tvdbId, seasons);
       }
       skip += body.results.length;
       if (body.results.length === 0 || skip >= body.pageInfo.results) return out;
@@ -165,7 +187,26 @@ export async function awaitedSeerrSeasons(seerr: SeerrRequestReader | null | und
   return null;
 }
 
-const NO_SEASONS: ReadonlySet<number> = new Set();
+/** The Seerr half of the spare-episode rules for one show, and what could not be told about it. */
+export function seerrRulesFor(
+  waiting: SeerrWaiting | null,
+  show: { tvdbId: number; tmdbId?: number; seriesType: string },
+  seasonNumbers: ReadonlySet<number>,
+): Pick<SpareRules, 'awaitedSeasons' | 'seerrUnsure'> & { why: string | null } {
+  if (!waiting) return { why: 'it was not read' };
+  const awaitedSeasons = waiting.seasons.get(show.tvdbId) ?? new Set<number>();
+  const unknown = [...awaitedSeasons].filter((n) => !seasonNumbers.has(n));
+  const why = waiting.unsureTvdb.has(show.tvdbId)
+    ? 'a request for this show does not say which seasons'
+    : waiting.unsureAny || (show.tmdbId === undefined ? waiting.unsureTmdb.size > 0 : waiting.unsureTmdb.has(show.tmdbId))
+      ? 'a request there may be for this show and has no TVDB number to tell'
+      : unknown.length > 0
+        ? `someone asked for season ${unknown.join(', ')}, which Sonarr does not have, so the two count seasons differently`
+        : awaitedSeasons.size > 0 && show.seriesType === 'anime'
+          ? 'this is an anime show with an open request, and Seerr and Sonarr often number those seasons differently'
+          : null;
+  return { awaitedSeasons, ...(why ? { seerrUnsure: true } : {}), why };
+}
 
 const needsNewFile = (d: FixDiagnosis) => d.remedy === 'replace' || d.remedy === 'get_a_copy';
 
@@ -190,7 +231,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
 
   const sonarr = input.arr.read.sonarr;
   const seriesId = item.arrItemId;
-  const [series, rawEpisodes, rawFiles, history, queue, commands, settings] = await guardArrCall(`sonarr reads for series ${seriesId}`, () =>
+  const [series, rawEpisodes, rawFiles, history, queue, commands, management, downloads] = await guardArrCall(`sonarr reads for series ${seriesId}`, () =>
     Promise.all([
       sonarr.getSeriesById(seriesId),
       sonarr.listEpisodes(seriesId),
@@ -199,8 +240,10 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
       sonarr.getQueue(seriesId),
       sonarr.listCommands(),
       sonarr.getMediaManagement(),
+      sonarr.getDownloadClientConfig(),
     ]),
   );
+  const settings = { ...management, searchesAfterFailure: downloads.autoRedownloadFailed === true };
   const episodes = rawEpisodes.map(planEpisode);
   const slot = fixSlot(episodes, input.episodeId);
   if (slot.length === 0) throw new NotFoundError(`sonarr episode ${input.episodeId} not found on series ${seriesId}`);
@@ -213,22 +256,28 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
         .where(and(eq(titleChecks.instance, 'sonarr'), eq(titleChecks.seriesId, seriesId)))
     ).map((r) => [r.fileId, r.name] as const),
   );
-  const files = rawFiles.map((f) => planFileFacts(f, history, judged.get(f.id) ?? null));
+  // A record linked to no episode is left over from something else: it is not a file of the show.
+  const linked = new Set(episodes.map((e) => e.episodeFileId));
+  const files = rawFiles.filter((f) => linked.has(f.id)).map((f) => planFileFacts(f, history, judged.get(f.id) ?? null));
   const file = files.find((f) => f.id === slot[0]!.episodeFileId) ?? null;
   const since = new Date(now.getTime() - FIX_TRIED_WINDOW_MS);
 
   const recent = await db
-    .select({ reason: fixRequests.reason, status: fixRequests.status, createdAt: fixRequests.createdAt })
+    .select({ reason: fixRequests.reason, status: fixRequests.status, createdAt: fixRequests.createdAt, scope: fixRequests.targetScope })
     .from(fixRequests)
     .where(
       and(
         eq(fixRequests.mediaItemId, item.id),
-        inArray(fixRequests.targetArrChildId, [...slotIds]),
+        or(
+          inArray(fixRequests.targetArrChildId, [...slotIds]),
+          and(eq(fixRequests.targetScope, 'season'), inArray(fixRequests.targetSeason, [...new Set(slot.map((e) => e.seasonNumber))])),
+        ),
         gte(fixRequests.createdAt, since),
+        input.exceptFixRequestId ? ne(fixRequests.id, input.exceptFixRequestId) : undefined,
       ),
     )
     .orderBy(desc(fixRequests.createdAt));
-  const requestedEpisodeIds = await openRequestEpisodes(db, item.id);
+  const requestedEpisodeIds = await openRequestEpisodes(db, item.id, episodes);
   const [errors] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(notifications)
@@ -253,19 +302,31 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
     })
     .map((c) => c.name);
 
+  const queued = queue.map((r) => ({
+    episodeId: r.episodeId ?? null,
+    // A record with no episode may hold this one when it names the season, or nothing at all.
+    mayBeThis: r.episodeId == null && (r.seasonNumber == null || seasons.has(r.seasonNumber)),
+    downloadId: r.downloadId ?? null,
+    title: r.title ?? null,
+    state: queueRecordState(r),
+    ...heldBySonarr(r.status),
+  }));
+  // One download can hold episodes of other shows, which this show's queue does not list.
+  const stuckHere = queued.filter((q) => (q.state === 'stuck' || q.state === 'failed') && (q.mayBeThis || (q.episodeId !== null && slotIds.has(q.episodeId))));
+  if (stuckHere.length > 0) {
+    const ids = new Set(stuckHere.map((q) => q.downloadId));
+    for (const r of await guardArrCall('sonarr queue', () => sonarr.getQueueAll())) {
+      if (!r.downloadId || !ids.has(r.downloadId) || queue.some((q) => q.id === r.id)) continue;
+      queued.push({ episodeId: null, mayBeThis: false, downloadId: r.downloadId, title: r.title ?? null, state: queueRecordState(r) });
+    }
+  }
   const diagnosis = diagnoseEpisode({
     episodes,
     files,
     episodeId: input.episodeId,
-    queue: queue.map((r) => ({
-      // A record with no episode may hold this one when it names the season, or nothing at all.
-      episodeId: r.episodeId ?? (r.seasonNumber == null || seasons.has(r.seasonNumber) ? slot[0]!.id : null),
-      title: r.title ?? null,
-      state: queueRecordState(r),
-      ...heldBySonarr(r.status),
-    })),
+    queue: queued,
     runningSearches,
-    recentFixes: recent.map((r) => ({ reason: r.reason, status: r.status, at: r.createdAt.toISOString() })),
+    recentFixes: recent.map((r) => ({ reason: r.reason, status: r.status, at: r.createdAt.toISOString(), wholeSeason: r.scope === 'season' })),
     originalLanguage: languageCodeFromArrName(series.originalLanguage?.name),
     playbackErrors: errors?.n ?? 0,
   });
@@ -315,7 +376,8 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
           },
           slot,
           current: file?.identity ?? null,
-          tried: [...triedNames(history, slotIds, since), ...(input.tried?.titles ?? [])],
+          // What is removed from the queue first counts as tried too.
+          tried: [...triedNames(history, slotIds, since), ...stuckHere.flatMap((q) => (q.title === null ? [] : [q.title])), ...(input.tried?.titles ?? [])],
           triedGuids: input.tried?.guids,
           wrongContent: diagnosis.wrongContent,
           needsLanguages: diagnosis.needsLanguages,
@@ -334,7 +396,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
           : episodes.filter((e) => r.seasonNumber == null || e.seasonNumber === r.seasonNumber).map((e) => e.id),
       ),
     );
-    const awaited = await awaitedSeerrSeasons(input.seerr);
+    const { why: seerrGap, ...seerrRules } = seerrRulesFor(await awaitedSeerrSeasons(input.seerr), series, new Set(episodes.map((e) => e.seasonNumber)));
     const { usable, excluded } = spareEpisodes(episodes, {
       now,
       slotIds,
@@ -342,14 +404,22 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
       requestedEpisodeIds,
       namedEpisodeIds: named,
       unmonitoredOnly: settings.unmonitorsDeleted === true,
-      awaitedSeasons: awaited ? (awaited.get(series.tvdbId) ?? NO_SEASONS) : undefined,
+      ...seerrRules,
     });
-    if (!awaited) couldNotTell.push('Which seasons someone is still waiting for in Seerr: it was not read, so an episode that would complete its season is left out.');
+    if (seerrGap) couldNotTell.push(`Which seasons someone is still waiting for in Seerr: ${seerrGap}. So an episode that would complete its season is left out.`);
     for (const x of excluded) sparesLeftOut[x.why] = (sparesLeftOut[x.why] ?? 0) + 1;
+    const places = usable.map((e) => placeOf(e, now));
+    const chosen = chooseStagingEpisodes(places, slot.length);
     place =
-      usable.length > 0
-        ? { kind: 'spare', episode: placeOf(usable[0]!, now), alternatives: usable.length - 1, usable: usable.map((e) => placeOf(e, now)) }
-        : { kind: 'none', why: 'this show has no spare episode a run may use' };
+      chosen !== null
+        ? { kind: 'spare', episodes: chosen.map((id) => places.find((p) => p.episodeId === id)!), alternatives: usable.length - chosen.length, usable: places }
+        : {
+            kind: 'none',
+            why:
+              slot.length > 1 && usable.length > 0
+                ? `this file holds ${slot.length} episodes, and no season of the show has ${slot.length} spare episodes a run may use`
+                : 'this show has no spare episode a run may use',
+          };
   }
 
   return {
@@ -401,16 +471,22 @@ function triedNames(history: readonly ArrReleaseHistoryRecord[], slotIds: Readon
 }
 
 /** Episodes of one title an open Fix or repair already holds. */
-async function openRequestEpisodes(db: DbClient, mediaItemId: string): Promise<Set<number>> {
+async function openRequestEpisodes(db: DbClient, mediaItemId: string, episodes: readonly FixPlanEpisode[]): Promise<Set<number>> {
   const fixes = await db
-    .select({ id: fixRequests.targetArrChildId })
+    .select({ id: fixRequests.targetArrChildId, scope: fixRequests.targetScope, season: fixRequests.targetSeason })
     .from(fixRequests)
     .where(and(eq(fixRequests.mediaItemId, mediaItemId), inArray(fixRequests.status, [...OPEN_FIX_STATUSES])));
   const repairs = await db
-    .select({ ids: repairRequests.targetChildIds })
+    .select({ ids: repairRequests.targetChildIds, scope: repairRequests.scope, season: repairRequests.seasonNumber })
     .from(repairRequests)
     .where(and(eq(repairRequests.mediaItemId, mediaItemId), inArray(repairRequests.status, [...OPEN_REPAIR_STATUSES])));
-  return new Set([...fixes.flatMap((f) => (f.id === null ? [] : [f.id])), ...repairs.flatMap((r) => r.ids)]);
+  // One on a season or on the whole show covers every episode of it, listed or not.
+  const covered = (scope: string, season: number | null) =>
+    scope === 'episode' ? [] : episodes.filter((e) => scope === 'item' || e.seasonNumber === season).map((e) => e.id);
+  return new Set([
+    ...fixes.flatMap((f) => [...(f.id === null ? [] : [f.id]), ...covered(f.scope, f.season)]),
+    ...repairs.flatMap((r) => [...r.ids, ...covered(r.scope, r.season)]),
+  ]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -446,6 +522,9 @@ export interface FixCensus {
     seriesWithNone: number;
     continuingWithNone: number;
     filesInSeriesWithNone: number;
+    /** Files with no place to check a new copy, and how many of them hold several episodes: those need a spare for each. */
+    filesWithNoPlace: number;
+    multiEpisodeFilesWithNoPlace: number;
     largestWithNone: Array<{ title: string; files: number }>;
   };
   runtimes: {
@@ -493,7 +572,7 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
     seriesRead: 0,
     seriesFailed: [],
     files: 0,
-    spares: { seriesWithPlain: 0, seriesWithPlainUnmonitored: 0, seriesWithUsable: 0, usableOnlyByCompletingASeason: 0, seerrRead: awaited !== null, seriesWithNone: 0, continuingWithNone: 0, filesInSeriesWithNone: 0, largestWithNone: [] },
+    spares: { seriesWithPlain: 0, seriesWithPlainUnmonitored: 0, seriesWithUsable: 0, usableOnlyByCompletingASeason: 0, seerrRead: awaited !== null, seriesWithNone: 0, continuingWithNone: 0, filesInSeriesWithNone: 0, filesWithNoPlace: 0, multiEpisodeFilesWithNoPlace: 0, largestWithNone: [] },
     runtimes: { unknown: 0, sameSecond: 0, lengthSaysNothing: 0 },
     twins: { ignored: 0, manyInShow: [], sameLengthPairsWithin: TWIN_CENSUS_BUCKETS.map((b) => ({ bytes: b, pairs: 0 })), closeSizeOtherLength: 0, pairs: [] },
     settings: { ...settings, searchesAfterFailure: downloads.autoRedownloadFailed === true },
@@ -514,8 +593,15 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
     if (plain.length > 0) out.spares.seriesWithPlain += 1;
     if (plain.some((e) => !e.monitored)) out.spares.seriesWithPlainUnmonitored += 1;
     const rules = { now, queuedEpisodeIds, unmonitoredOnly: settings.unmonitorsDeleted === true };
-    const awaitedSeasons = awaited ? (awaited.get(s.tvdbId) ?? NO_SEASONS) : undefined;
-    const usable = spareEpisodes(episodes, { ...rules, awaitedSeasons }).usable;
+    const { why: _, ...seerrRules } = seerrRulesFor(awaited, s, new Set(episodes.map((e) => e.seasonNumber)));
+    const usable = spareEpisodes(episodes, { ...rules, ...seerrRules }).usable;
+    const places = usable.map((e) => ({ episodeId: e.id, seasonNumber: e.seasonNumber }));
+    for (const f of files) {
+      const holds = episodes.filter((e) => e.episodeFileId === f.id).length;
+      if (holds === 0 || chooseStagingEpisodes(places, holds)) continue;
+      out.spares.filesWithNoPlace += 1;
+      if (holds > 1) out.spares.multiEpisodeFilesWithNoPlace += 1;
+    }
     if (usable.length > 0) {
       out.spares.seriesWithUsable += 1;
       const kept = new Set(spareEpisodes(episodes, rules).usable.map((e) => e.id));

@@ -526,7 +526,7 @@ describe('repair-guide.ts arguments', () => {
 });
 
 describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
-  const settings = { recycleBinSet: false, mediaInfoOn: true, unmonitorsDeleted: false, hardlinksOn: true };
+  const settings = { recycleBinSet: false, mediaInfoOn: true, unmonitorsDeleted: false, hardlinksOn: true, searchesAfterFailure: false };
   const SPARE = { episodeId: 620, seasonNumber: 6, label: 'S06E20', monitored: true, aired: true };
   const plan: EpisodeFixPlan = {
     seriesId: 700,
@@ -537,14 +537,15 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
       cause: 'same_as_another_episode',
       remedy: 'replace',
       wrongContent: true,
-      needsLanguages: [],
+      nameDisagrees: false,
+      needsLanguages: ['eng', 'jpn'],
       repeat: false,
       before: [],
       evidence: [{ source: 'twin', finding: "same length and 2,408 bytes apart from S06E01's file", proves: 'the two are likely the same' }],
       twins: [{ fileId: 9001, episodes: 'S06E01', sizeDifference: 2408, runtimeSeconds: 1272 }],
     },
     releases: null,
-    place: { kind: 'spare', episode: SPARE, alternatives: 1, usable: [SPARE] },
+    place: { kind: 'spare', episodes: [SPARE], alternatives: 1, usable: [SPARE] },
     sparesLeftOut: { would_complete_season: 2 },
     settings,
     couldNotTell: ['Which release it would take: no search was run.'],
@@ -556,6 +557,9 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
     expect(text).toContain('What is wrong: the file is likely the same as another episode');
     expect(text).toContain("2,408 bytes apart from S06E01's file");
     expect(text).toContain('Checked on: S06E20');
+    expect(text).toContain('must have one of: English, Japanese');
+    expect(text).not.toContain('cannot start');
+    expect(formatFixPlan({ ...plan, settings: { ...settings, searchesAfterFailure: true } })).toContain('A Fix cannot start while Sonarr searches again by itself');
     expect(text).toContain('2 would complete season');
     expect(text).toContain('Could not tell:\n  Which release');
     expect(text).not.toContain('Releases:');
@@ -573,7 +577,7 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
       },
       place: { kind: 'none', why: 'this show has no spare episode a run may use' },
     });
-    expect(text).toContain('would take: New.S06E03 (WEBDL-1080p, 1.0 MiB, I; name agrees)');
+    expect(text).toContain("would take: New.S06E03 (WEBDL-1080p, 1.0 MiB, I; the name has this episode's title)");
     expect(text).toContain('dropped 4: already tried in the last 30 days');
     expect(text).toContain('and 1 more');
     expect(text).toContain('This would go to staff before anything is downloaded');
@@ -584,10 +588,10 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
       seriesRead: 2,
       seriesFailed: ['Broken Show: timed out'],
       files: 7,
-      spares: { seriesWithPlain: 2, seriesWithPlainUnmonitored: 1, seriesWithUsable: 1, usableOnlyByCompletingASeason: 1, seerrRead: true, seriesWithNone: 1, continuingWithNone: 0, filesInSeriesWithNone: 3, largestWithNone: [{ title: 'Full', files: 3 }] },
+      spares: { seriesWithPlain: 2, seriesWithPlainUnmonitored: 1, seriesWithUsable: 1, usableOnlyByCompletingASeason: 1, seerrRead: true, seriesWithNone: 1, continuingWithNone: 0, filesInSeriesWithNone: 3, filesWithNoPlace: 4, multiEpisodeFilesWithNoPlace: 1, largestWithNone: [{ title: 'Full', files: 3 }] },
       runtimes: { unknown: 0, sameSecond: 4, lengthSaysNothing: 4 },
       twins: { ignored: 9, manyInShow: ['Cops'], sameLengthPairsWithin: [{ bytes: 0, pairs: 0 }, { bytes: 4_096, pairs: 1 }], closeSizeOtherLength: 0, pairs: [{ show: 'Ghosts (US)', seriesId: 700, a: 'S06E03', b: 'S06E01', sizeDifference: 2408, runtimeSeconds: 1272 }] },
-      settings: { ...settings, searchesAfterFailure: false },
+      settings,
       connections: [{ name: 'Chat', implementation: 'Discord', tagged: false, events: ['onGrab'] }],
     };
     const text = formatFixCensus(census);
@@ -596,6 +600,7 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
     expect(text).toContain('9 more within 4 KiB are not believed');
     expect(text).toContain('1 only have a spare that would complete its season');
     expect(formatFixCensus({ ...census, spares: { ...census.spares, seerrRead: false } })).toContain('Seerr was not read');
+    expect(text).toContain('files with no place to check a new copy: 4, of which 1 hold several episodes');
     expect(text).toContain('Chat (Discord): onGrab');
     expect(text).toContain('Broken Show: timed out');
   });

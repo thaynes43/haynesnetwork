@@ -1784,11 +1784,14 @@ parking order (P4 decision 20): unmonitored first, then this season, specials, o
 episode comes before one with no date or a later date. Unmonitored first also matters because Sonarr can grab P's own
 release for a monitored P. P is skipped when:
 
-- it is in the queue, has an open request, or is used by another run;
+- it is in the queue or is used by another run, or an open Fix or repair covers it. One on a season covers every episode of the
+  season, and one on the show every episode of the show;
 - it aired in the last day, or airs within 7 days;
 - it is the episode the release or the file is named after;
 - **someone is still waiting for its season in Seerr** (an unfinished request that includes the season; see Notifications);
 - Sonarr's "unmonitor deleted episodes" setting is on and P is monitored.
+
+A file that holds two episodes needs two spare episodes of one season, in the plan and in the census.
 
 P is read again just before staging. One run per series is active at a time; others wait. With no usable P the run goes to
 staff before anything is downloaded. It never borrows an episode of another real show (coordinator, 2026-12-29).
@@ -1838,10 +1841,10 @@ true:
 |---|---|---|
 | Whole copy | The size is not exactly the download's size (decision 5) | The copy is incomplete |
 | Same file | Runtime equal to the second and **exactly** the same size as the current file, or as any other file of the show. In a show with many near-equal pairs, only the current file counts | It is very likely content we already have |
-| Twin File, only when the diagnosis said wrong content | Runtime equal to the second and size within 4 KiB of the current file or of its Twin File | It is likely the same wrong content again |
-| Runtime, only when the diagnosis said wrong content, or on a repeat press | Runtime within 1 second of the file being replaced or its Twin File. Skipped when 2 or more other files of the season, not counting the Twin File, are also within 1 second of it | Very likely the same content under a new name |
-| Media | No audio, no video, or a runtime that cannot be this show | It is broken |
-| Language | The needed audio or subtitles are still missing | It does not fix the reported problem |
+| Twin File, only when the current file's own name also says another episode | Runtime equal to the second and size within 4 KiB of the current file or of its Twin File | It is likely the same wrong content again |
+| Runtime, only when the current file's own name also says another episode, or on a repeat press | Runtime within 1 second of the file being replaced or its Twin File. Skipped when 2 or more other files of the season, not counting the Twin File, are also within 1 second of it | Very likely the same content under a new name |
+| Media | No audio, no video, or much shorter than the others. Specials have any length: they are not judged by it, and nothing is judged by theirs | It is broken, or not this episode |
+| Language | The needed audio is still missing. A sound track without a language label (`und`) means it could not be told: written down, not failed | It does not fix the reported problem |
 | Name | The release or file name names another episode (Title Evidence) | It is probably another episode |
 
 A different size is not enough to pass a wrong-content case: Ghosts S06E03 and S06E01 had identical video and differed
@@ -1854,8 +1857,12 @@ most 5 such pairs** (a starting value; the three shows above have 32 or more). T
 of 103 pairs of exactly the same size also matched at two sampled points.
 
 **A Twin File alone never rejects a new copy.** It needs the exact same size, or the diagnosis that the current file holds the
-wrong content and a new copy that looks like that very content. Any other look-alike is written in the run's record and the copy
-goes on. The Ghosts case is caught: the wrong content there differed by 2,408 bytes from its twin.
+wrong content, which the file's own name has to say too. Any other look-alike is written in the run's record and the copy goes on.
+So a twin starts a replacement and no more: a copy as long as the current file is turned away only when the name says so as well,
+or on a repeat press. The cost is that the same wrong content at another size can pass the first time; the second press catches it.
+
+**A release is blocked in Sonarr only on more than a likeness.** When the only failed checks are same file, Twin File or runtime,
+the release is blocked only if the current file's own name says another episode. This app takes no release twice in 30 days either way.
 
 **Runtime says nothing on many shows.** Sonarr gives a runtime in whole seconds, and a network show cuts every episode
 to one length. Ghosts S06E01 to E04 are four files within 1.2 seconds of each other (about 1272.4, 1271.6, 1272.4 and
@@ -1965,6 +1972,9 @@ What the run does about it:
    - The rule looks at the request, not at how many episodes are missing, because Seerr counts by TMDB and Sonarr by TVDB.
    - Specials need no rule of their own. A request includes them only when Seerr's special-episodes setting is on.
    - Finished means declined or completed. If Seerr cannot be read, the old rule applies: P must not complete its season.
+   - **It counts as not read for one show** when a request for it does not say which seasons, when a request has no TVDB number and
+     may be for it, when someone asked for a season Sonarr does not have, and for an anime show with an open request (Seerr and
+     Sonarr often number those seasons differently). The plan says which.
 2. **Specials, unmonitored and already aired episodes first.** An episode that has not aired is the last choice.
 3. **No waiting while P is filled.** Staging, check, exchange, delete and rename run in one pass of the worker. The time P
    is filled is then the copy itself plus seconds, not several worker intervals.
@@ -1984,13 +1994,13 @@ Evidence is read once per run, in this order. The first match picks the remedy.
 
 | # | Evidence | What it proves | Remedy |
 |---|---|---|---|
-| 1 | Queue and import state, pending releases included | Something is already coming, or has finished and is stuck | Downloading, or accepted and held by Sonarr (`delay`, `downloadClientUnavailable`): wait for it, start nothing, then diagnose again. Found, and its download has stopped (paused, or stalled in the client): staff, and nothing is started or removed, because waiting does not end that. The states and which one wins are the shared list in `queue-state.ts`. Finished and stuck on a missing episode: the Import Check (D-07). Finished and stuck behind a file: remove it from the queue without blocking; it may be chosen again under the hold |
+| 1 | Queue and import state, pending releases included | Something is already coming, or has finished and is stuck | Downloading, or accepted and held by Sonarr (`delay`, `downloadClientUnavailable`): wait for it, start nothing, then diagnose again. Found, and its download has stopped (paused, or stalled in the client): staff, and nothing is started or removed, because waiting does not end that. The states and which one wins are the shared list in `queue-state.ts`. Finished and stuck on a missing episode: the Import Check (D-07). Finished and stuck behind a file: remove it from the queue without blocking; it counts as tried, so it is not chosen again for 30 days. Only when **every** record of that download, in the whole queue, is an episode of this file. A record with no episode, or a download that also holds others: staff, and it is not touched |
 | 2 | A running season, show or episode search | Sonarr may grab this episode any moment | Wait until it finishes, then row 1 again |
-| 3 | Fixes in the last 30 days | What was tried, and that it did not satisfy | Exclude those releases. A repeat press skips rows 7 and 8 and replaces the file |
+| 3 | Fixes in the last 30 days | What was tried, and that it did not satisfy | Exclude those releases. A repeat press skips rows 7 and 8 and replaces the file. A Fix that is still open is not an earlier try. A Fix of the whole season is listed, and does not make this a repeat press, because it may not have changed this file |
 | 4 | No file | Missing | Get one |
 | 5 | Twin File in the same show | Two episodes likely hold the same content. Not which one is wrong | The press and Title Evidence decide. This name agrees and the twin's disagrees: note the twin for staff and continue down the table. Every other case: replace, because the viewer pressed Fix on this one |
-| 6 | Title Evidence (D-05), or no audio, no video, or an impossible runtime | The name points to another episode, or the file is broken | Replace. A new copy must be named for this episode when it was wrong content |
-| 7 | Audio languages against the original language | The default track is a dub, or the wanted audio is absent | English (or else the original) is in the file: the Audio Preference, by the household rule (ADR-115). Not in the file: replace with a release that has it |
+| 6 | Title Evidence (D-05), or no audio, no video, or an impossible runtime | The name points to another episode, or the file is broken | Replace. A new copy must be named for this episode when it was wrong content. A different episode number in the name is written down and decides nothing, because shows are posted under other numberings too. A file much shorter than the others of its season is called that, not broken; specials are not judged by length |
+| 7 | Audio languages against the original language | The default track is a dub, or the wanted audio is absent | English (or else the original) is in the file: the Audio Preference, by the household rule (ADR-115). Not in the file: replace with a release that has it. A sound track without a language label (`und`): could not be told, so nothing is missing and nothing is said about which plays first |
 | 8 | Subtitles | Foreign audio and no English subtitles, inside or beside the file | One Bazarr search, checked again after 15 minutes. Nothing found: replace |
 | 9 | Playback errors | Someone's play failed. The stored events name the show, not the episode, and a failed play can be the device or the server | Never decides alone. Recorded, and shown to staff |
 | 10 | Nothing found | Only that a person says it is wrong | Replace with a different release |
@@ -2035,7 +2045,7 @@ back to D-06's overridable rows, under the owner's Q-01 limits, with the server 
 | A download with no progress | 6 hours, then the next release |
 | Hourly budget | One unit per press, as today; live release searches keep D-06's limit and wait for it |
 
-A failed content or defect check blocks that release (its grab is marked failed). A download that failed to unpack is
+A failed check blocks that release (its grab is marked failed), except when it only looks like a file we have (decision 8). A download that failed to unpack is
 not blocked (D-14).
 
 #### State table
@@ -2074,6 +2084,9 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | Another copy of the episode is in the queue, and its download has stopped (paused, or stalled in the client) | It is somebody's download. The run ends `not_fixed` for staff before anything is downloaded, also when it is seen only right before the grab. Nothing is started or removed. Our own download is different: the 6-hour rule below applies to it. Test: `downloads and removes nothing beside a copy whose download was paused` |
 | Double press, or two people press | A unique open-run index per episode file. The second press joins the first. Another Fix or repair on any episode of the file, or on its season, is refused while the run is open, and a Force Search on any of them never offers the held download |
 | The grab is recorded on the wrong episode, or on none | The download is removed at once. Next release |
+| Sonarr's own Redownload Failed is on | A run does not start, and an open run takes no new copy: a copy that is marked failed would make Sonarr search for P. Tests: `does not start while Sonarr searches after a failure by itself, takes no new copy once that is on, and blocks nothing` |
+| The stuck download of E also holds other episodes, or Sonarr does not say which | Staff, and it is not touched. Test: `never removes a stuck download that …` |
+| The download client answers our grab with a download it already had (a torrent keeps its id) | It is not ours to remove. The run ends for staff and names it. Test: `never removes a download that was in the client before its own grab` |
 | The staging import fails, or reports success and P has no file | P is still empty and E untouched. One retry when the download is still in the client, then the next release |
 | Someone puts a file on P meanwhile | Staging stops before the import, because P is read just before. If it happens in the seconds between, Sonarr deletes that file, as the proof showed. Never E's. See the bypasses |
 | Someone repairs E by hand, or Sonarr upgrades it, before the exchange | E's file id no longer matches. The run removes its own copy and ends `superseded` |

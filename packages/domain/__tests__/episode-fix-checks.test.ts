@@ -38,7 +38,7 @@ function check(copy: FixPlanFile, o: Partial<CopyCheckInput> = {}) {
     episodeIds: [3],
     releaseTitle: 'Some.Show.S01E03.The.Third.Story.1080p-NEW',
     innerName: 'Some.Show.S01E03.mkv',
-    wrongContent: false,
+    nameDisagrees: false,
     repeat: false,
     needsLanguages: [],
     twinFileIds: [],
@@ -46,6 +46,7 @@ function check(copy: FixPlanFile, o: Partial<CopyCheckInput> = {}) {
   });
   return { failed: result.failed.map((f) => f.check), notes: result.notes, same: result.sameAsCurrent };
 }
+const episodeIn = (seasonNumber: number, episodeNumber: number, id: number) => ({ id, seasonNumber, episodeNumber, title: `Special ${id}`, monitored: true, airDateUtc: null, episodeFileId: id });
 const NEW = file(9, 3_000_000_000, 1310);
 /** Two of the same size and length: chance in a show with many. */
 const many = Array.from({ length: 12 }, (_, i) => file(20 + i, 900_000_000 + Math.floor(i / 2) * 1_000_000, 1100));
@@ -69,18 +70,20 @@ describe('the Copy Check', () => {
     expect(other.notes[0]).toContain('Not counted');
     expect(check(file(9, 2_000_000_000, 1300), { files }).failed).toEqual(['same_file']);
   });
-  it('writes down a look-alike and lets the copy through, unless the current content was wrong', () => {
+  it("writes down a look-alike and lets the copy through, unless the current file's own name is wrong", () => {
     const near = file(9, 2_000_002_408, 1300);
     expect(check(near)).toMatchObject({ failed: [], notes: [expect.stringContaining('2,408 bytes apart')] });
-    expect(check(near, { wrongContent: true }).failed).toEqual(['twin', 'runtime']);
+    expect(check(near, { nameDisagrees: true }).failed).toEqual(['twin', 'runtime']);
     // The Twin File of the diagnosis counts, another look-alike of the show does not.
     const twin = file(9, 1_100_002_408, 1210);
-    expect(check(twin, { wrongContent: true, twinFileIds: [1] }).failed).toEqual(['twin', 'runtime']);
-    expect(check(twin, { wrongContent: true }).failed).toEqual([]);
+    expect(check(twin, { nameDisagrees: true, twinFileIds: [1] }).failed).toEqual(['twin', 'runtime']);
+    expect(check(twin, { nameDisagrees: true }).failed).toEqual([]);
   });
-  it('compares lengths only for wrong content or a repeat press, and not where the season is all one length', () => {
+  it('compares lengths only when that name is wrong or on a repeat press, and not where the season is all one length', () => {
     const asLong = file(9, 5_000_000_000, 1301);
     expect(check(asLong).failed).toEqual([]);
+    // A twin alone changes nothing about that.
+    expect(check(asLong, { twinFileIds: [1] }).failed).toEqual([]);
     expect(check(asLong, { repeat: true }).failed).toEqual(['runtime']);
     const network = [CURRENT, file(1, 1, 1300), file(2, 2, 1301), file(4, 3, 1299)];
     expect(check(asLong, { repeat: true, files: network })).toMatchObject({ failed: [], notes: [expect.stringContaining('3 other files')] });
@@ -91,9 +94,18 @@ describe('the Copy Check', () => {
     expect(check({ ...NEW, resolution: '0x0' }).failed).toEqual(['media']);
     expect(check({ ...NEW, runtimeSeconds: 60 }).failed).toEqual(['media']);
   });
+  it('does not judge the length of a special, or anything by the length of specials', () => {
+    const special = [episodeIn(0, 1, 1), episodeIn(0, 2, 2), episodeIn(0, 3, 3), episodeIn(0, 4, 4)];
+    const files = [CURRENT, ...OTHERS];
+    expect(check({ ...NEW, runtimeSeconds: 60 }, { episodes: special, files }).failed).toEqual([]);
+    expect(check({ ...NEW, runtimeSeconds: 60 }, { episodes: special.map((e) => (e.id === 3 ? { ...e, seasonNumber: 1 } : e)), files }).failed).toEqual([]);
+  });
   it('fails a copy without the language that was missing', () => {
     expect(check({ ...NEW, audioLanguages: 'fre' }, { needsLanguages: ['eng'] }).failed).toEqual(['language']);
     expect(check({ ...NEW, audioLanguages: 'fre/eng' }, { needsLanguages: ['eng'] }).failed).toEqual([]);
+    for (const audioLanguages of ['fre/und', 'und', null]) {
+      expect(check({ ...NEW, audioLanguages }, { needsLanguages: ['eng'] })).toMatchObject({ failed: [], notes: [expect.stringContaining('could not be told')] });
+    }
   });
   it('fails a name that says another episode, by title or by the number inside the download', () => {
     expect(check(NEW, { innerName: 'Some.Show.S01E03.The.Fifth.Story.1080p.mkv' }).failed).toEqual(['name']);

@@ -585,7 +585,7 @@ export async function finishEpisodeFixRun(
 export async function recentEpisodeFixAttempts(input: { db?: DbClient; seriesId: number; episodeIds: readonly number[]; now?: Date }): Promise<{ titles: string[]; guids: string[]; downloads: number }> {
   const since = new Date((input.now ?? new Date()).getTime() - EPISODE_FIX_BOUND_WINDOW_MS);
   const rows = await resolveDb(input.db)
-    .select({ title: episodeFixAttempts.releaseTitle, guid: episodeFixAttempts.guid, grabbed: episodeFixAttempts.grabbed })
+    .select({ title: episodeFixAttempts.releaseTitle, guid: episodeFixAttempts.guid, grabbed: episodeFixAttempts.grabbed, calls: episodeFixAttempts.calls })
     .from(episodeFixAttempts)
     .innerJoin(episodeFixRuns, eq(episodeFixRuns.id, episodeFixAttempts.runId))
     .where(
@@ -595,5 +595,7 @@ export async function recentEpisodeFixAttempts(input: { db?: DbClient; seriesId:
         gte(episodeFixAttempts.createdAt, since),
       ),
     );
-  return { titles: rows.map((r) => r.title), guids: rows.map((r) => r.guid), downloads: rows.filter((r) => r.grabbed).length };
+  // A stuck download that was cleared out of the way counts as tried too.
+  const cleared = rows.flatMap((r) => r.calls.filter((c) => c.kind === 'clear_queue' && typeof c.intent.title === 'string').map((c) => c.intent.title as string));
+  return { titles: [...rows.map((r) => r.title), ...cleared], guids: rows.map((r) => r.guid), downloads: rows.filter((r) => r.grabbed).length };
 }
