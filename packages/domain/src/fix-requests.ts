@@ -603,8 +603,6 @@ async function reconcileEpisodeFixSearches(input: CompleteFixRequestsInput, sona
   const completed: CompletedFix[] = [];
   for (const fix of targets) {
     if (!isObservedEpisodeFix(fix)) continue;
-    // An end that proved nothing stays as recorded: Sonarr's evidence for a finished search only fades.
-    if (savedEpisodeFixSearchOutcome(fix.actionsTaken)) continue;
     const now = input.asOf ?? new Date();
     // An end that proved nothing stays as recorded: Sonarr's evidence for a finished search only fades. The Fix is then
     // held, and only the import of its replacement can still complete it (findHeldFixGrab).
