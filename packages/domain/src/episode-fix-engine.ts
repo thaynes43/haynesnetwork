@@ -73,7 +73,7 @@ export const FIX_NO_PROGRESS_MS = 6 * HOUR;
 /** A finished download is held at most this long before it is staged. */
 export const FIX_HOLD_MS = 30 * MINUTE;
 export const FIX_GRAB_LOOKUP_MS = 10 * MINUTE;
-/** After a grab, how long Sonarr may be away before its download is taken out of the client without asking it. */
+/** After a grab, how long Sonarr may be away before its download is taken out of the client without asking it, once that is no longer fetching it. */
 export const FIX_GRAB_ANSWER_MS = 2 * MINUTE;
 /** Sonarr's queue is empty for a while after a restart, so a download is gone only after this long. */
 export const FIX_QUEUE_GONE_MS = 10 * MINUTE;
@@ -109,6 +109,8 @@ export interface FixJob {
   name: string;
   /** Where a completed job put its files. Removing the job in the client leaves this folder on the disk. */
   folder?: string;
+  /** The client is still fetching it, or holds it back: nothing can import it yet. */
+  downloading?: boolean;
 }
 /** The one download client whose own list this app reads (decision 11). Sonarr may have others, which it cannot look into. */
 export interface FixDownloadClient {
@@ -131,6 +133,8 @@ export interface EpisodeFixEngineDeps {
   sleep?: (ms: number) => Promise<void>;
   pollMs?: number;
   passMs?: number;
+  /** For the tests: `FIX_LOOK_AGAIN_MS`, by the machine's own clock. */
+  lookAgainMs?: number;
   /** Stop after this many steps: a planned stop, for the proof on a live episode. */
   maxSteps?: number;
 }
@@ -201,6 +205,8 @@ const seen = ({ e, p }: Sides) => {
   return { e: what(e), p: what(p) };
 };
 const same = (f: Pick<FileOnDisk, 'path' | 'size'>, k: Known | null) => k !== null && f.path === k.path && f.size === k.size;
+/** Taken out only because Sonarr did not answer. Nothing is known against that release, and nobody downloaded it in full. */
+const unanswered = (a: Pick<EpisodeFixAttemptRow, 'calls'>) => a.calls.some((c) => c.kind === 'grab' && c.result?.unanswered === true);
 const calls = (a: EpisodeFixAttemptRow, kind: string) => a.calls.filter((c) => c.kind === kind);
 const lastCall = (a: EpisodeFixAttemptRow, kind: string): EpisodeFixCall | null => calls(a, kind).at(-1) ?? null;
 /** An error as it is stored and shown: without the addresses of our own services. */
@@ -378,22 +384,55 @@ export interface EpisodeFixWorkerResult {
   failed: Array<{ runId: string; error: string }>;
 }
 
-/** Every open run once, oldest first; of one series only the oldest. */
+/** So many runs are worked on side by side. Each is of another series, with a lease of its own. */
+export const FIX_RUNS_AT_ONCE = 4;
+/** While a slow pass goes on, the others are looked at again this often. */
+export const FIX_LOOK_AGAIN_MS = MINUTE;
+
+/**
+ * Every open run once, oldest first; of one series only the oldest. One pass can take 30 minutes, so up to four runs are
+ * worked on side by side. For as long as one of them is still at work the others get their next pass here too, and new runs
+ * their first: the next start of the job may be waiting for this one to end. That stops after the time of one pass, so the
+ * job ends. Not so with `maxSteps`: then each run gets just what was asked for.
+ */
 export async function advanceEpisodeFixRuns(deps: EpisodeFixEngineDeps): Promise<EpisodeFixWorkerResult> {
-  const result: EpisodeFixWorkerResult = { off: !(await episodeFixEngineOn(deps.db)), passes: [], failed: [], paused: [] };
-  const seen = new Set<string>();
-  for (;;) {
-    const runId = await claimEpisodeFixRun({ db: deps.db, owner: deps.owner, except: seen });
-    if (runId === null) return { ...result, paused: await listPausedEpisodeFixRuns(deps.db, deps.now?.()) };
-    seen.add(runId);
-    try {
-      result.passes.push(await advanceEpisodeFixRun(deps, runId));
-    } catch (err) {
-      result.failed.push({ runId, error: episodeFixErrorText(err) });
-    } finally {
-      await releaseEpisodeFixLease({ db: deps.db, runId, owner: deps.owner });
+  const off = !(await episodeFixEngineOn(deps.db));
+  // The last pass of each run counts. An error of our own is kept, also when a later pass went well.
+  const passes = new Map<string, EpisodeFixPassResult>();
+  const failed = new Map<string, EpisodeFixWorkerResult['failed'][number]>();
+  const active = new Map<string, Promise<void>>();
+  const lookAgainMs = deps.lookAgainMs ?? FIX_LOOK_AGAIN_MS;
+  const started = Date.now();
+  const mayRepeat = () => deps.maxSteps === undefined && Date.now() - started < (deps.passMs ?? FIX_PASS_MS);
+  /** When each run had its last pass here, by this machine's own clock. */
+  const rested = new Map<string, number>();
+  // Never rejects: an error of one run must not end the others in the middle of a write. A lease that cannot be given back runs out.
+  const work = async (runId: string) => {
+    const broke = (err: unknown) => void failed.set(runId, { runId, error: episodeFixErrorText(err) });
+    await advanceEpisodeFixRun(deps, runId).then((pass) => passes.set(runId, pass), broke);
+    rested.set(runId, Date.now());
+    await (async () => releaseEpisodeFixLease({ db: deps.db, runId, owner: deps.owner }))().catch(broke);
+    active.delete(runId);
+  };
+  try {
+    for (;;) {
+      while (active.size < FIX_RUNS_AT_ONCE) {
+        const again = active.size > 0 && mayRepeat();
+        const resting = [...rested].filter(([, at]) => !again || Date.now() - at < lookAgainMs).map(([id]) => id);
+        const runId = await claimEpisodeFixRun({ db: deps.db, owner: deps.owner, except: new Set([...active.keys(), ...resting]) });
+        if (runId === null) break;
+        active.set(runId, work(runId));
+      }
+      if (active.size === 0) break;
+      let timer: NodeJS.Timeout | undefined;
+      const later = mayRepeat() ? [new Promise<void>((r) => (timer = setTimeout(r, lookAgainMs)))] : [];
+      await Promise.race([...active.values(), ...later]).finally(() => clearTimeout(timer));
     }
+  } finally {
+    // When a claim fails, the passes that are under way still end before the caller goes.
+    await Promise.all(active.values());
   }
+  return { off, passes: [...passes.values()], failed: [...failed.values()], paused: await listPausedEpisodeFixRuns(deps.db, deps.now?.()) };
 }
 
 class Pass {
@@ -697,8 +736,9 @@ class Pass {
     const sides = await this.sides(run);
     if (!this.unchanged(run, sides.e)) return this.decide('superseded', 'The file changed while the next copy was chosen.', rec.attempts.length > 0);
     const tried = await recentEpisodeFixAttempts({ db: this.deps.db, seriesId: run.seriesId, episodeIds: run.episodeIds, now: this.now() });
-    const grabbed = rec.attempts.filter((a) => a.grabbed).length;
-    const allSame = grabbed > 0 && rec.attempts.filter((a) => a.grabbed).every((a) => (a.checks as Partial<CopyCheckResult>).sameAsCurrent === true);
+    const copies = rec.attempts.filter((a) => a.grabbed && !unanswered(a));
+    const grabbed = copies.length;
+    const allSame = grabbed > 0 && copies.every((a) => (a.checks as Partial<CopyCheckResult>).sameAsCurrent === true);
     const spent =
       grabbed >= FIX_DOWNLOADS_PER_PRESS
         ? `${grabbed} copies were tried and none could be used.`
@@ -862,7 +902,7 @@ class Pass {
    */
   private async findGrab(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, grab: EpisodeFixCall): Promise<Step> {
     if (!a.downloadId || grab.result === undefined) {
-      const history = await this.historySince(run, grab);
+      const history = await this.historySince(run, grab, a);
       if (history === null) return this.takeBackUnseen(a, grab);
       const found = await this.locate(run, a, grab, history);
       switch (found.at) {
@@ -915,20 +955,31 @@ class Pass {
 
   /**
    * Sonarr's history after the grab. Right after it Sonarr may be starting again, and what it did not write down it will
-   * import, so this keeps asking for 2 minutes. Null: no answer in that time.
+   * import, so this keeps asking for 2 minutes. Null: no answer in that time. With `patient`, the attempt of a run that
+   * goes on, it asks for as long as the client is still fetching the download, to the end of the pass: Sonarr cannot import
+   * that yet, and a few minutes of errors are no reason to throw it away.
    */
-  private async historySince(run: EpisodeFixRunRow, grab: EpisodeFixCall): Promise<ArrReleaseHistoryRecord[] | null> {
+  private async historySince(run: EpisodeFixRunRow, grab: EpisodeFixCall, patient: EpisodeFixAttemptRow | null = null): Promise<ArrReleaseHistoryRecord[] | null> {
     const from = this.grabBack ?? new Date(grab.at).getTime();
     for (;;) {
       try {
         return await this.sonarr.getSeriesReleaseHistory(run.seriesId);
       } catch (err) {
         if (!isUpstream(err) || (err instanceof ArrHttpError && err.status === 404)) throw err;
-        if (this.now().getTime() - from >= FIX_GRAB_ANSWER_MS) return null;
-        if (this.now().getTime() >= this.until) throw err;
+        const over = this.now().getTime() >= this.until;
+        if (this.now().getTime() - from >= FIX_GRAB_ANSWER_MS && (over || patient === null || !(await this.stillFetched(patient, grab)))) return null;
+        if (over) throw err;
       }
       await this.nap();
     }
+  }
+  /** Is the client still fetching what this grab sent? A job that has left its queue, or is not there, is not. */
+  private async stillFetched(a: EpisodeFixAttemptRow, grab: EpisodeFixCall): Promise<boolean> {
+    // While the client does not answer either, nobody can take the job out: go on asking both.
+    const jobs = await this.clientJobs().catch(() => null);
+    if (jobs === null) return true;
+    const ours = this.jobsOf(a, grab, jobs);
+    return ours.length > 0 && ours.every((j) => j.downloading === true);
   }
   /**
    * Sonarr is away after a grab. If it never wrote the grab down, it imports the finished download the moment it is back, so

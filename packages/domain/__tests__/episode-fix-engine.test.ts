@@ -17,6 +17,7 @@ import {
   listPausedEpisodeFixRuns,
   planForceSearch,
   readEpisodeFixRun,
+  recentEpisodeFixAttempts,
   requestEpisodeFixStop,
   runFixRequest,
   sabnzbdFixClient,
@@ -107,6 +108,8 @@ function deps(o: Partial<EpisodeFixEngineDeps> = {}): EpisodeFixEngineDeps {
     }),
     downloadClient: s.client,
     owner: 'worker',
+    // A worker that a test lets hang for good stands for a dead one: it must not take up the run of a later test.
+    lookAgainMs: 2 ** 31 - 1,
     now: () => new Date(clock),
     sleep: async (ms) => {
       clock += ms;
@@ -2120,6 +2123,64 @@ describe('a download that nothing holds (N3)', () => {
     expect((await toEnd(runId)).attempts.map((a) => a.outcome)).toEqual(['failed', 'used']);
   });
 
+  /** Sonarr goes away the moment it has taken the grab and written it down. */
+  const awayAfterGrab = () => {
+    const real = s.fetch;
+    let once = true;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const answer = await real(input as never, init);
+      if (once && init.method === 'POST' && String(input).endsWith('/release')) {
+        once = false;
+        s.down = true;
+      }
+      return answer;
+    }) as typeof fetch;
+  };
+
+  it('keeps a download that is still coming in when Sonarr is away for 5 minutes after the grab', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    awayAfterGrab();
+    await pass({ maxSteps: 1, ...waiting((sec) => sec === 300 && s.restart()) });
+    expect([s.asked, s.jobs.length]).toEqual([[], 1]);
+    const { run, attempts } = await toEnd(runId);
+    expect(run.state).toBe('completed');
+    expect(attempts.map((a) => a.outcome)).toEqual(['used']);
+  });
+
+  it('takes it out as soon as it has finished with Sonarr still away', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    let last = 0;
+    await pass({ maxSteps: 1, ...waiting((sec) => {
+      last = sec;
+      if (sec === 600) s.finish();
+      expect(s.jobs).toHaveLength(1);
+    }) });
+    expect([s.jobs, s.removed]).toEqual([[], ['nzo-g1']]);
+    expect(last).toBeGreaterThanOrEqual(600);
+    expect(last).toBeLessThan(630);
+    s.restart();
+    s.round();
+    untouched();
+  });
+
+  it('does not count a download that it took out only because Sonarr did not answer, and may take that release again', async () => {
+    const runId = await press();
+    for (let i = 0; i < 4; i += 1) {
+      for (let n = 0; n < 20 && (await read(runId)).attempts.length <= i; n += 1) await pass({ maxSteps: 1 });
+      s.crash = 'unwritten';
+      await pass();
+      expect(s.jobs).toEqual([]);
+      s.restart();
+    }
+    const { run, attempts } = await toEnd(runId);
+    expect(run.state).toBe('completed');
+    expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([...Array.from({ length: 4 }, () => ['NEW1', 'failed']), ['NEW1', 'used']]);
+    expect(await recentEpisodeFixAttempts({ db: t.db, seriesId: 77, episodeIds: [E], now: new Date(clock) })).toEqual({ titles: [s.releases[0]!.title], guids: ['g1'], downloads: 1 });
+  });
+
   it.each([
     ['while Sonarr stays away', false, false],
     ['when Sonarr is back at once', true, false],
@@ -2895,7 +2956,91 @@ it('reads both lists of the download client, and the folder of a completed job o
   const jobs = await client.jobs();
   await client.remove('a');
   expect({ address: client.address, removed }).toEqual({ address: { host: 'sab.downloads', port: 8080 }, removed: ['a'] });
-  expect(jobs).toEqual([{ id: 'a', name: 'A' }, { id: 'b', name: 'B', folder: '/dl/B' }, { id: 'c', name: 'C' }, { id: 'd', name: 'D' }]);
+  expect(jobs).toEqual([{ id: 'a', name: 'A', downloading: true }, { id: 'b', name: 'B', folder: '/dl/B' }, { id: 'c', name: 'C' }, { id: 'd', name: 'D' }]);
+});
+
+describe('one slow run beside the others', () => {
+  /** A second show, which this stand-in answers for as if it were the first. */
+  const other = (seriesId = 78) =>
+    startEpisodeFixRun({ db: t.db, mediaItemId, requesterId: null, seriesId, seasonNumber: 1, episodeId: seriesId * 10, episodeIds: [seriesId * 10], oldFile: { id: 1, path: '/tv/b.mkv', size: 1 }, label: 'S01E01', now: new Date(clock) });
+  const asked = new Set<string>();
+  /** The first request about our own show waits until the answer is let go. */
+  function slow() {
+    let go = () => {};
+    const gate = new Promise<void>((r) => (go = r));
+    const real = s.fetch;
+    asked.clear();
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const show = /\/series\/(\d+)$/.exec(new URL(String(input)).pathname)?.[1];
+      if (show) asked.add(show);
+      if (show === '77') await gate;
+      return real(input as never, init);
+    }) as typeof fetch;
+    return () => go();
+  }
+  const askedFor = async (show: string) => {
+    for (let i = 0; i < 300 && !asked.has(show); i += 1) await new Promise((r) => setTimeout(r, 10));
+    return asked.has(show);
+  };
+
+  it('does not hold up a run of another show, also one that starts after it', async () => {
+    const mine = await press();
+    const go = slow();
+    await other(78);
+    const worker = advanceEpisodeFixRuns(deps({ lookAgainMs: 20 }));
+    const first = await askedFor('78');
+    await other(79);
+    const late = await askedFor('79');
+    go();
+    const { passes } = await worker;
+    expect([first, late, passes.filter((p) => p.runId === mine).length]).toEqual([true, true, 1]);
+  });
+
+  it('works on at most four at once, and never on two of one show', async () => {
+    let [now, most] = [0, 0];
+    const real = s.fetch;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      if (!/\/series\/\d+$/.test(new URL(String(input)).pathname)) return real(input as never, init);
+      now += 1;
+      most = Math.max(most, now);
+      await new Promise((r) => setTimeout(r, 40));
+      now -= 1;
+      return new Response('starting', { status: 503 });
+    }) as typeof fetch;
+    for (let n = 0; n < 6; n += 1) await other(80 + n);
+    await startEpisodeFixRun({ db: t.db, mediaItemId, requesterId: null, seriesId: 80, seasonNumber: 1, episodeId: 9_999, episodeIds: [9_999], oldFile: { id: 1, path: '/tv/c.mkv', size: 1 }, label: 'S01E02', now: new Date(clock + 1) });
+    const { passes, failed } = await advanceEpisodeFixRuns(deps());
+    expect([passes.length + failed.length, most]).toEqual([6, 4]);
+  });
+
+  it('lets the other runs finish their pass when the lease of one cannot be given back', async () => {
+    const mine = await press();
+    const second = (await other(78)).runId;
+    let once = true;
+    // Only the lease is given back outside a transaction.
+    const db = new Proxy(t.db, { get: (target, key) => {
+      if (key === 'update' && once) {
+        once = false;
+        throw new Error('the database is away');
+      }
+      const value = Reflect.get(target, key) as unknown;
+      return typeof value === 'function' ? (value.bind(target) as unknown) : value;
+    } });
+    const { passes, failed } = await advanceEpisodeFixRuns(deps({ db, maxSteps: 1 }));
+    expect(failed.map((f) => f.error)).toContain('the database is away');
+    expect(new Set([...passes, ...failed].map((p) => p.runId))).toEqual(new Set([mine, second]));
+  });
+
+  it('gives each run one step only when it was asked for one, however long another takes', async () => {
+    const mine = await press();
+    const go = slow();
+    const second = (await other(78)).runId;
+    const worker = advanceEpisodeFixRuns(deps({ lookAgainMs: 5, maxSteps: 1 }));
+    await new Promise((r) => setTimeout(r, 200));
+    go();
+    const { passes, failed } = await worker;
+    expect([...passes, ...failed].map((p) => p.runId).sort()).toEqual([mine, second].sort());
+  });
 });
 
 it('goes on with the next show when one run breaks off on an error of our own, and takes it up again later', async () => {
@@ -2905,8 +3050,8 @@ it('goes on with the next show when one run breaks off on an error of our own, a
   const result = await advanceEpisodeFixRuns(deps({ sleep: async () => {
     throw new Error('a bug');
   } }));
-  expect(result.failed.map((f) => f.runId)).toEqual([runId, other.runId]);
-  expect(result.failed[0]!.error).toBe('a bug');
+  expect(result.failed.map((f) => f.runId).sort()).toEqual([runId, other.runId].sort());
+  expect(result.failed.find((f) => f.runId === runId)!.error).toBe('a bug');
   expect((await toEnd(runId)).run.state).toBe('completed');
 });
 

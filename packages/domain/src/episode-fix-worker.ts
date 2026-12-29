@@ -22,8 +22,8 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
       const running = await sab.getQueue();
       const finished = await sab.listHistory({ archive: false });
       return [
-        ...running.map((j) => ({ id: j.nzoId, name: j.name })),
-        // The history also lists what is still verified, repaired or unpacked. Only a completed job keeps a folder.
+        ...running.map((j) => ({ id: j.nzoId, name: j.name, downloading: true })),
+        // A job leaves the queue when it is fetched. The history also lists what is still verified, repaired or unpacked. Only a completed job keeps a folder.
         ...finished.map((j) => ({ id: j.nzoId, name: j.name, ...(j.status === 'Completed' && j.storage ? { folder: j.storage } : {}) })),
       ];
     },

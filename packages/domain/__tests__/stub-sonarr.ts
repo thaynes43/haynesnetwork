@@ -200,7 +200,7 @@ export class StubSonarr {
   /** What the download client itself lists. Sonarr's queue is a view of it that can be late. */
   client = {
     address: { host: 'sab.downloads.svc.cluster.local', port: 8080 },
-    jobs: async () => this.jobs.filter((j) => (j.client ?? 1) === 1).map((j) => ({ id: j.downloadId, name: j.title, ...(j.state === 'done' ? { folder: `/dl/${j.downloadId}` } : {}) })),
+    jobs: async () => this.jobs.filter((j) => (j.client ?? 1) === 1).map((j) => ({ id: j.downloadId, name: j.title, ...(j.state === 'done' ? { folder: `/dl/${j.downloadId}` } : {}), ...((j.state === 'downloading' || j.state === 'paused') && !this.busy(j) ? { downloading: true } : {}) })),
     remove: async (id: string) => {
       if (this.refuse.has('job')) return; // It answers the same for a job it keeps.
       this.asked.push(id);

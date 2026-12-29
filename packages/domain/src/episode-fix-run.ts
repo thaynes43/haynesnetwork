@@ -633,10 +633,13 @@ export async function finishEpisodeFixRun(
 // What earlier runs did
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** Every release tried for these episodes in the last 30 days, by any run, this one included. */
+/**
+ * Every release tried for these episodes in the last 30 days, by any run, this one included. Not one whose download was taken
+ * out only because Sonarr did not answer after the grab: it may be tried again.
+ */
 export async function recentEpisodeFixAttempts(input: { db?: DbClient; seriesId: number; episodeIds: readonly number[]; now?: Date }): Promise<{ titles: string[]; guids: string[]; downloads: number }> {
   const since = new Date((input.now ?? new Date()).getTime() - EPISODE_FIX_BOUND_WINDOW_MS);
-  const rows = await resolveDb(input.db)
+  const found = await resolveDb(input.db)
     .select({ title: episodeFixAttempts.releaseTitle, guid: episodeFixAttempts.guid, grabbed: episodeFixAttempts.grabbed, calls: episodeFixAttempts.calls })
     .from(episodeFixAttempts)
     .innerJoin(episodeFixRuns, eq(episodeFixRuns.id, episodeFixAttempts.runId))
@@ -647,7 +650,8 @@ export async function recentEpisodeFixAttempts(input: { db?: DbClient; seriesId:
         gte(episodeFixAttempts.createdAt, since),
       ),
     );
+  const rows = found.filter((r) => !r.calls.some((c) => c.kind === 'grab' && c.result?.unanswered === true));
   // A stuck download that was cleared out of the way counts as tried too.
-  const cleared = rows.flatMap((r) => r.calls.filter((c) => c.kind === 'clear_queue' && typeof c.intent.title === 'string').map((c) => c.intent.title as string));
+  const cleared = found.flatMap((r) => r.calls.filter((c) => c.kind === 'clear_queue' && typeof c.intent.title === 'string').map((c) => c.intent.title as string));
   return { titles: [...rows.map((r) => r.title), ...cleared], guids: rows.map((r) => r.guid), downloads: rows.filter((r) => r.grabbed).length };
 }

@@ -2079,8 +2079,11 @@ that nothing holds is removed in the client.
 The engine removes the job **in SABnzbd itself** when:
 
 - nothing holds it and Sonarr has not listed it for 20 seconds;
-- nothing holds it and Sonarr has not answered for 2 minutes after the grab. If Sonarr had written the grab down after all,
-  one good download is lost;
+- nothing holds it, Sonarr has not answered for 2 minutes after the grab, and the client is no longer fetching it. While the
+  client is, nobody can import it, so the worker goes on asking Sonarr to the end of the pass: a few minutes of errors cost
+  nothing. At the end of the pass, or when a stop or the deadline ends the run, it goes all the same, because the next pass
+  may come too late. **Such a removal is no download of the three or the five, and the release may be taken again**: nothing
+  is known against it. It is still one of the 8 releases of a press;
 - it is held, the run is ending or taking another copy, and Sonarr has not listed it for 10 minutes. Sonarr reads only the 60
   newest finished jobs.
 
@@ -2318,6 +2321,8 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | What happens | Result |
 |---|---|
 | Sonarr, the download client or an indexer is down | The run waits and retries reads until its 24 hours end, then `not_fixed`, once Sonarr answers again and shows that the current file is there. The current file is untouched. **A run with a download or a staged copy still in Sonarr does not end before that is removed**, however long Sonarr is down: once it ends, the janitor and Sonarr itself may import the download onto E, unchecked. Meanwhile the viewer sees the waiting text of the state table |
+| One run is slow | Up to four runs, each of another show, are worked on side by side. While one pass goes on, the others are looked at again every minute, and a new run gets its first pass, for up to 30 minutes. An import that Sonarr is still carrying out holds every run's next file command back, as before. Tests: describe `one slow run beside the others` |
+| Sonarr gives errors for minutes after a grab | Decision 11: the download is kept while the client is still fetching it. Test: `keeps a download that is still coming in when Sonarr is away for 5 minutes after the grab` |
 | The app restarts, or two workers run | A lease on the run row lets one worker act. It lasts 5 minutes by the database's clock, whatever a worker's own clock says, and is renewed when a write's intent is saved; the longest call to Sonarr, a grab, gives up after 2 minutes. A lapsed lease refuses every write. Every write has an intent row first. An unknown result is read back, never repeated blind |
 | Another copy of the episode is in the queue, and its download has stopped (paused, or stalled in the client) | It is somebody's download. The run ends `not_fixed` for staff before anything is downloaded, also when it is seen only right before the grab. Nothing is started or removed. Our own download is different: the 6-hour rule below applies to it. Test: `downloads and removes nothing beside a copy whose download was paused` |
 | Double press, or two people press | A unique open-run index per episode file. The second press joins the first. Another Fix, repair or re-map on any episode of the file or on the Staging Episode, or on the season of either, is refused while the run is open, and a Force Search on any of them never offers the held download |
@@ -2334,7 +2339,7 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | The client ignores a delete because it verifies, repairs or unpacks the job | Asked again every 15 seconds (6 when nothing holds it) while the client lists it, to the end of the pass. Tests: describe `a delete that the download client ignores while it unpacks (M4)` |
 | Sonarr imports our own download onto E before it is removed | Ends as `superseded` for staff, named as this Fix's own download. Test: `says that it was the Fix's own download when Sonarr imported it after all` |
 | Every pass breaks off on an error of this app | The next pass starts again. An hour after the deadline staff are told once, with the error. Test: `tells staff, once, of a run whose passes break off on an error of our own (M3)` |
-| An older image runs while a run is open (rollout, rollback) | **Not covered.** Its janitor does not know the hold and can import the finished download onto E. So no rollout or rollback with a run open: the run is stopped and ends first (OPS-020) |
+| An older image runs while a run is open (rollout, rollback) | **Not covered.** Its janitor does not know the hold and can import the finished download onto E. So no rollout or rollback with a run open: the run is stopped and ends first. `repair-guide.ts fix-open` says whether one is open and exits with code 2 then (OPS-020, OPS-004 section 2). Nothing calls it by itself |
 | The deadline passes while the switch is off | Before the exchange the run ends. After it, it waits for the switch, and is named to staff once. Tests: describe `a run past its end (N4)` |
 | The show's folder is missing | No scan (decision 13). Tests: describe `the low points of the second review` |
 | A person puts the old file back after the exchange and stops the run | The run ends `stopped`, also while the switch is off, and removes its own copy. Test: `ends as stopped when a person put the old file back after the exchange and asked for a stop` |
@@ -2419,7 +2424,7 @@ shorter hold.
 
 | What | Why it stays | What it can cost |
 |---|---|---|
-| Sonarr stops, or gives up on a client that takes more than 100 seconds to answer, between its download client taking our grab and its history recording it | Nothing holds that download, and Sonarr's first round imports it. A live worker takes it out within the same pass, in the client itself when Sonarr is away for 2 minutes. That is too late when it finishes sooner, or when the worker dies as well | The old file, replaced by a copy no one checked. It is the release the run had chosen. The run ends `superseded` and staff are told |
+| Sonarr stops, or gives up on a client that takes more than 100 seconds to answer, between its download client taking our grab and its history recording it | Nothing holds that download, and Sonarr's first round imports it. A live worker takes it out within the same pass, in the client itself when Sonarr is away for more than 2 minutes and the client has fetched it. That is too late when Sonarr is back sooner than the worker looks (every 3 seconds in a pass), or when the worker dies as well | The old file, replaced by a copy no one checked. It is the release the run had chosen. The run ends `superseded` and staff are told |
 | A download that nothing holds is being unpacked, so the client ignores its delete, and Sonarr's round comes in the last seconds before the next request | The client has no other way to stop it | The same as above. The run then says that it was its own download |
 | An older image of this app runs while a run is open | It does not know the hold | The old file. OPS-020 forbids a rollout or rollback with a run open |
 | The finished job, or an older one of the episode, is retried in either SABnzbd, or the same release is grabbed for E, just before Sonarr's next round | Sonarr imports within about a minute, and the worker looks about every two | The old file, replaced by a copy no one checked. It is the same release the run had chosen |
@@ -2662,7 +2667,7 @@ Sonarr or storage setting. It does not cover a new series or root folder in Sona
 | 6. Season and movie Fixes read the queue first | Today both still mark the newest grab as failed, which blocks it, without reading the queue. So they can block a good copy that is on its way. They get the same first look as an episode (D-07, D-15), and wait for what is coming | One season and one movie with a download on its way: nothing is blocked |
 | 7. The staging show | Only if the owner says yes to Q-16 | The rig's proof listed there |
 
-Step 6 does not depend on the others and can go first. What a schedule needs first, a check that refuses a rollout with a run open and a pass that does not hold up the other runs for 30 minutes, is in OPS-020 section 7. Step 3 is one release so that no choice disappears before its new place exists. Until step 4, a missing episode keeps
+Step 6 does not depend on the others and can go first. What a schedule needs first is in OPS-020 section 7. Step 3 is one release so that no choice disappears before its new place exists. Until step 4, a missing episode keeps
 Force Search as its only action, and rows 7 and 8 go to replacement or to staff.
 
 ## Alternatives considered
