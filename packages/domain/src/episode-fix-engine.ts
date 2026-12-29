@@ -17,13 +17,14 @@
 //
 // Hard rule 4: every Sonarr write goes through `@hnet/arr/write`, and only from here. The one write to the download client,
 // the removal of the run's own job (decision 11), goes through `@hnet/downloads/write` in episode-fix-worker.ts.
-import { ArrHttpError, type ArrDownloadClient, type ArrQueueRecordBase, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrManualImportFile, type SonarrQueueRecord } from '@hnet/arr';
+import { ArrHttpError, type ArrQueueRecordBase, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrManualImportFile, type SonarrQueueRecord } from '@hnet/arr';
 import { mediaItems, type DbClient, type EpisodeFixAttemptRow, type EpisodeFixCall, type EpisodeFixFinalState, type EpisodeFixRunRow, type EpisodeFixState } from '@hnet/db';
 import { eq } from 'drizzle-orm';
 import { getAppSetting, setAppSetting } from './app-settings';
 import type { ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
 import { checkCopy, LIKENESS_CHECKS, type CopyCheckResult } from './episode-fix-checks';
+import { readFixClient, type FixClientAddress } from './episode-fix-client';
 import { planFileFacts, planEpisodeFix, type EpisodeFixPlan, type SeerrRequestReader } from './episode-fix-plan-read';
 import type { FixDiagnosis } from './episode-fix-plan';
 import {
@@ -110,7 +111,7 @@ export interface FixJob {
 /** The one download client whose own list this app reads (decision 11). Sonarr may have others, which it cannot look into. */
 export interface FixDownloadClient {
   /** Where this app reads it, to find the same client among Sonarr's. */
-  address: { host: string; port: number };
+  address: FixClientAddress;
   jobs(): Promise<FixJob[]>;
   /** Remove one job with its files. Only for an id proved to be the run's own; its answer proves nothing. */
   remove(id: string): Promise<void>;
@@ -202,22 +203,6 @@ const DOWNLOAD_STOPPED = 'Nothing was downloaded: another copy of this episode w
 const NOT_ONLY_OURS = "Nothing was downloaded: a stuck download in Sonarr's queue may also hold other episodes. A person has to sort it out.";
 const REDOWNLOAD_ON = "Sonarr's own \"Redownload Failed\" is on, so a copy we turn away would make Sonarr search for the spare episode.";
 const NOT_ON_SPARE = 'Sonarr did not record the download on the spare episode, so nothing would have held it back.';
-/** The app's name for its client and Sonarr's can be the short and the long form of one address in the cluster. */
-const host = (h: string) => h.trim().toLowerCase().replace(/\.$/, '').replace(/\.svc(\.cluster\.local)?$/, '');
-/**
- * Which of Sonarr's clients is the one this app reads? An id in the grab is taken as it is: Sonarr 4.0.20.3012 then looks at
- * neither the tags of the show nor at recent failures of the client (DownloadService.DownloadReport).
- */
-export function sonarrClientFor(clients: readonly ArrDownloadClient[], at: FixDownloadClient['address']): { id: number; name: string } | { why: string } {
-  const same = clients.filter((c) => c.enabled && c.implementation.toLowerCase() === 'sabnzbd' && c.host !== null && host(c.host) === host(at.host) && c.port === at.port);
-  if (same.length === 1) return { id: same[0]!.id, name: same[0]!.name };
-  return {
-    why:
-      same.length === 0
-        ? 'Nothing was downloaded: Sonarr has no SABnzbd switched on at the address this app reads, so nobody could have watched the download. The two settings have to name the same one.'
-        : `Nothing was downloaded: Sonarr has more than one SABnzbd at the address this app reads (${same.map((c) => c.name).join(', ')}), so it could not be told which one to use.`,
-  };
-}
 const finished = (r: ArrQueueRecordBase) => queueRecordState(r) === 'stuck' || (r.status ?? '').toLowerCase() === 'completed';
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -620,8 +605,6 @@ class Pass {
     const sides = await this.sides(run);
     if (sides.e.kind === 'gone') return this.decide('not_fixed', 'The episode is no longer in the series.');
     if (!this.unchanged(run, sides.e)) return this.decide('superseded', 'The file changed before anything was done.', false);
-    const client = await this.client();
-    if ('why' in client) return this.decide('not_fixed', client.why);
     const plan = await this.plan(run, false);
     const refusal = this.refusal(plan);
     if (refusal === 'wait') return wait(plan.diagnosis.evidence.at(-1)?.finding ?? 'something is already on its way');
@@ -635,7 +618,7 @@ class Pass {
   }
 
   private plan(run: EpisodeFixRunRow, search: boolean, tried?: { titles: string[]; guids: string[] }): Promise<EpisodeFixPlan> {
-    return planEpisodeFix({ db: this.deps.db, arr: this.deps.arr, seerr: this.deps.seerr, mediaItemId: run.mediaItemId, episodeId: run.leadEpisodeId, search, tried, exceptFixRequestId: run.fixRequestId, now: this.now() });
+    return planEpisodeFix({ db: this.deps.db, arr: this.deps.arr, seerr: this.deps.seerr, mediaItemId: run.mediaItemId, episodeId: run.leadEpisodeId, search, tried, clientAddress: this.deps.downloadClient.address, exceptFixRequestId: run.fixRequestId, now: this.now() });
   }
 
   private summary({ diagnosis: d, couldNotTell }: EpisodeFixPlan): Record<string, unknown> {
@@ -658,6 +641,7 @@ class Pass {
       if (d.cause === 'download_not_only_ours') return NOT_ONLY_OURS;
       return `Nothing was downloaded: ${what[d.remedy]}.`;
     }
+    if ('why' in plan.downloadClient) return `Nothing was downloaded. ${plan.downloadClient.why}`;
     if (plan.settings.searchesAfterFailure) return `Nothing was downloaded: ${REDOWNLOAD_ON}`;
     if (plan.settings.mediaInfoOn === false) return 'Nothing was downloaded: Sonarr does not read media info, so a new copy could not be checked.';
     if (plan.place.kind === 'none') {
@@ -744,8 +728,9 @@ class Pass {
       if (calls(a, 'clear_queue').length >= 3) return this.decide('not_fixed', `Nothing was downloaded: "${stuck.title}" is stuck in Sonarr's queue and could not be removed.`);
       return (await this.removeDownload('clear_queue', stuck, stuck.downloadId, { elsewhere: true })) ? GO : wait('an earlier download to leave the queue');
     }
-    const client = await this.client();
-    if ('why' in client) return this.decide('not_fixed', client.why);
+    const { tags } = await this.sonarr.getSeriesById(run.seriesId);
+    const client = await readFixClient({ sonarr: this.sonarr, tags, indexerId: a.indexerId, address: this.deps.downloadClient.address });
+    if ('why' in client) return this.decide('not_fixed', `Nothing was downloaded. ${client.why}`);
     const call = await this.begin('grab', {
       // Not the guid: it can carry an indexer's own link, and this trail is shown in the app.
       indexerId: a.indexerId,
@@ -775,10 +760,6 @@ class Pass {
     this.grabBack = this.now().getTime();
     const again = (await readEpisodeFixRun({ db: this.deps.db, runId: run.id })).current!;
     return this.findGrab(run, again, lastCall(again, 'grab')!);
-  }
-
-  private async client() {
-    return sonarrClientFor(await this.sonarr.listDownloadClients(), this.deps.downloadClient.address);
   }
 
   /**
@@ -1726,6 +1707,8 @@ export interface StartEpisodeFixInput {
   mediaItemId: string;
   /** Sonarr's episode id. */
   episodeId: number;
+  /** The download client this app reads. */
+  clientAddress: FixClientAddress;
   /** Null: staff, from the in-cluster tool. */
   requesterId: string | null;
   requesterIsAdmin?: boolean;
@@ -1744,6 +1727,8 @@ export async function startEpisodeFix(input: StartEpisodeFixInput): Promise<{ ru
     Promise.all([sonarr.getSeriesById(seriesId), sonarr.listEpisodes(seriesId), sonarr.listEpisodeFileReleases(seriesId), sonarr.getDownloadClientConfig()]),
   );
   if (downloads.autoRedownloadFailed) throw new EpisodeFixRefusedError(`This repair cannot start. ${REDOWNLOAD_ON}`);
+  const client = await readFixClient({ sonarr, tags: series.tags, address: input.clientAddress });
+  if ('why' in client) throw new EpisodeFixRefusedError(`This repair cannot start. ${client.why}`);
   const target = episodes.find((e) => e.id === input.episodeId);
   if (!target) throw new NotFoundError(`sonarr episode ${input.episodeId} not found on series ${seriesId}`);
   const file = target.hasFile ? files.find((f) => f.id === target.episodeFileId) : undefined;

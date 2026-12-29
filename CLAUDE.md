@@ -193,7 +193,7 @@ Agent working state lives in `.agents/` (`HANDOFF.md` is the resume point; dated
    grab, staging import, new exchange or delete of an old file is sent (a run still takes back or finishes what it started), and nothing here may run
    for a viewer until ADR-130 is Accepted. For one Sonarr episode file, started with `repair-guide.ts fix-start` and advanced
    by the sync mode `episode-fix`, one worker per run by a lease, the app may: grab one release at a time (`POST /release`,
-   override body, always naming the one SABnzbd client this app reads) for a Staging Episode (an episode of the same series with no file), Usenet releases only; import it there with one `ManualImport`;
+   override body, naming the download client Sonarr itself would choose for the show, and only when that is certain and is the SABnzbd this app reads; so no Fix for a `mediarequests` show for now) for a Staging Episode (an episode of the same series with no file), Usenet releases only; import it there with one `ManualImport`;
    exchange it with the current file through one two-entry `ManualImport` that re-links both and never carries a download id;
    send `RescanSeries` (also before a staging import, and before an empty Staging Episode is believed); rename the new file; and ask Bazarr for subtitles once. A series with no such episode goes to staff
    before anything is downloaded. The staged file must be exactly as large as the download and pass the Copy Check. The

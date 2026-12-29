@@ -127,13 +127,18 @@ export class StubSonarr {
   /** Every write that reached Sonarr, in order. */
   sent: Array<{ what: string; body: unknown }> = [];
   bazarr = 0;
-  /** Sonarr's download clients. The show has the second one's tag. This app reads the first. */
+  /** Sonarr's download clients. The second one is for shows with its tag. This app reads the first. */
   clients = [
-    { id: 1, name: 'SABnzbd', implementation: 'Sabnzbd', enable: true, host: 'sab.downloads', port: 8080, tags: [] as number[] },
-    { id: 2, name: 'SABnzbd-Fast', implementation: 'Sabnzbd', enable: true, host: 'sab-fast.downloads', port: 8080, tags: [5] },
+    { id: 1, name: 'SABnzbd', implementation: 'Sabnzbd', enable: true, protocol: 'usenet', priority: 1, host: 'sab.downloads', port: 8080, tags: [] as number[] },
+    { id: 2, name: 'SABnzbd-Fast', implementation: 'Sabnzbd', enable: true, protocol: 'usenet', priority: 1, host: 'sab-fast.downloads', port: 8080, tags: [5] },
   ];
+  showTags: number[] = [];
+  /** The download client the indexer of every release is set to. 0: none. */
+  indexerClient = 0;
+  /** Sonarr says that it avoids a client after errors. */
+  avoidsAClient = false;
   clientsDown = new Set<number>();
-  /** Sonarr sends the grab where the tags say, whatever id it is given. */
+  /** Sonarr sends the grab to the second client, whatever id it is given. */
   ignoresClient = false;
   /** The show's folder is not there: a share that is not mounted. */
   folderGone = false;
@@ -392,7 +397,7 @@ export class StubSonarr {
     const page = (records: unknown[]) => json({ page: 1, pageSize: 1000, totalRecords: records.length, records });
     if (this.showGone && /^\/(series|episode|episodefile|history\/series|rename|manualimport|release)(\/|$)/.test(path) && (method === 'GET' || path.startsWith('/episodefile'))) return json({ message: 'NotFound' }, 404);
     if (method === 'GET') {
-      if (path === '/series/77') return json({ id: 77, title: 'Some Show', sortTitle: 'some show', year: 2020, tvdbId: 1, monitored: true, monitorNewItems: 'all', qualityProfileId: 1, rootFolderPath: '/tv', path: ROOT, tags: [], seriesType: 'standard', seasonFolder: true, status: 'ended', ended: true, added: '2020-01-01T00:00:00Z', originalLanguage: { id: 1, name: this.originalLanguage } });
+      if (path === '/series/77') return json({ id: 77, title: 'Some Show', sortTitle: 'some show', year: 2020, tvdbId: 1, monitored: true, monitorNewItems: 'all', qualityProfileId: 1, rootFolderPath: '/tv', path: ROOT, tags: this.showTags, seriesType: 'standard', seasonFolder: true, status: 'ended', ended: true, added: '2020-01-01T00:00:00Z', originalLanguage: { id: 1, name: this.originalLanguage } });
       if (path === '/episode') return json(this.episodes.map((e) => ({ ...e, hasFile: e.episodeFileId !== 0 })));
       if (path === '/episodefile') return json(this.records.map((r) => this.file(r)));
       if (path === '/history/series') return json(this.history.map((h) => ({ ...h, quality: Q('WEBDL-1080p') })));
@@ -403,7 +408,7 @@ export class StubSonarr {
       }
       if (path === '/config/mediamanagement') return json({ recycleBin: '', enableMediaInfo: this.mediaInfoOn, autoUnmonitorPreviouslyDownloadedEpisodes: false, copyUsingHardlinks: true });
       if (path === '/downloadclient') {
-        return json(this.clients.map(({ host, port, ...c }) => ({ ...c, protocol: 'usenet', priority: 1, fields: [{ name: 'host', value: host }, { name: 'port', value: port }, { name: 'apiKey', value: 'a secret' }] })));
+        return json(this.clients.map(({ host, port, ...c }) => ({ ...c, fields: [{ name: 'host', value: host }, { name: 'port', value: port }, { name: 'apiKey', value: 'a secret' }] })));
       }
       if (path === '/filesystem') {
         const at = q.get('path')!;
@@ -412,6 +417,8 @@ export class StubSonarr {
         const folders = new Set(below.filter((f) => !here.includes(f)).map(([p]) => `${at}${p.slice(at.length).split('/')[0]}/`));
         return json({ parent: '/', directories: [...folders].map((p) => ({ type: 'folder', path: p })), files: here.map(([p, c]) => ({ type: 'file', path: p, size: c.size })) });
       }
+      if (path.startsWith('/indexer/')) return json({ id: Number(path.slice(9)), name: 'Indexer', downloadClientId: this.indexerClient, fields: [{ name: 'apiKey', value: 'a secret' }] });
+      if (path === '/health') return json(this.avoidsAClient ? [{ source: 'DownloadClientStatusCheck', type: 'warning', message: 'Download clients unavailable due to failures: SABnzbd' }] : []);
       if (path === '/config/downloadclient') return json({ autoRedownloadFailed: this.redownloadFailed });
       if (path === '/queue') return page(this.jobs.filter((j) => this.lists(j)).flatMap((j) => this.queueRecords(j)).filter((r) => !q.get('seriesIds') || r.seriesId === Number(q.get('seriesIds'))));
       if (path === '/release') return json(this.releases.map((r) => this.release(r)));
@@ -435,7 +442,7 @@ export class StubSonarr {
     if (method === 'POST' && path === '/release') {
       if (this.refuse.has('grab')) return json({ message: 'refused' }, 409);
       const r = this.releases.find((x) => x.guid === body.guid)!;
-      this.grab(r.title, r.content, this.recordGrabOn ?? (body.episodeIds as number[]), `nzo-${r.guid}`, r.inner, this.ignoresClient || body.downloadClientId == null ? 2 : (body.downloadClientId as number));
+      this.grab(r.title, r.content, this.recordGrabOn ?? (body.episodeIds as number[]), `nzo-${r.guid}`, r.inner, this.ignoresClient ? 2 : ((body.downloadClientId as number | null) ?? (this.showTags.includes(5) ? 2 : 1)));
       this.jobs.at(-1)!.unlisted = true;
       if (this.crash === 'unwritten') {
         // Stopped after the client took it and before the grab was written down: nothing holds this download.

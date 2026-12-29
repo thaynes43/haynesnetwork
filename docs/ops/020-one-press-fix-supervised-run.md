@@ -11,7 +11,7 @@
 
 1. **Time.** Keep clear of 04:30 and 04:40 ET: scheduled jobs work on the same shows then. Allow for the whole run, download included. Do not start one after 02:00 ET.
 2. **Nothing else at work.** No other repair on this show, and nobody downloads for it.
-3. **Sonarr.** "Redownload Failed" is off. The client this app reads is switched on in Sonarr, with the same host and port, and only once. `fix-plan` reads Redownload Failed. The engine checks the client itself and downloads nothing when it does not match.
+3. **Sonarr.** "Redownload Failed" is off. **Choose a show without the tag `mediarequests`.** Sonarr sends the downloads of a tagged show to `SABnzbd-Fast`, which this app cannot read, so a Fix is refused for now: 531 of 1,106 shows on 2026-12-29. Do not take the tag off, and do not change a client in Sonarr, to get a Fix through. Whether the app may read that client too is a later question for the owner. `fix-plan` reads both: it has to say `Downloads with: SABnzbd`.
 4. **Read the plan:** `tsx /sync/src/scripts/repair-guide.ts fix-plan --tvdb <id> --episode S06E03 --search`. Stop when it would go to staff, or when the place to check the copy surprises you.
 5. **Switch on and start** (section 2). This only records the run. Nothing changes before the first step.
 6. **Copy the old file away before the first step.** `fix-show` prints its exact path and size. Copy it to a place outside the folders of Sonarr and Plex, so no scan finds the copy. Take the checksum of both and keep them with the copy:
@@ -22,7 +22,7 @@
    sha256sum "<safe place>/<name>"
    ```
 
-   Go on only when the two sums are the same.
+   Go on only when the two sums are the same, and write the sum down with the run's id. Without it nobody can prove later that the right file came back.
 
 ## 2. The commands
 
@@ -58,8 +58,10 @@ Record per step: the time, what `fix-show` said, and what you saw. A run that wa
 | When | How |
 | --- | --- |
 | Before the exchange | Stop the run (section 2). The old file was never moved. |
-| After the exchange, before the delete | 1. `settings --fix-engine off`: from now on nothing is deleted. 2. In Sonarr, open the show, then **Manage Episodes**. Select the two files and give the old file to the episode and the new one to the spare episode. Import both together, not one after the other. 3. Check in Sonarr that the episode has the old path and size again. 4. `fix-stop`, then one step at a time until `fix-show` says `stopped`. The engine sees the old file on the episode, removes its own copy and ends. |
-| After the delete | 1. Let the run end, and switch off. 2. In Sonarr, delete the new file of the episode. 3. Copy the safe copy back to the path `fix-show` calls the old file, and compare its checksum. 4. Refresh and scan the show in Sonarr. The file's own name puts it on the episode. If Sonarr puts it elsewhere, because the name is wrong, use **Manage Episodes**. |
+| After the exchange, before the delete | 1. `settings --fix-engine off`: from now on nothing is deleted. 2. In Sonarr, open the show, then **Manage Episodes**. Select the two files and give the old file to the episode and the new one to the spare episode. Import both together, not one after the other. 3. Check in Sonarr that the episode has the old path and size again. 4. `fix-stop`, then one step at a time until `fix-show` says `stopped`. The engine sees the old file on the episode, removes its own copy and ends. It can wait up to 10 minutes for its download, which Sonarr has often cleaned up already. |
+| After the delete | 1. Let the run end, and switch off. 2. In Sonarr, delete the new file of the episode. 3. Compare the checksum of the safe copy with the one you wrote down. Copy it back to the path `fix-show` calls the old file, and compare the checksum there too. 4. Refresh and scan the show in Sonarr. The file's own name puts it on the episode. If Sonarr puts it elsewhere, because the name is wrong, use **Manage Episodes**. |
+
+**Tried on the disposable Sonarr, once each (run 019, 2026-12-29).** The old file was copied away with its checksum. It was put back after the exchange and before the delete, and in another run after the delete. Both times Sonarr had it on the episode again, at its old path and size, and the checksum was the same as before the run. The first way was sent as the command that Manage Episodes sends for both files; nobody clicked through the screen. The second was a delete, a copy, a refresh and a scan. Not tried on the live Sonarr or its file server.
 
 After the exchange, `fix-stop` alone does not put the old file back. With the switch on, the run then goes on to the delete.
 
@@ -67,7 +69,8 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 
 | You see | Do |
 | --- | --- |
-| `Sonarr has no SABnzbd switched on at the address this app reads` | Nothing was sent. Compare the client in Sonarr with the app's `SABNZBD_URL`. |
+| `Sonarr sends this show's downloads to "...", and this app cannot look into that client` | Nothing was sent. With `SABnzbd-Fast`: the show has the tag, take another show. With `SABnzbd`: compare its host and port in Sonarr with the app's `SABNZBD_URL`. |
+| `more than one client`, or `Sonarr is avoiding a download client after errors` | Nothing was sent, because it is not certain where the download would go. The second one ends by itself when that client works again. Look at Sonarr's health page. |
 | The download is in the other SABnzbd | Leave it. The engine takes it back through Sonarr, and waits while that client is down. |
 | `the show's folder: Sonarr does not see it` | Do not scan. Find out why the share is missing. A scan now makes Sonarr forget every file of the show. |
 | The run waits for the download to leave the client | Leave the job. An hour after the run's 24 hours are over its report names the job once. Only then remove it by hand, by that id. |

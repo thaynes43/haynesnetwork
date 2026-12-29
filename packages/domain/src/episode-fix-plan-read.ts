@@ -7,6 +7,7 @@ import type { ArrReleaseHistoryRecord, SonarrConnection, SonarrEpisode, SonarrEp
 import type { SeerrClient } from '@hnet/arr/read';
 import type { ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
+import { chooseFixClient, readFixClient, sonarrAvoidsAClient, type FixClient, type FixClientAddress } from './episode-fix-client';
 import {
   chooseReplacement,
   chooseStagingEpisodes,
@@ -110,6 +111,8 @@ export interface EpisodeFixPlan {
   sparesLeftOut: Partial<Record<SpareExclusion | 'monitored', number>>;
   /** `searchesAfterFailure`: Sonarr's Redownload Failed. With it on, a blocked copy makes Sonarr search for the spare episode. */
   settings: SonarrMediaManagement & { searchesAfterFailure: boolean };
+  /** The client Sonarr would send the download to, or why a Fix may not download for this show (decision 11). */
+  downloadClient: FixClient;
   /** Plain sentences: what this plan could not tell. */
   couldNotTell: string[];
 }
@@ -121,6 +124,8 @@ export interface PlanEpisodeFixInput {
   seerr?: SeerrRequestReader | null;
   mediaItemId: string;
   episodeId: number;
+  /** The download client this app reads. */
+  clientAddress: FixClientAddress;
   /** Run the live release search (every indexer is asked). Off: the plan says it did not. */
   search?: boolean;
   /** Releases earlier Fix Runs tried: their grabs name the spare episode, so this episode's history does not show them. */
@@ -351,11 +356,14 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
   if (diagnosis.evidence.some((e) => e.source === 'subtitles')) couldNotTell.push('Whether there is a subtitle file beside the video.');
   if ((errors?.n ?? 0) > 0) couldNotTell.push('Which episode the failed plays were of.');
 
+  let downloadClient = await readFixClient({ sonarr, tags: series.tags, address: input.clientAddress });
   let releases: EpisodeFixPlan['releases'] = null;
   let place: FixPlace = { kind: 'not_needed' };
   const sparesLeftOut: EpisodeFixPlan['sparesLeftOut'] = {};
   if (needsNewFile(diagnosis)) {
-    if (input.search) {
+    if ('why' in downloadClient) {
+      couldNotTell.push('Which release it would take: no search was run, because nothing may be downloaded for this show.');
+    } else if (input.search) {
       const season = slot[0]!.seasonNumber;
       const listed = await guardArrCall('sonarr release search', () => sonarr.listSeasonReleases(seriesId, season));
       const target = slot.find((e) => e.id === input.episodeId)!;
@@ -384,6 +392,8 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
         }),
         searched: listed.length,
       };
+      const best = releases.ranked[0];
+      if (best) downloadClient = await readFixClient({ sonarr, tags: series.tags, indexerId: best.offer.indexerId, address: input.clientAddress });
     } else {
       couldNotTell.push('Which release it would take: no search was run (it asks every indexer). Run it again with --search.');
     }
@@ -439,6 +449,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
     place,
     sparesLeftOut,
     settings,
+    downloadClient,
     couldNotTell,
   };
 }
@@ -546,11 +557,15 @@ export interface FixCensus {
     pairs: FixCensusTwin[];
   };
   settings: SonarrMediaManagement & { searchesAfterFailure: boolean };
+  /** Where Sonarr sends the downloads of the shows with files: a client a Fix may use (`why` null), or why it may not. */
+  clients: Array<{ client: string | null; why: string | null; shows: number; files: number }>;
   connections: SonarrConnection[];
 }
 
 export interface FixCensusInput {
   arr: Pick<ArrClientBundle, 'read'>;
+  /** The download client this app reads. */
+  clientAddress: FixClientAddress;
   seerr?: SeerrRequestReader | null;
   /** Shows read at the same time (1 to 4). */
   concurrency?: number;
@@ -562,8 +577,8 @@ export interface FixCensusInput {
 export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
   const sonarr = input.arr.read.sonarr;
   const now = input.now ?? new Date();
-  const [all, queue, settings, downloads, connections] = await guardArrCall('sonarr census reads', () =>
-    Promise.all([sonarr.listSeries(), sonarr.getQueueAll(), sonarr.getMediaManagement(), sonarr.getDownloadClientConfig(), sonarr.listConnections()]),
+  const [all, queue, settings, downloads, connections, downloadClients, avoids] = await guardArrCall('sonarr census reads', () =>
+    Promise.all([sonarr.listSeries(), sonarr.getQueueAll(), sonarr.getMediaManagement(), sonarr.getDownloadClientConfig(), sonarr.listConnections(), sonarr.listDownloadClients(), sonarrAvoidsAClient(sonarr)]),
   );
   const awaited = await awaitedSeerrSeasons(input.seerr);
   const queuedEpisodeIds = new Set(queue.flatMap((r) => (r.episodeId != null ? [r.episodeId] : [])));
@@ -576,8 +591,18 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
     runtimes: { unknown: 0, sameSecond: 0, lengthSaysNothing: 0 },
     twins: { ignored: 0, manyInShow: [], sameLengthPairsWithin: TWIN_CENSUS_BUCKETS.map((b) => ({ bytes: b, pairs: 0 })), closeSizeOtherLength: 0, pairs: [] },
     settings: { ...settings, searchesAfterFailure: downloads.autoRedownloadFailed === true },
+    clients: [],
     connections,
   };
+  for (const s of shows) {
+    const c = chooseFixClient({ clients: downloadClients, tags: s.tags, avoids, address: input.clientAddress });
+    const [client, why] = 'why' in c ? [null, c.why] : [c.name, null];
+    let row = out.clients.find((r) => r.client === client && r.why === why);
+    if (!row) out.clients.push((row = { client, why, shows: 0, files: 0 }));
+    row.shows += 1;
+    row.files += s.statistics.episodeFileCount;
+  }
+  out.clients.sort((a, b) => b.shows - a.shows);
   const widest = TWIN_CENSUS_BUCKETS[TWIN_CENSUS_BUCKETS.length - 1]!;
   let next = 0;
   let finished = 0;

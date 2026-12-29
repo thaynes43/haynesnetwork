@@ -111,7 +111,7 @@ function deps(o: Partial<EpisodeFixEngineDeps> = {}): EpisodeFixEngineDeps {
   };
 }
 const press = async (o: { requesterId?: string | null; episodeId?: number } = {}) =>
-  (await startEpisodeFix({ db: t.db, arr: deps().arr, mediaItemId, episodeId: E, requesterId: null, now: new Date(clock), ...o })).runId;
+  (await startEpisodeFix({ db: t.db, arr: deps().arr, mediaItemId, episodeId: E, requesterId: null, clientAddress: s.client.address, now: new Date(clock), ...o })).runId;
 /** One pass of the worker, then two minutes in which Sonarr does its own work. */
 async function pass(o: Partial<EpisodeFixEngineDeps> = {}) {
   const { passes } = await advanceEpisodeFixRuns(deps(o));
@@ -1671,26 +1671,37 @@ function waiting(each: (seconds: number) => void, o: Partial<EpisodeFixEngineDep
 }
 
 describe('two download clients (N1)', () => {
-  it('names the client this app reads in the grab, for a show whose tag sends its downloads to the other one', async () => {
+  it("names the client Sonarr would choose itself, for a show without the other one's tag", async () => {
     expect((await toEnd(await press())).run.state).toBe('completed');
     expect(sent('POST /release').map((x) => (x.body as { downloadClientId: unknown }).downloadClientId)).toEqual([1]);
   });
 
-  it.each([
-    ['is switched off in Sonarr', () => void (s.clients[0]!.enable = false)],
-    ['has another host there', () => void (s.clients[0]!.host = 'sab.other')],
-    ['has another port there', () => void (s.clients[0]!.port = 9090)],
-    ['is another kind of program', () => void (s.clients[0]!.implementation = 'NzbVortex')],
-    ['is there twice', () => void s.clients.push({ ...s.clients[0]!, id: 3, name: 'SABnzbd again' })],
-  ])('downloads nothing when the client this app reads %s: at the start and right before the grab', async (_, change) => {
+  const third = (o: Partial<(typeof s.clients)[number]>) => void s.clients.push({ ...s.clients[0]!, id: 3, name: 'Third', host: 'third.downloads', ...o });
+  const refused: Array<[string, () => void, RegExp]> = [
+    ["the show has the other one's tag", () => void (s.showTags = [9, 5]), /sends this show's downloads to "SABnzbd-Fast"/],
+    ['ours is switched off in Sonarr', () => void (s.clients[0]!.enable = false), /no download client/],
+    ['ours has another host there', () => void (s.clients[0]!.host = 'sab.other'), /sends this show's downloads to "SABnzbd"/],
+    ['ours has another port there', () => void (s.clients[0]!.port = 9090), /sends this show's downloads to "SABnzbd"/],
+    ['ours is another kind of program', () => void (s.clients[0]!.implementation = 'NzbVortex'), /sends this show's downloads to "SABnzbd"/],
+    ['another one comes first', () => (s.clients[0]!.priority = 2, third({ priority: 1 })), /sends this show's downloads to "Third"/],
+    ['two are equal', () => third({}), /more than one client \(SABnzbd, Third\)/],
+    ['Sonarr avoids one and there is a second choice', () => (third({ priority: 2 }), void (s.avoidsAClient = true)), /avoiding a download client/],
+  ];
+  it.each(refused)('downloads nothing when %s: at the press, at the start and right before the grab', async (_, change, why) => {
     const late = await press({ requesterId: viewer });
     await before(late, 'grabbing');
     change();
     await pass();
     const rec = await read(late);
-    expect(rec.run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringMatching(/^Nothing was downloaded: Sonarr/) as string, ticketId: expect.any(String) as string });
+    expect(rec.run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringMatching(why) as string, ticketId: expect.any(String) as string });
+    expect(rec.run.outcomeReason).toMatch(/^Nothing was downloaded\. /);
     expect(rec.run.report).not.toContain('downloads.svc');
+    await expect(press()).rejects.toThrow(why);
+
+    const changed = { showTags: s.showTags, clients: s.clients, avoidsAClient: s.avoidsAClient };
+    Object.assign(s, { showTags: [], clients: new StubSonarr({}).clients, avoidsAClient: false });
     const early = await press();
+    Object.assign(s, changed);
     await pass();
     expect((await read(early)).run.state).toBe('not_fixed');
     expect((await read(early)).attempts).toEqual([]);
@@ -1698,21 +1709,47 @@ describe('two download clients (N1)', () => {
     untouched();
   });
 
+  it.each([
+    ['another client is for torrents', () => third({ protocol: 'torrent', implementation: 'QBittorrent' })],
+    ['another one is switched off', () => third({ enable: false, priority: 0 })],
+    ['another one comes later', () => third({ priority: 2 })],
+    ['Sonarr avoids one, and ours is the only choice', () => void (s.avoidsAClient = true)],
+    ['the indexer names ours', () => void (s.indexerClient = 1)],
+    ['the show has a tag no client has', () => void (s.showTags = [9])],
+  ])('goes on when %s', async (_, change) => {
+    change();
+    const rec = await toEnd(await press());
+    expect(rec.run.state).toBe('completed');
+    expect((sent('POST /release')[0]!.body as { downloadClientId: unknown }).downloadClientId).toBe(1);
+  });
+
+  it('downloads nothing when the indexer of the release is set to another client', async () => {
+    s.indexerClient = 2;
+    const { run, attempts } = await toEnd(await press());
+    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('indexer') as string });
+    expect(attempts).toEqual([]);
+    expect(s.sent).toEqual([]);
+  });
+
+  it.each([
+    ['the clients', '/downloadclient', () => {}],
+    ['the indexer', '/indexer/1', () => {}],
+    ['what Sonarr avoids, with a second choice there', '/health', () => third({ priority: 2 })],
+  ])('downloads nothing when %s cannot be read', async (_, path, change) => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    change();
+    const real = s.fetch;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => (new URL(String(input)).pathname.endsWith(`v3${path}`) ? new Response('{}', { status: 500 }) : real(input as never, init))) as typeof fetch;
+    await pass();
+    expect((await read(runId)).run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('could not be read') as string });
+    expect(s.sent).toEqual([]);
+    s.fetch = real;
+  });
+
   it('knows its client by the short and the long name of one address', async () => {
     s.clients[0]!.host = 'SAB.downloads.svc.cluster.local.';
     expect((await toEnd(await press())).run.state).toBe('completed');
-  });
-
-  it('waits when the clients cannot be read', async () => {
-    const runId = await press();
-    await before(runId, 'grabbing');
-    const real = s.fetch;
-    s.fetch = (async (input: unknown, init: RequestInit = {}) => (String(input).endsWith('/downloadclient') && !String(input).includes('config') ? new Response('{}', { status: 500 }) : real(input as never, init))) as typeof fetch;
-    for (let i = 0; i < 10; i += 1) await pass();
-    expect((await read(runId)).run).toMatchObject({ state: 'grabbing', ending: null });
-    expect(s.sent).toEqual([]);
-    s.fetch = real;
-    expect((await toEnd(runId)).run.state).toBe('completed');
   });
 
   it('takes a download back that Sonarr sent to the other client all the same, and never calls it gone while that client is down', async () => {
@@ -1740,6 +1777,50 @@ describe('two download clients (N1)', () => {
     expect(rec.attempts[0]).toMatchObject({ outcome: 'failed', downloadId: 'nzo-g1' });
     expect(rec.attempts[0]!.calls[0]!.result).toMatchObject({ ok: false, listed: false, client: 'SABnzbd' });
     expect(s.jobs.some((j) => j.downloadId === 'nzo-g1')).toBe(false);
+  });
+});
+
+describe('a download client that answers late', () => {
+  it('finishes when every list of jobs is the one before the last', async () => {
+    let last: Awaited<ReturnType<typeof s.client.jobs>> = [];
+    const late = { ...s.client, jobs: async () => [last, (last = await s.client.jobs())][0]! };
+    const runId = await press();
+    for (let i = 0; i < 60 && !(await read(runId)).run.finishedAt; i += 1) {
+      s.finish();
+      await pass({ downloadClient: late });
+    }
+    expect((await read(runId)).run.state).toBe('completed');
+    expect(s.jobs).toEqual([]);
+  });
+
+  it.each([1, 2, 3, 4])('and when each answer takes up to a minute, while Sonarr goes on: %s', async (seed) => {
+    let n = seed * 7919;
+    const slow = { ...s.client, jobs: async () => {
+      const jobs = await s.client.jobs();
+      n = (n * 48271) % 2147483647;
+      clock += n % 60_000;
+      s.work();
+      s.round();
+      return jobs;
+    } };
+    const runId = await press();
+    for (let i = 0; i < 60 && !(await read(runId)).run.finishedAt; i += 1) {
+      s.finish();
+      await pass({ downloadClient: slow });
+    }
+    expect((await read(runId)).run.state).toBe('completed');
+    expect(s.jobs).toEqual([]);
+  });
+
+  it('takes a download back that is listed too late, and never calls it gone on an older list', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.recordGrabOn = [E];
+    const lists: Array<Awaited<ReturnType<typeof s.client.jobs>>> = [];
+    const late = { ...s.client, jobs: async () => (lists.push(await s.client.jobs()), lists[Math.max(0, lists.length - 4)]!) };
+    for (let i = 0; i < 3; i += 1) await pass({ downloadClient: late, maxSteps: 1 });
+    expect(s.jobs.some((j) => j.downloadId === 'nzo-g1')).toBe(false);
+    untouched();
   });
 });
 

@@ -73,6 +73,9 @@ export const arrDownloadClientSchema = z
     name: z.string(),
     implementation: z.string(),
     enable: z.boolean(),
+    protocol: z.string(),
+    priority: z.number().int(),
+    tags: z.array(z.number().int()),
     fields: z.array(z.object({ name: z.string(), value: z.unknown().optional() })).nullish(),
   })
   .transform((c) => {
@@ -84,11 +87,21 @@ export const arrDownloadClientSchema = z
       name: c.name,
       implementation: c.implementation,
       enabled: c.enable,
+      protocol: c.protocol,
+      priority: c.priority,
+      tags: c.tags,
       host: typeof host === 'string' && host.trim() !== '' ? host.trim() : null,
       port: Number.isInteger(port) ? port : null,
     };
   });
 export type ArrDownloadClient = z.infer<typeof arrDownloadClientSchema>;
+
+/** DESIGN-055 D-16 — `GET /indexer/{id}`: only the download client it is set to, 0 for none. Its key is dropped here. */
+export const arrIndexerClientSchema = z.object({ downloadClientId: z.number().int() });
+
+/** DESIGN-055 D-16 — `GET /health`: which of its own checks the *arr has a warning for. */
+export const arrHealthSchema = z.object({ source: z.string(), type: z.string() });
+export type ArrHealth = z.infer<typeof arrHealthSchema>;
 
 /**
  * DESIGN-055 D-16 — `GET /filesystem`: one folder as the *arr itself sees it, not its subfolders. A folder that is not there,

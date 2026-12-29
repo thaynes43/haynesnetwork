@@ -330,6 +330,7 @@ export * from './mislabel-block';
 export * from './second-copy-fix';
 // ADR-130 (Proposed) / DESIGN-055 D-16 step 1 — the one-press Fix's read-only plan for one episode, and the library
 // census behind its starting values. Nothing here writes, and no engine runs it yet.
+export * from './episode-fix-client';
 export * from './episode-fix-holds';
 export * from './episode-fix-run';
 export * from './episode-fix-checks';

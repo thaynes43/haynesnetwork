@@ -70,7 +70,7 @@ Staging Episode.
 | C-11 | Bad: for a minute or so the new copy is visible in Plex under the Staging Episode, and a notification can name it. An episode is never used while an unfinished Seerr request includes its season, because Seerr could then tell the requester it is ready. The app's Feed drops the event. |
 | C-12 | Neutral: movies, seasons, music and books keep today's Fix. Sonarr's own upgrades, and work done in Sonarr by hand, are not protected by this ADR. |
 | C-13 | Bad: the hold is not a lock. A retry of the job under a new id, a grab of the same release for the episode, or a scan that names only the folder can still make Sonarr import onto the episode and delete the old file unchecked. The run watches for these, keeps the hold short, and says so to staff when it happened. The remaining cases and their costs are listed in D-16. |
-| C-14 | **The grab names its download client, and the engine may remove its own job there.** Sonarr has two SABnzbd clients and the app reads one. The grab carries the id of that one, whatever the show's tags; with no exact match nothing is sent. A job that Sonarr does not list, or cannot be asked about, is removed in SABnzbd by its one id, and only when Sonarr recorded that id for the run's grab, or name and time prove it (D-16 decision 11). Bad: such a removal leaves the folder of a finished job on the downloads disk, and jobs in the other client stay visible through Sonarr only. |
+| C-14 | **A Fix downloads only where Sonarr itself would, and only when the app can read that client.** Sonarr has two SABnzbd clients and the app reads one. The tags on the shows are the owner's routing, so the app never sends a download elsewhere. When Sonarr's own choice is certain and is the client the app reads, the grab carries its id. Otherwise nothing is sent and staff get the reason. Bad: a show tagged `mediarequests` gets no one-press Fix for now, 531 of 1,106 shows on 2026-12-29. Reading the second client is a later question for the owner. **The engine may remove its own job in its client.** A job that Sonarr does not list, or cannot be asked about, is removed in SABnzbd by its one id, and only when Sonarr recorded that id for the run's grab, or name and time prove it (D-16 decision 11). Bad: such a removal leaves the folder of a finished job on the downloads disk, and jobs in the other client stay visible through Sonarr only. |
 
 ### Rule text for the implementing PR
 
@@ -82,7 +82,8 @@ For hard rule 4. CLAUDE.md has it, with the engine's bounds, since the engine la
 > episode goes to staff before anything is downloaded. The staged file must be exactly as large as the download. The current
 > file is deleted (`DELETE /episodefile`) only after a `RescanSeries` has finished and one read shows the new file on the
 > episode and the old one on the Staging Episode, each with its recorded size; a copy that fails is deleted from the
-> Staging Episode or removed from the queue. The grab names the SABnzbd client the app reads. A job of the run that Sonarr
+> Staging Episode or removed from the queue. The grab names the download client Sonarr itself would
+> choose for the show, and is sent only when that is certain and is the SABnzbd the app reads. A job of the run that Sonarr
 > does not list is removed in that client by its one id, only when the grab's record or name and time prove it is the run's
 > (`@hnet/downloads/write`). Every call has a durable intent first; a call with an unknown result is read
 > back, never repeated blind. Only writer: `episode-fix-run.ts`, through `@hnet/arr/write` (and `@hnet/plex/write` for the

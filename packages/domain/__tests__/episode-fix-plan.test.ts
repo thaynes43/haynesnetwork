@@ -453,6 +453,7 @@ describe('spare episodes', () => {
 // ---------------------------------------------------------------------------------------------------------------------
 
 interface StubShow {
+  tags?: number[];
   id: number;
   title: string;
   rootFolderPath?: string;
@@ -487,6 +488,8 @@ const LENDER: StubShow = {
   ],
 };
 
+/** The download client this app reads, by the name it uses for it. */
+const SAB = { host: 'sab.downloads.svc.cluster.local', port: 8080 };
 /** A Seerr with no request. */
 const NOBODY: SeerrRequestReader = { getRequests: async () => ({ pageInfo: { pages: 0, pageSize: 100, page: 1, results: 0 }, results: [] }) };
 
@@ -497,7 +500,7 @@ function stubSonarr(shows: StubShow[], releases: unknown[] = [], queue: unknown[
   const quality = { quality: { id: 3, name: 'WEBDL-1080p', source: 'web', resolution: 1080 }, revision: { version: 1, real: 0 } };
   const seriesBody = (s: StubShow) => ({
     id: s.id, title: s.title, sortTitle: s.title.toLowerCase(), year: 2021, tvdbId: s.id * 10, tmdbId: s.id, monitored: true, monitorNewItems: 'all',
-    qualityProfileId: 1, rootFolderPath: s.rootFolderPath ?? '/data/tv', path: `/data/tv/${s.title}`, tags: [], seriesType: s.seriesType ?? 'standard', seasonFolder: true,
+    qualityProfileId: 1, rootFolderPath: s.rootFolderPath ?? '/data/tv', path: `/data/tv/${s.title}`, tags: s.tags ?? [], seriesType: s.seriesType ?? 'standard', seasonFolder: true,
     status: s.ended ? 'ended' : 'continuing', ended: s.ended ?? false, added: '2024-01-01T00:00:00Z', originalLanguage: { id: 1, name: 'English' },
     statistics: { episodeFileCount: s.episodes.filter((e) => e.file).length, episodeCount: s.episodes.length, totalEpisodeCount: s.episodes.length, sizeOnDisk: 1 },
   });
@@ -519,6 +522,13 @@ function stubSonarr(shows: StubShow[], releases: unknown[] = [], queue: unknown[
     if (p === '/history/series' || p === '/command' || p === '/release') return json(p === '/release' ? releases : []);
     if (p === '/queue') return json({ page: 1, pageSize: 200, totalRecords: queue.length, records: queue });
     if (p === '/config/mediamanagement') return json({ recycleBin: '', enableMediaInfo: true, autoUnmonitorPreviouslyDownloadedEpisodes: false, copyUsingHardlinks: true });
+    if (p === '/downloadclient') {
+      const client = { implementation: 'Sabnzbd', enable: true, protocol: 'usenet', priority: 1 };
+      const at = (host: string) => [{ name: 'host', value: host }, { name: 'port', value: 8080 }, { name: 'apiKey', value: 'secret' }];
+      return json([{ ...client, id: 1, name: 'SABnzbd', tags: [], fields: at('sab.downloads') }, { ...client, id: 2, name: 'SABnzbd-Fast', tags: [5], fields: at('sab-fast.downloads') }]);
+    }
+    if (p === '/health') return json([]);
+    if (p.startsWith('/indexer/')) return json({ downloadClientId: 0 });
     if (p === '/config/downloadclient') return json({ autoRedownloadFailed: false });
     if (p === '/notification') return json([{ name: 'Chat', implementation: 'Discord', tags: [], onGrab: true, onRename: false, fields: [{ name: 'webHookUrl', value: 'https://secret.test/hook' }] }]);
     return json({ message: `no stub for ${p}` }, 404);
@@ -555,7 +565,7 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
 
   it('plans Ghosts S06E03: the twin, a spare episode, no search unless asked, and nothing written', async () => {
     const s = stubSonarr([GHOSTS_SHOW], [rawRelease('Ghosts.S06E03.1080p.WEB-DL-NEW')]);
-    const input = { db: t.db, arr: s.arr, mediaItemId: itemIds.get(700)!, episodeId: 603, now: NOW };
+    const input = { db: t.db, arr: s.arr, mediaItemId: itemIds.get(700)!, episodeId: 603, now: NOW, clientAddress: SAB };
     const plan = await planEpisodeFix(input);
     expect(plan.diagnosis).toMatchObject({ cause: 'same_as_another_episode', remedy: 'replace' });
     expect(plan.diagnosis.twins.map((x) => x.episodes)).toEqual(['S06E01']);
@@ -576,7 +586,7 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
 
   it('leaves a whole season alone when a queued download names only the season', async () => {
     const record = { id: 1, seriesId: 700, seasonNumber: 6, title: 'Ghosts.S06', status: 'downloading', trackedDownloadState: 'downloading', trackedDownloadStatus: 'ok' };
-    const input = { db: t.db, mediaItemId: itemIds.get(700)!, episodeId: 603, now: NOW };
+    const input = { db: t.db, mediaItemId: itemIds.get(700)!, episodeId: 603, now: NOW, clientAddress: SAB };
     const coming = await planEpisodeFix({ ...input, arr: stubSonarr([GHOSTS_SHOW], [], [record]).arr });
     expect(coming).toMatchObject({ diagnosis: { cause: 'on_its_way', remedy: 'wait' }, place: { kind: 'not_needed' } });
     // A release Sonarr holds because the downloader is unreachable has no tracked download; its search said 0 downloaded.
@@ -595,9 +605,24 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
     expect(beside).toMatchObject({ sparesLeftOut: { in_queue: 1 }, place: { kind: 'spare', episodes: [{ episodeId: 621 }] } });
   });
 
+  it('plans nothing for a show whose tag sends its downloads to a client this app cannot read, and searches for nothing', async () => {
+    const s = stubSonarr([{ ...GHOSTS_SHOW, tags: [5] }], [rawRelease('Ghosts.S06E03.1080p.WEB-DL-NEW')]);
+    const input = { db: t.db, mediaItemId: itemIds.get(700)!, episodeId: 603, now: NOW, clientAddress: SAB, search: true };
+    const plan = await planEpisodeFix({ ...input, arr: s.arr });
+    expect(plan).toMatchObject({ downloadClient: { why: expect.stringContaining('"SABnzbd-Fast"') as string }, releases: null });
+    expect(s.calls).not.toContain('GET /release');
+    expect((await planEpisodeFix({ ...input, arr: stubSonarr([GHOSTS_SHOW]).arr })).downloadClient).toEqual({ id: 1, name: 'SABnzbd' });
+    const census = await runFixCensus({ arr: stubSonarr([{ ...GHOSTS_SHOW, tags: [5] }, FULL_SHOW, LENDER]).arr, now: NOW, clientAddress: SAB });
+    expect(census.clients).toEqual([
+      { client: 'SABnzbd', why: null, shows: 2, files: [...FULL_SHOW.episodes, ...LENDER.episodes].filter((e) => e.file).length },
+      { client: null, why: expect.stringContaining('"SABnzbd-Fast"') as string, shows: 1, files: GHOSTS_SHOW.episodes.filter((e) => e.file).length },
+    ]);
+    expect(JSON.stringify([plan, census])).not.toContain('secret');
+  });
+
   it('sends a show with no spare episode to staff, and never looks at another show', async () => {
     const s = stubSonarr([FULL_SHOW, LENDER]);
-    const plan = await planEpisodeFix({ db: t.db, arr: s.arr, mediaItemId: itemIds.get(701)!, episodeId: 801, now: NOW });
+    const plan = await planEpisodeFix({ db: t.db, arr: s.arr, mediaItemId: itemIds.get(701)!, episodeId: 801, now: NOW, clientAddress: SAB });
     expect(plan.place).toEqual({ kind: 'none', why: 'this show has no spare episode a run may use' });
     expect(s.calls).not.toContain('GET /series');
     expect(s.calls.filter((c) => c === 'GET /episode')).toHaveLength(1);
@@ -605,7 +630,7 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
   });
 
   it('asks Seerr which seasons someone waits for: unfinished requests only, every page, and says when it could not', async () => {
-    const input = { db: t.db, arr: stubSonarr([GHOSTS_SHOW]).arr, mediaItemId: itemIds.get(700)!, episodeId: 603, now: NOW };
+    const input = { db: t.db, arr: stubSonarr([GHOSTS_SHOW]).arr, mediaItemId: itemIds.get(700)!, episodeId: 603, now: NOW, clientAddress: SAB };
     const request = (status: number, seasons: number[], over: Partial<SeerrRequest> = {}): SeerrRequest => ({
       id: 1, type: 'tv', status, createdAt: AIRED, media: { tvdbId: 7000, mediaType: 'tv', status: 4 }, requestedBy: { id: 1 }, seasons: seasons.map((seasonNumber) => ({ seasonNumber })), ...over,
     });
@@ -629,7 +654,7 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
     const show: StubShow = { ...GHOSTS_SHOW, episodes: [...GHOSTS_SHOW.episodes, { id: 630, s: 0, e: 1, monitored: true }, { id: 631, s: 0, e: 2 }] };
     const mediaItemId = itemIds.get(700)!;
     const plan = async () => {
-      const p = await planEpisodeFix({ db: t.db, arr: stubSonarr([show]).arr, mediaItemId, episodeId: 603, now: NOW });
+      const p = await planEpisodeFix({ db: t.db, arr: stubSonarr([show]).arr, mediaItemId, episodeId: 603, now: NOW, clientAddress: SAB });
       return { on: p.place.kind === 'spare' ? p.place.episodes.map((e) => e.episodeId) : null, out: p.sparesLeftOut, last: p.diagnosis.evidence.find((e) => e.source === 'earlier_fixes')?.finding };
     };
     expect(await plan()).toEqual({ on: [620], out: {}, last: undefined });
@@ -648,8 +673,8 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
     const show = (spares: StubShow['episodes']): StubShow => ({ ...GHOSTS_SHOW, episodes: [{ id: 601, s: 6, e: 1, file: f }, { id: 602, s: 6, e: 2, file: f }, ...spares] });
     const place = async (spares: StubShow['episodes']) => {
       const arr = stubSonarr([show(spares)]).arr;
-      const p = await planEpisodeFix({ db: t.db, arr, mediaItemId: itemIds.get(700)!, episodeId: 602, now: NOW, seerr: NOBODY });
-      const { filesWithNoPlace, multiEpisodeFilesWithNoPlace } = (await runFixCensus({ arr, now: NOW, seerr: NOBODY })).spares;
+      const p = await planEpisodeFix({ db: t.db, arr, mediaItemId: itemIds.get(700)!, episodeId: 602, now: NOW, clientAddress: SAB, seerr: NOBODY });
+      const { filesWithNoPlace, multiEpisodeFilesWithNoPlace } = (await runFixCensus({ arr, now: NOW, clientAddress: SAB, seerr: NOBODY })).spares;
       return [p.place.kind === 'spare' ? p.place.episodes.map((e) => e.episodeId) : p.place.kind === 'none' ? p.place.why : null, filesWithNoPlace, multiEpisodeFilesWithNoPlace];
     };
     expect(await place([{ id: 620, s: 6, e: 20 }, { id: 630, s: 0, e: 1 }])).toEqual(['this file holds 2 episodes, and no season of the show has 2 spare episodes a run may use', 1, 1]);
@@ -662,7 +687,7 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
     const ask = async (over: Partial<SeerrRequest>, seriesType = 'standard') => {
       const request: SeerrRequest = { id: 1, type: 'tv', status: 2, createdAt: AIRED, media: { tvdbId: 7000, mediaType: 'tv', status: 4 }, requestedBy: { id: 1 }, seasons: [{ seasonNumber: 6 }], ...over };
       const seerr: SeerrRequestReader = { getRequests: async () => ({ pageInfo: { pages: 1, pageSize: 100, page: 1, results: 1 }, results: [request] }) };
-      const p = await planEpisodeFix({ db: t.db, arr: stubSonarr([{ ...show, seriesType }]).arr, mediaItemId: itemIds.get(700)!, episodeId: 603, now: NOW, seerr });
+      const p = await planEpisodeFix({ db: t.db, arr: stubSonarr([{ ...show, seriesType }]).arr, mediaItemId: itemIds.get(700)!, episodeId: 603, now: NOW, clientAddress: SAB, seerr });
       return [p.place.kind, p.couldNotTell.find((c) => c.includes('Seerr'))?.replace(/^.*in Seerr: (.*)\. So an.*$/, '$1')];
     };
     const media = (o: Partial<SeerrRequest['media']>) => ({ media: { mediaType: 'tv', status: 4, ...o } });
@@ -680,7 +705,7 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
 
   it('ignores a file record that no episode has', async () => {
     const arr = stubSonarr([GHOSTS_SHOW], [], [], [{ id: 9900, size: GHOSTS[2]!.size + 10, runTime: '21:12' }]).arr;
-    const plan = await planEpisodeFix({ db: t.db, arr, mediaItemId: itemIds.get(700)!, episodeId: 603, now: NOW });
+    const plan = await planEpisodeFix({ db: t.db, arr, mediaItemId: itemIds.get(700)!, episodeId: 603, now: NOW, clientAddress: SAB });
     // With the leftover counted, S06E03 would have two look-alikes and so none that is believed.
     expect(plan.diagnosis.twins.map((x) => x.episodes)).toEqual(['S06E01']);
   });
@@ -693,7 +718,7 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
       episodes: [...[1, 2, 3, 4].map((n) => ({ id: 950 + n, s: 1, e: n, file: { id: 9950 + n, size: 260_000_000 + n, runTime: '31:00' } })), { id: 959, s: 1, e: 9 }],
     };
     const s = stubSonarr([GHOSTS_SHOW, FULL_SHOW, LENDER, cops]);
-    const census = await runFixCensus({ arr: s.arr, now: NOW, concurrency: 2, seerr: { getRequests: async () => ({ pageInfo: { pages: 0, pageSize: 100, page: 1, results: 0 }, results: [] }) } });
+    const census = await runFixCensus({ arr: s.arr, now: NOW, clientAddress: SAB, concurrency: 2, seerr: { getRequests: async () => ({ pageInfo: { pages: 0, pageSize: 100, page: 1, results: 0 }, results: [] }) } });
     expect(census).toMatchObject({
       seriesRead: 4,
       seriesFailed: [],
@@ -706,7 +731,7 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
     expect(census.twins.pairs).toEqual([{ show: 'Ghosts (US)', seriesId: 700, a: 'S06E03', b: 'S06E01', sizeDifference: 2_408, runtimeSeconds: 1272 }]);
     // E02 and E04 have the same length and sit 5.8 MB apart: outside every bucket.
     expect(census.twins.sameLengthPairsWithin.map((b) => b.pairs)).toEqual([0, 7, 7, 7]);
-    expect((await runFixCensus({ arr: s.arr, now: NOW })).spares).toMatchObject({ seriesWithUsable: 2, seerrRead: false, usableOnlyByCompletingASeason: 0 });
+    expect((await runFixCensus({ arr: s.arr, now: NOW, clientAddress: SAB })).spares).toMatchObject({ seriesWithUsable: 2, seerrRead: false, usableOnlyByCompletingASeason: 0 });
     expect(census.connections).toEqual([{ name: 'Chat', implementation: 'Discord', tagged: false, events: ['onGrab'] }]);
     expect(JSON.stringify(census)).not.toContain('secret');
     expect(s.onlyReads()).toBe(true);

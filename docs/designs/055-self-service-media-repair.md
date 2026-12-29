@@ -1915,13 +1915,36 @@ unchecked.)
 
 **11. One download client, and the job in it.** Sonarr has two SABnzbd clients (read live, 2026-12-29): `SABnzbd`, with no
 tag, and `SABnzbd-Fast`, with the tag `mediarequests`, which 531 of 1,106 shows carry. The app has a key for the first only.
-Without a client in the request, Sonarr sends a tagged show's download to the second, where the engine cannot look.
+Sonarr sends a tagged show's download to the second, where the engine cannot look.
 
-*The grab names the client.* At the start of a run, and again right before the grab, the engine reads Sonarr's download
-clients and takes the one that is switched on, is a SABnzbd, and has the host and port the app reads (`SABNZBD_URL`; the
-cluster's short and long names count as the same host). None, or more than one: nothing is sent and staff are told. The app
-gets no second key. Sonarr's source takes a named client from all that are switched on. It does not look at the show's tags
-there, nor at whether it is avoiding that client after errors. A client that is switched off is an error.
+*Sonarr's own choice, or no download* (coordinator, 2026-12-29). The tags on the shows are the owner's routing. So the engine
+never moves a download to another client because it can read that one. It works out which client Sonarr itself would choose, as
+Sonarr's source does (4.0.20.3012, `DownloadClientProvider`):
+
+1. the clients that are switched on and take Usenet;
+2. of those, the ones that share a tag with the show; when there are none, the ones with no tag;
+3. of those, the lowest priority number. Two with the same number take turns. A client that Sonarr avoids after errors is
+   passed over while another one is left;
+4. an indexer can be set to a client of its own, which comes before 3.
+
+A run goes on only when that gives **exactly one client, and it is the one this app reads**: a SABnzbd at the host and port of
+`SABNZBD_URL` (the cluster's short and long names count as the same host). Then the grab carries that client's id, which only
+pins Sonarr's own choice. Otherwise nothing is sent, and staff read one plain reason. That is the case when:
+
+- Sonarr would choose another client, or has none for this show;
+- two clients have the same priority;
+- Sonarr is avoiding a client and there is more than one to choose from. Which one it avoids can be read only as text in its
+  health check, so any such warning counts;
+- the clients, the indexer or, with more than one to choose from, the health check cannot be read. When Sonarr does not answer
+  at all, a run that has started waits, as everywhere else;
+- the indexer of the release is set to another client.
+
+The press, the plan (`fix-plan`), the start of a run and the last moment before the grab all ask this. A plan for such a show
+runs no search and offers no release. `fix-census` counts the shows and files per answer.
+
+**So a show with the tag `mediarequests` gets no one-press Fix for now: 531 of 1,106 shows (live, 2026-12-29).** Its downloads
+go to `SABnzbd-Fast`, which this app cannot read. Whether the app may read that one too is a later question for the owner. It
+needs a second key. The choice is made apart from the address it is compared with, so a second client can be added there.
 
 *After the grab* Sonarr's record has to name that client, and that client has to list the job within 20 seconds. Otherwise
 nothing we can watch holds the download, and it is taken back.
@@ -2167,10 +2190,12 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | The grab is recorded on the wrong episode, or on none, also after a timeout | The download is removed at once. Next release. Tests: `removes a grab at once that timed out and was recorded on E`; `removes a download at once that Sonarr took but never wrote down, and takes the next release` |
 | Stop, or the deadline, while the outcome of a grab is unknown | The run waits until the grab is found and removed, or until 10 minutes passed in which nothing showed it. Tests: `a stop during a grab waits until the grab is found, and removes it`; `does not end on an unknown grab before 10 minutes in which nothing showed it` |
 | Stop, or the deadline, right after Sonarr started again | The run waits until Sonarr lists the download, and removes it. Tests: `does not end while the download is only out of the queue of a Sonarr that has just started`; `nor when its deadline passed while Sonarr was down` |
-| Sonarr has no SABnzbd at the app's address, or several | Nothing is sent, and staff are told (decision 11). Tests: describe `two download clients (N1)` |
+| Sonarr would use a client this app cannot read, or it is not certain which one | No run starts. A run that is open ends for staff with nothing sent (decision 11). Tests: describe `two download clients (N1)` |
 | The download goes to another client than the one named, or that client does not list it | Nothing here can watch it. It is taken back. The same tests |
 | Sonarr no longer lists a held download, and the client does | The run goes on while it only waits. When it has to go: removed in the client after 10 minutes, and named to staff once if that fails. Tests: describe `a held download that Sonarr does not list any more (N2)` |
+| The client's answers come late, or an older one after a newer one | Nothing is concluded from one answer: a job is gone only when Sonarr and the client both say so, over time. Tests: describe `a download client that answers late` |
 | A download that nothing holds, and Sonarr does not list it or does not answer | Decision 11, within the same pass. Tests: describe `a download that nothing holds (N3)` |
+| The client's clock is behind, or a job finishes in the second of the grab | A minute of slack. A job of the same name that was there right before the grab is known by its id. Test: `takes a download back that is finished ... as the grab, because the client counts whole seconds` |
 | The deadline passes while the switch is off | Before the exchange the run ends. After it, it waits for the switch, and is named to staff once. Tests: describe `a run past its end (N4)` |
 | The show's folder is missing | No scan (decision 13). Tests: describe `the low points of the second review` |
 | A person puts the old file back after the exchange and stops the run | The run ends `stopped`, also while the switch is off, and removes its own copy. Test: `ends as stopped when a person put the old file back after the exchange and asked for a stop` |
@@ -2205,6 +2230,24 @@ failure. In each, the files on disk at the end were read by name and exact size:
 
 Only the retried job that was not seen in time cost the old file, which is the first bypass below. The download jobs of this
 rig finish at once, and its download client is a stub: a real SABnzbd was not part of it.
+
+**With two download clients (runs 018 to 020, 2026-12-29).** A second client stub has the tag `mediarequests`. Both stubs now
+keep the folder of a finished job, count whole seconds and answer Sonarr's page of 60, as SABnzbd's source does. The show has
+no tag unless a row says so. In run 018 it still had the tag, under an earlier rule; what those rows show happens after the grab
+and does not depend on it.
+
+| Scenario | Run | Result |
+|---|---|---|
+| The show gets the tag right before the grab | 020 | The run ends for staff, a new one does not start, the plan names no release. Neither client was sent anything |
+| No tag, both clients up | 019 | Without a client named, Sonarr picks the one the engine reads. The run completes and never uses the other |
+| Our client is down for 11 minutes while the download is held, the other one the whole time | 018 | Never counted as lost. Completed 52 seconds after our client was back |
+| 60 newer finished jobs push ours out of what Sonarr lists, then a Stop | 018 | Removed in the client after 10 minutes, by its id, on the proof of the grab. Its folder stays, as designed |
+| Sonarr dies before it writes our grab down, and the download is finished at once. Away for 210 seconds | 018 | **Failed: the old file was lost.** The client counts whole seconds, so the job seemed to have finished before the grab, and the engine took it for someone else's |
+| The same, with a minute of slack for the client's clock | 019 | The job was removed in the client while Sonarr was away. The next release replaced the file, checked |
+| The same, with Sonarr back at once | 019 | The worker was first. With another timing Sonarr can be first, which is the first bypass below |
+| A pass every 2 minutes, a download of 5 minutes, nothing refreshed by hand | 018 | Completed in the fourth pass |
+| Every answer of the client arrives up to 8 seconds after it was taken, so its two lists do not match | 019 | Completed with one download. A pass took up to 87 seconds |
+| The old file put back by hand, before the delete and after it (OPS-020 section 4) | 019 | Both times back on the episode, at its old path, byte for byte |
 
 **Failures found on the disposable Sonarr (4.0.20.3012, run 009, 2026-12-29).** Each lost a file, or could have. Each has a
 rule above and a test in `packages/domain/__tests__/episode-fix-engine.test.ts`, against a stub Sonarr (`stub-sonarr.ts`)

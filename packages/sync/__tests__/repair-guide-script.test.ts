@@ -548,6 +548,7 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
     place: { kind: 'spare', episodes: [SPARE], alternatives: 1, usable: [SPARE] },
     sparesLeftOut: { would_complete_season: 2 },
     settings,
+    downloadClient: { id: 1, name: 'SABnzbd' },
     couldNotTell: ['Which release it would take: no search was run.'],
   };
 
@@ -561,6 +562,10 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
     expect(text).not.toContain('cannot start');
     expect(formatFixPlan({ ...plan, settings: { ...settings, searchesAfterFailure: true } })).toContain('A Fix cannot start while Sonarr searches again by itself');
     expect(text).toContain('2 would complete season');
+    expect(text).toContain('Downloads with: SABnzbd');
+    const other = formatFixPlan({ ...plan, downloadClient: { why: 'Sonarr sends this show\'s downloads to "Fast", and this app cannot look into that client.' } });
+    expect(other).toContain('A Fix cannot download for this show. Sonarr sends this show\'s downloads to "Fast"');
+    expect(other).not.toContain('Downloads with');
     expect(text).toContain('Could not tell:\n  Which release');
     expect(text).not.toContain('Releases:');
   });
@@ -592,6 +597,7 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
       runtimes: { unknown: 0, sameSecond: 4, lengthSaysNothing: 4 },
       twins: { ignored: 9, manyInShow: ['Cops'], sameLengthPairsWithin: [{ bytes: 0, pairs: 0 }, { bytes: 4_096, pairs: 1 }], closeSizeOtherLength: 0, pairs: [{ show: 'Ghosts (US)', seriesId: 700, a: 'S06E03', b: 'S06E01', sizeDifference: 2408, runtimeSeconds: 1272 }] },
       settings,
+      clients: [{ client: 'SABnzbd', why: null, shows: 3, files: 9 }, { client: null, why: 'Because.', shows: 2, files: 7 }],
       connections: [{ name: 'Chat', implementation: 'Discord', tagged: false, events: ['onGrab'] }],
     };
     const text = formatFixCensus(census);
@@ -602,6 +608,7 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
     expect(formatFixCensus({ ...census, spares: { ...census.spares, seerrRead: false } })).toContain('Seerr was not read');
     expect(text).toContain('files with no place to check a new copy: 4, of which 1 hold several episodes');
     expect(text).toContain('Chat (Discord): onGrab');
+    expect(text).toContain('a Fix may download with SABnzbd: 3 show(s), 9 file(s)\n  no Fix for 2 show(s), 7 file(s): Because.');
     expect(text).toContain('Broken Show: timed out');
   });
 });

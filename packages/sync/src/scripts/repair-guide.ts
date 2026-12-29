@@ -166,6 +166,7 @@ import {
   type EpisodeFixRunRecord,
   episodeFixEngineOn,
   episodeFixNextStep,
+  fixClientAddressFromEnv,
   episodeFixWaitsForSwitch,
   listPausedEpisodeFixRuns,
   listEpisodeFixRuns,
@@ -974,6 +975,8 @@ export function formatFixPlan(plan: EpisodeFixPlan): string {
   for (const b of d.before) lines.push(`First: ${b}`);
   if (d.wrongContent) lines.push('The new copy must be named for this episode.');
   if (d.needsLanguages.length > 0) lines.push(`The new copy must have one of: ${d.needsLanguages.map(audioLanguageName).join(', ')}`);
+  const c = plan.downloadClient;
+  lines.push('why' in c ? `A Fix cannot download for this show. ${c.why} It would go to staff.` : `Downloads with: ${c.name}, Sonarr's own choice for this show, which this app reads`);
   lines.push('', 'Evidence:');
   for (const e of d.evidence) lines.push(`  ${e.source}: ${e.finding}. Shows: ${e.proves}.`);
 
@@ -1073,6 +1076,8 @@ export function formatFixCensus(c: FixCensus): string {
     ...c.twins.pairs.map((t) => `  ${t.show}: ${t.a} and ${t.b}, ${t.sizeDifference} bytes apart, ${t.runtimeSeconds} seconds`),
     '',
     `Sonarr: recycle bin ${c.settings.recycleBinSet ? 'set' : 'not set'}, media info ${c.settings.mediaInfoOn ? 'on' : 'off or unknown'}, unmonitor deleted episodes ${c.settings.unmonitorsDeleted ? 'on' : 'off or unknown'}, hard links ${c.settings.hardlinksOn ? 'on' : 'off or unknown'}, search again after a failure ${c.settings.searchesAfterFailure ? 'on' : 'off'}`,
+    'Download clients (Sonarr\'s own choice for each show, by its tags)',
+    ...c.clients.map((r) => (r.why === null ? `  a Fix may download with ${r.client}: ${r.shows} show(s), ${r.files} file(s)` : `  no Fix for ${r.shows} show(s), ${r.files} file(s): ${r.why}`)),
     'Connections',
     ...(c.connections.length === 0 ? ['  none'] : c.connections.map((n) => `  ${n.name} (${n.implementation}${n.tagged ? ', only tagged shows' : ''}): ${n.events.join(', ') || 'no events'}`)),
   ];
@@ -1180,6 +1185,7 @@ async function main(): Promise<number> {
     const report = await runFixCensus({
       arr: arrClientBundleFromEnv(),
       seerr: seerrIssueReaderFromEnv(),
+      clientAddress: fixClientAddressFromEnv(),
       concurrency: args.concurrency,
       onProgress: (done, total) => {
         if (done % 100 === 0 || done === total) console.error(`repair-guide: ${done} of ${total} shows read`);
@@ -1604,13 +1610,13 @@ async function main(): Promise<number> {
   }
 
   if (args.command === 'fix-start') {
-    const started = await startEpisodeFix({ db, arr, mediaItemId: item.id, episodeId: scope.targetChildId!, requesterId: null });
+    const started = await startEpisodeFix({ db, arr, mediaItemId: item.id, episodeId: scope.targetChildId!, requesterId: null, clientAddress: fixClientAddressFromEnv() });
     console.log(`${started.joined ? 'This episode already has an open run' : 'Started'}: ${started.runId}\nNothing has changed yet. The sync mode episode-fix does the work; watch it with fix-show --run ${started.runId}`);
     return 0;
   }
 
   if (args.command === 'fix-plan') {
-    const plan = await planEpisodeFix({ db, arr, seerr: seerrIssueReaderFromEnv(), mediaItemId: item.id, episodeId: scope.targetChildId!, search: args.search });
+    const plan = await planEpisodeFix({ db, arr, seerr: seerrIssueReaderFromEnv(), mediaItemId: item.id, episodeId: scope.targetChildId!, clientAddress: fixClientAddressFromEnv(), search: args.search });
     // The offer is what a grab would send; its guid can carry an indexer's own link.
     console.log(args.json ? JSON.stringify(plan, (key, value) => (key === 'offer' ? undefined : value), 2) : formatFixPlan(plan));
     return 0;

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { assertSabnzbdEnv } from '@hnet/downloads';
 import { SabnzbdWriteClient } from '@hnet/downloads/write';
 import { arrClientBundleFromEnv } from './arr-clients';
+import { fixClientAddress } from './episode-fix-client';
 import type { EpisodeFixEngineDeps, FixDownloadClient } from './episode-fix-engine';
 import { seerrIssueReaderFromEnv } from './seerr-issues';
 
@@ -13,9 +14,8 @@ import { seerrIssueReaderFromEnv } from './seerr-issues';
  * the removal of the run's own job, which the engine alone decides on and records (D-16 decision 11).
  */
 export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'listHistory' | 'removeJob'>, baseUrl: string): FixDownloadClient {
-  const url = new URL(baseUrl);
   return {
-    address: { host: url.hostname, port: Number(url.port) || (url.protocol === 'https:' ? 443 : 80) },
+    address: fixClientAddress(baseUrl),
     remove: (id) => sab.removeJob(id),
     async jobs() {
       // The queue first: a job that finishes between the two reads is then seen twice, never missed.
