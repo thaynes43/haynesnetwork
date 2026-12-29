@@ -29,13 +29,13 @@ function decodeURIComponentSafe(value: string): string {
 
 /**
  * Replace every occurrence of each secret in `text` with `[redacted]` (OP1539 — the value-based
- * second line behind redactUrl, for a response body that might echo a credential back). Secrets
- * shorter than 4 characters are skipped so a short value can't blank out ordinary words.
+ * second line behind redactUrl, for a response body or a fetch error that might echo a credential
+ * back). Every non-empty secret is scrubbed, however short: over-redacting an error beats leaking.
  */
 export function redactSecrets(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const secret of secrets) {
-    if (secret.length < 4) continue;
+    if (!secret) continue;
     out = out.split(secret).join('[redacted]');
     const encoded = encodeURIComponent(secret);
     if (encoded !== secret) out = out.split(encoded).join('[redacted]');
@@ -51,11 +51,21 @@ export class BooksError extends Error {
   }
 }
 
-/** assertBooksEnv failed — names the missing variables, never their values. */
+/** assertBooksEnv failed — names the missing (or, OP1539, malformed) variables, never their values. */
 export class BooksConfigError extends BooksError {
   readonly code = 'BOOKS_CONFIG_MISSING' as const;
-  constructor(readonly missing: readonly string[]) {
-    super(`missing required books environment variables: ${missing.join(', ')}`);
+  constructor(
+    readonly missing: readonly string[],
+    readonly invalid: readonly string[] = [],
+  ) {
+    super(
+      [
+        missing.length > 0 ? `missing required books environment variables: ${missing.join(', ')}` : '',
+        invalid.length > 0 ? `invalid books environment variables: ${invalid.join(', ')}` : '',
+      ]
+        .filter(Boolean)
+        .join('; '),
+    );
   }
 }
 

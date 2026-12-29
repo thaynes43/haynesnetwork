@@ -639,7 +639,7 @@ async function loadExistingKavitaEnrichment(
           : r.metadataSyncedAt,
       // OP1539 — Kavita 0.9.2 lists no cover file name; the stored ref is kept (kavitaCoverRef).
       coverRef: r.coverRef,
-      // OP1539 — a held library missing from the listing keeps Kavita from tombstoning (fetchBooksSnapshot).
+      // OP1539 — a held library missing from the listing keeps its rows (fetchBooksSnapshot protectedLibraries).
       libraryId: r.libraryId,
     });
   }
@@ -1520,6 +1520,7 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
         db,
         rows: snapshot.rows,
         syncedSources: snapshot.syncedSources,
+        protectedLibraries: snapshot.protectedLibraries,
         now: options.now,
       });
       booksSync = { ...report, syncedSources: snapshot.syncedSources };
@@ -1546,6 +1547,7 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
         tombstoned: report.tombstoned,
         byKind: report.byKind,
         syncedSources: snapshot.syncedSources,
+        protectedLibraries: snapshot.protectedLibraries,
       });
       if (snapshot.syncedSources.length === 0) {
         booksSyncError = 'books-sync: neither Kavita nor Audiobookshelf could be fully read';

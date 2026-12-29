@@ -35,7 +35,7 @@ import {
 } from './schemas';
 import { z } from 'zod';
 import type { KavitaAuth } from './config';
-import { BooksAuthError, BooksHttpError } from './errors';
+import { BooksAuthError, BooksHttpError, redactSecrets } from './errors';
 import { parseJson, rawFetch } from './http';
 
 export interface BooksClientOptions {
@@ -200,7 +200,11 @@ export class KavitaClient {
    */
   private async authed(method: 'GET' | 'POST', path: string, body?: unknown): Promise<Response> {
     const url = `${this.baseUrl}${path}`;
-    const doFetch = (authHeader: Record<string, string>, redact: readonly string[]): Promise<Response> =>
+    const doFetch = (
+      authHeader: Record<string, string>,
+      redact: readonly string[],
+      redirect?: RequestRedirect,
+    ): Promise<Response> =>
       rawFetch(url, {
         method,
         headers: {
@@ -213,12 +217,14 @@ export class KavitaClient {
         timeoutMs: this.opts.timeoutMs,
         fetchImpl: this.opts.fetchImpl,
         redact,
+        ...(redirect ? { redirect } : {}),
       });
 
     const auth = this.opts.auth;
     if (auth.kind === 'apiKey') {
       try {
-        return await doFetch({ [KAVITA_API_KEY_HEADER]: auth.apiKey }, [auth.apiKey]);
+        // `manual`: the custom key header must never follow a redirect to another origin.
+        return await doFetch({ [KAVITA_API_KEY_HEADER]: auth.apiKey }, [auth.apiKey], 'manual');
       } catch (error) {
         if (error instanceof BooksHttpError && error.status === 401) throw this.keyRefused(method, path);
         throw error;
@@ -363,7 +369,7 @@ export class KavitaClient {
    *
    * OP1539 — where the credential comes from: on the KEY path it is the configured `KAVITA_API_KEY`, in
    * the `x-api-key` header (0.9.2's series-cover is a normal `[Authorize]` + `[SeriesAccess]` endpoint),
-   * never in the URL, and a 401 is not retried (the key itself was refused). On the PASSWORD path it is
+   * never in the URL, never sent on through a redirect, and a 401 is not retried (the key was refused). On the PASSWORD path it is
    * the `apiKey` the login answer carries, in the `?apiKey=` query as before (pre-0.9.2 Kavita reads it
    * there), and a 401 renews the shared session once.
    */
@@ -372,10 +378,18 @@ export class KavitaClient {
     const coverUrl = `${this.baseUrl}/api/Image/series-cover?seriesId=${encodeURIComponent(seriesId)}`;
     const auth = this.opts.auth;
     if (auth.kind === 'apiKey') {
-      return fetchImpl(coverUrl, {
-        headers: { [KAVITA_API_KEY_HEADER]: auth.apiKey, Accept: 'image/*' },
-        signal: AbortSignal.timeout(10_000),
-      });
+      // `manual`: a 3xx comes back as is (→ the fallback tile) and the key header never follows it.
+      try {
+        return await fetchImpl(coverUrl, {
+          headers: { [KAVITA_API_KEY_HEADER]: auth.apiKey, Accept: 'image/*' },
+          signal: AbortSignal.timeout(10_000),
+          redirect: 'manual',
+        });
+      } catch (error) {
+        throw error instanceof Error && error.message.includes(auth.apiKey)
+          ? new Error(redactSecrets(error.message, [auth.apiKey]))
+          : error;
+      }
     }
     const attempt = (session: KavitaSession): Promise<Response> =>
       fetchImpl(`${coverUrl}&apiKey=${encodeURIComponent(session.apiKey)}`, {

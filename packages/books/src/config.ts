@@ -57,6 +57,18 @@ export interface BooksEnvConfig {
 }
 
 /**
+ * OP1539 — the shape Kavita itself accepts (v0.9.2 `AuthKeyHelper.IsValidAuthKey`: 8 to 32 ASCII letters
+ * and digits, or a pre-0.8.9 GUID). Checked up front so a pasted key with a stray line break or space
+ * fails as config, naming the variable, instead of as a fetch error that could quote the header value.
+ */
+export function isKavitaAuthKeyShape(key: string): boolean {
+  return (
+    /^[A-Za-z0-9]{8,32}$/.test(key) ||
+    /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(key)
+  );
+}
+
+/**
  * Read `KAVITA_URL` + `KAVITA_API_KEY` (or `KAVITA_USERNAME`/`KAVITA_PASSWORD`) and the AUDIOBOOKSHELF_*
  * variables from `env`. URLs + usernames default. Kavita: a set `KAVITA_API_KEY` wins and the password
  * is then ignored; only a password keeps the password sign-in; neither is missing. A missing credential
@@ -67,14 +79,18 @@ export function assertBooksEnv(
   env: Record<string, string | undefined> = process.env,
 ): BooksEnvConfig {
   const missing: string[] = [];
+  const invalid: string[] = [];
 
   const kavitaApiKey = env.KAVITA_API_KEY?.trim() ?? '';
   const kavitaPassword = env.KAVITA_PASSWORD?.trim() ?? '';
   if (!kavitaApiKey && !kavitaPassword) missing.push('KAVITA_API_KEY (or KAVITA_PASSWORD)');
+  if (kavitaApiKey && !isKavitaAuthKeyShape(kavitaApiKey)) {
+    invalid.push('KAVITA_API_KEY (a Kavita auth key is 8 to 32 letters and digits, or a GUID)');
+  }
   const absPassword = env.AUDIOBOOKSHELF_PASSWORD?.trim() ?? '';
   if (!absPassword) missing.push('AUDIOBOOKSHELF_PASSWORD');
 
-  if (missing.length > 0) throw new BooksConfigError(missing);
+  if (missing.length > 0 || invalid.length > 0) throw new BooksConfigError(missing, invalid);
 
   const kavitaAuth: KavitaAuth = kavitaApiKey
     ? { kind: 'apiKey', apiKey: kavitaApiKey }

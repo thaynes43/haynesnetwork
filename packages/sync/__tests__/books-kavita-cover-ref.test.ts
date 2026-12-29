@@ -63,7 +63,7 @@ describe('fetchBooksSnapshot — a 0.9.2 series list keeps the stored cover refs
   });
 });
 
-describe('fetchBooksSnapshot — a sign-in that sees fewer Kavita libraries never tombstones (OP1539)', () => {
+describe('fetchBooksSnapshot — a sign-in that sees fewer Kavita libraries never tombstones them (OP1539)', () => {
   function bundleWith(libraries: Array<{ id: number; name: string; type: number }>): BooksSyncBundle {
     return {
       kavitaPublicUrl: 'https://kavita.example',
@@ -87,14 +87,15 @@ describe('fetchBooksSnapshot — a sign-in that sees fewer Kavita libraries neve
     ['200', { sourceUpdatedAt: null, metadataSyncedAt: null, data, libraryId: '2' }],
   ]);
 
-  it('a held library missing from the listing → Kavita not in syncedSources, rows still upsert, an error is logged', async () => {
+  it('a held library missing from the listing → its rows are protected, Kavita still synced, an error is logged', async () => {
     const errors: string[] = [];
     const logger: SyncLogger = { info: () => {}, warn: () => {}, error: (msg) => void errors.push(msg) };
     const snap = await fetchBooksSnapshot(bundleWith([{ id: 1, name: 'Books', type: 2 }]), logger, {
       existingKavita: existing,
       metadataRefreshCap: 0,
     });
-    expect(snap.syncedSources).not.toContain('kavita');
+    expect(snap.syncedSources).toContain('kavita');
+    expect(snap.protectedLibraries).toEqual([{ source: 'kavita', libraryId: '2' }]);
     expect(snap.rows.map((r) => r.externalId)).toEqual(['100']);
     expect(errors.some((m) => m.includes('missing from the listing'))).toBe(true);
   });
@@ -105,7 +106,7 @@ describe('fetchBooksSnapshot — a sign-in that sees fewer Kavita libraries neve
       undefined,
       { existingKavita: existing, metadataRefreshCap: 0 },
     );
-    expect(snap.syncedSources).not.toContain('kavita');
+    expect(snap.protectedLibraries).toEqual([{ source: 'kavita', libraryId: '2' }]);
   });
 
   it('every held library listed → Kavita complete as before', async () => {
@@ -115,5 +116,6 @@ describe('fetchBooksSnapshot — a sign-in that sees fewer Kavita libraries neve
       { existingKavita: existing, metadataRefreshCap: 0 },
     );
     expect(snap.syncedSources).toContain('kavita');
+    expect(snap.protectedLibraries).toEqual([]);
   });
 });

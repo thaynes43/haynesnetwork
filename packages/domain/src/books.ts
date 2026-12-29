@@ -5,7 +5,7 @@
 // = Kavita/ABS), so no per-row audit event; the no-direct-state-writes guard forbids any other module
 // from touching the table. READ-ONLY against the book servers — this writer never calls them.
 import { booksItems, type BooksMediaKind, type BooksSource, type DbClient } from '@hnet/db';
-import { and, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, inArray, isNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 import { inTransaction } from './db-client';
 
 /**
@@ -100,6 +100,12 @@ export interface SyncBooksInput {
    * (e.g. Kavita OK, ABS unreachable) never wrongly tombstones the source it couldn't read.
    */
   syncedSources: readonly BooksSource[];
+  /**
+   * OP1539 — libraries of a synced source whose rows are KEPT this run (never tombstoned): a library the
+   * mirror holds rows for that the source's listing no longer showed (e.g. a Kavita key of an account
+   * that cannot see it). The rest of the source tombstones as usual.
+   */
+  protectedLibraries?: readonly { source: BooksSource; libraryId: string }[];
   now?: Date;
 }
 
@@ -202,8 +208,16 @@ export async function syncBooks(input: SyncBooksInput): Promise<SyncBooksReport>
         });
     }
 
-    // Tombstone rows of a fully-synced source that were not upserted this run.
+    // Tombstone rows of a fully-synced source that were not upserted this run, except the rows of a
+    // protected library (OP1539: a held library the listing did not show).
     if (input.syncedSources.length > 0) {
+      const protectedBySource = new Map<BooksSource, string[]>();
+      for (const p of input.protectedLibraries ?? []) {
+        protectedBySource.set(p.source, [...(protectedBySource.get(p.source) ?? []), p.libraryId]);
+      }
+      const keepProtected = [...protectedBySource].map(([source, libraryIds]) =>
+        or(ne(booksItems.source, source), notInArray(booksItems.libraryId, libraryIds)),
+      );
       const result = await tx
         .update(booksItems)
         .set({ deletedAt: runStart, updatedAt: runStart })
@@ -212,6 +226,7 @@ export async function syncBooks(input: SyncBooksInput): Promise<SyncBooksReport>
             inArray(booksItems.source, [...input.syncedSources]),
             lt(booksItems.lastSeenAt, runStart),
             isNull(booksItems.deletedAt),
+            ...keepProtected,
           ),
         )
         .returning({ id: booksItems.id });

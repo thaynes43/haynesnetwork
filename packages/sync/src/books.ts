@@ -26,6 +26,11 @@ export interface BooksSnapshot {
   rows: BooksItemInput[];
   /** Sources whose snapshot is COMPLETE (all libraries paged without error) — tombstoning scope. */
   syncedSources: BooksSource[];
+  /**
+   * OP1539 — libraries whose rows syncBooks keeps this run (never tombstoned): a Kavita library the mirror
+   * holds rows for that the listing did not show as a Books or Comics library.
+   */
+  protectedLibraries: { source: BooksSource; libraryId: string }[];
   counts: { kavitaSeries: number; absItems: number };
 }
 
@@ -342,7 +347,7 @@ export interface ExistingKavitaEnrichment {
   heldBooksSyncedAt?: Date | null;
   /** OP1539 — the row's `cover_ref`, kept when Kavita 0.9.2 lists only `hasCoverImage` (kavitaCoverRef). */
   coverRef?: string | null;
-  /** OP1539 — the row's Kavita library id: a held library missing from the listing blocks tombstoning. */
+  /** OP1539 — the row's Kavita library id: a held library missing from the listing keeps its rows. */
   libraryId?: string;
 }
 
@@ -443,6 +448,7 @@ export async function fetchBooksSnapshot(
 ): Promise<BooksSnapshot> {
   const rows: BooksItemInput[] = [];
   const syncedSources: BooksSource[] = [];
+  const protectedLibraries: { source: BooksSource; libraryId: string }[] = [];
   const now = options.now ?? new Date();
   const existingKavita = options.existingKavita;
   let kavitaSeries = 0;
@@ -458,8 +464,9 @@ export async function fetchBooksSnapshot(
     // OP1539 — a library the mirror holds live rows for that the listing no longer shows (as a Books or
     // Comics library) means this sign-in sees LESS than the mirror was built from — e.g. a key of an
     // account without that library. Its rows would all tombstone, and format pairing / the shelf sync
-    // would then ask LazyLibrarian or Kapowarr for books the household holds. So Kavita is not complete
-    // this run (rows still upsert, nothing of Kavita tombstones) until the listing shows them again.
+    // would then ask LazyLibrarian or Kapowarr for books the household holds. So that library's rows are
+    // PROTECTED this run (kept, never tombstoned) until the listing shows it again; every other library
+    // syncs and tombstones as usual.
     const listed = new Set(libs.filter((l) => kavitaLibraryKind(l.type)).map((l) => String(l.id)));
     const missingHeld = [
       ...new Set(
@@ -469,9 +476,9 @@ export async function fetchBooksSnapshot(
       ),
     ].sort();
     if (missingHeld.length > 0) {
-      kavitaComplete = false;
+      for (const libraryId of missingHeld) protectedLibraries.push({ source: 'kavita', libraryId });
       logger.error(
-        'books-sync: kavita libraries the mirror holds are missing from the listing; Kavita is not tombstoned this run',
+        'books-sync: kavita libraries the mirror holds are missing from the listing; their rows are kept, not tombstoned',
         { libraryIds: missingHeld },
       );
     }
@@ -680,5 +687,5 @@ export async function fetchBooksSnapshot(
     kavitaHeldRead,
     absItems,
   });
-  return { rows, syncedSources, counts: { kavitaSeries, absItems } };
+  return { rows, syncedSources, protectedLibraries, counts: { kavitaSeries, absItems } };
 }

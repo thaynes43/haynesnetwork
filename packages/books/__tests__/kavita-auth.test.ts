@@ -27,6 +27,7 @@ interface Call {
   url: URL;
   headers: Headers;
   body: string | undefined;
+  redirect: RequestRedirect | undefined;
 }
 
 type Reply = { status?: number; body?: unknown; headers?: Record<string, string> };
@@ -40,6 +41,7 @@ function stub(reply: (call: Call) => Reply | Promise<Reply> = () => ({ body: [] 
       url: new URL(String(input)),
       headers: new Headers(init.headers),
       body: typeof init.body === 'string' ? init.body : undefined,
+      redirect: init.redirect,
     };
     calls.push(call);
     const r = await reply(call);
@@ -123,6 +125,30 @@ describe('assertBooksEnv — the Kavita credential (OP1539)', () => {
     }
   });
 
+  it('a malformed key (stray line break, space, wrong length) fails as config, naming the variable, never the value', () => {
+    for (const bad of ['abcd\nefgh1234', 'abcd efgh1234', 'short1', 'x'.repeat(33), 'key-with-dash1']) {
+      const error = (() => {
+        try {
+          assertBooksEnv({ AUDIOBOOKSHELF_PASSWORD: 'abs-pass', KAVITA_API_KEY: bad });
+        } catch (e) {
+          return e;
+        }
+        throw new Error(`expected BooksConfigError for ${JSON.stringify(bad)}`);
+      })();
+      expect(error).toBeInstanceOf(BooksConfigError);
+      expect((error as BooksConfigError).missing).toEqual([]);
+      expect((error as BooksConfigError).invalid[0]).toContain('KAVITA_API_KEY');
+      expect(errorText(error)).not.toContain(bad);
+    }
+    // Kavita's own shapes pass: 8 to 32 letters and digits, or a pre-0.8.9 GUID.
+    for (const good of ['abcd1234', KEY, '3f2504e0-4f89-41d3-9a0c-0305e82c3301']) {
+      expect(assertBooksEnv({ AUDIOBOOKSHELF_PASSWORD: 'p', KAVITA_API_KEY: good }).kavita.auth).toEqual({
+        kind: 'apiKey',
+        apiKey: good,
+      });
+    }
+  });
+
   it('neither Kavita credential nor the ABS password → both named in the one error', () => {
     expect(() => assertBooksEnv({})).toThrow(
       'missing required books environment variables: KAVITA_API_KEY (or KAVITA_PASSWORD), AUDIOBOOKSHELF_PASSWORD',
@@ -172,6 +198,8 @@ describe('KavitaClient — key path (OP1539)', () => {
       expect(call.url.href).not.toContain(KEY);
       expect(call.url.searchParams.has('apiKey')).toBe(false);
       expect(call.body ?? '').not.toContain(KEY);
+      // A custom header survives a cross-origin redirect in fetch, so the key path never follows one.
+      expect(call.redirect).toBe('manual');
     }
     // No password sign-in and no Plugin/authenticate exchange: the header IS the sign-in.
     expect(calls.some((c) => c.url.pathname.startsWith('/api/Account'))).toBe(false);
@@ -219,6 +247,18 @@ describe('KavitaClient — key path (OP1539)', () => {
     expect(httpError).toBeInstanceOf(BooksHttpError);
     expect((httpError as BooksHttpError).bodySnippet).toContain('[redacted]');
     expect(errorText(httpError)).not.toContain(KEY);
+  });
+
+  it('a fetch failure that quotes the key (undici quotes a bad header value) is scrubbed, API call and cover alike', async () => {
+    const fetchImpl = (async () => {
+      throw new TypeError(`Headers.append: "${KEY}" is an invalid header value.`);
+    }) as typeof fetch;
+    const client = keyClient(fetchImpl);
+    const apiError = await caught(client.listLibraries());
+    expect((apiError as Error).message).toContain('invalid header value');
+    expect(errorText(apiError)).not.toContain(KEY);
+    const coverError = await caught(client.fetchSeriesCover('1'));
+    expect(errorText(coverError)).not.toContain(KEY);
   });
 
   it('a refused key on the cover → the raw 401 back (the proxy shows the fallback tile), one call, key only in the header', async () => {
@@ -347,6 +387,7 @@ describe('error redaction (OP1539)', () => {
     expect(error).toBeInstanceOf(BooksHttpError);
     expect(errorText(error)).not.toContain(secret);
     expect(errorText(error)).not.toContain(encodeURIComponent(secret));
-    expect(redactSecrets('abc', ['ab'])).toBe('abc'); // too short to scrub safely
+    expect(redactSecrets('abc', ['ab'])).toBe('[redacted]c'); // a short secret is scrubbed too
+    expect(redactSecrets('abc', [''])).toBe('abc'); // an empty one is a no-op
   });
 });

@@ -123,7 +123,11 @@ and the `sync_runs.run_kind` CHECK (`+books-sync`, parity only), and seeds the t
 > - **No credential leaks.** The key never rides in a URL, a log line, an error, the database or the browser. Every
 >   error that prints a URL (`BooksHttpError`, `BooksTimeoutError`, `BooksParseError`) redacts credential-named query
 >   values at construction (`redactUrl`: `apiKey`, `token`, `password`, …), and the client scrubs its key (and the
->   password, token and cover apiKey on the password path) from any response body an error quotes.
+>   password, token and cover apiKey on the password path) from any response body or fetch failure an error quotes.
+>   `assertBooksEnv` refuses a key that is not Kavita's own shape (8 to 32 letters and digits, or a GUID), naming the
+>   variable, so a pasted line break fails as config. The key path fetches with `redirect: 'manual'`: fetch drops only
+>   `Authorization` on a cross-origin redirect, so the `x-api-key` header never follows one (a 3xx is an HTTP error,
+>   or the fallback tile for a cover).
 >
 > Env contract: `KAVITA_API_KEY` set → the key path, and `KAVITA_USERNAME`/`KAVITA_PASSWORD` are not even
 > carried (the `KavitaAuth` union); only `KAVITA_PASSWORD` → the password path; neither → the one
@@ -232,12 +236,13 @@ carry-forward, backfill, failure, comics) and end to end through `runSync` in `b
 >   new to the mirror gets `series<id>`; false is null. The change-gate does not read `cover_ref`, so this adds no
 >   per-series calls. 0.9.2 carries no cover version, so a cover replaced in place keeps its URL (and the browser copy,
 >   up to its `max-age`) until the flag flips.
-> - **A narrower sign-in never tombstones.** A Kavita library the mirror holds live rows for that the listing no longer
->   shows as a Books or Comics library keeps Kavita out of `syncedSources` for that run (rows still upsert, no Kavita row
->   tombstones) and logs `books-sync: kavita libraries the mirror holds are missing from the listing`. A key of an
->   account that sees fewer libraries than `hnetadmin` would otherwise tombstone every row of the unseen libraries, and
->   format pairing and the shelf sync would then ask LazyLibrarian or Kapowarr for books the household holds. After a
->   library is deliberately removed from Kavita, the error repeats every run until its rows are dealt with (Q-05).
+> - **A narrower sign-in never tombstones what it cannot see.** A Kavita library the mirror holds live rows for that the
+>   listing no longer shows as a Books or Comics library is a **protected library** for that run: `syncBooks` keeps its
+>   rows (`protectedLibraries`, never tombstoned), every other library syncs and tombstones as usual, and the run logs
+>   `books-sync: kavita libraries the mirror holds are missing from the listing`. A key of an account that sees fewer
+>   libraries than `hnetadmin` would otherwise tombstone every row of the unseen libraries, and format pairing and the
+>   shelf sync would then ask LazyLibrarian or Kapowarr for books the household holds. After a library is deliberately
+>   removed from Kavita, its rows stay and the error repeats every run until they are dealt with (Q-05).
 > - **What the first good run sets off** (books-sync itself is DB only: upserts, revives, and tombstones the series
 >   Kavita no longer lists; no audit rows, no notification). Downstream, in their own hourly modes, it is the ordinary
 >   behaviour that the ten days held back: `format-pairing` pairs the new ebooks and, by the estate-wide pairing rule
@@ -405,9 +410,9 @@ authenticates from it). Read-only against both servers.
   is unit-proven; the chip UI is a deferred follow-up) — mostly relevant to Audiobooks (Kavita carries no
   series genres).
 - **Q-05 (a deliberately removed Kavita library, OP1539):** the missing-library guard (D-03 amendment
-  2026-12-29) keeps Kavita from tombstoning while a library that holds mirror rows is gone from the listing. When
-  staff remove a Kavita library on purpose, how its rows should leave the mirror (a staff step that tombstones that
-  library's rows, or an allow-list setting) is open; until then the guard logs an error each run and those rows stay.
+  2026-12-29) keeps the rows of a library that holds mirror rows and is gone from the listing. When staff remove a
+  Kavita library on purpose, how its rows should leave the mirror (a staff step that tombstones that library's rows,
+  or an allow-list setting) is open; until then the guard logs an error each run and those rows stay live.
 
 ## Amendment: 2026-10-07, one Kavita series per book (issue #825, ADR-105)
 
