@@ -121,6 +121,13 @@ export interface PlanEpisodeFixInput {
   now?: Date;
 }
 
+/** The queue also lists releases Sonarr accepted and has not sent to the downloader (its pending releases). */
+function heldBySonarr(status: string | null | undefined): { held?: 'delay' | 'no_downloader' } {
+  const s = (status ?? '').toLowerCase();
+  if (s === 'downloadclientunavailable') return { held: 'no_downloader' };
+  return s === 'delay' || s === 'fallback' ? { held: 'delay' } : {};
+}
+
 const needsNewFile = (d: FixDiagnosis) => d.remedy === 'replace' || d.remedy === 'get_a_copy';
 
 /** D-16 step 1 — what one press of Fix on this episode would do. Reads only. */
@@ -216,6 +223,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
       episodeId: r.episodeId ?? (r.seasonNumber == null || seasons.has(r.seasonNumber) ? slot[0]!.id : null),
       title: r.title ?? null,
       state: queueRecordState(r),
+      ...heldBySonarr(r.status),
     })),
     runningSearches,
     recentFixes: recent.map((r) => ({ reason: r.reason, status: r.status, at: r.createdAt.toISOString() })),

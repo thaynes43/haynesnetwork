@@ -270,7 +270,8 @@ export interface FixDiagnosisInput {
   files: readonly FixPlanFile[];
   /** The episode Fix was pressed on. */
   episodeId: number;
-  queue: ReadonlyArray<{ episodeId: number | null; title: string | null; state: 'on_its_way' | 'stuck' | 'failed' }>;
+  /** `held`: accepted by Sonarr and not sent to the downloader yet, which its searches count as 0 downloaded. */
+  queue: ReadonlyArray<{ episodeId: number | null; title: string | null; state: 'on_its_way' | 'stuck' | 'failed'; held?: 'delay' | 'no_downloader' }>;
   /** Running or queued Sonarr searches that could take this episode. */
   runningSearches: readonly string[];
   /** Fix Requests on this episode in the last 30 days, newest first. */
@@ -316,7 +317,7 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
   const queued = input.queue.filter((q) => q.episodeId !== null && slotIds.has(q.episodeId));
   const coming = queued.find((q) => q.state === 'on_its_way');
   if (coming) {
-    evidence.push({ source: 'queue', finding: `downloading now: ${coming.title ?? 'unnamed'}`, proves: 'a copy is already coming' });
+    evidence.push({ source: 'queue', finding: `${coming.held === 'no_downloader' ? 'waiting in Sonarr until the downloader answers' : coming.held === 'delay' ? 'waiting in Sonarr for its set delay' : 'downloading now'}: ${coming.title ?? 'unnamed'}`, proves: 'a copy is already coming' });
     return done('on_its_way', 'wait');
   }
   const stuck = queued.find((q) => q.state === 'stuck');

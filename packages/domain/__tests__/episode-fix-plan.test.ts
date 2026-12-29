@@ -464,6 +464,11 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
     const input = { db: t.db, mediaItemId: itemIds.get(700)!, episodeId: 603, now: NOW };
     const coming = await planEpisodeFix({ ...input, arr: stubSonarr([GHOSTS_SHOW], [], [record]).arr });
     expect(coming).toMatchObject({ diagnosis: { cause: 'on_its_way', remedy: 'wait' }, place: { kind: 'not_needed' } });
+    // A release Sonarr holds because the downloader is unreachable has no tracked download; its search said 0 downloaded.
+    const pending = { id: 2, seriesId: 700, episodeId: 603, seasonNumber: 6, title: 'Ghosts.S06E03', status: 'downloadClientUnavailable' };
+    const held = await planEpisodeFix({ ...input, search: true, arr: stubSonarr([GHOSTS_SHOW], [], [pending]).arr });
+    expect(held).toMatchObject({ diagnosis: { cause: 'on_its_way', remedy: 'wait' }, releases: null });
+    expect(held.diagnosis.evidence[0]!.finding).toBe('waiting in Sonarr until the downloader answers: Ghosts.S06E03');
     const stuck = { ...record, status: 'completed', trackedDownloadState: 'importBlocked', trackedDownloadStatus: 'warning' };
     const plan = await planEpisodeFix({ ...input, arr: stubSonarr([GHOSTS_SHOW], [], [stuck]).arr });
     expect(plan.diagnosis.before).toHaveLength(1);
