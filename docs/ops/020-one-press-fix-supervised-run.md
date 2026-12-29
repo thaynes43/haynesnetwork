@@ -1,6 +1,6 @@
 # OPS-020: One-press Fix, one episode under supervision
 
-- **Status:** Draft (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). Not run on the live Sonarr yet.
+- **Status:** Draft (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added; the copy commands and the needed image corrected after the first live run). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). The first live run, on v0.133.1, was stopped before another grab; the old file was not touched. No live run has been completed yet.
 - **Scope:** the first live replacements, one episode at a time, with a person watching each step. No schedule and no button uses this.
 - **Normative basis:** ADR-130, DESIGN-055 D-16.
 - **Repos:** this app. The Sonarr and SABnzbd settings live in those apps.
@@ -16,7 +16,8 @@ in the engine's commands.
 **What needs the owner's yes.** Reading (steps 1 to 6) does not. The switch, the start, the safe copy, every step of the run
 and every way to put the file back do. One yes covers one named episode.
 
-The image that runs must already have this engine. In an older one `fix-show` is not a known command.
+The image that runs must be **newer than v0.133.1**. That one and v0.133.0 have this engine, but cannot remove a job in SABnzbd
+themselves: they refuse the job ids of SABnzbd 5. In an image without the engine `fix-show` is not a known command.
 
 1. **Time.** Keep clear of 04:30 and 04:40 ET: scheduled jobs work on the same shows and downloads then. Allow for the whole
    run, download included. Do not start one after 02:00 ET.
@@ -97,10 +98,17 @@ The image that runs must already have this engine. In an older one `fix-show` is
    kubectl exec -n media deploy/sonarr -c app -- stat -c '%s bytes  %n' "$OLD"
    kubectl exec -n media deploy/sonarr -c app -- df -h /data/cephfs-hdd/backup
    kubectl exec -n media deploy/sonarr -c app -- mkdir -p "/data/cephfs-hdd/backup/haynesnetwork-fix/$RUN"
-   kubectl exec -n media deploy/sonarr -c app -- cp --no-clobber "$OLD" "$SAFE"
+   kubectl exec -n media deploy/sonarr -c app -- dd if="$OLD" of="$SAFE" bs=4M conv=excl,fsync
    kubectl exec -n media deploy/sonarr -c app -- sha256sum "$OLD" "$SAFE"
    kubectl exec -n media deploy/sonarr -c app -- cmp "$OLD" "$SAFE" && echo 'the copy is the same'
    ```
+
+   Use `dd` as it stands, not `cp`: between these two file servers `cp --no-clobber` failed on 2026-12-29 with `No error
+   information` and left an empty file. `conv=excl` refuses to write over a file that is there, and `fsync` waits until the
+   copy is on the disk.
+
+   **A copy that failed leaves an empty or partial file behind**, and `dd` then refuses that name with `File exists`. Take a new
+   name, `old-file-2.mkv`, in the line `SAFE=`, and run the block again. Leave the failed file; it is outside the library.
 
    Go on only when the size is the one in `fix-show`, both sums are the same **and** the last line says
    `the copy is the same`. Write down the sum, `OLD` and `SAFE` with the run's id. Without the sum nobody can prove later that
@@ -205,16 +213,32 @@ Record per step: the time, what `fix-show` said, and what you saw. A run that wa
 
    ```sh
    kubectl exec -n media deploy/sonarr -c app -- sha256sum "$SAFE"
-   kubectl exec -n media deploy/sonarr -c app -- cp --no-clobber "$SAFE" "$OLD"
+   kubectl exec -n media deploy/sonarr -c app -- dd if="$SAFE" of="$OLD" bs=4M conv=excl,fsync
    kubectl exec -n media deploy/sonarr -c app -- sha256sum "$OLD"
    kubectl exec -n media deploy/sonarr -c app -- cmp "$SAFE" "$OLD" && echo 'the old file is back'
    ```
 
-   If any of these fails, stop and leave the safe copy where it is. Only one failure has an answer here. If `cp` says that the folder does not exist, Sonarr removed the empty season folder. Make it, then copy again:
+   If any of these fails, stop and leave the safe copy where it is. Only one failure has an answer here. If `dd` says `No such file or directory` for the new file, Sonarr removed the empty season folder. Make it, then copy again:
 
    ```sh
    FOLDER='/data/haynestower/Media/TV Shows/Some Show/Season 06'
    kubectl exec -n media deploy/sonarr -c app -- mkdir -p "$FOLDER"
+   ```
+
+   **A copy that failed here leaves an empty or partial file at the old path, inside the library.** Do not scan the show: Sonarr
+   would take that file for the episode. Take a new name in the same folder, with ` - 2` before the ending, and run the block of
+   this step again with it:
+
+   ```sh
+   FAILED="$OLD"
+   OLD='/data/haynestower/Media/TV Shows/Some Show/Season 06/Some Show - S06E03 - The Title - 2.mkv'
+   ```
+
+   When that copy is proven, a person deletes the one failed file by its full path, typed out, and only then goes on. Its size
+   shows which one it is:
+
+   ```sh
+   kubectl exec -n media deploy/sonarr -c app -- stat -c '%s bytes  %n' "$FAILED" "$OLD"
    ```
 
 4. In Sonarr, **Refresh & Scan** the show. The file's own name puts it on the episode. If Sonarr puts it elsewhere, because the
@@ -224,9 +248,9 @@ Record per step: the time, what `fix-show` said, and what you saw. A run that wa
 back after the exchange and before the delete, and in another run after the delete. Both times Sonarr had it on the episode
 again, at its old path and size, and the checksum was the same as before the run. The first way was sent as the command that
 Manage Episodes sends for both files; nobody clicked through the screen. The second was a delete, a copy, a refresh and a scan.
-**The `kubectl` commands on this page were not run:** they were written from the image definition, haynes-ops and what the
-coordinator read in the pods on 2026-12-29. That includes `cp --no-clobber`: the `cp` in the Sonarr image is the one of GNU
-coreutils and has it. Nothing here was tried on the live Sonarr or its file server.
+**On the live file servers, 2026-12-29:** the safe copy was made with the `dd` command of section 1, and size, `sha256sum` and
+`cmp` agreed. The way back uses the same command in the other direction and was not run there, and nothing else of this section
+was tried on the live Sonarr.
 
 After the exchange, `fix-stop` alone does not put the old file back. With the switch on, the run then goes on to the delete.
 

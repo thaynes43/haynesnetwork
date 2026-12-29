@@ -1,9 +1,9 @@
 // ADR-059 / DESIGN-030 (PLAN-048 — Activity / In-Flight) — the hermetic SABnzbd stub: the query-string
 // command API (`/api?mode=queue|history&output=json&apikey=…`) the Activity books adapter reads for the
 // download/import stage + strand detection, plus the recorder (`/_stub/calls` + `/_stub/reset`, the
-// stub-lazylibrarian idiom). The fixture pairs to the LL stub's wanted rows by nzo_id: `sab-dl-1` is
-// downloading (55%), `sab-strand-1` COMPLETED at SAB's haynestower root (the stranded-import class —
-// OPS-013 §11), `sab-dead-1` FAILED (dead nzb). The history read is served regardless of `archive` (the
+// stub-lazylibrarian idiom). The fixture pairs to the LL stub's wanted rows by nzo_id (SAB_JOBS): `downloading` is
+// downloading (55%), `stranded` COMPLETED at SAB's haynestower root (the stranded-import class —
+// OPS-013 §11), `dead` FAILED (dead nzb). The history read is served regardless of `archive` (the
 // SAB v5 archive caveat is honored by always returning the aged job).
 import { createServer, type Server } from 'node:http';
 
@@ -12,6 +12,13 @@ export const STUB_SABNZBD_API_KEY = 'stub-sab-key';
 export interface SabRecordedCall {
   mode: string;
 }
+
+/** Job ids as SABnzbd 5 gives them (`str(uuid.uuid4())`). */
+export const SAB_JOBS = {
+  downloading: '5b0c1f1e-6a57-4d6c-9f3e-0d4a1f6c2b11',
+  stranded: '8e2d7a90-41bb-4f0a-b7c5-6f1e9a3d5c22',
+  dead: 'c4f96b37-2d18-4e7b-8a60-93b5e07f1d33',
+} as const;
 
 export interface StubSabnzbdServer {
   baseUrl: string;
@@ -23,7 +30,7 @@ function queueBody() {
     queue: {
       slots: [
         {
-          nzo_id: 'sab-dl-1',
+          nzo_id: SAB_JOBS.downloading,
           filename: 'A Book Downloading Now',
           percentage: '55',
           status: 'Downloading',
@@ -39,7 +46,7 @@ function historyBody() {
     history: {
       slots: [
         {
-          nzo_id: 'sab-strand-1',
+          nzo_id: SAB_JOBS.stranded,
           name: 'The Stranded Import',
           status: 'Completed',
           category: 'lazylibrarian',
@@ -48,7 +55,7 @@ function historyBody() {
           fail_message: '',
         },
         {
-          nzo_id: 'sab-dead-1',
+          nzo_id: SAB_JOBS.dead,
           name: 'A Dead Usenet Download',
           status: 'Failed',
           category: 'lazylibrarian',
