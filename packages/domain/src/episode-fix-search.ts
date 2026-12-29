@@ -17,6 +17,18 @@ interface FixTarget {
   actionsTaken: FixActionEntry[];
 }
 
+/**
+ * DESIGN-055 D-15 (OP1559) — the reasons whose episode Fix runs one EpisodeSearch. Subtitles go to Bazarr, and a
+ * wrong-content Fix belongs to staff's Second-Copy Fix or Wrong-Content Replace, which close on their own evidence.
+ */
+export const OBSERVED_EPISODE_FIX_REASONS: readonly FixReason[] = [
+  'wont_play_corrupt',
+  'wrong_version_quality',
+  'wrong_language',
+  'other',
+];
+
+/** Only a Fix that recorded its search is observed: a Language Replace grabs a release instead and has no search. */
 export function isObservedEpisodeFix<T extends FixTarget>(
   fix: T,
 ): fix is T & { targetArrChildId: number } {
@@ -24,7 +36,8 @@ export function isObservedEpisodeFix<T extends FixTarget>(
     fix.arrKind === 'sonarr' &&
     fix.targetScope === 'episode' &&
     fix.targetArrChildId !== null &&
-    fix.reason === 'other' &&
+    OBSERVED_EPISODE_FIX_REASONS.includes(fix.reason) &&
+    fix.actionsTaken.some((action) => action.step === 'trigger_search' && action.ok === true) &&
     (fix.pathTaken === null ||
       fix.pathTaken === 'blocklist_search' ||
       fix.pathTaken === 'delete_search')
@@ -46,23 +59,25 @@ const KNOWN_GRAB_SOURCES = new Set([
 const OBSERVE_STEP = 'observe_episode_search';
 
 const SEARCH_END_MESSAGES = {
-  no_download: 'Sonarr finished searching and did not start a replacement download.',
-  no_confirmed_download: 'Sonarr finished searching. No replacement download was confirmed.',
-  search_failed: 'Sonarr could not finish this search.',
-  unconfirmed: 'Sonarr did not confirm the outcome of this search.',
+  no_download: 'This episode was not fixed. Sonarr searched and did not start a download.',
+  search_failed: 'This episode was not fixed. Sonarr could not finish the search.',
+  no_confirmed_download:
+    'Sonarr finished searching, but did not confirm whether a download started. A new copy may still arrive, so check back later.',
+  unconfirmed:
+    'Sonarr did not confirm how this search ended. A new copy may still arrive, so check back later.',
   delegated_unconfirmed:
-    'The Fix left the search to Sonarr’s Redownload Failed setting. No replacement was confirmed.',
+    'Sonarr runs this search itself and has not confirmed a new copy. One may still arrive, so check back later.',
   download_failed: 'The replacement download failed.',
   import_unconfirmed:
-    'Sonarr started the replacement download, but the Fix could not verify the imported file.',
+    'Sonarr started a download, but the new file could not be confirmed. Check the episode before you report it again.',
 } as const;
 type SearchEnd = keyof typeof SEARCH_END_MESSAGES;
 const SEARCH_END_LABELS: Record<SearchEnd, string> = {
   no_download: 'No download',
-  no_confirmed_download: 'No download confirmed',
+  no_confirmed_download: 'Not confirmed',
   search_failed: 'Search failed',
-  unconfirmed: 'Unconfirmed',
-  delegated_unconfirmed: 'Unconfirmed',
+  unconfirmed: 'Not confirmed',
+  delegated_unconfirmed: 'Not confirmed',
   download_failed: 'Download failed',
   import_unconfirmed: 'Import unconfirmed',
 };
@@ -80,17 +95,40 @@ type SearchObservation =
   | ({ outcome: 'grabbed'; commandId: number } & SearchGrab)
   | { outcome: SearchEnd; commandId?: number };
 
-export function episodeFixSearchEnd(outcome: SearchEnd) {
-  const noDownload = outcome === 'no_download' || outcome === 'no_confirmed_download';
+/** Sonarr said the search brought nothing. Every other end leaves room for a download, so it never offers a retry. */
+function isDefinitiveSearchEnd(outcome: SearchEnd): boolean {
+  return outcome === 'no_download' || outcome === 'search_failed';
+}
+
+/**
+ * DESIGN-055 D-15 — an end that proves nothing is recorded, but the Fix stays open: the one-open-fix rule then refuses a
+ * second Fix on the episode until the 48-hour sweep (expireStaleFixRequests) closes it.
+ */
+export function endLeavesFixOpen(outcome: unknown): boolean {
+  return (
+    outcome === 'no_confirmed_download' || outcome === 'unconfirmed' || outcome === 'delegated_unconfirmed'
+  );
+}
+
+function fileAfterFix(actions: FixActionEntry[]): string {
+  const removal = actions.find((action) => action.step === 'delete_file' && action.ok === true);
+  if (!removal) return ' Your current file was not changed.';
+  return removal.skipped === true ? '' : ' The old file was removed, so the episode is missing for now.';
+}
+
+export function episodeFixSearchEnd(outcome: SearchEnd, actions: FixActionEntry[]) {
+  const definitive = isDefinitiveSearchEnd(outcome);
+  const failed = outcome === 'search_failed' || outcome === 'download_failed';
   return {
-    phase: noDownload ? ('nothing_found' as const) : ('failed' as const),
+    phase: outcome === 'no_download' ? ('nothing_found' as const) : failed ? ('failed' as const) : ('stalled' as const),
     label: SEARCH_END_LABELS[outcome],
-    message: SEARCH_END_MESSAGES[outcome],
-    retryAllowed: outcome === 'no_download' || outcome === 'search_failed',
+    message: SEARCH_END_MESSAGES[outcome] + (definitive ? fileAfterFix(actions) : ''),
+    retryAllowed: definitive,
   };
 }
 
-export function savedEpisodeFixSearchEnd(actions: FixActionEntry[]) {
+/** The end this Fix recorded, if any. */
+export function savedEpisodeFixSearchOutcome(actions: FixActionEntry[]): SearchEnd | null {
   const end = actions.find(
     (action) =>
       (action.step === OBSERVE_STEP ||
@@ -106,10 +144,15 @@ export function savedEpisodeFixSearchEnd(actions: FixActionEntry[]) {
     case 'delegated_unconfirmed':
     case 'download_failed':
     case 'import_unconfirmed':
-      return episodeFixSearchEnd(end.outcome);
+      return end.outcome;
     default:
       return null;
   }
+}
+
+export function savedEpisodeFixSearchEnd(actions: FixActionEntry[]) {
+  const outcome = savedEpisodeFixSearchOutcome(actions);
+  return outcome === null ? null : episodeFixSearchEnd(outcome, actions);
 }
 
 export function savedEpisodeSearchGrab(actions: FixActionEntry[]): SearchGrab | null {
@@ -136,6 +179,7 @@ export function savedEpisodeSearchGrab(actions: FixActionEntry[]): SearchGrab | 
 export function episodeSearchObservationAction(
   observation: Exclude<SearchObservation, { outcome: 'checking' | 'searching' | 'delegated' }>,
   now: Date,
+  actions: FixActionEntry[],
 ): FixActionEntry {
   const { outcome, commandId } = observation;
   return {
@@ -150,7 +194,7 @@ export function episodeSearchObservationAction(
           grabbedAt: observation.grabbedAt.toISOString(),
           grabHistoryId: observation.grabHistoryId,
         }
-      : { ok: false, note: SEARCH_END_MESSAGES[outcome] }),
+      : { ok: false, note: episodeFixSearchEnd(outcome, actions).message }),
   };
 }
 

@@ -620,6 +620,8 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
   if (isObservedEpisodeFix(fix)) {
     if (rowTerminal === 'completed') return { phase: 'completed', progressPct: 100 };
     if (rowTerminal === 'failed') return savedEpisodeFixSearchEnd(fix.actionsTaken) ?? { phase: 'failed' };
+    const ended = savedEpisodeFixSearchEnd(fix.actionsTaken);
+    if (ended) return ended;
     let grab = savedEpisodeSearchGrab(fix.actionsTaken);
     if (!grab) {
       const observation = await observeEpisodeFixSearch(fix, input.arr.read.sonarr, now);
@@ -627,7 +629,7 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
       if (observation.outcome === 'delegated') {
         return { phase: 'checking', label: 'Search left to Sonarr', message: 'The Fix left the search to Sonarr’s Redownload Failed setting.' };
       }
-      if (observation.outcome !== 'grabbed') return { ...episodeFixSearchEnd(observation.outcome), awaitingSync: true };
+      if (observation.outcome !== 'grabbed') return { ...episodeFixSearchEnd(observation.outcome, fix.actionsTaken), awaitingSync: true };
       grab = observation;
     }
 
