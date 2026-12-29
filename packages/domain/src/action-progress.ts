@@ -15,6 +15,7 @@ import {
   type ArrKind,
   type DbClient,
 } from '@hnet/db';
+import { redactSecrets } from '@hnet/arr';
 import { and, desc, eq, gte, inArray, ne } from 'drizzle-orm';
 import { resolveDb } from './db-client';
 import { NotFoundError } from './errors';
@@ -162,14 +163,16 @@ export interface NormalizedQueueRecord {
   downloadId?: string | null;
 }
 
+/** The *arr's own text for a queue row, shown to people: a download address it quotes loses its key (DESIGN-049 D-01). */
 function queueMessage(rec: {
   errorMessage?: string | null;
   statusMessages?: { title?: string | null; messages?: string[] | null }[] | null;
 }): string | null {
-  if (rec.errorMessage) return rec.errorMessage;
+  if (rec.errorMessage) return redactSecrets(rec.errorMessage);
   const first = rec.statusMessages?.find((m) => (m.messages?.length ?? 0) > 0 || m.title);
   if (!first) return null;
-  return first.messages?.[0] ?? first.title ?? null;
+  const text = first.messages?.[0] ?? first.title ?? null;
+  return text === null ? null : redactSecrets(text);
 }
 
 /** Read the owning *arr's live queue for a parent id and normalize to the kind-agnostic shape. */

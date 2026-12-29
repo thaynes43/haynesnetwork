@@ -46,6 +46,12 @@ describe('forms of a key that are found', () => {
     ['ma_password', `http://sab/api?ma_username=me&ma_password=${KEY}&output=json`, `http://sab/api?ma_username=me&ma_password=${REDACTED}&output=json`],
     ['passkey', `announce http://t/a?passkey=${KEY}&x=1`, `announce http://t/a?passkey=${REDACTED}&x=1`],
     ['api-key with a hyphen', `?api-key=${KEY}&x=1`, `?api-key=${REDACTED}&x=1`],
+    ['a client setting as the *arrs return it', `{"order":1,"name":"apiKey","label":"API Key","helpText":"Settings, General","value":"${KEY}","type":"textbox"},{"name":"tvCategory","value":"tv"}`, `{"order":1,"name":"apiKey","label":"API Key","helpText":"Settings, General","value":"${REDACTED}","type":"textbox"},{"name":"tvCategory","value":"tv"}`],
+    ['a client setting, printed over lines', `{\n  "name": "apiKey",\n  "value": "${KEY}"\n}`, `{\n  "name": "apiKey",\n  "value": "${REDACTED}"\n}`],
+    ['a client setting in JSON inside a string', R`"{\"name\":\"apiKey\",\"value\":\"${KEY}\",\"id\":7}"`, R`"{\"name\":\"apiKey\",\"value\":\"${REDACTED}\",\"id\":7}"`],
+    ['a client setting, cut off', `{"name":"apiKey","value":"${KEY}`, `{"name":"apiKey","value":"${REDACTED}`],
+    ['XML', `<Config><ApiKey>${KEY}</ApiKey><Port>8989</Port></Config>`, `<Config><ApiKey>${REDACTED}</ApiKey><Port>8989</Port></Config>`],
+    ['XML in JSON, cut off', R`"<port>1<\/port><apikey>${KEY}<\/apikey>" <apikey>${KEY}`, R`"<port>1<\/port><apikey>${REDACTED}<\/apikey>" <apikey>${REDACTED}`],
     ['a quoted value with a space in it', `{'ma_password': 'FAKE pass word', 'x': 1}`, `{'ma_password': '${REDACTED}', 'x': 1}`],
     ['a key in a link inside HTML', `<a href="http://p/dl?id=1&amp;apikey=${KEY}&amp;x=1">SAB</a>`, `<a href="http://p/dl?id=1&amp;apikey=${REDACTED}&amp;x=1">SAB</a>`],
     ['two keys, one behind an ordinary word', `token: apikey: ${KEY}`, `token: apikey: ${REDACTED}`],
@@ -88,6 +94,14 @@ describe('ordinary text stays as it is', () => {
     'Missing header Authorization',
     'Send it as Authorization: Bearer <token>',
     'Enter your token:',
+    'Put <token> or <apikey> in the address, then <b>save</b>',
+    'usage: http://host/<apikey>/<path>',
+    '{"name":"apiKey","label":"API Key","value":"","type":"textbox"},{"name":"host","value":"sab"}',
+    '{"name":"apiKey"},{"name":"host","value":"sab"}',
+    '{"name":"The Token","value":"1984"}',
+    'No files found are eligible for import in /data/usenet/tv/The.Token.S01E02.1080p.WEB-DL-GRP',
+    'Not an upgrade for existing episode file(s). Existing quality: WEBDL-1080p v1. New Quality WEBDL-720p v1.',
+    'The download is stalled with no connections',
     'time 12:30, ratio 16:9, user@example.test, http://host:8080/a@b',
     'missing required environment variables: SONARR_API_KEY, TAUTULLI_API_KEY',
     '50% off, 100%26 more, %, %2, %zz',
@@ -125,8 +139,12 @@ describe('a long text', () => {
     ['addresses with a name', 'http://a:'],
     ['header errors', 'Headers.append: "'],
     ['question marks and ampersands', '?&'],
+    ['open settings', '"name":"apikey",'],
+    ['open settings with a value', '"name":"apikey","value":"'],
+    ['open tags', '<apikey>'],
+    ['open tags with a value', '<apikey>a'],
   ])('%s', (_name, unit) => {
-    const heads = ['', 'apikey=', '"apikey":"', '\\"apikey\\":\\"', '%26apikey%3D', 'token:', 'Authorization: Bearer ', 'Headers.append: "', 'http://a:'];
+    const heads = ['', 'apikey=', '"apikey":"', '\\"apikey\\":\\"', '%26apikey%3D', 'token:', 'Authorization: Bearer ', 'Headers.append: "', 'http://a:', '"name":"apikey",', '<apikey>'];
     const started = performance.now();
     for (const head of heads) redactSecrets(head + fill(unit));
     redactUrl(`http://x/?${fill(unit)}`);

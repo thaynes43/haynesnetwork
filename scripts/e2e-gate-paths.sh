@@ -21,6 +21,7 @@ PIPELINE_PREFIXES=(
   'packages/kapowarr/'
   'packages/downloads/'
   'packages/libretto/'
+  'packages/redact/'
   'packages/db/'
   'packages/test-utils/'
   'packages/api/src/routers/integrations.ts'
@@ -58,6 +59,7 @@ if [[ ${1:-} == --self-test ]]; then
   expect yes 'packages/api/src/routers/integrations.ts'
   expect yes 'packages/api/src/routers/book-fix.ts'
   expect yes 'packages/test-utils/src/harness.ts'
+  expect yes 'packages/redact/src/redact.ts' # every client above puts its errors through it
   expect no 'packages/api/src/routers/ledger.ts'
   expect yes 'scripts/e2e-gate-paths.sh'
   expect no 'docs/adrs/100-e2e-gates-the-book-pipeline.md'

@@ -12,6 +12,10 @@
 // What it finds: the VALUE behind one of the names below, whatever joins the two. What it leaves: everything else.
 // Titles, release names, paths and error sentences come through here too, so a name counts only as a whole word followed
 // by `=` or `:`, and the ambiguous form (`Token: A Story`, `token: Required`) only when the value looks like a key.
+//
+// Known limits, chosen. After `token: `, `passkey: ` or `Authorization: ` (a colon and a space, no quotes, no scheme) one
+// plain word of up to 16 letters stays, as titles and validation messages need: a real key of letters alone would stay
+// too. Not looked for: `["X-Api-Key","…"]`, `--apikey=…`, `SOME_API_KEY=…` and a url-encoded `Authorization` header.
 
 /** Query-parameter names whose VALUES are credentials — lower-case; matched case-insensitively. */
 export const SECRET_QUERY_PARAMS: readonly string[] = [
@@ -151,6 +155,29 @@ const ENCODED_PAIR = new RegExp(
   'gi',
 );
 
+/** The field of a client's settings as the *arrs return it: `{"name":"apiKey","label":"API Key",…,"value":"…"}`. */
+const SETTING = new RegExp(
+  String.raw`(${QUOTE})name\1\s*:\s*\1(?:${NAMES})\1[^{}]{0,1000}?\1value\1\s*:\s*\1`,
+  'gi',
+);
+/** `<apikey>…</apikey>`. The end tag, or the end of a cut text, must follow: `<token>` alone is a placeholder. */
+const XML_TAG = new RegExp(String.raw`(<(?:${NAMES})>\s{0,100})[^<\s\\]{1,4096}(?=\s{0,100}<\\?/(?:${NAMES})>|$)`, 'gi');
+
+function redactSettings(text: string): string {
+  let out = '';
+  let done = 0;
+  SETTING.lastIndex = 0;
+  for (let m = SETTING.exec(text); m; m = SETTING.exec(text)) {
+    const start = SETTING.lastIndex;
+    const value = matchAt(quotedValue(m[1]!.toLowerCase()), text, start);
+    if (value === '') continue; // the setting is not filled in
+    out += text.slice(done, start) + REDACTED;
+    done = start + value.length;
+    SETTING.lastIndex = done;
+  }
+  return out + text.slice(done);
+}
+
 /** A key sent as `Bearer`, without its header's name. In a sentence the next word is short and has no digit. */
 const BEARER = /\b(bearer\s+)([A-Za-z0-9._~+/=-]{12,})/gi;
 /** `http://name:password@host`: `fetch` refuses such an address and quotes it. */
@@ -161,7 +188,8 @@ const REFUSED_HEADER = /(\bHeaders\.[a-z]{1,20}: ")[^"]{1,4096}(?=" is an invali
 /** Redact every credential in free text: an error message, a response body, a line of a log. */
 export function redactSecrets(text: string): string {
   return redactPairs(
-    text
+    redactSettings(text)
+      .replace(XML_TAG, (_m, lead: string) => lead + REDACTED)
       .replace(REFUSED_HEADER, (_m, lead: string) => lead + REDACTED)
       .replace(USER_INFO, (_m, lead: string) => `${lead}${REDACTED}@`)
       .replace(ENCODED_PAIR, (_m, lead: string) => lead + REDACTED),
