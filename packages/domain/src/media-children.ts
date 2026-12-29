@@ -7,7 +7,7 @@ import { eq } from 'drizzle-orm';
 import { ArrError } from '@hnet/arr';
 import { ArrUpstreamError, NotFoundError } from './errors';
 import { resolveDb } from './db-client';
-import type { ArrClientBundle } from './arr-clients';
+import type { ArrClientBundle, ArrReaders } from './arr-clients';
 
 export interface MediaChildTarget {
   /** Episode id (sonarr) / album id (lidarr) — the fix_requests.target_arr_child_id. */
@@ -65,7 +65,7 @@ export async function guardArrCall<T>(what: string, fn: () => Promise<T>): Promi
  */
 export async function listMediaChildren(input: {
   db?: DbClient;
-  arr: Pick<ArrClientBundle, 'read'>;
+  arr: { read: ArrReaders };
   mediaItemId: string;
 }): Promise<MediaChildTarget[]> {
   const db = resolveDb(input.db);

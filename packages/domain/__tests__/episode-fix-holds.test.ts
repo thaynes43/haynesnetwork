@@ -14,12 +14,14 @@ import type { SonarrHistoryRecord, SonarrImportHistoryRecord, SonarrQueueRecord 
 import { buildArrActivityAdapter } from '../src/activity/arr-adapter';
 import {
   FIX_RUN_HOLD_REASON,
+  FIX_RUN_WAIT_REASON,
   isHeldByFixRun,
   readFixRunDownloads,
 } from '../src/episode-fix-holds';
 import type { SonarrImportCheck } from '../src/import-check';
 import {
   ARR_QUEUE_CLEANUP_CONFIG_DEFAULT,
+  buildQueueCleanupClients,
   evaluateQueueCleanup,
   type ArrQueueCleanupConfig,
   type QueueCleanupFailedDownload,
@@ -60,7 +62,12 @@ beforeEach(async () => {
   await t.db.delete(fixRequests);
   await t.db.delete(arrQueueCleanupActions);
   await t.db.delete(titleChecks);
+  checkedFiles = [{}];
+  keepRows = false;
 });
+
+/** The run ends. */
+const end = (at = NOW) => t.db.update(episodeFixRuns).set({ state: 'not_fixed', finishedAt: at });
 
 /** A Fix Run that grabbed RELEASE for P. */
 async function run(state: EpisodeFixState = 'downloading', downloadId: string | null = OURS) {
@@ -80,6 +87,7 @@ async function run(state: EpisodeFixState = 'downloading', downloadId: string | 
       stagingEpisodeIds: [P],
       state,
       deadlineAt: NOW,
+      createdAt: new Date(NOW.getTime() - 3_600_000),
       finishedAt: ['completed', 'not_fixed'].includes(state) ? NOW : null,
     })
     .returning();
@@ -120,9 +128,14 @@ const ENFORCED: ArrQueueCleanupConfig = {
   },
 };
 
+/** The files the stand-in Import Check answers with. */
+let checkedFiles: Array<{ episodeIds?: number[] }> = [{}];
+/** Leave the rows of earlier passes in place. */
+let keepRows = false;
+
 /** One enforced janitor pass over Sonarr; returns what it did to Sonarr and the rows it wrote. */
-async function janitor(items: QueueCleanupQueueItem[], failures: QueueCleanupFailedDownload[] = []) {
-  await t.db.delete(arrQueueCleanupActions);
+async function janitor(items: QueueCleanupQueueItem[], failures: QueueCleanupFailedDownload[] = [], now = NOW) {
+  if (!keepRows) await t.db.delete(arrQueueCleanupActions);
   const did: string[] = [];
   const client = (queue: QueueCleanupQueueItem[], failed: QueueCleanupFailedDownload[] = []): QueueCleanupInstanceClient =>
     ({
@@ -133,12 +146,12 @@ async function janitor(items: QueueCleanupQueueItem[], failures: QueueCleanupFai
       searchTargets: async (qis: QueueCleanupQueueItem[]) => void did.push(`search ${qis.map((q) => q.targetId)}`),
       importCheck: async (qis: QueueCleanupQueueItem[]) => {
         did.push(`check ${qis[0]!.downloadId}`);
-        return { verdict: 'importable', reason: 'title_agrees', downloadId: qis[0]!.downloadId, files: [{}], targets: [] } as unknown as SonarrImportCheck;
+        return { verdict: 'importable', reason: 'title_agrees', downloadId: qis[0]!.downloadId, files: checkedFiles, targets: [] } as unknown as SonarrImportCheck;
       },
       manualImport: async (c: SonarrImportCheck) => void did.push(`import ${c.downloadId}`),
       failedDownloads: {
         redownloadFailed: async () => false,
-        failedSince: async () => failed,
+        failedSince: async (since: Date) => failed.filter((f) => f.failedAt >= since),
         monitored: async (fs: QueueCleanupFailedDownload[]) => fs,
         search: async (fs: QueueCleanupFailedDownload[]) => void did.push(`search ${fs.map((f) => f.targetId)}`),
       },
@@ -147,7 +160,7 @@ async function janitor(items: QueueCleanupQueueItem[], failures: QueueCleanupFai
     db: t.db,
     clients: { sonarr: client(items, failures), radarr: client([]), lidarr: client([]) },
     config: ENFORCED,
-    now: NOW,
+    now,
   });
   const rows = await t.db.select().from(arrQueueCleanupActions);
   return { did, rows: rows.map((r) => ({ downloadId: r.downloadId, action: r.action, reason: r.reason })) };
@@ -177,9 +190,9 @@ describe('the queue janitor', () => {
     expect(did).toEqual([]);
     expect(rows).toEqual([HELD_ROW]);
 
-    // Another download of the same episode is still the janitor's.
+    // Another download of the same episode waits too, for as long as the run is open.
     const other = { ...held, queueItemId: 2, downloadId: 'someone-elses', title: 'Some.Show.S01E03.720p.WEB-DL-OTHER' };
-    expect((await janitor([held, other])).did).toEqual(acts.map((a) => a.replace(OURS, 'someone-elses')));
+    expect(await janitor([held, other])).toEqual({ did: [], rows: [HELD_ROW, { downloadId: 'someone-elses', action: 'none', reason: FIX_RUN_WAIT_REASON }] });
   });
 
   it('acts on the download again once the run has ended', async () => {
@@ -213,9 +226,130 @@ describe('the queue janitor', () => {
       const { did, rows } = await janitor([], [failure]);
       expect(did).toEqual([]);
       expect(rows).toEqual([HELD_ROW]);
-      expect((await janitor([], [{ ...failure, downloadId: 'someone-elses' }])).did).toEqual([`search ${P}`]);
+      const theirs = await janitor([], [{ ...failure, downloadId: 'someone-elses' }]);
+      expect(theirs.did).toEqual(state === 'completed' ? [`search ${P}`] : []);
+      if (state !== 'completed') expect(theirs.rows).toEqual([{ downloadId: 'someone-elses', action: 'none', reason: FIX_RUN_WAIT_REASON }]);
     },
   );
+});
+
+describe('a download of somebody else that names a held episode (edge cases of #1562)', () => {
+  const bad = (o: Partial<QueueCleanupQueueItem> = {}) =>
+    queueItem({
+      downloadId: 'theirs', title: 'Some.Show.S01.PACK', trackedDownloadStatus: 'error', trackedDownloadState: 'importFailed',
+      statusMessages: [{ title: 'Some.Show.S01.PACK', messages: ['Unable to parse the release title'] }], ...o,
+    });
+  const failure = (o: Partial<QueueCleanupFailedDownload> = {}): QueueCleanupFailedDownload => ({
+    historyId: 9, downloadId: 'theirs', title: 'Some.Show.S01.PACK', failedAt: new Date(NOW.getTime() - 60_000), message: 'Aborted, cannot be completed',
+    targetId: E, parentId: SERIES, regrabbed: false, ...o,
+  });
+  const NEXT = 7704;
+
+  it.each([['the episode', E], ['the spare episode', P]])('waits whole, also for its other episodes, when it names %s', async (_, held) => {
+    const pack = [bad({ queueItemId: 1, targetId: held }), bad({ queueItemId: 2, targetId: NEXT })];
+    expect((await janitor(pack)).did).toEqual(['remove theirs', `search ${held},${NEXT}`]);
+    await run();
+    const { did, rows } = await janitor(pack);
+    expect(did).toEqual([]);
+    expect(rows).toEqual(pack.map(() => ({ downloadId: 'theirs', action: 'none', reason: FIX_RUN_WAIT_REASON })));
+    // Another show, and another episode of this one, are not held up.
+    expect((await janitor([bad({ targetId: E, parentId: 78 })])).did).toEqual(['remove theirs', `search ${E}`]);
+    expect((await janitor([bad({ targetId: NEXT })])).did).toEqual(['remove theirs', `search ${NEXT}`]);
+    await end();
+    expect((await janitor(pack)).did).toEqual(['remove theirs', `search ${held},${NEXT}`]);
+  });
+
+  it('is not imported when only its file, not its record, is for a held episode', async () => {
+    const neighbour = queueItem({ downloadId: 'double', targetId: NEXT });
+    checkedFiles = [{ episodeIds: [NEXT, P] }];
+    expect((await janitor([neighbour])).did).toEqual(['check double', 'import double']);
+    await run();
+    const { did, rows } = await janitor([neighbour]);
+    expect(did).toEqual(['check double']);
+    expect(rows).toEqual([{ downloadId: 'double', action: 'none', reason: FIX_RUN_WAIT_REASON }]);
+    checkedFiles = [{ episodeIds: [NEXT] }];
+    expect((await janitor([neighbour])).did).toEqual(['check double', 'import double']);
+  });
+
+  it('does not count its waiting hours as tries to import it', async () => {
+    const stuck = queueItem({ downloadId: 'theirs', statusMessages: [], targetId: E });
+    await run();
+    keepRows = true;
+    for (let h = 8; h > 0; h -= 1) expect((await janitor([stuck], [], new Date(NOW.getTime() - h * 3_600_000))).did).toEqual([]);
+    await end();
+    expect((await janitor([stuck])).did).toEqual(['retry all']);
+  });
+
+  it('that failed waits episode by episode, uses up no try, and is searched once the run has ended', async () => {
+    await run();
+    keepRows = true;
+    const pack = [failure(), failure({ historyId: 10, targetId: NEXT })];
+    expect((await janitor([], pack)).did).toEqual([`search ${NEXT}`]);
+    expect((await janitor([], pack)).did).toEqual([]);
+    expect((await janitor([], pack)).did).toEqual([]);
+    await end();
+    expect((await janitor([], pack)).did).toEqual([`search ${E}`]);
+    expect((await janitor([], pack)).did).toEqual([]);
+  });
+
+  it('that failed is not forgotten when the run was open for longer than the retry looks back', async () => {
+    const later = (h: number) => new Date(NOW.getTime() + h * 3_600_000);
+    const old = failure({ historyId: 11, targetId: NEXT, downloadId: 'old one' });
+    await run();
+    keepRows = true;
+    expect((await janitor([], [failure(), old])).did).toEqual([`search ${NEXT}`]);
+    await end(later(29));
+    // A failure of an episode that no run held stays as old as it is.
+    expect((await janitor([], [failure(), failure({ historyId: 12, targetId: NEXT, downloadId: 'never seen' })], later(30))).did).toEqual([`search ${E}`]);
+  });
+
+  /** The janitor's own client for Sonarr, over a show with these episodes. */
+  async function realJanitor(episodes: Array<{ id: number; season: number; hasFile?: boolean; monitored?: boolean }>) {
+    const sent: string[] = [];
+    const command = (what: string) => (sent.push(what), Promise.resolve({ id: 1, name: 'x', status: 'queued' }));
+    const none = { getQueueAll: async () => [], getHistorySince: async () => [], getDownloadClientConfig: async () => ({ autoRedownloadFailed: false }) };
+    const record = { ...bad(), id: 1, seriesId: SERIES, episodeId: null };
+    const clients = buildQueueCleanupClients({
+      read: {
+        sonarr: {
+          ...none,
+          getQueueAll: async () => [record],
+          getSeriesById: async () => ({ id: SERIES, monitored: true }),
+          getSeasonMonitoring: async () => [...new Set(episodes.map((e) => e.season))].map((seasonNumber) => ({ seasonNumber, monitored: true })),
+          listEpisodes: async () =>
+            episodes.map((e) => ({ id: e.id, seasonNumber: e.season, episodeNumber: e.id % 100, title: 'x', hasFile: e.hasFile ?? false, monitored: e.monitored ?? true, airDateUtc: '2020-01-01T00:00:00Z' })),
+        },
+        radarr: none,
+        lidarr: none,
+      },
+      write: {
+        sonarr: {
+          deleteQueueItem: async () => void sent.push('remove'),
+          searchSeries: (id: number) => command(`show ${id}`),
+          searchSeason: (id: number, season: number) => command(`season ${season} of ${id}`),
+          searchEpisodes: (ids: number[]) => command(`episodes ${ids}`),
+        },
+        radarr: {},
+        lidarr: {},
+      },
+    } as unknown as Parameters<typeof buildQueueCleanupClients>[0]);
+    if (!keepRows) await t.db.delete(arrQueueCleanupActions);
+    await evaluateQueueCleanup({ db: t.db, clients, config: ENFORCED, now: NOW });
+    const rows = await t.db.select().from(arrQueueCleanupActions);
+    return { sent, actions: rows.map((r) => `${r.action} ${r.outcome}`) };
+  }
+
+  it('that names no episode is removed, and the show is then searched without the held ones', async () => {
+    const show = [
+      { id: 7701, season: 1, hasFile: true }, { id: E, season: 1 }, { id: NEXT, season: 1 }, { id: P, season: 1 }, { id: 7706, season: 1, monitored: false },
+      { id: 7801, season: 2 },
+    ];
+    expect(await realJanitor(show)).toEqual({ sent: ['remove', `show ${SERIES}`], actions: ['blocklisted_searched done'] });
+    await run();
+    expect(await realJanitor(show)).toEqual({ sent: ['remove', `episodes ${NEXT}`, `season 2 of ${SERIES}`], actions: ['blocklisted_searched done'] });
+    // Nothing else is wanted: nothing is searched, and the record does not say so.
+    expect(await realJanitor(show.filter((e) => e.id !== NEXT && e.season === 1))).toEqual({ sent: ['remove'], actions: ['removed_blocklisted done'] });
+  });
 });
 
 describe('Activity', () => {

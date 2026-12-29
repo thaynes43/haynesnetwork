@@ -3,11 +3,12 @@
 // event between the plan and the sending.
 import type { DbClient } from '@hnet/db';
 import { ArrHttpError } from '@hnet/arr';
-import type { ArrClientBundle } from './arr-clients';
+import type { ArrClientBundle, ArrReaders } from './arr-clients';
+import type { HeldShow } from './episode-fix-holds';
 import type { CopyState, LeftOutEpisode } from './fix-guards';
 import { openSeasonFixEpisodes } from './fix-requests';
 import { guardArrCall, hasAired, listMediaChildren, type MediaChildTarget } from './media-children';
-import { readLeftOutCopies, type QueuedCopies } from './queued-copies';
+import { copiesIn, readLeftOutCopies, withHeldByRun, type QueuedCopies } from './queued-copies';
 
 export interface SearchLeftOutEpisode extends LeftOutEpisode {
   seasonNumber: number | null;
@@ -35,7 +36,7 @@ export interface RollupSearch {
 /** Null when nothing of the season or show is in the queue or being repaired: the ordinary season or show search is right then. */
 export async function planRollupSearch(input: {
   db?: DbClient;
-  arr: Pick<ArrClientBundle, 'read'>;
+  arr: { read: ArrReaders };
   item: { id: string; arrItemId: number; title: string };
   /** Null for the whole show. */
   seasonNumber: number | null;
@@ -133,4 +134,33 @@ export async function sendRollupSearch(
     }
   }
   return { commandName, failedSeasons, error };
+}
+
+/**
+ * DESIGN-055 D-16: the search of a whole show for the callers that send nothing but that (the janitor, Activity, Add and
+ * search), while an open Fix Run holds some of its episodes. Those are left out and the rest is searched; whatever else is in
+ * the queue is not looked at, as without a run. `searched` false: nothing is left to search for.
+ */
+export async function searchShowBesideFixRuns(input: {
+  db?: DbClient;
+  arr: { read: ArrReaders; write: Pick<ArrClientBundle['write'], 'sonarr'> };
+  seriesId: number;
+  held: HeldShow;
+}): Promise<{ searched: boolean; leftOut: SearchLeftOutEpisode[] }> {
+  const { arr, seriesId, held } = input;
+  const plan = await planRollupSearch({
+    db: input.db,
+    arr,
+    item: { id: held.mediaItemId, arrItemId: seriesId, title: '' },
+    seasonNumber: null,
+    copies: withHeldByRun(copiesIn([]), held.episodeIds),
+  });
+  if (plan === null) {
+    // None of them is in the show any more.
+    await arr.write.sonarr.searchSeries(seriesId);
+    return { searched: true, leftOut: [] };
+  }
+  const { commandName, error } = await sendRollupSearch(arr.write.sonarr, seriesId, plan);
+  if (error) throw error;
+  return { searched: commandName !== null, leftOut: plan.leftOut };
 }

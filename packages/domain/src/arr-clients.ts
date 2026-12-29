@@ -37,6 +37,9 @@ export interface ArrClientBundle {
   };
 }
 
+/** The three media managers' read clients: all that a reader of a title's episodes, albums or queue needs. */
+export type ArrReaders = Pick<ArrClientBundle['read'], ArrKind>;
+
 /** The API base path per kind — used only to render endpoint strings into audit rows. */
 export function arrApiBasePath(kind: ArrKind): string {
   return kind === 'lidarr' ? '/api/v1' : '/api/v3';

@@ -5,12 +5,14 @@
 // like a stuck import, and the queue janitor's `importable` cell would import it onto E, unchecked. These reads let the
 // janitor, Activity and the ledger tell a run's own download apart. Read-only; the writer is episode-fix-run.ts.
 import { episodeFixAttempts, episodeFixRuns, type DbClient } from '@hnet/db';
-import { and, arrayContained, arrayOverlaps, desc, eq, inArray, isNull, ne, not, or } from 'drizzle-orm';
+import { and, arrayContained, arrayOverlaps, desc, eq, gt, inArray, isNull, ne, not, or } from 'drizzle-orm';
 import { resolveDb } from './db-client';
 import { normalizeReleaseName } from './fix-guards';
 
 /** The reason the janitor records on a download it leaves to a Fix Run. */
 export const FIX_RUN_HOLD_REASON = 'Belongs to a one-press Fix, which decides what happens to it.';
+/** The reason it records on somebody else's download that names an episode a Fix Run holds, for as long as the run is open. */
+export const FIX_RUN_WAIT_REASON = 'Names an episode that a one-press Fix is working on, so it waits until that Fix has ended.';
 
 /**
  * Is an open Fix Run at work on this target? A run covers every episode of its file, and its Fix Request names only one of
@@ -52,6 +54,48 @@ export async function episodesHeldByFixRuns(input: { db?: DbClient; mediaItemIds
     .where(and(inArray(episodeFixRuns.mediaItemId, [...input.mediaItemIds]), isNull(episodeFixRuns.finishedAt)));
   for (const run of open) held.set(run.mediaItemId, new Set([...(held.get(run.mediaItemId) ?? []), ...run.episodeIds, ...run.stagingEpisodeIds]));
   return held;
+}
+
+/** What one Fix Run holds, or held, for a reader that knows a show by its Sonarr id. */
+export interface FixRunHold {
+  mediaItemId: string;
+  seriesId: number;
+  /** Every episode of the file being fixed, and the Staging Episodes. */
+  episodeIds: ReadonlySet<number>;
+  openedAt: Date;
+  /** Null: the run is open. */
+  endedAt: Date | null;
+}
+
+/** The open runs, and those that ended after `endedSince`. */
+export async function readFixRunHolds(input: { db?: DbClient; endedSince?: Date } = {}): Promise<FixRunHold[]> {
+  const rows = await resolveDb(input.db)
+    .select({
+      mediaItemId: episodeFixRuns.mediaItemId,
+      seriesId: episodeFixRuns.seriesId,
+      episodeIds: episodeFixRuns.episodeIds,
+      stagingEpisodeIds: episodeFixRuns.stagingEpisodeIds,
+      openedAt: episodeFixRuns.createdAt,
+      endedAt: episodeFixRuns.finishedAt,
+    })
+    .from(episodeFixRuns)
+    .where(or(isNull(episodeFixRuns.finishedAt), input.endedSince ? gt(episodeFixRuns.finishedAt, input.endedSince) : undefined));
+  return rows.map(({ episodeIds, stagingEpisodeIds, ...run }) => ({ ...run, episodeIds: new Set([...episodeIds, ...stagingEpisodeIds]) }));
+}
+
+/** A show that open Fix Runs are at work on, and the episodes they hold there. */
+export interface HeldShow {
+  mediaItemId: string;
+  episodeIds: ReadonlySet<number>;
+}
+
+/** Those of the open runs, by Sonarr's series id. */
+export function showsHeldByFixRuns(holds: readonly FixRunHold[]): ReadonlyMap<number, HeldShow> {
+  const shows = new Map<number, HeldShow>();
+  for (const { mediaItemId, seriesId, episodeIds, endedAt } of holds) {
+    if (endedAt === null) shows.set(seriesId, { mediaItemId, episodeIds: new Set([...(shows.get(seriesId)?.episodeIds ?? []), ...episodeIds]) });
+  }
+  return shows;
 }
 
 /** One release a Fix Run sent for. */
