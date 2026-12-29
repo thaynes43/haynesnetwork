@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.133.0](https://github.com/thaynes43/haynesnetwork/compare/v0.132.2...v0.133.0) (2026-12-29)
+
+
+### Features
+
+* engine for a one-press episode fix, switched off ([#1123](https://github.com/thaynes43/haynesnetwork/issues/1123)) ([13956b7](https://github.com/thaynes43/haynesnetwork/commit/13956b7e5893c9c79feae08330f0334929c9c95b))
+
 ## [0.132.2](https://github.com/thaynes43/haynesnetwork/compare/v0.132.1...v0.132.2) (2026-12-29)
 
 
