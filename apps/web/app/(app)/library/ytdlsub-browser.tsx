@@ -196,7 +196,7 @@ export function YtdlsubBrowser({
       ) : shows.length === 0 && query.trim() !== '' ? (
         <SearchElsewhere
           open={library}
-          label={label}
+          where={`in ${label}`}
           query={query}
           searching={false}
           scope={searchScope}

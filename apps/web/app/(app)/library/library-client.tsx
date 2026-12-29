@@ -90,7 +90,7 @@ import { ActivityPanel } from './activity-panel';
 import { CHIP_LABELS, DateRangeChip, RatingChip, SelectChip } from '@/components/filter-chips';
 import { LetterJumpBar } from '@/components/letter-jump-bar';
 import { SearchElsewhere, type SearchScope } from '@/components/search-elsewhere';
-import { collectionsLabel, emptyWallText } from '@/lib/search-elsewhere';
+import { collectionsLabel, emptyWallText, inGroup } from '@/lib/search-elsewhere';
 import { YtdlsubBrowser } from './ytdlsub-browser';
 import { BooksBrowser } from './books-browser';
 
@@ -467,12 +467,12 @@ function MediaBrowser({
 
   // ── URL → state (the URL is the single source of truth) ──
   const qParam = searchParams.get('q') ?? '';
-  // Anything in the URL that narrows the wall, for an empty message that names the real reason.
   const hrefWithoutChip = (() => {
     const params = new URLSearchParams(searchParams);
     params.delete('ctype');
     return `${pathname}?${params.toString()}`;
   })();
+  // Anything in the URL that narrows the wall, for an empty message that names the real reason.
   const hasFilters = [...searchParams.keys()].some(
     (k) => !['tab', 'q', 'view', 'by', 'group', 'sort'].includes(k),
   );
@@ -1118,7 +1118,7 @@ function MediaBrowser({
         ) : groups.length === 0 && groupQ !== '' ? (
           <SearchElsewhere
             open={wall}
-            label={collectionsLabel(grouping?.selectorLabel ?? label, ctype)}
+            where={`in ${collectionsLabel(grouping?.selectorLabel ?? label, ctype)}`}
             query={qParam}
             searching={groupsRefreshing || (chipMayHide && allGroups.isLoading)}
             scope={searchScope}
@@ -1189,7 +1189,7 @@ function MediaBrowser({
       ) : items.length === 0 && qParam.trim() !== '' ? (
         <SearchElsewhere
           open={wall}
-          label={drilled ? 'this collection' : label}
+          where={drilled ? inGroup('collection') : `in ${label}`}
           query={qParam}
           searching={refreshing}
           scope={searchScope}

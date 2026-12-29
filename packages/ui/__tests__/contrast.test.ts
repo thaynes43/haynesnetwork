@@ -168,6 +168,22 @@ describe('chip tones', () => {
   );
 });
 
+describe('faded text', () => {
+  // Opacity fades text a second time, below what the tokens promise.
+  it.each([[APP_CSS], ['../src/filters/filters.css']])('%s never fades muted text', (path) => {
+    // Pictures, not text, and a disabled button (WCAG 1.4.3 exempts both).
+    const exempt = ['.trash-panel__watched-icon', '.bwall-watched--muted', '.btn.danger:disabled'];
+    const faded = [...readCss(path).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(
+        ([, , body]) =>
+          /(?:^|[;\s])color:\s*var\(--color-text-muted\)/.test(body ?? '') &&
+          /(?:^|[;\s])opacity:\s*0?\.\d/.test(body ?? ''),
+      )
+      .map(([, selector]) => (selector ?? '').trim());
+    expect(faded.filter((name) => !exempt.includes(name))).toEqual([]);
+  });
+});
+
 describe('muted text on a wash', () => {
   // A rule that paints a see-through wash behind its own muted text must use the darker gray for it.
   it.each([[APP_CSS], ['../src/filters/filters.css']])('%s uses the on-tint gray', (path) => {

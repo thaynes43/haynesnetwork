@@ -6,7 +6,7 @@
 // Cost: nothing is asked while a tab still has results, and nothing on a keystroke. Once the open tab has come up empty
 // and the typing has stopped, it makes one count call. Peloton and YouTube are matched in the browser against the same
 // list those tabs load, read once and kept for five minutes. Those reads go to Plex, so each travels on its own: a Plex
-// server that hangs never holds up the counts, and after PLEX_WAIT_MS the card stops waiting for it.
+// server that hangs never holds up the counts. After WAIT_MS the card stops waiting for whatever has not answered.
 //
 // Access: `tabs` is the server's list of tabs for this account (library/page.tsx), and every call here applies the same
 // gate again on the server. A tab the person cannot open is never named.
@@ -30,8 +30,8 @@ const SETTLE_MS = 400;
 /** The server refuses shorter queries: one letter matches half the library. */
 const MIN_QUERY = 2;
 const SHOWS_STALE_MS = 5 * 60_000;
-/** How long a request suggestion waits for Plex. A match that comes later is still added, below it. */
-const PLEX_WAIT_MS = 8_000;
+/** How long the card waits for an answer before it says so. A match that comes later is still added, below. */
+const WAIT_MS = 8_000;
 
 /** What the Library page knows about the other tabs, handed to whichever wall is open. */
 export interface SearchScope {
@@ -50,14 +50,15 @@ function useSettled(value: string): string {
 
 export function SearchElsewhere({
   open,
-  label,
+  where,
   query: rawQuery,
   searching,
   scope,
   hidden = null,
 }: {
   open: LibraryWallId;
-  label: string;
+  /** What was searched, as it reads after "Nothing": "in Movies", "by this author". */
+  where: string;
   query: string;
   /** The open tab is still looking for this query, so "nothing" is not known yet. */
   searching: boolean;
@@ -85,13 +86,10 @@ export function SearchElsewhere({
     ...(asks('peloton') ? { peloton } : {}),
     ...(asks('youtube') ? { youtube } : {}),
   };
-  const waiting = ready && Object.values(shows).some((s) => s.state === 'pending');
-  const [gaveUpOn, setGaveUpOn] = useState<string | null>(null);
-  useEffect(() => {
-    if (!waiting) return;
-    const t = setTimeout(() => setGaveUpOn(query), PLEX_WAIT_MS);
-    return () => clearTimeout(t);
-  }, [waiting, query]);
+  const gaveUp = {
+    counts: useGaveUp(ready && counts.state === 'pending', query),
+    plex: useGaveUp(ready && Object.values(shows).some((s) => s.state === 'pending'), query),
+  };
 
   const answer: SearchAnswer | null = ready
     ? searchAnswer({
@@ -100,7 +98,7 @@ export function SearchElsewhere({
         query,
         counts,
         shows,
-        gaveUp: gaveUpOn === query,
+        gaveUp,
         hidden,
       })
     : null;
@@ -112,21 +110,40 @@ export function SearchElsewhere({
     refetchOnWindowFocus: false,
   });
 
+  // The list of apps says whether this account has Seerr. If it hangs too, the card goes on without that button, and
+  // leaves it out for this search so that it cannot push the others aside.
+  const appsGaveUp = useGaveUp(offering && apps.isLoading, query);
+
   return (
     <SearchElsewhereCard
-      label={label}
+      where={where}
       query={query}
       searching={searching}
       onlyTab={scope.tabs.length <= 1}
-      answer={offering && apps.isLoading ? { verdict: 'checking', matches: [], late: [] } : answer}
+      answer={
+        offering && apps.isLoading && !appsGaveUp
+          ? { verdict: 'checking', matches: [], late: [] }
+          : answer
+      }
       offers={requestOffers({
         open,
         query,
-        seerrUrl: apps.data?.find((a) => a.slug === 'seerr')?.url ?? null,
+        seerrUrl: appsGaveUp ? null : (apps.data?.find((a) => a.slug === 'seerr')?.url ?? null),
         canRequestBooks: scope.canRequestBooks,
       })}
     />
   );
+}
+
+/** True once `waiting` has lasted WAIT_MS for this search, and it stays true for this search. */
+function useGaveUp(waiting: boolean, query: string): boolean {
+  const [gaveUpOn, setGaveUpOn] = useState<string | null>(null);
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setTimeout(() => setGaveUpOn(query), WAIT_MS);
+    return () => clearTimeout(t);
+  }, [waiting, query]);
+  return gaveUpOn === query;
 }
 
 /** The shows of a Plex tab, on a request of their own. A list the server could not read counts as failed. */
@@ -149,14 +166,15 @@ function usePlexShows(library: 'peloton' | 'youtube', enabled: boolean): Check<r
 
 /** What the card looks like for an answer. Kept free of queries so each state can be tested as it reads. */
 export function SearchElsewhereCard({
-  label,
+  where,
   query,
   searching,
   answer,
   offers,
   onlyTab,
 }: {
-  label: string;
+  /** What was searched, as it reads after "Nothing": "in Movies", "by this author". */
+  where: string;
   query: string;
   searching: boolean;
   /** null: nothing has been asked yet. */
@@ -167,10 +185,12 @@ export function SearchElsewhereCard({
   const canRequest = offers.length > 0;
   return (
     <section className="card empty-state search-elsewhere" data-testid="search-empty">
-      <p>{searching ? 'Searching…' : `Nothing in ${label} matches “${query}”.`}</p>
+      <p>{searching ? 'Searching…' : `Nothing ${where} matches “${query}”.`}</p>
       {/* Reserved height, and nothing sits below this card, so the answer moves nothing (ADR-015). */}
       <div className="search-elsewhere__answer" role="status">
-        {answer?.verdict === 'checking' ? <p>Checking your other tabs…</p> : null}
+        {answer?.verdict === 'checking' ? (
+          <p>{onlyTab ? 'Checking…' : 'Checking your other tabs…'}</p>
+        ) : null}
         {answer?.verdict === 'found' ? (
           <>
             <p>Look here instead:</p>
@@ -181,7 +201,9 @@ export function SearchElsewhereCard({
           <>
             <p>
               {answer.verdict === 'unsure'
-                ? 'Some of your other tabs couldn’t be checked, so it may be there. '
+                ? onlyTab
+                  ? 'We couldn’t check everything, so it may still be here. '
+                  : 'Some of your other tabs couldn’t be checked, so it may be there. '
                 : onlyTab
                   ? ''
                   : 'Your other tabs don’t have it either. '}

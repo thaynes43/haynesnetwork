@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   collectionsLabel,
   emptyWallText,
+  inGroup,
   libraryTabHref,
   requestOffers,
   searchAnswer,
@@ -22,7 +23,7 @@ const answer = (over: Partial<Parameters<typeof searchAnswer>[0]>) =>
     query: 'dune',
     counts: { state: 'done', data: {} },
     shows: { peloton: { state: 'done', data: [] } },
-    gaveUp: false,
+    gaveUp: { counts: false, plex: false },
     ...over,
   });
 const names = (list: { label: string; count: number }[]) =>
@@ -97,12 +98,42 @@ describe('searchAnswer (DESIGN-026 D-12)', () => {
   });
 
   it('stops waiting for a hung Plex list, and keeps a match that turns up later apart', () => {
-    const hung = answer({ shows: { peloton: { state: 'pending' } }, gaveUp: true });
+    const hung = answer({
+      shows: { peloton: { state: 'pending' } },
+      gaveUp: { counts: false, plex: true },
+    });
     expect(hung).toEqual({ verdict: 'unsure', matches: [], late: [] });
-    const later = answer({ shows: { peloton: done(['Dune']) }, gaveUp: true });
+    const later = answer({
+      shows: { peloton: done(['Dune']) },
+      gaveUp: { counts: false, plex: true },
+    });
     expect(later.verdict).toBe('unsure');
     expect(later.matches).toEqual([]);
     expect(names(later.late)).toEqual(['Peloton 1']);
+  });
+
+  it('stops waiting for a hung count too, and adds its late answer below', () => {
+    const gaveUp = { counts: true, plex: true };
+    const shows = { peloton: done(['Dune']) };
+    expect(answer({ counts: { state: 'pending' }, shows, gaveUp })).toEqual({
+      verdict: 'unsure',
+      matches: [],
+      late: [],
+    });
+    const later = answer({ counts: done({ tv: 1 }), shows, gaveUp });
+    expect(later.verdict).toBe('unsure');
+    expect(later.matches).toEqual([]);
+    expect(names(later.late)).toEqual(['TV 1', 'Peloton 1']);
+  });
+
+  it('keeps count matches where they are when only Plex was given up on', () => {
+    const a = answer({
+      counts: done({ tv: 1 }),
+      shows: { peloton: { state: 'pending' } },
+      gaveUp: { counts: false, plex: true },
+    });
+    expect(a.verdict).toBe('found');
+    expect(names(a.matches)).toEqual(['TV 1']);
   });
 
   it('puts a match a category chip was hiding first, without waiting for anything', () => {
@@ -120,12 +151,23 @@ describe('collectionsLabel', () => {
   });
 });
 
+describe('inGroup', () => {
+  it('reads as English for every kind of group', () => {
+    expect(inGroup('author')).toBe('by this author');
+    expect(inGroup('genre')).toBe('in this genre');
+    expect(inGroup('collection')).toBe('in this collection');
+  });
+});
+
 describe('emptyWallText', () => {
   it('is about the open group, not the whole tab, once a group is open', () => {
     const drilled = (gone: boolean) =>
       emptyWallText({ label: 'Movies', group: { noun: 'collection', gone }, hasFilters: false });
     expect(drilled(false)).toBe('Nothing in this collection yet.');
     expect(drilled(true)).toBe('This collection isn’t here any more.');
+    expect(
+      emptyWallText({ label: 'Books', group: { noun: 'author', gone: false }, hasFilters: false }),
+    ).toBe('Nothing by this author yet.');
   });
 
   it('blames the filters before it says the tab is empty', () => {

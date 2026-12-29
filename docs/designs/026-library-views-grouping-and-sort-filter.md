@@ -490,10 +490,10 @@ or a link to one that is gone, says that about the collection, never about the w
 
 **Answers arrive at different times.** The counts come from our database; the Peloton and YouTube lists are live Plex
 reads that can hang. So those reads travel outside the tRPC batch (`skipBatch`), and count matches show as soon as the
-counts answer. Only "your other tabs don't have it either", with the request it leads to, waits for Plex. It waits
-eight seconds, then says that some tabs could not be checked. Nothing on screen moves for a late answer (ADR-015):
+counts answer. Only "your other tabs don't have it either", with the request it leads to, waits for Plex. The card
+waits eight seconds for either kind of answer, then says that some tabs could not be checked. Nothing on screen moves for a late answer (ADR-015):
 links are only ever added after the ones shown, so Peloton and YouTube come after the counted tabs, together, and a
-match that turns up after the request suggestion goes below it.
+match that turns up after the request suggestion goes below it. A person with one tab never reads about other tabs.
 
 **Access.** The rule is that a tab the person cannot open is never named, not even as a zero.
 

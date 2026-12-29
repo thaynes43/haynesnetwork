@@ -52,15 +52,16 @@ export function searchAnswer(input: {
   counts: Check<LibrarySearchCounts>;
   /** Only the Plex tabs that were asked. */
   shows: Partial<Record<PlexShowTab, Check<readonly string[]>>>;
-  /** The card has waited long enough for Plex. */
-  gaveUp: boolean;
+  /** What the card stopped waiting for. It stays true for this search, so a late answer is known to be late. */
+  gaveUp: { counts: boolean; plex: boolean };
   /** The open tab's own match behind a category chip. */
   hidden?: SearchMatch | null;
 }): SearchAnswer {
   const { tabs, open, query, counts, gaveUp } = input;
   const first = input.hidden ? [input.hidden] : [];
   if (counts.state === 'pending') {
-    return { verdict: first.length > 0 ? 'found' : 'checking', matches: first, late: [] };
+    const verdict = first.length > 0 ? 'found' : gaveUp.counts ? 'unsure' : 'checking';
+    return { verdict, matches: first, late: [] };
   }
 
   const link = (tab: SearchTab, count: number): SearchMatch[] =>
@@ -91,9 +92,13 @@ export function searchAnswer(input: {
         return link(tab, list.data.filter((title) => showTitleMatches(title, query)).length);
       });
 
-  const now = [...first, ...counted];
-  if (now.length > 0) return { verdict: 'found', matches: [...now, ...plex], late: [] };
-  if (gaveUp) return { verdict: 'unsure', matches: [], late: plex };
+  if (first.length > 0) {
+    return { verdict: 'found', matches: [...first, ...counted, ...plex], late: [] };
+  }
+  // The request suggestion is already on screen: what comes now goes below it.
+  if (gaveUp.counts) return { verdict: 'unsure', matches: [], late: [...counted, ...plex] };
+  if (counted.length > 0) return { verdict: 'found', matches: [...counted, ...plex], late: [] };
+  if (gaveUp.plex) return { verdict: 'unsure', matches: [], late: plex };
   if (plexPending) return { verdict: 'checking', matches: [], late: [] };
   if (plex.length > 0) return { verdict: 'found', matches: plex, late: [] };
   const failed = counts.state === 'failed' || shows.some((s) => s.state === 'failed');
@@ -103,6 +108,11 @@ export function searchAnswer(input: {
 /** The collection cards on screen, named with the category chip that narrows them ("Holiday collections"). */
 export function collectionsLabel(label: string, category: string | undefined): string {
   return category === undefined ? label : `${category} ${label.toLowerCase()}`;
+}
+
+/** "by this author", "in this collection": an open group inside "Nothing ... matches" and "Nothing ... yet". */
+export function inGroup(noun: string): string {
+  return `${noun === 'author' ? 'by' : 'in'} this ${noun}`;
 }
 
 /** An empty wall with no search text. An open group is about the group, never about the whole tab. */
@@ -116,7 +126,7 @@ export function emptyWallText(input: {
   if (input.hasFilters) return 'Nothing matches your filters.';
   return input.group === null
     ? `Nothing in ${input.label} yet.`
-    : `Nothing in this ${input.group.noun} yet.`;
+    : `Nothing ${inGroup(input.group.noun)} yet.`;
 }
 
 /**

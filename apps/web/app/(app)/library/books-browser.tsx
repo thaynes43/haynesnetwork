@@ -84,7 +84,7 @@ import {
 import { WantedCard } from './wanted-card';
 import { CollectionWantForceSearch } from './collection-want-forcesearch';
 import { SearchElsewhere, type SearchScope } from '@/components/search-elsewhere';
-import { collectionsLabel, emptyWallText } from '@/lib/search-elsewhere';
+import { collectionsLabel, emptyWallText, inGroup } from '@/lib/search-elsewhere';
 import type { FacetGates } from './library-client';
 
 // ADR-075 (PLAN-060) — the Audiobooks wall retired: the unified Books wall receives mediaKind
@@ -964,10 +964,10 @@ export function BooksBrowser({
         ) : showEmpty && qParam.trim() !== '' ? (
           <SearchElsewhere
             open={booksWall}
-            label={collectionsLabel(
+            where={`in ${collectionsLabel(
               grouping?.selectorLabel ?? label,
               collectionCards ? ctype : undefined,
-            )}
+            )}`}
             query={qParam}
             searching={groupsRefreshing}
             scope={searchScope}
@@ -1042,7 +1042,7 @@ export function BooksBrowser({
       ) : showEmpty && qParam.trim() !== '' ? (
         <SearchElsewhere
           open={booksWall}
-          label={drilled ? `this ${groupNoun}` : label}
+          where={drilled ? inGroup(groupNoun) : `in ${label}`}
           query={qParam}
           searching={refreshing}
           scope={searchScope}

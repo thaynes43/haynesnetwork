@@ -11,7 +11,7 @@ const match = (label: string) => ({ label, count: 1, href: `/library?tab=${label
 const text = (over: Partial<Parameters<typeof SearchElsewhereCard>[0]>) =>
   renderToStaticMarkup(
     createElement(SearchElsewhereCard, {
-      label: 'Movies',
+      where: 'in Movies',
       query: 'dune',
       searching: false,
       answer: { verdict: 'none', matches: [], late: [] },
@@ -32,6 +32,15 @@ describe('the empty search card', () => {
     expect(t).not.toContain('don’t have it either');
     expect(t).toContain('Some of your other tabs couldn’t be checked');
     expect(t.indexOf('couldn’t be checked')).toBeLessThan(t.indexOf('Request a movie or show'));
+  });
+
+  it('never speaks of other tabs to a person who has one', () => {
+    for (const verdict of ['checking', 'none', 'unsure'] as const) {
+      const t = text({ onlyTab: true, answer: { verdict, matches: [], late: [] } });
+      expect(t).not.toMatch(/tabs?/);
+    }
+    const unsure = text({ onlyTab: true, answer: { verdict: 'unsure', matches: [], late: [] } });
+    expect(unsure).toContain('We couldn’t check everything');
   });
 
   it('adds a match that turned up late below the request, and moves nothing above it', () => {
