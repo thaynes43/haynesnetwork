@@ -7,6 +7,7 @@ import { appSettings, episodeFixAttempts, episodeFixRuns, fixRequests, ledgerEve
 import {
   advanceEpisodeFixRuns,
   buildArrClientBundle,
+  episodeFixErrorText,
   FIX_CLEANING_MS,
   FIX_HOLD_MS,
   FIX_NO_PROGRESS_MS,
@@ -1452,7 +1453,7 @@ describe('the switch', () => {
     await t.db.delete(appSettings);
     await expect(press()).rejects.toThrow('switched off');
     expect(await t.db.select().from(fixRequests)).toEqual([]);
-    expect(await advanceEpisodeFixRuns(deps())).toEqual({ off: true, passes: [], failed: [] });
+    expect(await advanceEpisodeFixRuns(deps())).toEqual({ off: true, passes: [], failed: [], paused: [] });
   });
 
   it.each(['downloading', 'staging', 'exchanging', 'cleaning'])('turned off during a run at %s, sends nothing more, and goes on when it is on again', async (state) => {
@@ -1462,10 +1463,72 @@ describe('the switch', () => {
     await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
     for (let i = 0; i < 3; i += 1) await pass();
     expect(s.sent).toHaveLength(before_);
+    // Its hidden download is named on every pass of the worker.
+    const { off, paused, passes } = await advanceEpisodeFixRuns(deps());
+    expect({ off, paused, waiting: passes.map((p) => p.waiting) }).toEqual({
+      off: true,
+      paused: [{ runId, state, episode: 'S01E03 · The Third Story', release: s.releases[0]!.title, downloadId: 'nzo-g1' }],
+      waiting: ['the engine is off'],
+    });
     expect((await read(runId)).run.state).toBe(state);
     expect(s.onDisk('OLD')).toHaveLength(1);
     await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
     expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it.each(['downloading', 'staging', 'checking', 'exchanging'])('off, a run stopped at %s still takes its own things out and ends', async (state) => {
+    const runId = await press();
+    await before(runId, state);
+    await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+    await requestEpisodeFixStop({ db: t.db, runId, actorId: null, now: new Date(clock) });
+    expect((await toEnd(runId)).run.state).toBe('stopped');
+    untouched();
+    expect(s.jobs).toEqual([]);
+    expect(s.sent.filter((x) => /ManualImport/.test(x.what)).length).toBeLessThanOrEqual(1);
+  });
+
+  it('off, a grab that was sent is still found, because one on the wrong episode would be imported', async () => {
+    const runId = await press();
+    s.recordGrabOn = [E];
+    const real = s.fetch;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const answer = await real(input as never, init);
+      if (init.method === 'POST' && String(input).endsWith('/release')) {
+        await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+        throw new TypeError('fetch failed');
+      }
+      return answer;
+    }) as typeof fetch;
+    for (let i = 0; i < 12; i += 1) await pass();
+    expect((await read(runId)).run.state).toBe('choosing');
+    expect(s.jobs).toEqual([]);
+    untouched();
+  });
+
+  it('off, a half done exchange is finished, and the old file is kept until the switch is on again', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    s.crash = 'between';
+    await pass();
+    s.restart();
+    await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+    for (let i = 0; i < 4; i += 1) await pass();
+    expect((await read(runId)).run.state).toBe('cleaning');
+    expect(s.holds(E)).toBe('NEW1');
+    expect(s.holds(P)).toBe('OLD');
+    expect(sent('DELETE /episodefile')).toEqual([]);
+    await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it('off, a run whose old file is deleted already is brought to its end', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    await pass({ maxSteps: 1 });
+    expect(s.onDisk('OLD')).toEqual([]);
+    await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+    expect((await toEnd(runId)).run.state).toBe('completed');
+    expect(s.onDisk('NEW1')).toEqual([OLD_PATH]);
   });
 
   it('turned off in the middle of a pass, stops at the next step', async () => {
@@ -1480,6 +1543,12 @@ describe('the switch', () => {
     expect((await read(runId)).run.finishedAt).toBeNull();
     expect(s.holds(E)).toBe('OLD');
   });
+});
+
+it('stores no address of our own services in an error', () => {
+  expect(episodeFixErrorText(new Error('GET http://sonarr.media.svc.cluster.local:8989/api/v3/command?x=1 → HTTP 500'))).toBe('GET /api/v3/command?x=1 → HTTP 500');
+  expect(episodeFixErrorText(new Error('getaddrinfo ENOTFOUND sonarr.media.svc.cluster.local'))).toBe('getaddrinfo ENOTFOUND (address)');
+  expect(episodeFixErrorText(new Error('connect ECONNREFUSED 10.43.1.7:8989'))).toBe('connect ECONNREFUSED (address)');
 });
 
 it('reads both lists of the download client, and counts a finished job with no time as new', async () => {

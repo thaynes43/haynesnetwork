@@ -1,7 +1,7 @@
 // DESIGN-055 D-16 (OpenProject #1562) — the `episode-fix` sync mode and the tool's view of a run: off means nothing happens,
 // Sonarr being down is a run that waits, and an error of our own fails the job. The engine's rules are tested in
 // @hnet/domain (episode-fix-engine.test.ts).
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { syncRuns } from '@hnet/db';
 import { buildArrClientBundle, readEpisodeFixRun, requestEpisodeFixStop, setEpisodeFixEngine, startEpisodeFixRun, upsertMediaItemsBatch } from '@hnet/domain';
 import { runSync } from '../src/orchestrator';
@@ -13,7 +13,7 @@ let runId: string;
 let asked: string[];
 let answer: () => Promise<Response>;
 
-const run = () => {
+const run = (logger?: { info: () => void; warn: (...a: unknown[]) => void; error: () => void }) => {
   const o = {
     apiKey: 'test',
     retryDelayMs: 0,
@@ -25,7 +25,7 @@ const run = () => {
   };
   const at = (name: string) => ({ ...o, baseUrl: `http://${name}` });
   const arr = buildArrClientBundle({ sonarr: at('sonarr'), radarr: at('radarr'), lidarr: at('lidarr'), bazarr: at('bazarr') });
-  return runSync({ mode: 'episode-fix', clients: {}, db: t.db, episodeFix: { arr, seerr: null, downloadClient: null, owner: 'worker' } });
+  return runSync({ mode: 'episode-fix', clients: {}, db: t.db, ...(logger ? { logger } : {}), episodeFix: { arr, seerr: null, downloadClient: null, owner: 'worker' } });
 };
 
 beforeAll(async () => {
@@ -47,9 +47,11 @@ beforeEach(() => {
 });
 
 describe('runSync, episode-fix mode', () => {
-  it('does nothing while the engine is off, which is the default', async () => {
-    const report = await run();
-    expect(report).toMatchObject({ mode: 'episode-fix', episodeFix: { off: true, passes: [], failed: [] }, totalFailure: false, sources: [] });
+  it('while the engine is off, which is the default, only warns about the run that waits', async () => {
+    const warn = vi.fn();
+    const report = await run({ info: () => {}, warn, error: () => {} });
+    expect(report).toMatchObject({ mode: 'episode-fix', episodeFix: { off: true, passes: [{ runId, waiting: 'the engine is off' }], failed: [], paused: [{ runId }] }, totalFailure: false, sources: [] });
+    expect(warn.mock.calls).toEqual([[expect.stringContaining('paused') as string, expect.objectContaining({ runId, state: 'diagnosing' })]]);
     expect(asked).toEqual([]);
     expect(await t.db.select().from(syncRuns)).toEqual([]);
   });
@@ -73,10 +75,11 @@ describe('runSync, episode-fix mode', () => {
 });
 
 it('shows a run in plain lines', async () => {
+  expect(formatFixRun(await readEpisodeFixRun({ db: t.db, runId }), false)).toContain('PAUSED: the engine is off');
   await requestEpisodeFixStop({ db: t.db, runId, actorId: null });
   const text = formatFixRun(await readEpisodeFixRun({ db: t.db, runId }), false);
   expect(text).toContain('S01E03 · Three: diagnosing');
-  expect(text).toContain('The engine is off');
+  expect(text).toContain('The engine is off. This run still goes on');
   expect(text).toContain('A stop was asked for.');
   expect(text).toContain('/tv/a.mkv (1000 bytes, id 30)');
 });

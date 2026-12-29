@@ -165,6 +165,8 @@ import {
   type EpisodeFixPlan,
   type EpisodeFixRunRecord,
   episodeFixEngineOn,
+  episodeFixGoesOnWhileOff,
+  listPausedEpisodeFixRuns,
   listEpisodeFixRuns,
   readEpisodeFixRun,
   requestEpisodeFixStop,
@@ -245,7 +247,8 @@ fix-census reads two lists per show from Sonarr, 2 shows at a time unless --conc
 request list too (SEERR_API_KEY); without it they leave out every episode that would complete its season.
 fix-start is staff's one-press Fix (DESIGN-055 D-16, the Checked Swap): it records the run (a Fix Request, requester null)
 and changes nothing itself. The sync mode episode-fix then downloads another copy, checks it on a spare episode, swaps it
-in and deletes the old file last. It is refused while --fix-engine is off, which is the default. fix-show prints one run and
+in and deletes the old file last. It is refused while --fix-engine is off, which is the default. Off holds every
+open run where it is and lists it; fix-stop still ends one and takes its download out. fix-show prints one run and
 what it did, or the last 20 without --run; a staff run files no ticket, so its report is here and on /admin/fixes. fix-stop
 asks a run to stop: before the swap it removes its own download and leaves the current file; after it, it finishes.
 Remedies: ${REPAIR_GUIDE_REMEDIES.join(', ')}.`;
@@ -1013,10 +1016,14 @@ export function formatFixPlan(plan: EpisodeFixPlan): string {
 }
 
 /** One Fix Run in plain lines: where it stands, what it tried and every write it sent (exported for the test). */
-export function formatFixRun({ run, attempts, fix }: EpisodeFixRunRecord, engineOn: boolean): string {
+export function formatFixRun({ run, attempts, fix, current }: EpisodeFixRunRecord, engineOn: boolean): string {
   const lines = [`${fix.targetLabel ?? `episode ${run.leadEpisodeId}`}: ${run.state}${run.outcomeReason ? `. ${run.outcomeReason}` : ''}`];
   if (!run.finishedAt) {
-    if (!engineOn) lines.push('The engine is off, so nothing happens until it is on.');
+    if (!engineOn && episodeFixGoesOnWhileOff({ run, current })) lines.push('The engine is off. This run still goes on, to finish or take back what it started.');
+    else if (!engineOn) {
+      const held = current?.downloadId ? ` Its download (${current.downloadId}) stays, and Activity and the clean-up do not touch it.` : '';
+      lines.push(`PAUSED: the engine is off, so nothing happens until it is on.${held}${current?.calls.some((c) => c.kind === 'exchange') ? '' : ' fix-stop ends the run and removes what is its own, also while the engine is off.'}`);
+    }
     if (run.stopRequestedAt) lines.push('A stop was asked for.');
     if (run.ending) lines.push(`Ending as ${run.ending.state}, once nothing of the run is left in Sonarr: ${run.ending.reason}`);
     lines.push(`In this state since ${run.stateAt.toISOString()}; ends by ${run.deadlineAt.toISOString()} at the latest, or once its own download is gone.`);
@@ -1220,9 +1227,10 @@ async function main(): Promise<number> {
     if (args.set) await setRepairGuideRemedies({ db, remedies: args.set, actorId: null });
     if (args.knownIssue) await setKnownIssueServers({ db, servers: args.knownIssue, actorId: null });
     if (args.fixEngine !== undefined) await setEpisodeFixEngine({ db, on: args.fixEngine, actorId: null });
+    const paused = await listPausedEpisodeFixRuns(db);
     console.log(
       JSON.stringify(
-        { remedies: await getRepairGuideRemedies(db), knownIssueServers: await getKnownIssueServers(db), fixEngine: await episodeFixEngineOn(db) },
+        { remedies: await getRepairGuideRemedies(db), knownIssueServers: await getKnownIssueServers(db), fixEngine: await episodeFixEngineOn(db), ...(paused.length > 0 ? { pausedFixRuns: paused } : {}) },
         null,
         2,
       ),
@@ -1235,8 +1243,9 @@ async function main(): Promise<number> {
   if (args.command === 'fix-show' && !args.run) {
     const runs = await listEpisodeFixRuns({ db, limit: 20 });
     const on = await episodeFixEngineOn(db);
-    if (args.json) console.log(JSON.stringify({ engineOn: on, runs }, null, 2));
-    else console.log([`The engine is ${on ? 'on' : 'off'}.`, ...(runs.length === 0 ? ['No runs yet.'] : runs.map((r) => `${r.id}  ${r.createdAt.toISOString()}  ${r.state}${r.outcomeReason ? `: ${r.outcomeReason}` : ''}`))].join('\n'));
+    const paused = new Set((await listPausedEpisodeFixRuns(db)).map((r) => r.runId));
+    if (args.json) console.log(JSON.stringify({ engineOn: on, paused: [...paused], runs }, null, 2));
+    else console.log([`The engine is ${on ? 'on' : 'off'}.`, ...(runs.length === 0 ? ['No runs yet.'] : runs.map((r) => `${r.id}  ${r.createdAt.toISOString()}  ${r.state}${paused.has(r.id) ? ' (PAUSED)' : ''}${r.outcomeReason ? `: ${r.outcomeReason}` : ''}`))].join('\n'));
     return 0;
   }
   if (args.command === 'fix-stop' || args.command === 'fix-show') {

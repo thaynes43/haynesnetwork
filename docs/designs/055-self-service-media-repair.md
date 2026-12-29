@@ -1712,10 +1712,20 @@ says a new copy is on its way (DESIGN-005 D-15).
 ### D-16 One-press Fix for one episode: the Checked Swap (OpenProject #1562, Proposed)
 
 **Status: Proposed.** Steps 1 (read-only) and 2 (the engine) of the split are built. The engine is staff only and off: the
-audited `episode_fix_engine` setting is off by default, and while it is off no run starts and nothing is sent to Sonarr.
-Turned off during a run, it stops the run at its next step; both files stay, and the run goes on when it is on again. No
+audited `episode_fix_engine` setting is off by default, and while it is off no run starts. No
 write described here may run for a viewer until ADR-130 is Accepted, which waits for the engine to be proven. Until then
 D-15 is the behavior.
+
+**Off sends nothing forward:** no grab, no staging import, no exchange and no delete of an old file. An open run stays where it
+is, both files stay, and it goes on when the switch is on again. Off does not stop what takes back or finishes a started step:
+
+- a run with a Stop, or whose end is decided, takes its own download and copy out and ends;
+- a grab that was sent is still looked for, because one recorded on the wrong episode would be imported by Sonarr;
+- a half done exchange is completed or undone, and a run whose old file is deleted already is brought to its end.
+
+A paused run's download stays hidden from Activity and the janitor. So nobody may forget it: turning the switch off prints the
+paused runs with their download ids, `fix-show` marks them `PAUSED`, and the worker logs a warning for each on every pass. A
+paused run does not end at its deadline; it does so once the switch is on again.
 
 **How staff run it.** `repair-guide.ts settings --fix-engine on`, then `fix-start --tvdb <id> --episode S06E03`. The sync mode
 `episode-fix` does the work, one pass per call; `--max-steps=<n>` makes it a planned stop. `fix-show` prints a run, each call

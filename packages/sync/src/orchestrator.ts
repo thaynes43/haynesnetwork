@@ -1430,13 +1430,15 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
   }
 
   // ADR-130 / DESIGN-055 D-16 (OpenProject #1562) — the `episode-fix` mode: one pass over every open Fix Run, through the
-  // domain engine. It does nothing while the audited `episode_fix_engine` setting is off. Standalone: no *arr source loop
+  // domain engine. While the audited `episode_fix_engine` setting is off it
+  // only finishes or takes back what was started, and warns about every run that waits. Standalone: no *arr source loop
   // and NO sync_runs row (its trail is the Fix Run). Sonarr being down is a run that waits, not a failure of the job.
   if (options.mode === 'episode-fix') {
     const startedAt = new Date();
     if (!options.episodeFix) throw new Error('episode-fix requires its clients (episodeFix)');
     const result = await advanceEpisodeFixRuns({ ...options.episodeFix, db });
     for (const f of result.failed) logger.error('episode-fix run broke off', f);
+    for (const p of result.paused) logger.warn('episode-fix run is paused: the engine is off, and its download stays hidden', { ...p });
     logger.info('episode-fix complete', { off: result.off, passes: result.passes });
     return {
       mode: options.mode,

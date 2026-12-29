@@ -294,11 +294,22 @@ describe('the Title Check', () => {
 });
 
 describe('isHeldByFixRun', () => {
-  const download = { runId: 'r', open: true, seriesId: SERIES, episodeIds: [E], stagingEpisodeIds: [P], downloadId: OURS, releaseTitle: RELEASE };
+  const download = { runId: 'r', open: true, current: true, seriesId: SERIES, episodeIds: [E], stagingEpisodeIds: [P], downloadId: OURS, releaseTitle: RELEASE };
   it('matches by download id and series, not by name, once the id is known', () => {
     expect(isHeldByFixRun([download], { downloadId: OURS, seriesId: SERIES, title: null })).toBe(true);
     expect(isHeldByFixRun([download], { downloadId: 'other', seriesId: SERIES, title: RELEASE })).toBe(false);
     expect(isHeldByFixRun([download], { downloadId: OURS, seriesId: 78, title: RELEASE })).toBe(false);
     expect(isHeldByFixRun([{ ...download, open: false }], { downloadId: OURS, seriesId: SERIES })).toBe(false);
+  });
+  it('matches by name only for the release the run is at now, while its id is unknown', () => {
+    const record = { downloadId: 'someone', seriesId: SERIES, title: RELEASE };
+    expect(isHeldByFixRun([{ ...download, downloadId: null }], record)).toBe(true);
+    expect(isHeldByFixRun([{ ...download, downloadId: null, current: false }], record)).toBe(false);
+  });
+  it('reads which release that is', async () => {
+    await run('downloading', null);
+    expect((await readFixRunDownloads({ db: t.db })).map((d) => d.current)).toEqual([true]);
+    await t.db.update(episodeFixAttempts).set({ outcome: 'failed', outcomeReason: 'x' });
+    expect((await readFixRunDownloads({ db: t.db })).map((d) => [d.open, d.current])).toEqual([[true, false]]);
   });
 });

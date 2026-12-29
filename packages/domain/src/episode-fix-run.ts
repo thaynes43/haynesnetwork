@@ -1,6 +1,8 @@
 // ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562) — THE FIX RUN'S SINGLE WRITER: every write to
 // episode_fix_runs and episode_fix_attempts, each with its entry in the Fix Request's `actions_taken` in the same
-// transaction (hard rule 6). It calls no *arr; the state machine that does is episode-fix-engine.ts.
+// transaction (hard rule 6). Two kinds of write have no entry, because they decide nothing: the lease (claim, renew,
+// release) and the ticks of a download (its progress, and since when it is not listed). It calls no *arr; the state
+// machine that does is episode-fix-engine.ts.
 //
 // A worker owns a run through its lease. Every write made for a pass names the lease's owner and is refused once the
 // lease is lost, so a worker that slept through its lease cannot act on a run another one has taken over.

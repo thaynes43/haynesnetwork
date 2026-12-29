@@ -39,6 +39,8 @@ export interface FixRunDownload {
   runId: string;
   /** The run has not ended. */
   open: boolean;
+  /** The run is at this release now. */
+  current: boolean;
   seriesId: number;
   /** The episodes being fixed. */
   episodeIds: number[];
@@ -62,6 +64,7 @@ export async function readFixRunDownloads(input: {
     .select({
       runId: episodeFixRuns.id,
       finishedAt: episodeFixRuns.finishedAt,
+      outcome: episodeFixAttempts.outcome,
       seriesId: episodeFixRuns.seriesId,
       episodeIds: episodeFixRuns.episodeIds,
       stagingEpisodeIds: episodeFixRuns.stagingEpisodeIds,
@@ -72,12 +75,13 @@ export async function readFixRunDownloads(input: {
     .innerJoin(episodeFixRuns, eq(episodeFixRuns.id, episodeFixAttempts.runId))
     .where(or(isNull(episodeFixRuns.finishedAt), ids.length > 0 ? inArray(episodeFixAttempts.downloadId, ids) : undefined))
     .orderBy(desc(episodeFixAttempts.createdAt));
-  return rows.map(({ finishedAt, ...row }) => ({ ...row, open: finishedAt === null }));
+  return rows.map(({ finishedAt, outcome, ...row }) => ({ ...row, open: finishedAt === null, current: finishedAt === null && outcome === null }));
 }
 
 /**
  * Is this Sonarr queue record a download an open run holds? By download id. A grab whose id is not read back yet (the
- * worker stopped right after it) has none, so until then the series and the release name decide.
+ * worker stopped right after it) has none, so until then the series and the release name decide, and only for the release
+ * the run is at: one that failed without a download id would hide every later download of that name.
  */
 export function isHeldByFixRun(
   downloads: readonly FixRunDownload[],
@@ -89,7 +93,7 @@ export function isHeldByFixRun(
       d.seriesId === record.seriesId &&
       (d.downloadId !== null
         ? d.downloadId === record.downloadId
-        : !!record.title && normalizeReleaseName(d.releaseTitle) === normalizeReleaseName(record.title)),
+        : d.current && !!record.title && normalizeReleaseName(d.releaseTitle) === normalizeReleaseName(record.title)),
   );
 }
 

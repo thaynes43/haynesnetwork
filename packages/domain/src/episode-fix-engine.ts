@@ -29,6 +29,7 @@ import {
   claimEpisodeFixRun,
   closeEpisodeFixAttempt,
   finishEpisodeFixRun,
+  listEpisodeFixRuns,
   moveEpisodeFixRun,
   openEpisodeFixAttempt,
   patchEpisodeFixAttempt,
@@ -151,10 +152,21 @@ export function seriesIsBusy(commands: readonly ArrCommandStatus[], seriesId: nu
   });
 }
 
+/** What the two sides hold, for a call's result. */
+const seen = ({ e, p }: Sides) => {
+  const what = (s: Side) => (s.file ? { path: s.file.path, size: s.file.size } : s.kind);
+  return { e: what(e), p: what(p) };
+};
 const same = (f: Pick<FileOnDisk, 'path' | 'size'>, k: Known | null) => k !== null && f.path === k.path && f.size === k.size;
 const calls = (a: EpisodeFixAttemptRow, kind: string) => a.calls.filter((c) => c.kind === kind);
 const lastCall = (a: EpisodeFixAttemptRow, kind: string): EpisodeFixCall | null => calls(a, kind).at(-1) ?? null;
-const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** An error as it is stored and shown: without the addresses of our own services. */
+export function episodeFixErrorText(e: unknown): string {
+  return (e instanceof Error ? e.message : String(e))
+    .replace(/\bhttps?:\/\/[^\s/"'),]+/gi, '')
+    .replace(/\b[\w-]+(?:\.[\w-]+)*\.svc\b(?:\.[\w-]+)*(?::\d+)?/gi, '(address)')
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '(address)');
+}
 const ENGINE_OFF = 'the engine is off';
 const DOWNLOAD_STOPPED = 'Nothing was downloaded: another copy of this episode was found, and its download has stopped. A person has to get it going again or remove it.';
 const NOT_ONLY_OURS = "Nothing was downloaded: a stuck download in Sonarr's queue may also hold other episodes. A person has to sort it out.";
@@ -170,9 +182,43 @@ export async function episodeFixEngineOn(db?: DbClient): Promise<boolean> {
   return (await getAppSetting(db, 'episode_fix_engine')) === true;
 }
 
-/** Audited write of that switch. Off freezes an open run where it is: no file is lost, and it goes on when it is on again. */
+/**
+ * Audited write of that switch. Off sends nothing forward: no grab, staging import, exchange or delete of an old file. An
+ * open run stays where it is, no file is lost, and it goes on when the switch is on again (`listPausedEpisodeFixRuns`).
+ */
 export function setEpisodeFixEngine(input: { db?: DbClient; on: boolean; actorId: string | null }) {
   return setAppSetting({ db: input.db, key: 'episode_fix_engine', value: input.on, actorId: input.actorId });
+}
+
+/**
+ * May this run go on while the switch is off? Only to take back or finish what was started: an ending that is decided or
+ * asked for, a grab whose download has to be found, an exchange that is half done, and what follows the old file's delete.
+ */
+export function episodeFixGoesOnWhileOff({ run, current }: Pick<EpisodeFixRunRecord, 'run' | 'current'>): boolean {
+  if (run.ending) return true;
+  const exchanged = current !== null && calls(current, 'exchange').length > 0;
+  if (run.stopRequestedAt && !exchanged) return true;
+  if (run.state === 'grabbing') return current !== null && lastCall(current, 'grab') !== null;
+  if (run.state === 'exchanging') return exchanged;
+  return run.state === 'cleaning' && current !== null && calls(current, 'delete_old').some((c) => c.result?.gone === true);
+}
+
+/** An open run that the switch holds. Its download stays hidden from Activity and the janitor, so somebody has to be told. */
+export interface PausedEpisodeFixRun {
+  runId: string;
+  state: string;
+  episode: string;
+  release: string | null;
+  downloadId: string | null;
+}
+/** The runs that wait for the switch. Empty while it is on. */
+export async function listPausedEpisodeFixRuns(db?: DbClient): Promise<PausedEpisodeFixRun[]> {
+  if (await episodeFixEngineOn(db)) return [];
+  const open = await listEpisodeFixRuns({ db, openOnly: true, limit: 1000 });
+  const records = await Promise.all(open.map((r) => readEpisodeFixRun({ db, runId: r.id })));
+  return records
+    .filter((r) => r.run.finishedAt === null && !episodeFixGoesOnWhileOff(r))
+    .map(({ run, fix, current }) => ({ runId: run.id, state: run.state, episode: fix.targetLabel ?? `episode ${run.leadEpisodeId}`, release: current?.releaseTitle ?? null, downloadId: current?.downloadId ?? null }));
 }
 
 /** Advance one run this worker owns. Throws only when the lease is lost or the database fails. */
@@ -184,19 +230,20 @@ export async function advanceEpisodeFixRun(deps: EpisodeFixEngineDeps, runId: st
     const result = (ended: boolean, waiting: string | null): EpisodeFixPassResult => ({ runId, state: rec.run.state, steps, ended, waiting });
     if (rec.run.finishedAt !== null) return result(true, null);
     if (steps >= (deps.maxSteps ?? STEPS_PER_PASS)) return result(false, 'stopped as asked, after its last step');
-    if (!(await episodeFixEngineOn(deps.db))) return result(false, ENGINE_OFF);
+    if (!episodeFixGoesOnWhileOff(rec) && !(await episodeFixEngineOn(deps.db))) return result(false, ENGINE_OFF);
     await pass.renew();
     let step: Step;
     try {
       step = await pass.advance(rec);
     } catch (err) {
       if (err instanceof EpisodeFixHeldBackError) {
+        if (!(await episodeFixEngineOn(deps.db))) return result(false, ENGINE_OFF);
         steps += 1;
         continue;
       }
       if (!isUpstream(err)) throw err;
       await pass.startAbsenceAgain();
-      return result(false, errorText(err));
+      return result(false, episodeFixErrorText(err));
     }
     steps += 1;
     if (typeof step === 'object') {
@@ -215,8 +262,10 @@ function isUpstream(err: unknown): boolean {
 }
 
 export interface EpisodeFixWorkerResult {
-  /** The setting is off: nothing was read or written. */
+  /** The setting is off: only what `episodeFixGoesOnWhileOff` allows was done. */
   off: boolean;
+  /** What waits for the switch after this pass. */
+  paused: PausedEpisodeFixRun[];
   passes: EpisodeFixPassResult[];
   /** Runs whose pass broke off on an error of our own. The next pass takes them up again. */
   failed: Array<{ runId: string; error: string }>;
@@ -224,17 +273,16 @@ export interface EpisodeFixWorkerResult {
 
 /** Every open run once, oldest first; of one series only the oldest. */
 export async function advanceEpisodeFixRuns(deps: EpisodeFixEngineDeps): Promise<EpisodeFixWorkerResult> {
-  const result: EpisodeFixWorkerResult = { off: !(await episodeFixEngineOn(deps.db)), passes: [], failed: [] };
-  if (result.off) return result;
+  const result: EpisodeFixWorkerResult = { off: !(await episodeFixEngineOn(deps.db)), passes: [], failed: [], paused: [] };
   const seen = new Set<string>();
   for (;;) {
     const runId = await claimEpisodeFixRun({ db: deps.db, owner: deps.owner, except: seen });
-    if (runId === null) return result;
+    if (runId === null) return { ...result, paused: await listPausedEpisodeFixRuns(deps.db) };
     seen.add(runId);
     try {
       result.passes.push(await advanceEpisodeFixRun(deps, runId));
     } catch (err) {
-      result.failed.push({ runId, error: errorText(err) });
+      result.failed.push({ runId, error: episodeFixErrorText(err) });
     } finally {
       await releaseEpisodeFixLease({ db: deps.db, runId, owner: deps.owner });
     }
@@ -580,7 +628,7 @@ class Pass {
     } catch (err) {
       if (!isUpstream(err)) throw err;
       // Refused: nothing should have been sent to the downloader. After any other error something may have been.
-      if (err instanceof ArrHttpError && err.status < 500) await this.settle(call, { ok: false, error: errorText(err) });
+      if (err instanceof ArrHttpError && err.status < 500) await this.settle(call, { ok: false, error: episodeFixErrorText(err) });
     }
     const again = (await readEpisodeFixRun({ db: this.deps.db, runId: run.id })).current!;
     return this.findGrab(run, again, lastCall(again, 'grab')!);
@@ -664,7 +712,7 @@ class Pass {
       await this.write.deleteQueueItem(record.id, { removeFromClient: true, blocklist: false, skipRedownload: true });
     } catch (err) {
       if (!isUpstream(err)) throw err;
-      error = errorText(err);
+      error = episodeFixErrorText(err);
     }
     const left = await this.whereIs(downloadId);
     // With an error the answer of the client counts; Sonarr's queue alone may be empty because it has just started.
@@ -739,7 +787,7 @@ class Pass {
     try {
       return (await this.deps.downloadClient?.jobs()) ?? [];
     } catch (err) {
-      throw Object.assign(new Error(`the download client did not answer: ${errorText(err)}`), { code: 'FIX_DOWNLOAD_CLIENT' });
+      throw Object.assign(new Error(`the download client did not answer: ${episodeFixErrorText(err)}`), { code: 'FIX_DOWNLOAD_CLIENT' });
     }
   }
   /** Did Sonarr import OUR download onto P by itself? It does when it can read no episode from the name. */
@@ -900,9 +948,7 @@ class Pass {
   private async look(run: EpisodeFixRunRow): Promise<Step> {
     const call = await this.begin('look', { seriesId: run.seriesId });
     const status = await this.commandEnd((await this.write.rescanSeries(run.seriesId)).id);
-    const { e, p } = await this.sides(run);
-    const seen = (side: Side) => side.file && { path: side.file.path, size: side.file.size };
-    await this.settle(call, { status, e: seen(e) ?? e.kind, p: seen(p) ?? p.kind });
+    await this.settle(call, { status, ...seen(await this.sides(run)) });
     return status === 'completed' ? GO : wait('Sonarr to look at the folder again');
   }
 
@@ -929,7 +975,7 @@ class Pass {
       await this.write.deleteEpisodeFile(fileId);
     } catch (err) {
       if (!isUpstream(err)) throw err;
-      error = errorText(err);
+      error = episodeFixErrorText(err);
     }
     const after = await this.sides(run);
     const gone = !after.files.some((x) => x.id === fileId) && after.p.kind === 'none';
@@ -1152,7 +1198,7 @@ class Pass {
         await this.settle(call, { ok: true });
       } catch (err) {
         if (!isUpstream(err)) throw err;
-        await this.settle(call, { ok: false, error: errorText(err) });
+        await this.settle(call, { ok: false, error: episodeFixErrorText(err) });
       }
     }
     await this.block('block_old', a, async () => Number(run.diagnosis.oldGrabId ?? 0) || null);
@@ -1184,9 +1230,10 @@ class Pass {
     if (!(await this.filesQuiet(run))) return later("a scan, refresh or import of the show's files");
     const scan = await this.begin('rescan', { seriesId: run.seriesId });
     const status = await this.commandEnd((await this.write.rescanSeries(run.seriesId)).id);
-    await this.settle(scan, { status });
-    if (status !== 'completed') return later('Sonarr to look at the folder again');
+    // Sonarr reports success also for a scan it skipped, so what counts is what the two episodes hold after it.
     const [sides, commands] = await Promise.all([this.sides(run), this.sonarr.listCommands()]);
+    await this.settle(scan, { status, ...seen(sides) });
+    if (status !== 'completed') return later('Sonarr to look at the folder again');
     if (seriesIsBusy(commands, run.seriesId)) return GO;
     const old = this.old(run);
     const staged = this.staged(a)!;
