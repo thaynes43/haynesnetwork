@@ -28,7 +28,11 @@ import {
 } from './format-pairing';
 import { llSeriesPositions } from './ll-book-check';
 import { pairingCreditsAgree, pairingTitleKey } from './pairing-work-identity';
-import { listBookIdentityMatches, listBookIsPackaged } from './book-list-identity';
+import {
+  listBookHitAcceptor,
+  listBookIdentityMatches,
+  listBookIsPackaged,
+} from './book-list-identity';
 export { listBookIdentityMatches } from './book-list-identity';
 import { recordLlReleases, llQueuedFormats } from './ll-release-record';
 import { isForeignLanguage, readItemLanguage } from './book-language';
@@ -706,7 +710,14 @@ export async function runListBookRequests(input: {
               consumer: 'goodreads',
               now,
               query: english
-                ? { title: row.title, author: row.author, language: 'en', confirmComic: true }
+                ? {
+                    title: row.title,
+                    author: row.author,
+                    language: 'en',
+                    confirmComic: true,
+                    // OP1567: the walk skips another edition of the work and goes on to the exact one.
+                    accept: listBookHitAcceptor(identity),
+                  }
                 : {
                     isbn: row.listIsbn13,
                     title: row.title,

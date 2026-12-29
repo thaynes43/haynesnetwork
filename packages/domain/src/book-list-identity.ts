@@ -1,4 +1,9 @@
-import { gbIsOmnibusVolume, gbQueryTitle, volumeNumbersAgree } from '@hnet/goodreads';
+import {
+  gbIsOmnibusVolume,
+  gbQueryTitle,
+  volumeNumbersAgree,
+  type GbHitNaming,
+} from '@hnet/goodreads';
 import { pairingCreditsAgree, pairingTitleKey } from './pairing-work-identity';
 import {
   llBookAuthorMismatch,
@@ -85,4 +90,13 @@ export function listBookIdentityMatches(
       { author: book.author, authors: credits(book.author, book.authors) },
     )
   );
+}
+
+/** OP1567: the same check as a Google Books English walk's `accept`, over one search hit's naming. */
+export function listBookHitAcceptor(want: {
+  title: string;
+  author: string | null;
+  authors?: readonly string[];
+}): (hit: GbHitNaming) => boolean {
+  return (hit) => listBookIdentityMatches(want, { ...hit, author: hit.authors.join(', ') });
 }

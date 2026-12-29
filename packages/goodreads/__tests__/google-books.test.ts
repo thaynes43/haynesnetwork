@@ -11,7 +11,9 @@ import {
   nextBackoffMs,
   titleVolumeNumbers,
   volumeNumbersAgree,
+  type GbHitNaming,
 } from '../src/index';
+import { capturedWork, hitsById, replayFetch } from './fixtures/google-books-replay';
 
 function volResponse(items: unknown[]): Response {
   return new Response(JSON.stringify({ totalItems: items.length, items }), {
@@ -729,5 +731,116 @@ describe('GoogleBooksClient.resolveVolume with a language restriction (issue #71
     const res = await gb.resolveVolume({ title: 'Azazel', author: 'Isaac Asimov' });
     expect(res?.volumeId).toBe('top-es');
     expect(calls[0]).not.toContain('langRestrict');
+  });
+});
+
+describe('GoogleBooksClient.resolveVolume accept (OP1567 — the caller check in the English walk, real answers)', () => {
+  const client = (fetchImpl: typeof fetch) =>
+    new GoogleBooksClient({ baseUrl: 'http://fixture.invalid/books/v1', apiKey: 'fixture', retries: 0, fetchImpl });
+  const dune = capturedWork('Dune');
+  const exactDune = (hit: GbHitNaming) => hit.title === 'Dune' && !hit.subtitle;
+
+  it('skips a hit the caller refuses before its /volumes call and takes the next (Dune)', async () => {
+    const { fetchImpl, calls } = replayFetch(dune);
+    const accept = vi.fn(exactDune);
+    const res = await client(fetchImpl).resolveVolume({
+      title: 'Dune',
+      author: 'Frank Herbert',
+      language: 'en',
+      confirmComic: true,
+      accept,
+    });
+    expect(res).toMatchObject({ volumeId: '74t50gEACAAJ', title: 'Dune', comicChecked: true, isComic: false });
+    // One search and one confirm, for the hit taken only: the skipped tie-in costs no call.
+    expect(calls).toEqual(['search en intitle:Dune+inauthor:Frank Herbert', 'volume 74t50gEACAAJ']);
+    expect(accept.mock.calls.map(([hit]) => hit)).toEqual([
+      { title: 'Dune (Movie Tie-In)', subtitle: null, authors: ['Frank Herbert'], language: 'en' },
+      { title: 'Dune', subtitle: null, authors: ['Frank Herbert'], language: 'en' },
+    ]);
+  });
+
+  it('without accept the restricted walk takes the first hit that passes the guards, as before', async () => {
+    // The ids the list lookup ended on before OP1567, one search and one confirm each.
+    const before: Array<[string, string]> = [
+      ['Dune', 'q_5WzQEACAAJ'],
+      ['Where the Crawdads Sing', 'LGRlEAAAQBAJ'],
+      ['The talisman', 'IWaArgEACAAJ'],
+      ['Sapiens', 'MosvEQAAQBAJ'],
+      ['Mistborn', 't_ZYYXZq4RgC'],
+      ['Becoming', 'WahkEQAAQBAJ'],
+    ];
+    for (const [title, id] of before) {
+      const work = capturedWork(title);
+      const { fetchImpl, calls } = replayFetch(work);
+      const res = await client(fetchImpl).resolveVolume({
+        title,
+        author: work.author,
+        language: 'en',
+        confirmComic: true,
+      });
+      expect(res?.volumeId, title).toBe(id);
+      expect(calls, title).toEqual([`search en intitle:${title}+inauthor:${work.author}`, `volume ${id}`]);
+    }
+  });
+
+  it('a plain resolve ignores accept: the same answer and the same calls, and the check is never asked', async () => {
+    for (const title of ['Dune', 'Where the Crawdads Sing', 'Becoming']) {
+      const work = capturedWork(title);
+      const plain = replayFetch(work);
+      const withAccept = replayFetch(work);
+      const accept = vi.fn(() => false);
+      const query = { title, author: work.author, confirmComic: true };
+      const a = await client(plain.fetchImpl).resolveVolume(query);
+      const b = await client(withAccept.fetchImpl).resolveVolume({ ...query, accept });
+      expect(b, title).toEqual(a);
+      expect(withAccept.calls, title).toEqual(plain.calls);
+      expect(accept).not.toHaveBeenCalled();
+    }
+  });
+
+  it('refusing every hit misses after both legs, with no /volumes call', async () => {
+    const { fetchImpl, calls } = replayFetch(dune);
+    const res = await client(fetchImpl).resolveVolume({
+      title: 'Dune',
+      author: 'Frank Herbert',
+      language: 'en',
+      confirmComic: true,
+      accept: () => false,
+    });
+    expect(res).toBeNull();
+    expect(calls).toEqual([
+      'search en intitle:Dune+inauthor:Frank Herbert',
+      'search en Dune Frank Herbert',
+    ]);
+  });
+
+  it('accept never admits what the guards refuse: a foreign or omnibus hit is not offered to it', async () => {
+    // Re-ranked real hits: the Spanish Crawdads edition and the Dune boxed set ahead of an accepted hit.
+    const crawdads = capturedWork('Where the Crawdads Sing');
+    const replay = replayFetch(crawdads, {
+      english: hitsById(crawdads, ['XGwZEAAAQBAJ', 'IxWOEAAAQBAJ']),
+    });
+    const accept = vi.fn((_hit: GbHitNaming) => true);
+    const res = await client(replay.fetchImpl).resolveVolume({
+      title: crawdads.title,
+      author: crawdads.author,
+      language: 'en',
+      confirmComic: true,
+      accept,
+    });
+    expect(res?.volumeId).toBe('IxWOEAAAQBAJ');
+    expect(accept.mock.calls.map(([hit]) => hit.title)).toEqual(['Where the Crawdads Sing']);
+    const boxed = replayFetch(dune, { english: hitsById(dune, ['T2qR0QEACAAJ', '74t50gEACAAJ']) });
+    const boxedAccept = vi.fn((_hit: GbHitNaming) => true);
+    expect(
+      (await client(boxed.fetchImpl).resolveVolume({
+        title: 'Dune',
+        author: 'Frank Herbert',
+        language: 'en',
+        confirmComic: true,
+        accept: boxedAccept,
+      }))?.volumeId,
+    ).toBe('74t50gEACAAJ');
+    expect(boxedAccept).toHaveBeenCalledTimes(1);
   });
 });

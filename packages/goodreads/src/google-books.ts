@@ -312,6 +312,20 @@ export interface GbResolveInput {
    * title and the pre-colon one).
    */
   language?: string | null;
+  /**
+   * OP1567 — the caller's own identity check for the language-restricted walk only (ignored without `language`): a hit
+   * that passes every guard above but not this one is skipped and the walk goes on. Read before the comic-confirm GET,
+   * so a skipped hit costs no call.
+   */
+  accept?: (hit: GbHitNaming) => boolean;
+}
+
+/** OP1567 — the naming one search hit carries, as `GbResolveInput.accept` reads it. */
+export interface GbHitNaming {
+  title: string | null;
+  subtitle: string | null;
+  authors: string[];
+  language: string | null;
 }
 
 export interface GbVolume {
@@ -484,6 +498,16 @@ export class GoogleBooksClient {
     // GB usually honors inauthor, but this holds even when the query ran title-only upstream.
     if (input.author && (vol.volumeInfo?.authors?.length ?? 0) > 0) {
       if (!gbAuthorsMatch(input.author, vol.volumeInfo?.authors ?? [])) return null;
+    }
+    // OP1567: the caller's stricter check skips a hit before toVolume, so the walk goes on with no extra call.
+    if (input.language && input.accept) {
+      const naming: GbHitNaming = {
+        title: vol.volumeInfo?.title ?? null,
+        subtitle: vol.volumeInfo?.subtitle ?? null,
+        authors: vol.volumeInfo?.authors ?? [],
+        language: vol.volumeInfo?.language ?? null,
+      };
+      if (!input.accept(naming)) return null;
     }
     return this.toVolume(vol, null, input);
   }

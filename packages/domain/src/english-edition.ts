@@ -40,7 +40,7 @@ import {
   stampEnglishEditionTried,
   switchRequestToEnglishEdition,
 } from './book-requests';
-import { listBookIdentityMatches } from './book-list-identity';
+import { listBookHitAcceptor, listBookIdentityMatches } from './book-list-identity';
 import { guardedGbResolve, type GbQuotaGuardedResolver } from './gb-quota-breaker';
 import { gbBudgetCanStart, type GbBudgetTracker, type GbCallMeter, type GbConsumer } from './gb-call-budget';
 import { gbQuotaDayStart, llRekeyAuthorKey, llSnapshotUsable, type LlSnapshot, type LlSnapshotRow } from './ll-gone';
@@ -358,7 +358,11 @@ export async function runEnglishEditionPass(input: RunEnglishEditionPassInput): 
       });
     }
   };
-  const keyOf = (r: BookRequestRow): string => `${r.origin === 'list' ? 'list:' : ''}${workTitleKey(r.title)}|${llRekeyAuthorKey(r.author)}`;
+  // A list row's answer depends on its own exact identity (its `accept`), so only an identical list row reuses it.
+  const keyOf = (r: BookRequestRow): string =>
+    r.origin === 'list'
+      ? `list:${JSON.stringify([r.title, r.author])}`
+      : `${workTitleKey(r.title)}|${llRekeyAuthorKey(r.author)}`;
   let budgetLogged = false;
   // Once the cap, the budget or the breaker stops the lookups, the rest of the due wants are left for later, except those
   // an answer already in hand covers (free: no call, no budget).
@@ -410,7 +414,18 @@ export async function runEnglishEditionPass(input: RunEnglishEditionPassInput): 
         db: input.db,
         consumer: resolver.consumer,
         gb: resolver.gb,
-        query: { title: row.title, author: row.author, language: 'en', ...(row.origin === 'list' ? { confirmComic: true } : {}) },
+        query: {
+          title: row.title,
+          author: row.author,
+          language: 'en',
+          // OP1567: a list row's walk skips other editions of the work (the same check settleAnswer applies).
+          ...(row.origin === 'list'
+            ? {
+                confirmComic: true,
+                accept: listBookHitAcceptor(row),
+              }
+            : {}),
+        },
         now,
       });
     } catch (error) {
