@@ -20,6 +20,7 @@ export const BOOK_REQUEST_STATUS_LABEL: Record<BookRequestStatus, string> = {
  */
 export const REQUEST_EVENT_REASON_LABEL: Record<BookRequestEventReason, string> = {
   list_want_minted: 'Requested from a book list',
+  list_twin_minted: 'Other format added to a book list request',
   list_want_resolved: 'Found the book for LazyLibrarian',
   list_lookup_missed: 'No matching English edition found yet',
   shelf_want_minted: 'Added from a Goodreads shelf',

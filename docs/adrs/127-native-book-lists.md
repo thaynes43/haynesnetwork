@@ -1,6 +1,9 @@
 # ADR-127: Book lists live in this app, and a request is a separate act
 
 - **Status:** Accepted
+- **Superseded in part by:** [ADR-128](128-book-list-requests-look-for-both-formats.md) (2026-12-29) — C-04's one-format part: a
+  request is still one row per person, work and format, but one press, and the hourly pass for an older request, makes
+  both formats' rows (owner ruling 2026-12-29). Everything else stands.
 - **Date:** 2026-12-25
 - **Deciders:** the owner (direction of 2026-12-24, OP1504: "a way people can make their own lists from some metadata source ... and then we do our best to find what they added. Like Seer for books")
 - **Relates to:** [ADR-055](055-integration-linking-and-app-side-shelf-requests.md) (the request pipeline, reused), ADR-101 (Request Events, unchanged). Neither is edited.

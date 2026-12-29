@@ -1516,6 +1516,8 @@ export type BookRequestEventActor = (typeof BOOK_REQUEST_EVENT_ACTORS)[number];
 export const BOOK_REQUEST_EVENT_REASONS = [
   // goodreads shelf wants (syncShelfRequests)
   'list_want_minted',
+  // ADR-128 C-02: the other format added to a one-format Book List request by the hourly pass
+  'list_twin_minted',
   'list_want_resolved',
   'list_lookup_missed',
   'shelf_want_minted',

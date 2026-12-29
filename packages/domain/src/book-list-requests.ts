@@ -56,20 +56,68 @@ export function listBookRequestable(book: Pick<BookListCandidate, 'languages'>):
   );
 }
 
-/** No network call. The partial unique index arbitrates truly concurrent presses. */
-export async function requestListBook(input: Owner & { workKey: string; format: ListBookFormat }) {
-  if (input.format !== 'ebook' && input.format !== 'audiobook')
-    throw new BookListRefusedError('Choose ebook or audiobook.');
+export const LIST_BOOK_FORMATS = [
+  'ebook',
+  'audiobook',
+] as const satisfies readonly ListBookFormat[];
+const otherFormat = (format: ListBookFormat): ListBookFormat =>
+  format === 'ebook' ? 'audiobook' : 'ebook';
+
+/** One row's values: its own format starts `requested`, the other column holds the `landed` sentinel (D-04). */
+function listRequestValues(
+  owner: {
+    userId: string;
+    workKey: string;
+    title: string;
+    author: string | null;
+    isbn13: string | null;
+  },
+  format: ListBookFormat,
+) {
+  return {
+    origin: 'list' as const,
+    listUserId: owner.userId,
+    listWorkKey: owner.workKey,
+    listFormat: format,
+    listIsbn13: owner.isbn13,
+    title: owner.title,
+    author: owner.author,
+    ebookStatus: format === 'ebook' ? ('requested' as const) : ('landed' as const),
+    audioStatus: format === 'audiobook' ? ('requested' as const) : ('landed' as const),
+  };
+}
+
+const listConflict = {
+  onConflictDoNothing: {
+    target: [bookRequests.listUserId, bookRequests.listWorkKey, bookRequests.listFormat],
+    where: sql`${bookRequests.origin} = 'list'`,
+  },
+};
+
+/**
+ * ADR-128: one press asks for the book, so both formats. In one transaction it makes the ebook and the audiobook row
+ * for this person and work, adds whichever is missing, and returns the existing rows on a repeat. No network call; the
+ * partial unique index arbitrates truly concurrent presses. A format already in the library is still a row: the next
+ * pass lands it with no queue or search (D-05).
+ */
+export async function requestListBook(
+  input: Owner & { workKey: string },
+): Promise<Record<ListBookFormat, BookRequestRow>> {
   const db = resolveDb(input.db);
   return db.transaction(async (tx) => {
     const where = and(
       eq(bookRequests.origin, 'list'),
       eq(bookRequests.listUserId, input.userId),
       eq(bookRequests.listWorkKey, input.workKey),
-      eq(bookRequests.listFormat, input.format),
     )!;
-    const [existing] = await tx.select().from(bookRequests).where(where);
-    if (existing) return existing;
+    const read = async () => {
+      const rows = await tx.select().from(bookRequests).where(where);
+      const of = (format: ListBookFormat) => rows.find((r) => r.listFormat === format);
+      return { ebook: of('ebook'), audiobook: of('audiobook') };
+    };
+    const existing = await read();
+    const missing = LIST_BOOK_FORMATS.filter((format) => !existing[format]);
+    if (missing.length === 0) return existing as Record<ListBookFormat, BookRequestRow>;
     const [item] = await tx
       .select({ snapshot: bookListItems.snapshot })
       .from(bookListItems)
@@ -84,37 +132,88 @@ export async function requestListBook(input: Owner & { workKey: string; format: 
       throw new BookListRefusedError(
         'Only English books can be requested. This work has no known English edition.',
       );
-    const row = await insertBookRequest(
-      tx,
-      {
-        writer: 'requestListBook',
-        reason: 'list_want_minted',
-        detail: { authors: book.authors, coverId: book.coverId },
-        actor: 'user',
-        actorUserId: input.userId,
-      },
-      {
-        origin: 'list',
-        listUserId: input.userId,
-        listWorkKey: book.workKey,
-        listFormat: input.format,
-        listIsbn13: book.edition?.isbn13 ?? null,
-        title: book.title,
-        author: book.authors.join(', ') || null,
-        ebookStatus: input.format === 'ebook' ? 'requested' : 'landed',
-        audioStatus: input.format === 'audiobook' ? 'requested' : 'landed',
-      },
-      {
-        onConflictDoNothing: {
-          target: [bookRequests.listUserId, bookRequests.listWorkKey, bookRequests.listFormat],
-          where: sql`${bookRequests.origin} = 'list'`,
+    const owner = {
+      userId: input.userId,
+      workKey: book.workKey,
+      title: book.title,
+      author: book.authors.join(', ') || null,
+      isbn13: book.edition?.isbn13 ?? null,
+    };
+    for (const format of missing)
+      await insertBookRequest(
+        tx,
+        {
+          writer: 'requestListBook',
+          reason: 'list_want_minted',
+          detail: { authors: book.authors, coverId: book.coverId },
+          actor: 'user',
+          actorUserId: input.userId,
         },
-      },
-    );
-    if (row) return row;
-    const [winner] = await tx.select().from(bookRequests).where(where);
-    return winner!;
+        listRequestValues(owner, format),
+        listConflict,
+      );
+    // A concurrent press that won the index has committed its rows by now; read them back.
+    return (await read()) as Record<ListBookFormat, BookRequestRow>;
   });
+}
+
+/**
+ * ADR-128 C-02: a list request made before both formats were always asked for (or by an older pod during a rollout) has
+ * one row. Add the other format, copied from it and its mint detail, so the pass looks for both. Idempotent through the
+ * partial unique index; it never changes the existing row, and a parked row spawns nothing.
+ */
+export async function fillListRequestTwins(input: {
+  db?: DbClient;
+  rows: readonly BookRequestRow[];
+}): Promise<number> {
+  const db = resolveDb(input.db);
+  const byWork = new Map<string, BookRequestRow[]>();
+  for (const row of input.rows) {
+    if (row.origin !== 'list' || !row.listUserId || !row.listWorkKey || !row.listFormat) continue;
+    const key = `${row.listUserId} ${row.listWorkKey}`;
+    byWork.set(key, [...(byWork.get(key) ?? []), row]);
+  }
+  const lonely = [...byWork.values()].flatMap((group) =>
+    group.length === 1 && group[0]!.unroutableReason === null ? group : [],
+  );
+  if (lonely.length === 0) return 0;
+  const mints = await listMintDetails(
+    db,
+    lonely.map((row) => row.id),
+  );
+  let added = 0;
+  for (const row of lonely) {
+    const mint = mints.get(row.id);
+    const minted = await db.transaction((tx) =>
+      insertBookRequest(
+        tx,
+        {
+          writer: 'runListBookRequests',
+          reason: 'list_twin_minted',
+          site: 'goodreads-sync.list-requests',
+          actor: 'sync',
+          detail: {
+            authors: mint?.authors ?? null,
+            coverId: mint?.coverId ?? null,
+            twinOf: row.id,
+          },
+        },
+        listRequestValues(
+          {
+            userId: row.listUserId!,
+            workKey: row.listWorkKey!,
+            title: row.title,
+            author: row.author,
+            isbn13: row.listIsbn13,
+          },
+          otherFormat(row.listFormat!),
+        ),
+        listConflict,
+      ),
+    );
+    if (minted) added++;
+  }
+  return added;
 }
 
 export async function getListRequests(input: Owner) {
@@ -247,44 +346,75 @@ async function listMintDetails(db: DbClient, requestIds: readonly string[]) {
   );
 }
 
-export interface ListRequestView {
-  id: string;
-  workKey: string;
-  format: ListBookFormat;
-  title: string;
-  authors: string[];
-  coverId: number | null;
-  requestedAt: Date;
+export interface ListRequestFormatView {
+  /**
+   * Null for a format with no row: a request from before ADR-128, until the next pass adds it (never beside a parked
+   * row).
+   */
+  requestId: string | null;
+  requestedAt: Date | null;
+  /** A requested format reads its request; one with no row can only read "In your library", or nothing. */
   state: ListBookState;
 }
 
-/** D-06 for My requests: newest first, whether or not the book is still on a list. */
+export interface ListRequestView {
+  workKey: string;
+  title: string;
+  authors: string[];
+  coverId: number | null;
+  /** When the book was first asked for, which places it in My requests (newest first). */
+  requestedAt: Date;
+  formats: Record<ListBookFormat, ListRequestFormatView>;
+}
+
+/**
+ * D-06 for My requests: one entry per work, both formats side by side, the newest first request first, whether or not
+ * the book is still on a list. Title, credits and cover come from the work's first request and its mint event, so a
+ * format row added later never changes how the book reads or where it sits.
+ */
 export async function getListRequestViews(input: Owner): Promise<ListRequestView[]> {
   const db = resolveDb(input.db);
   const rows = await getListRequests({ db, userId: input.userId });
   if (rows.length === 0) return [];
+  // Rows arrive oldest first, so a work's first row is its first request.
+  const byWork = new Map<string, BookRequestRow[]>();
+  for (const row of rows)
+    byWork.set(row.listWorkKey!, [...(byWork.get(row.listWorkKey!) ?? []), row]);
   const mints = await listMintDetails(
     db,
     rows.map((r) => r.id),
   );
   const matchLibrary = listLibraryIndex(await listLibraryItems(db));
-  return rows
-    .map((row) => {
-      const mint = mints.get(row.id);
-      const authors = mint?.authors ?? (row.author ? [row.author] : []);
-      const format = row.listFormat!;
+  const authorsOf = (row: BookRequestRow) =>
+    mints.get(row.id)?.authors ?? (row.author ? [row.author] : []);
+  return [...byWork].reverse().map(([workKey, work]) => {
+    const first = work[0]!;
+    const book = { title: first.title, authors: authorsOf(first) };
+    const format = (format: ListBookFormat): ListRequestFormatView => {
+      const row = work.find((r) => r.listFormat === format);
+      if (!row)
+        return {
+          requestId: null,
+          requestedAt: null,
+          state: listBookState(matchLibrary(book, format), undefined),
+        };
       return {
-        id: row.id,
-        workKey: row.listWorkKey!,
-        format,
-        title: row.title,
-        authors,
-        coverId: mint?.coverId ?? null,
+        requestId: row.id,
         requestedAt: row.createdAt,
-        state: listBookState(matchLibrary({ title: row.title, authors }, format), row),
+        state: listBookState(
+          matchLibrary({ title: row.title, authors: authorsOf(row) }, format),
+          row,
+        ),
       };
-    })
-    .reverse();
+    };
+    return {
+      workKey,
+      ...book,
+      coverId: mints.get(first.id)?.coverId ?? null,
+      requestedAt: first.createdAt,
+      formats: { ebook: format('ebook'), audiobook: format('audiobook') },
+    };
+  });
 }
 
 /** D-06, batched and user-scoped. `landed` on the unasked side is never read. */
@@ -355,6 +485,8 @@ async function changeRequest(
 }
 
 export interface ListBookRequestsReport {
+  /** Other-format rows added for one-format requests from before ADR-128. */
+  twins: number;
   examined: number;
   landed: number;
   resolved: number;
@@ -380,17 +512,23 @@ export async function runListBookRequests(input: {
   const db = resolveDb(input.db),
     now = input.now ?? new Date();
   const report: ListBookRequestsReport = {
+    twins: 0,
     examined: 0,
     landed: 0,
     resolved: 0,
     pushed: 0,
     failed: 0,
   };
-  const rows = await db
-    .select()
-    .from(bookRequests)
-    .where(eq(bookRequests.origin, 'list'))
-    .orderBy(asc(bookRequests.createdAt), asc(bookRequests.id));
+  const readRows = () =>
+    db
+      .select()
+      .from(bookRequests)
+      .where(eq(bookRequests.origin, 'list'))
+      .orderBy(asc(bookRequests.createdAt), asc(bookRequests.id));
+  let rows = await readRows();
+  // ADR-128: every request looks for both formats, so a one-format request gets its other format first.
+  report.twins = await fillListRequestTwins({ db: input.db, rows });
+  if (report.twins > 0) rows = await readRows();
   if (rows.length === 0) {
     input.logger?.info?.('goodreads-sync: list hand-off complete', { ...report });
     return report;
@@ -417,23 +555,27 @@ export async function runListBookRequests(input: {
     )(writeIndex++);
   const note = (row: BookRequestRow, reason: string) =>
     input.logger?.info?.('goodreads-sync: list request held back', { requestId: row.id, reason });
+  // ADR-128: the two formats of one person's work share one lookup and one add per run. A miss or a failed add on one
+  // format (for the same lookup key) holds the other back with no second Google Books call or addBook.
+  const workOf = (row: BookRequestRow) => `${row.listUserId} ${row.listWorkKey}`;
+  const keyOf = (row: BookRequestRow) =>
+    mintBackoffKey({ title: row.title, author: row.author, isbn: row.listIsbn13 });
+  const failedThisRun = new Set<string>();
   const miss = async (
     row: BookRequestRow,
     reason: string,
     previousCount = row.mintBackoffCount,
-  ) => {
+  ): Promise<BookRequestRow> => {
     const count = Math.max(previousCount, row.mintBackoffCount) + 1;
-    await changeRequest(input.db, row, 'list_lookup_missed', {
+    const [missed] = await changeRequest(input.db, row, 'list_lookup_missed', {
       mintBackoffCount: count,
       mintBackoffUntil: mintBackoffUntil(count, now),
-      mintBackoffKey: mintBackoffKey({
-        title: row.title,
-        author: row.author,
-        isbn: row.listIsbn13,
-      }),
+      mintBackoffKey: keyOf(row),
       updatedAt: now,
     });
+    failedThisRun.add(`${workOf(row)} ${keyOf(row)}`);
     note(row, reason);
+    return missed ?? row;
   };
   const recent = await recentlySearchedLlBookIds(input.db, now);
   const coverage = input.searchCoverage ?? new Map<string, Set<ListBookFormat>>();
@@ -441,6 +583,17 @@ export async function runListBookRequests(input: {
     string,
     Array<{ row: BookRequestRow; format: ListBookFormat; beforeQueue: LlBookStatus }>
   >();
+  // Each row as this run last left it, so a format can reuse the book its other format just found.
+  const latest = new Map(rows.map((r) => [r.id, r]));
+  const twinOf = (row: BookRequestRow) => {
+    const twin = rows.find(
+      (r) =>
+        r.listUserId === row.listUserId &&
+        r.listWorkKey === row.listWorkKey &&
+        r.listFormat !== row.listFormat,
+    );
+    return twin ? latest.get(twin.id)! : undefined;
+  };
   for (let row of rows) {
     report.examined++;
     const format = row.listFormat!;
@@ -482,6 +635,59 @@ export async function runListBookRequests(input: {
         note(row, 'parked');
         continue;
       }
+      // One book in LazyLibrarian per work and person: the other format's book, still the same work, needs no lookup.
+      const twin = row.llBookId ? undefined : twinOf(row);
+      const shared =
+        twin?.llBookId && !twin.unroutableReason ? snapshot.get(twin.llBookId) : undefined;
+      if (twin && shared && listBookIdentityMatches(identity, shared)) {
+        const [resolved] = await changeRequest(input.db, row, 'list_want_resolved', {
+          llBookId: twin.llBookId,
+          lastReconciledAt: null,
+          lastSearchedAt: null,
+          mintBackoffCount: 0,
+          mintBackoffUntil: null,
+          mintBackoffKey: null,
+          updatedAt: now,
+        });
+        row = resolved!;
+        report.resolved++;
+      }
+      // Still no usable book, and its other format (same lookup key, and no book of its own beside the other's) already
+      // failed this lookup this run, or is backing off from it: no second lookup or add. It shares the other's Mint
+      // Backoff, so both read "Not found yet" and retry together. On an unreadable snapshot nothing can be added this
+      // run, so a format with no id waits, with no backoff, while the other already holds one.
+      const sibling = twinOf(row);
+      const listed = (r: BookRequestRow) =>
+        r.llBookId !== null && snapshotUsable && snapshot.has(r.llBookId);
+      if (
+        sibling &&
+        !listed(row) &&
+        (!row.llBookId || row.llBookId === sibling.llBookId) &&
+        !sibling.unroutableReason &&
+        keyOf(sibling) === keyOf(row)
+      ) {
+        const failed = failedThisRun.has(`${workOf(row)} ${keyOf(row)}`);
+        const until = sibling.mintBackoffUntil;
+        const backingOff =
+          !listed(sibling) &&
+          until !== null &&
+          until > now &&
+          sibling.mintBackoffKey === keyOf(row);
+        const waiting = !snapshotUsable && !row.llBookId && sibling.llBookId !== null;
+        if (failed || backingOff || waiting) {
+          if (backingOff && !(row.mintBackoffUntil && row.mintBackoffUntil >= until)) {
+            const [shared] = await changeRequest(input.db, row, 'list_lookup_missed', {
+              mintBackoffCount: sibling.mintBackoffCount,
+              mintBackoffUntil: until,
+              mintBackoffKey: sibling.mintBackoffKey,
+              updatedAt: now,
+            });
+            row = shared ?? row;
+          }
+          note(row, 'other_format_attempt_failed');
+          continue;
+        }
+      }
       if (!row.llBookId) {
         if (row.mintBackoffUntil && row.mintBackoffUntil > now) {
           note(row, 'mint_backoff');
@@ -510,7 +716,7 @@ export async function runListBookRequests(input: {
             });
           } catch (error) {
             if (!(error instanceof GbClassificationUnavailableError)) throw error;
-            await miss(row, 'comic_check_unavailable');
+            row = await miss(row, 'comic_check_unavailable');
             return { outcome: 'unclassified' as const };
           } finally {
             if (input.budget) await input.budget.spend((input.meter?.taken() ?? 0) - before);
@@ -534,7 +740,7 @@ export async function runListBookRequests(input: {
           volume?.isComic &&
           listBookIdentityMatches(identity, { ...volume, author: volume.authors?.join(', ') })
         ) {
-          await miss(row, 'comic');
+          row = await miss(row, 'comic');
           continue;
         }
         if (!usable(volume)) {
@@ -547,7 +753,7 @@ export async function runListBookRequests(input: {
           volume = result.outcome === 'resolved' ? result.volume : null;
         }
         if (!volume || !usable(volume)) {
-          await miss(row, 'no_matching_english_edition');
+          row = await miss(row, 'no_matching_english_edition');
           continue;
         }
         const [resolved] = await changeRequest(input.db, row, 'list_want_resolved', {
@@ -635,17 +841,22 @@ export async function runListBookRequests(input: {
         }
         book = beforeAdd.get(row.llBookId!);
         if (!book) {
-          await input.ll.write.addBook(row.llBookId!);
+          try {
+            await input.ll.write.addBook(row.llBookId!);
+          } catch (error) {
+            failedThisRun.add(`${workOf(row)} ${keyOf(row)}`);
+            throw error;
+          }
           viaAdd = true;
           const fresh = await readSnapshot();
           if (!llSnapshotUsable(fresh)) {
             snapshotUsable = false;
-            await miss(row, 'll_add_unacknowledged_snapshot', previousMisses);
+            row = await miss(row, 'll_add_unacknowledged_snapshot', previousMisses);
             continue;
           }
           book = fresh.get(row.llBookId!);
           if (!book) {
-            await miss(row, 'll_add_not_listed', previousMisses);
+            row = await miss(row, 'll_add_not_listed', previousMisses);
             if (recovering)
               await changeRequest(input.db, row, 'll_rerequest', {
                 llRerequestFailures: row.llRerequestFailures + 1,
@@ -659,15 +870,18 @@ export async function runListBookRequests(input: {
         snapshot.set(row.llBookId!, book);
       }
       if (!listBookIdentityMatches(identity, book)) {
-        await changeRequest(input.db, row, 'll_reconciled', {
+        const [mismatched] = await changeRequest(input.db, row, 'll_reconciled', {
           ...statusSet('missing'),
           llBookId: null,
           lastSearchedAt: null,
           lastReconciledAt: null,
           mintBackoffCount: previousMisses + 1,
           mintBackoffUntil: mintBackoffUntil(previousMisses + 1, now),
+          mintBackoffKey: keyOf(row),
           updatedAt: now,
         });
+        failedThisRun.add(`${workOf(row)} ${keyOf(row)}`);
+        row = mismatched ?? row;
         note(row, 'll_identity_mismatch');
         continue;
       }
@@ -759,6 +973,8 @@ export async function runListBookRequests(input: {
         reason: 'upstream_or_write_failure',
         failure: bookListFailureCode(error),
       });
+    } finally {
+      latest.set(row.id, row);
     }
   }
   // Queue every requested format first: LL ignores the search's format argument.
@@ -803,6 +1019,8 @@ export async function runListBookRequests(input: {
                   : { audioStatus: 'missing' }),
                 mintBackoffCount: current.mintBackoffCount + 1,
                 mintBackoffUntil: mintBackoffUntil(current.mintBackoffCount + 1, now),
+                // Keyed, so a format that ended this run with no book and no backoff waits with it next run.
+                mintBackoffKey: keyOf(current),
                 updatedAt: now,
               });
           }

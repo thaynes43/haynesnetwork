@@ -222,6 +222,7 @@ it('legacy admin history refuses private native-list snapshots', async () => {
   const owner = await createUser(t.db);
   const book = { workKey: 'OL123W', title: 'Private book', authors: ['Private Writer'], firstPublishYear: null, coverId: null, languages: ['eng'], edition: null };
   await addBookListItem({ db: t.db, userId: owner.id, book });
-  const request = await requestListBook({ db: t.db, userId: owner.id, workKey: book.workKey, format: 'ebook' });
-  expect(await codeOf(() => adminCaller.books.requestEvents({ requestId: request.id }))).toBe('NOT_FOUND');
+  const rows = await requestListBook({ db: t.db, userId: owner.id, workKey: book.workKey });
+  for (const request of [rows.ebook, rows.audiobook])
+    expect(await codeOf(() => adminCaller.books.requestEvents({ requestId: request.id }))).toBe('NOT_FOUND');
 });

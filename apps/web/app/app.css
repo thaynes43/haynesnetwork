@@ -8406,13 +8406,21 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
-   ADR-127 / DESIGN-056 D-08 (PLAN-092) — Book lists. Every slot keeps its size through a press: a
-   request button and the state that replaces it share one box, Save reserves "Saving…", and each row
-   always holds one line for its message (ADR-015).
+   ADR-127 / DESIGN-056 D-08 (PLAN-092) — Book lists. Every slot keeps its size through a press: the
+   Request book button and the states that replace it share one box, Save reserves "Saving…", and each
+   row always holds one line for its message (ADR-015).
    ───────────────────────────────────────────────────────────────────────────── */
 .bl-glyph {
   width: 20px;
   height: 20px;
+}
+.bl-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bl-intro p {
+  margin: 0;
 }
 .bl-panel {
   display: flex;
@@ -8532,6 +8540,7 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
 .bl-row__note {
   grid-area: note;
   min-height: 1.5em;
+  line-height: 1.25;
   color: var(--color-text);
 }
 .bl-newlist .bl-row__note,
@@ -8563,9 +8572,6 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   line-height: 1.25;
   text-align: center;
 }
-.bl-format:only-child {
-  grid-column: 2 / -1;
-}
 .bl-format--ok,
 .bl-format--info,
 .bl-format--muted {
@@ -8584,6 +8590,11 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   min-height: 44px;
   min-width: 6.5rem;
 }
+/* ADR-128: one Request book button covers both format columns, or the one left. A press puts the two states (or the
+   one) in exactly that space. */
+.bl-format--wide {
+  grid-column: span 2;
+}
 @media (max-width: 860px) {
   .bl-row {
     grid-template-columns: 64px minmax(0, 1fr);
@@ -8592,9 +8603,6 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   }
   .bl-row__actions {
     grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
-  }
-  .bl-format:only-child {
-    grid-column: 1 / 3;
   }
 }
 @media (max-width: 560px) {
@@ -8610,6 +8618,11 @@ button.bwall-tap:hover .bwall-overlay[data-armed='true'] {
   }
   .bl-save {
     grid-column: 1 / -1;
+  }
+  /* A phone wraps the longer messages (the one-format hint), so a book row holds two lines for them: the shorter
+     answer that replaces one after a press never moves the rows below (ADR-015). */
+  .bl-row > .bl-row__note {
+    min-height: 2.5em;
   }
 }
 

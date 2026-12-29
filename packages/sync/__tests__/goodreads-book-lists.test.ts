@@ -17,7 +17,7 @@ afterAll(async () => {
   await t?.stop();
 });
 
-it('hands off a list ebook with no integrations and never fetches a shelf or queues audio', async () => {
+it('hands off a list request with no integrations, never fetches a shelf, and looks for both formats with one search', async () => {
   const user = await createUser(t.db);
   const book = {
     workKey: 'OL123W',
@@ -29,7 +29,7 @@ it('hands off a list ebook with no integrations and never fetches a shelf or que
     edition: null,
   };
   await addBookListItem({ db: t.db, userId: user.id, book });
-  await requestListBook({ db: t.db, userId: user.id, workKey: book.workKey, format: 'ebook' });
+  await requestListBook({ db: t.db, userId: user.id, workKey: book.workKey });
   const ll = buildLazyLibrarianBundle({
     baseUrl: 'http://fixture.invalid',
     apiKey: 'fixture',
@@ -85,12 +85,15 @@ it('hands off a list ebook with no integrations and never fetches a shelf or que
     },
   });
   expect(report.integrations).toBe(0);
-  expect(report.listRequests).toMatchObject({ examined: 1, resolved: 1, pushed: 1, failed: 0 });
+  // ADR-128: one lookup, the second format reuses its book; one queue per format and one search for both.
+  expect(report.listRequests).toMatchObject({ twins: 0, examined: 2, resolved: 2, pushed: 2, failed: 0 });
   expect(fetchShelf).not.toHaveBeenCalled();
-  expect(queue).toHaveBeenCalledExactlyOnceWith('court-two', 'ebook');
-  expect(search).toHaveBeenCalledExactlyOnceWith('court-two', 'ebook');
-  expect((await getListRequests({ db: t.db, userId: user.id }))[0]).toMatchObject({
-    ebookStatus: 'wanted',
-    audioStatus: 'landed',
-  });
+  expect(resolveVolume).toHaveBeenCalledTimes(1);
+  expect(queue.mock.calls.map(([, format]) => format).sort()).toEqual(['audiobook', 'ebook']);
+  expect(search).toHaveBeenCalledOnce();
+  const rows = await getListRequests({ db: t.db, userId: user.id });
+  expect(rows.map((row) => [row.listFormat, row.ebookStatus, row.audioStatus]).sort()).toEqual([
+    ['audiobook', 'landed', 'wanted'],
+    ['ebook', 'wanted', 'landed'],
+  ]);
 });

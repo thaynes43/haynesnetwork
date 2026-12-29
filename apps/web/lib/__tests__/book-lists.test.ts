@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { bookByline, bookSearchInput, elsewhereLinks } from '../book-lists';
+import {
+  REQUEST_WORDS,
+  bookByline,
+  bookSearchInput,
+  currentRequests,
+  elsewhereLinks,
+} from '../book-lists';
 
 describe('bookSearchInput', () => {
   it.each([
@@ -40,5 +46,75 @@ describe('bookByline', () => {
     expect(bookByline(['A', 'B', 'C'], 2001)).toBe('A, B, C · 2001');
     expect(bookByline(['A', 'B', 'C', 'D', 'E'])).toBe('A, B and 3 more');
     expect(bookByline([], null)).toBe('Author unknown');
+  });
+});
+
+describe('REQUEST_WORDS (ADR-128)', () => {
+  const every = () =>
+    Object.values(REQUEST_WORDS).flatMap((words) =>
+      typeof words === 'string'
+        ? [words]
+        : [
+            ...(['ebook', 'audiobook'] as const).flatMap((format) => [
+              String((words as (...args: unknown[]) => string)(format, true)),
+              String((words as (...args: unknown[]) => string)(format, false)),
+            ]),
+            String((words as (...args: unknown[]) => string)([])),
+          ],
+    );
+  it('says plainly that one press looks for both formats', () => {
+    expect(REQUEST_WORDS.both).toContain('both the ebook and the audiobook');
+    expect(REQUEST_WORDS.done(['ebook', 'audiobook'])).toBe(
+      'Requested. We’ll look for the ebook and the audiobook.',
+    );
+    expect(REQUEST_WORDS.done(['audiobook'])).toBe('Requested. We’ll look for the audiobook.');
+    expect(REQUEST_WORDS.onlyOther('ebook', true)).toBe(
+      'Your library has the ebook, so Request book looks for the audiobook only.',
+    );
+    expect(REQUEST_WORDS.onlyOther('audiobook', false)).toBe(
+      'The audiobook is already requested, so Request book adds the ebook.',
+    );
+  });
+  it('uses no em dash and no internal names', () => {
+    for (const words of every()) {
+      expect(words).not.toMatch(/—|–/);
+      expect(words).not.toMatch(/LazyLibrarian|pairing|work key|format pairing|origin|twin/i);
+    }
+  });
+});
+
+describe('currentRequests (ADR-128 rollout)', () => {
+  const slot = { requested: true, label: 'Looking for it' as const, libraryItemId: null };
+  const current = {
+    workKey: 'OL100W',
+    title: 'The Paper Moon',
+    authors: ['Alex Example'],
+    coverUrl: null,
+    requestedAt: '2026-12-29T10:00:00.000Z',
+    formats: { ebook: slot, audiobook: { ...slot, requested: false, label: null } },
+  };
+  // What a pod from before ADR-128 answers: one entry per format, and no `formats`.
+  const old = {
+    id: 'req-1',
+    workKey: 'OL200W',
+    format: 'ebook',
+    title: 'A / B / C',
+    authors: ['Alex Example'],
+    coverUrl: null,
+    requestedAt: '2026-12-28T10:00:00.000Z',
+    label: 'Looking for it',
+    libraryItemId: null,
+  };
+  it('reads an older server’s entries as none, and keeps the current ones', () => {
+    expect(currentRequests([old, { ...old, id: 'req-2', format: 'audiobook' }])).toEqual([]);
+    expect(currentRequests([old, current])).toEqual([current]);
+    expect(currentRequests([{ ...current, formats: { ebook: slot } }])).toEqual([]);
+    expect(currentRequests([null, 'x', { ...current, formats: null }])).toEqual([]);
+    expect(currentRequests(undefined)).toEqual([]);
+  });
+  it('lets every reader of a slot run on an older answer without throwing', () => {
+    const entry = currentRequests([old]).find((r) => r.workKey === old.workKey);
+    expect(entry?.formats.ebook).toBeUndefined();
+    expect(currentRequests([old]).length).toBe(0);
   });
 });
