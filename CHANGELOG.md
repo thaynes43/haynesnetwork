@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.131.0](https://github.com/thaynes43/haynesnetwork/compare/v0.130.1...v0.131.0) (2026-12-29)
+
+
+### Features
+
+* readable text, plain words, and a search that points to the right tab ([#1114](https://github.com/thaynes43/haynesnetwork/issues/1114)) ([7628999](https://github.com/thaynes43/haynesnetwork/commit/7628999910b7be6cb8b76490bd20f0e6e1bd7eac))
+
+
+### Bug Fixes
+
+* an episode fix never blocks a copy on its way, and subtitles no longer lock it ([#1115](https://github.com/thaynes43/haynesnetwork/issues/1115)) ([770ba91](https://github.com/thaynes43/haynesnetwork/commit/770ba917061e39af04c01b1fc806c9f57d6b9d54))
+* answer an open episode repair with what is true now ([#1118](https://github.com/thaynes43/haynesnetwork/issues/1118)) ([94ee58b](https://github.com/thaynes43/haynesnetwork/commit/94ee58b0706022fed8cb1cfa6054f31374978793))
+
 ## [0.130.1](https://github.com/thaynes43/haynesnetwork/compare/v0.130.0...v0.130.1) (2026-12-29)
 
 
