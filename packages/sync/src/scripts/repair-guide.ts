@@ -157,6 +157,7 @@ import {
   runOwnedSonarrImport,
   planEpisodeFix,
   runFixCensus,
+  seerrIssueReaderFromEnv,
   RELEASE_DROP_TEXT,
   type EpisodeFixPlan,
   type FixCause,
@@ -227,7 +228,8 @@ Carry, ADR-114): a snapshot first (refused when it cannot be read), then the mov
 check. carry-finish re-runs a carry from its snapshot; carry-revert restores what it wrote.
 fix-plan and fix-census only read (DESIGN-055 D-16 step 1, no engine yet). fix-plan says what one press of Fix would do for
 one episode; --search also asks every indexer for releases (one season search in Sonarr), so leave it out to look only.
-fix-census reads two lists per show from Sonarr, 2 shows at a time unless --concurrency says otherwise.
+fix-census reads two lists per show from Sonarr, 2 shows at a time unless --concurrency says otherwise. Both read Seerr's
+request list too (SEERR_API_KEY); without it they leave out every episode that would complete its season.
 Remedies: ${REPAIR_GUIDE_REMEDIES.join(', ')}.`;
 
 export interface RepairGuideArgs {
@@ -884,7 +886,7 @@ const FIX_CAUSE_TEXT: Record<FixCause, string> = {
   search_running: 'Sonarr is searching for it now',
   stuck_download: 'a finished download is stuck',
   missing: 'the episode is missing',
-  same_as_another_episode: 'the file is the same as another episode',
+  same_as_another_episode: 'the file is likely the same as another episode',
   named_for_another_episode: 'the file is named for another episode',
   broken_file: 'the file is broken',
   audio_starts_in_another_language: 'the sound starts in another language',
@@ -942,11 +944,8 @@ export function formatFixPlan(plan: EpisodeFixPlan): string {
     lines.push('');
     if (p.kind === 'spare') {
       lines.push(`Checked on: ${p.episode.label} (episode ${p.episode.episodeId}, ${p.episode.monitored ? 'monitored' : 'not monitored'}, ${p.episode.aired ? 'aired' : 'not aired'}); ${p.alternatives} other spare episode(s).`);
-    } else if (p.kind === 'guest') {
-      lines.push('This show has no spare episode. It would borrow:');
-      p.episodes.forEach((e, i) => lines.push(`  ${i === 0 ? 'to check the new copy' : 'to keep a copy of the current file'}: ${e.show}, ${e.label} (episode ${e.episodeId})`));
     } else {
-      lines.push(`No place to check a copy: ${p.why}. This would go to staff.`);
+      lines.push(`No place to check a copy: ${p.why}. This would go to staff before anything is downloaded.`);
     }
     const left = Object.entries(plan.sparesLeftOut);
     if (left.length > 0) lines.push(`  Episodes with no file that were left out: ${left.map(([why, n]) => `${n} ${why.replaceAll('_', ' ')}`).join(', ')}`);
@@ -968,12 +967,10 @@ export function formatFixCensus(c: FixCensus): string {
     '',
     'Spare episodes',
     `  no file, outside the airing window: ${c.spares.seriesWithPlain} show(s), ${c.spares.seriesWithPlainUnmonitored} with one that is not monitored`,
-    `  usable (also not queued, and would not complete a season): ${c.spares.seriesWithUsable} show(s)`,
+    `  usable (also not queued${c.spares.seerrRead ? ', and nobody waits for the season in Seerr' : '; Seerr was not read, so none that would complete a season'}): ${c.spares.seriesWithUsable} show(s)`,
+    ...(c.spares.seerrRead ? [`    of these, ${c.spares.usableOnlyByCompletingASeason} only have a spare that would complete its season`] : []),
     `  none usable: ${c.spares.seriesWithNone} show(s) (${c.spares.continuingWithNone} not ended), ${c.spares.filesInSeriesWithNone} file(s)`,
     ...c.spares.largestWithNone.map((s) => `    ${s.title}: ${s.files} file(s)`),
-    '',
-    'Guest episodes by root folder',
-    ...c.guests.map((g) => `  ${g.rootFolder}: ${g.available} to lend, ${g.showsWithout} show(s) that need them`),
     '',
     'Lengths',
     `  unknown: ${c.runtimes.unknown} file(s)`,
@@ -981,10 +978,11 @@ export function formatFixCensus(c: FixCensus): string {
     `  length says nothing (2 or more others within a second): ${c.runtimes.lengthSaysNothing} file(s)`,
     '',
     'Pairs of files in one show with the same length',
-    ...c.twins.sameLengthPairsWithin.map((b) => `  at most ${(b.bytes / 1024).toLocaleString('en-US')} KiB apart: ${b.pairs} pair(s)`),
-    `  at most 64 KiB apart with different lengths: ${c.twins.closeSizeOtherLength} pair(s)`,
+    `  left out, because their size is a round number: ${c.twins.roundedSizeFiles} file(s) in ${c.twins.roundedSizeShows.length} show(s)${c.twins.roundedSizeShows.length > 0 ? ` (${c.twins.roundedSizeShows.slice(0, 5).join(', ')}${c.twins.roundedSizeShows.length > 5 ? ' and more' : ''})` : ''}`,
+    ...c.twins.sameLengthPairsWithin.map((b) => (b.bytes === 0 ? `  exactly the same size: ${b.pairs} pair(s)` : `  at most ${(b.bytes / 1024).toLocaleString('en-US')} KiB apart: ${b.pairs} pair(s)`)),
+    `  at most 4 KiB apart with different lengths: ${c.twins.closeSizeOtherLength} pair(s)`,
     '',
-    `Likely the same content: ${c.twins.pairs.length} pair(s)`,
+    `Likely the same content (not proof): ${c.twins.pairs.length} pair(s)`,
     ...c.twins.pairs.map((t) => `  ${t.show}: ${t.a} and ${t.b}, ${t.sizeDifference} bytes apart, ${t.runtimeSeconds} seconds`),
     '',
     `Sonarr: recycle bin ${c.settings.recycleBinSet ? 'set' : 'not set'}, media info ${c.settings.mediaInfoOn ? 'on' : 'off or unknown'}, unmonitor deleted episodes ${c.settings.unmonitorsDeleted ? 'on' : 'off or unknown'}, hard links ${c.settings.hardlinksOn ? 'on' : 'off or unknown'}, search again after a failure ${c.settings.searchesAfterFailure ? 'on' : 'off'}`,
@@ -1094,6 +1092,7 @@ async function main(): Promise<number> {
   if (args.command === 'fix-census') {
     const report = await runFixCensus({
       arr: arrClientBundleFromEnv(),
+      seerr: seerrIssueReaderFromEnv(),
       concurrency: args.concurrency,
       onProgress: (done, total) => {
         if (done % 100 === 0 || done === total) console.error(`repair-guide: ${done} of ${total} shows read`);
@@ -1500,7 +1499,7 @@ async function main(): Promise<number> {
   }
 
   if (args.command === 'fix-plan') {
-    const plan = await planEpisodeFix({ db, arr, mediaItemId: item.id, episodeId: scope.targetChildId!, search: args.search });
+    const plan = await planEpisodeFix({ db, arr, seerr: seerrIssueReaderFromEnv(), mediaItemId: item.id, episodeId: scope.targetChildId!, search: args.search });
     console.log(args.json ? JSON.stringify(plan, null, 2) : formatFixPlan(plan));
     return 0;
   }

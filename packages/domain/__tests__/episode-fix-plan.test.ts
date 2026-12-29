@@ -1,15 +1,14 @@
-// ADR-129 (Proposed) / DESIGN-055 D-16 step 1 — the one-press Fix's read-only plan. Pure: the recorded Ghosts S06E01 and
+// ADR-130 (Proposed) / DESIGN-055 D-16 step 1 — the one-press Fix's read-only plan. Pure: the recorded Ghosts S06E01 and
 // S06E03 facts, the diagnosis rows in order, the release drops and their order, the spare-episode rules. Then the reads
 // over the embedded Postgres harness and a stub Sonarr that refuses everything but a GET: the plan, the opt-in search, the
-// guest path and the census.
+// show with no spare episode, Seerr's open requests and the census.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { arrReleaseSchema, type ArrRelease } from '@hnet/arr';
+import { arrReleaseSchema, type ArrRelease, type SeerrRequest } from '@hnet/arr';
 import { fixRequests } from '@hnet/db/schema';
 import {
   buildArrClientBundle,
   chooseReplacement,
   diagnoseEpisode,
-  guestEpisodes,
   isTwin,
   parseRuntimeSeconds,
   planEpisodeFix,
@@ -22,6 +21,7 @@ import {
   type FixDiagnosisInput,
   type FixPlanEpisode,
   type FixPlanFile,
+  type SeerrRequestReader,
 } from '../src/index';
 import { bootMigratedDb, type TestDb } from './helpers';
 
@@ -95,11 +95,17 @@ describe('Twin Files: the recorded Ghosts facts', () => {
   it('needs both the size and the length, and never guesses from a missing one', () => {
     const a = file(1, { size: 5_000_000, runtimeSeconds: 100 });
     expect(isTwin(a, file(2, { size: 5_000_000, runtimeSeconds: 101 }))).toBe(false);
-    expect(isTwin(a, file(2, { size: 5_000_000 + 65_536, runtimeSeconds: 100 }))).toBe(true);
-    expect(isTwin(a, file(2, { size: 5_000_000 + 65_537, runtimeSeconds: 100 }))).toBe(false);
+    expect(isTwin(a, file(2, { size: 5_000_000 + 4_096, runtimeSeconds: 100 }))).toBe(true);
+    expect(isTwin(a, file(2, { size: 5_000_000 + 4_097, runtimeSeconds: 100 }))).toBe(false);
     expect(isTwin(a, file(2, { size: 5_000_000, runtimeSeconds: null }))).toBe(false);
     expect(isTwin({ ...a, runtimeSeconds: null }, file(2, { size: 5_000_000, runtimeSeconds: null }))).toBe(false);
     expect(isTwin(a, a)).toBe(false);
+  });
+
+  it('ignores a rounded size, as in Cops, where equal sizes are chance', () => {
+    const rounded = file(1, { size: 65_536 * 4_000, runtimeSeconds: 1320 });
+    expect(isTwin(rounded, file(2, { size: 65_536 * 4_000, runtimeSeconds: 1320 }))).toBe(false);
+    expect(isTwin(rounded, file(2, { size: 65_536 * 4_000 + 10, runtimeSeconds: 1320 }))).toBe(false);
   });
 
   it('counts how many files of a season share a length', () => {
@@ -334,12 +340,16 @@ describe('spare episodes', () => {
     expect(spareEpisodes([full, ...pairs], { ...rules, unmonitoredOnly: true }).usable.map((e) => e.id)).toEqual([40]);
   });
 
-  it('lends guest episodes that are not monitored and never completes a season with them', () => {
-    const off = { monitored: false };
-    const show = [episode(1, 0, 1, off), episode(2, 0, 2, off), episode(3, 1, 1, off), episode(4, 1, 2), episode(5, 1, 3, { episodeFileId: 9 })];
-    // Specials: two missing, so one may be lent. Season 1: the monitored one stays missing.
-    expect(guestEpisodes(show, { now: NOW }, 5).map((e) => e.id)).toEqual([1, 3]);
-    expect(guestEpisodes(show, { now: NOW }, 1).map((e) => e.id)).toEqual([1]);
+  it('leaves out a season someone waits for in Seerr, and any completing episode only when Seerr was not read', () => {
+    // Season 3 misses one episode, season 2 and the specials one each as well.
+    const show = [full, episode(2, 2, 2), episode(3, 3, 1), episode(4, 0, 1)];
+    const why = (awaitedSeasons?: ReadonlySet<number>) => {
+      const r = spareEpisodes(show, { ...rules, awaitedSeasons });
+      return { usable: r.usable.map((e) => e.id), excluded: Object.fromEntries(r.excluded.map((x) => [x.episode.id, x.why])) };
+    };
+    expect(why(new Set())).toEqual({ usable: [2, 4, 3], excluded: {} });
+    expect(why(new Set([2]))).toEqual({ usable: [4, 3], excluded: { 2: 'season_awaited_in_seerr' } });
+    expect(why()).toEqual({ usable: [], excluded: { 2: 'would_complete_season', 3: 'would_complete_season', 4: 'would_complete_season' } });
   });
 });
 
@@ -370,6 +380,7 @@ const FULL_SHOW: StubShow = {
   title: 'Full Show',
   episodes: [1, 2].map((n) => ({ id: 800 + n, s: 1, e: n, file: { id: 8800 + n, size: 1_000_000_000 * n, runTime: `4${n}:10` } })),
 };
+/** An old show with specials to spare: never borrowed for another show. */
 const LENDER: StubShow = {
   id: 702,
   title: 'Old Lender',
@@ -379,7 +390,6 @@ const LENDER: StubShow = {
     ...[1, 2, 3].map((n) => ({ id: 910 + n, s: 0, e: n, monitored: false })),
   ],
 };
-const ELSEWHERE: StubShow = { ...LENDER, id: 703, title: 'Another Server', rootFolderPath: '/data/other', episodes: LENDER.episodes.map((e) => ({ ...e, id: e.id + 1000 })) };
 
 /** A Sonarr that answers GETs only: any other method fails the test. */
 function stubSonarr(shows: StubShow[], releases: unknown[] = [], queue: unknown[] = []) {
@@ -481,31 +491,58 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
     expect(plan.place.kind).toBe('none');
   });
 
-  it('borrows two episodes of another show in the same root folder when the show has no spare', async () => {
-    const s = stubSonarr([FULL_SHOW, ELSEWHERE, LENDER]);
-    const input = { db: t.db, arr: s.arr, mediaItemId: itemIds.get(701)!, episodeId: 801, now: NOW };
-    const plan = await planEpisodeFix(input);
-    expect(plan.place).toMatchObject({ kind: 'guest', episodes: [{ seriesId: 702, episodeId: 911 }, { seriesId: 702, episodeId: 912 }] });
-    const alone = await planEpisodeFix({ ...input, arr: stubSonarr([FULL_SHOW, ELSEWHERE]).arr });
-    expect(alone.place).toMatchObject({ kind: 'none' });
+  it('sends a show with no spare episode to staff, and never looks at another show', async () => {
+    const s = stubSonarr([FULL_SHOW, LENDER]);
+    const plan = await planEpisodeFix({ db: t.db, arr: s.arr, mediaItemId: itemIds.get(701)!, episodeId: 801, now: NOW });
+    expect(plan.place).toEqual({ kind: 'none', why: 'this show has no spare episode a run may use' });
+    expect(s.calls).not.toContain('GET /series');
+    expect(s.calls.filter((c) => c === 'GET /episode')).toHaveLength(1);
     expect(s.onlyReads()).toBe(true);
   });
 
+  it('asks Seerr which seasons someone waits for: unfinished requests only, every page, and says when it could not', async () => {
+    const input = { db: t.db, arr: stubSonarr([GHOSTS_SHOW]).arr, mediaItemId: itemIds.get(700)!, episodeId: 603, now: NOW };
+    const request = (status: number, seasons: number[], over: Partial<SeerrRequest> = {}): SeerrRequest => ({
+      id: 1, type: 'tv', status, createdAt: AIRED, media: { tvdbId: 7000, mediaType: 'tv', status: 4 }, requestedBy: { id: 1 }, seasons: seasons.map((seasonNumber) => ({ seasonNumber })), ...over,
+    });
+    const seerr = (requests: SeerrRequest[], pageSize = 100): SeerrRequestReader => ({
+      getRequests: async ({ skip = 0 } = {}) => ({
+        pageInfo: { pages: 1, pageSize, page: 1, results: requests.length },
+        results: requests.slice(skip, skip + pageSize),
+      }),
+    });
+    // Completed, declined, another show and a movie do not count.
+    const finished = [request(5, [6]), request(3, [6]), request(2, [6], { media: { tvdbId: 1, mediaType: 'tv', status: 4 } }), request(2, [], { type: 'movie' })];
+    expect((await planEpisodeFix({ ...input, seerr: seerr(finished) })).place).toMatchObject({ kind: 'spare', episode: { episodeId: 620 } });
+    const waiting = await planEpisodeFix({ ...input, seerr: seerr([...finished, request(2, [6])], 2) });
+    expect(waiting).toMatchObject({ place: { kind: 'none' }, sparesLeftOut: { season_awaited_in_seerr: 2 } });
+    const down = await planEpisodeFix({ ...input, seerr: { getRequests: async () => Promise.reject(new Error('down')) } });
+    expect(down.place.kind).toBe('spare');
+    expect(down.couldNotTell.join(' ')).toMatch(/waiting for in Seerr: it was not read/);
+  });
+
   it('counts the library: spares, equal lengths, twins, settings, and connections without their settings', async () => {
-    const s = stubSonarr([GHOSTS_SHOW, FULL_SHOW, LENDER]);
-    const census = await runFixCensus({ arr: s.arr, now: NOW, concurrency: 2 });
+    // A show of rounded sizes whose one spare would complete its season.
+    const cops: StubShow = {
+      id: 704,
+      title: 'Cops',
+      episodes: [...[1, 2].map((n) => ({ id: 950 + n, s: 1, e: n, file: { id: 9950 + n, size: 65_536 * 4_000, runTime: '31:00' } })), { id: 953, s: 1, e: 3 }],
+    };
+    const s = stubSonarr([GHOSTS_SHOW, FULL_SHOW, LENDER, cops]);
+    const census = await runFixCensus({ arr: s.arr, now: NOW, concurrency: 2, seerr: { getRequests: async () => ({ pageInfo: { pages: 0, pageSize: 100, page: 1, results: 0 }, results: [] }) } });
     expect(census).toMatchObject({
-      seriesRead: 3,
+      seriesRead: 4,
       seriesFailed: [],
-      files: 7,
-      spares: { seriesWithPlain: 2, seriesWithPlainUnmonitored: 1, seriesWithUsable: 2, seriesWithNone: 1, continuingWithNone: 1, filesInSeriesWithNone: 2 },
-      guests: [{ rootFolder: '/data/tv', available: 2, showsWithout: 1 }],
-      runtimes: { unknown: 0, sameSecond: 4, lengthSaysNothing: 4 },
+      files: 9,
+      spares: { seriesWithPlain: 3, seriesWithPlainUnmonitored: 1, seriesWithUsable: 3, usableOnlyByCompletingASeason: 1, seerrRead: true, seriesWithNone: 1, continuingWithNone: 1, filesInSeriesWithNone: 2 },
+      runtimes: { unknown: 0, sameSecond: 6, lengthSaysNothing: 4 },
+      twins: { roundedSizeFiles: 2, roundedSizeShows: ['Cops'], closeSizeOtherLength: 0 },
       settings: { recycleBinSet: false, mediaInfoOn: true, searchesAfterFailure: false },
     });
     expect(census.twins.pairs).toEqual([{ show: 'Ghosts (US)', seriesId: 700, a: 'S06E03', b: 'S06E01', sizeDifference: 2_408, runtimeSeconds: 1272 }]);
     // E02 and E04 have the same length and sit 5.8 MB apart: outside every bucket.
-    expect(census.twins.sameLengthPairsWithin.map((b) => b.pairs)).toEqual([1, 1, 1, 1, 1]);
+    expect(census.twins.sameLengthPairsWithin.map((b) => b.pairs)).toEqual([0, 1, 1, 1]);
+    expect((await runFixCensus({ arr: s.arr, now: NOW })).spares).toMatchObject({ seriesWithUsable: 2, seerrRead: false, usableOnlyByCompletingASeason: 0 });
     expect(census.connections).toEqual([{ name: 'Chat', implementation: 'Discord', tagged: false, events: ['onGrab'] }]);
     expect(JSON.stringify(census)).not.toContain('secret');
     expect(s.onlyReads()).toBe(true);

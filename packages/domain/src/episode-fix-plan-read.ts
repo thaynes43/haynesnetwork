@@ -1,9 +1,10 @@
-// ADR-129 (Proposed) / DESIGN-055 D-16 step 1 — the reads behind the one-press Fix's plan and its library census.
+// ADR-130 (Proposed) / DESIGN-055 D-16 step 1 — the reads behind the one-press Fix's plan and its library census.
 // READ-ONLY by construction: every *arr call here is a GET on the read client and every database call is a SELECT. The
 // release list is an interactive search (it costs every indexer a hit), so it runs only when the caller asks for it.
 import { and, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import { fixRequests, mediaItems, notifications, repairRequests, titleChecks, type DbClient } from '@hnet/db';
 import type { ArrReleaseHistoryRecord, SonarrConnection, SonarrEpisode, SonarrEpisodeFileRelease, SonarrMediaManagement } from '@hnet/arr';
+import type { SeerrClient } from '@hnet/arr/read';
 import type { ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
 import {
@@ -12,7 +13,7 @@ import {
   episodeCodeOf,
   episodesNamedBy,
   fixSlot,
-  guestEpisodes,
+  hasRoundedSize,
   isPlainSpare,
   isTwin,
   parseRuntimeSeconds,
@@ -38,8 +39,6 @@ import { isLibraryFileName } from './title-check';
 /** How far back an earlier try counts (D-16). */
 export const FIX_TRIED_WINDOW_MS = 30 * 86_400_000;
 const PLAYBACK_WINDOW_MS = 48 * 3_600_000;
-/** How many other shows are read for Guest Episodes before the plan says it found none. */
-export const GUEST_SHOWS_READ_MAX = 25;
 const SEARCH_COMMANDS = new Set(['EpisodeSearch', 'SeasonSearch', 'SeriesSearch', 'MissingEpisodeSearch', 'CutoffUnmetEpisodeSearch']);
 
 const planEpisode = (e: SonarrEpisode): FixPlanEpisode => ({
@@ -88,8 +87,7 @@ export interface PlannedPlace {
 export type FixPlace =
   /** A spare episode of the same show. */
   | { kind: 'spare'; episode: PlannedPlace; alternatives: number }
-  /** Two spare episodes of other shows in the same root folder (one when there is no current file to copy). */
-  | { kind: 'guest'; episodes: Array<PlannedPlace & { show: string; seriesId: number }> }
+  /** The show has no usable spare episode: staff, before anything is downloaded. Another real show is never borrowed. */
   | { kind: 'none'; why: string }
   /** The remedy needs no new file. */
   | { kind: 'not_needed' };
@@ -114,6 +112,8 @@ export interface EpisodeFixPlan {
 export interface PlanEpisodeFixInput {
   db?: DbClient;
   arr: Pick<ArrClientBundle, 'read'>;
+  /** Seerr's request list: which seasons someone is still waiting for. Null: not read, and the plan says so. */
+  seerr?: SeerrRequestReader | null;
   mediaItemId: string;
   episodeId: number;
   /** Run the live release search (every indexer is asked). Off: the plan says it did not. */
@@ -127,6 +127,41 @@ function heldBySonarr(status: string | null | undefined): { held?: 'delay' | 'no
   if (s === 'downloadclientunavailable') return { held: 'no_downloader' };
   return s === 'delay' || s === 'fallback' ? { held: 'delay' } : {};
 }
+
+export type SeerrRequestReader = Pick<SeerrClient, 'getRequests'>;
+
+/** Seerr's MediaRequestStatus: declined and completed requests are finished, everything else still waits (3.5.0). */
+const SEERR_FINISHED = new Set([3, 5]);
+const SEERR_PAGES_MAX = 50;
+
+/**
+ * The seasons an unfinished Seerr request includes, by the show's TVDB id. Seerr marks a season available the moment its
+ * episodes are all there, and then tells the requester so; a file on a spare episode for a minute can cause that. Null
+ * when Seerr is absent or cannot be read to the end.
+ */
+export async function awaitedSeerrSeasons(seerr: SeerrRequestReader | null | undefined): Promise<Map<number, Set<number>> | null> {
+  if (!seerr) return null;
+  const out = new Map<number, Set<number>>();
+  let skip = 0;
+  try {
+    for (let page = 0; page < SEERR_PAGES_MAX; page += 1) {
+      const body = await seerr.getRequests({ take: 100, skip });
+      for (const r of body.results) {
+        if (r.type !== 'tv' || SEERR_FINISHED.has(r.status) || r.media.tvdbId == null) continue;
+        const seasons = out.get(r.media.tvdbId) ?? new Set<number>();
+        for (const s of r.seasons ?? []) seasons.add(s.seasonNumber);
+        out.set(r.media.tvdbId, seasons);
+      }
+      skip += body.results.length;
+      if (body.results.length === 0 || skip >= body.pageInfo.results) return out;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+const NO_SEASONS: ReadonlySet<number> = new Set();
 
 const needsNewFile = (d: FixDiagnosis) => d.remedy === 'replace' || d.remedy === 'get_a_copy';
 
@@ -237,6 +272,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
   if (file) {
     const unmeasured = files.filter((f) => f.id !== file.id && (f.runtimeSeconds === null || !f.size)).length;
     if (unmeasured > 0) couldNotTell.push(`Whether ${unmeasured} other file(s) of the show hold the same content: Sonarr has no length or size for them.`);
+    if (hasRoundedSize(file)) couldNotTell.push('Whether another file of the show holds the same content: the size of this file is a round number, so equal sizes prove nothing.');
     const seasonFiles = files.filter((f) => episodes.some((e) => e.episodeFileId === f.id && seasons.has(e.seasonNumber)));
     const twinIds = new Set(diagnosis.twins.map((t) => t.fileId));
     const near = runtimeNeighbours(file, seasonFiles.filter((f) => !twinIds.has(f.id)));
@@ -292,6 +328,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
           : episodes.filter((e) => r.seasonNumber == null || e.seasonNumber === r.seasonNumber).map((e) => e.id),
       ),
     );
+    const awaited = await awaitedSeerrSeasons(input.seerr);
     const { usable, excluded } = spareEpisodes(episodes, {
       now,
       slotIds,
@@ -299,12 +336,14 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
       requestedEpisodeIds,
       namedEpisodeIds: named,
       unmonitoredOnly: settings.unmonitorsDeleted === true,
+      awaitedSeasons: awaited ? (awaited.get(series.tvdbId) ?? NO_SEASONS) : undefined,
     });
+    if (!awaited) couldNotTell.push('Which seasons someone is still waiting for in Seerr: it was not read, so an episode that would complete its season is left out.');
     for (const x of excluded) sparesLeftOut[x.why] = (sparesLeftOut[x.why] ?? 0) + 1;
     place =
       usable.length > 0
         ? { kind: 'spare', episode: placeOf(usable[0]!, now), alternatives: usable.length - 1 }
-        : await findGuests({ db, arr: input.arr, exceptSeriesId: seriesId, rootFolder: series.rootFolderPath, want: file ? 2 : 1, now });
+        : { kind: 'none', why: 'this show has no spare episode a run may use' };
   }
 
   return {
@@ -367,68 +406,12 @@ async function openRequestEpisodes(db: DbClient, mediaItemId: string): Promise<S
   return new Set([...fixes.flatMap((f) => (f.id === null ? [] : [f.id])), ...repairs.flatMap((r) => r.ids)]);
 }
 
-/** Shows with an open Fix or repair: never asked for a Guest Episode. */
-async function busySeriesIds(db: DbClient): Promise<Set<number>> {
-  const fixes = await db
-    .select({ id: mediaItems.arrItemId })
-    .from(fixRequests)
-    .innerJoin(mediaItems, eq(mediaItems.id, fixRequests.mediaItemId))
-    .where(and(eq(mediaItems.arrKind, 'sonarr'), inArray(fixRequests.status, [...OPEN_FIX_STATUSES])));
-  const repairs = await db
-    .select({ id: mediaItems.arrItemId })
-    .from(repairRequests)
-    .innerJoin(mediaItems, eq(mediaItems.id, repairRequests.mediaItemId))
-    .where(and(eq(mediaItems.arrKind, 'sonarr'), inArray(repairRequests.status, [...OPEN_REPAIR_STATUSES])));
-  return new Set([...fixes, ...repairs].map((r) => r.id));
-}
-
-const sameFolder = (a: string, b: string) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
-
-async function findGuests(input: {
-  db: DbClient;
-  arr: Pick<ArrClientBundle, 'read'>;
-  exceptSeriesId: number;
-  rootFolder: string;
-  want: number;
-  now: Date;
-}): Promise<FixPlace> {
-  const sonarr = input.arr.read.sonarr;
-  const [all, queue] = await guardArrCall('sonarr reads for guest episodes', () => Promise.all([sonarr.listSeries(), sonarr.getQueueAll()]));
-  const busy = await busySeriesIds(input.db);
-  const queued = new Set(queue.flatMap((r) => (r.seriesId != null ? [r.seriesId] : [])));
-  const candidates = all
-    .filter(
-      (s) =>
-        s.id !== input.exceptSeriesId &&
-        sameFolder(s.rootFolderPath, input.rootFolder) &&
-        s.statistics.episodeFileCount > 0 &&
-        s.statistics.totalEpisodeCount > s.statistics.episodeFileCount &&
-        !busy.has(s.id) &&
-        !queued.has(s.id),
-    )
-    .sort((a, b) => Number(b.ended) - Number(a.ended) || Number(a.monitored) - Number(b.monitored) || a.sortTitle.localeCompare(b.sortTitle));
-  const found: Array<PlannedPlace & { show: string; seriesId: number }> = [];
-  let read = 0;
-  for (const s of candidates) {
-    if (found.length >= input.want || read >= GUEST_SHOWS_READ_MAX) break;
-    read += 1;
-    const episodes = (await guardArrCall(`sonarr GET /episode?seriesId=${s.id}`, () => sonarr.listEpisodes(s.id))).map(planEpisode);
-    for (const e of guestEpisodes(episodes, { now: input.now }, input.want - found.length)) {
-      found.push({ ...placeOf(e, input.now), show: s.title, seriesId: s.id });
-    }
-  }
-  if (found.length < input.want) {
-    return { kind: 'none', why: `this show has no spare episode, and ${read} other show(s) in ${input.rootFolder} gave ${found.length} of the ${input.want} needed` };
-  }
-  return { kind: 'guest', episodes: found };
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // The census
 // ---------------------------------------------------------------------------------------------------------------------
 
 /** Size-difference buckets for file pairs of one show with the same length. */
-export const TWIN_CENSUS_BUCKETS = [4 * 1024, TWIN_SIZE_BYTES, 256 * 1024, 1024 * 1024, 5 * 1024 * 1024] as const;
+export const TWIN_CENSUS_BUCKETS = [0, TWIN_SIZE_BYTES, 64 * 1024, 1024 * 1024] as const;
 
 export interface FixCensusTwin {
   show: string;
@@ -447,15 +430,17 @@ export interface FixCensus {
     /** Shows with an episode that has no file and is outside its airing window (the 2026-12-29 count). */
     seriesWithPlain: number;
     seriesWithPlainUnmonitored: number;
-    /** Shows with an episode the full rule allows (it would not complete its season, is not queued). */
+    /** Shows with an episode the full rule allows (not queued, and nobody waits for its season in Seerr). */
     seriesWithUsable: number;
+    /** Of those, the shows a ban on completing a season would take away again. */
+    usableOnlyByCompletingASeason: number;
+    /** False: Seerr was not read, so an episode that would complete its season was left out. */
+    seerrRead: boolean;
     seriesWithNone: number;
     continuingWithNone: number;
     filesInSeriesWithNone: number;
     largestWithNone: Array<{ title: string; files: number }>;
   };
-  /** Guest Episodes each root folder can lend, and how many shows there need one. */
-  guests: Array<{ rootFolder: string; available: number; showsWithout: number }>;
   runtimes: {
     unknown: number;
     /** Files with another file of the season of exactly the same length. */
@@ -464,6 +449,9 @@ export interface FixCensus {
     lengthSaysNothing: number;
   };
   twins: {
+    /** Files whose size was rounded, and the shows they are in: left out of every count below. */
+    roundedSizeFiles: number;
+    roundedSizeShows: string[];
     /** Same length and at most this many bytes apart, cumulative, pairs of files within one show. */
     sameLengthPairsWithin: Array<{ bytes: number; pairs: number }>;
     /** Pairs that close in size with DIFFERENT lengths: how often size alone would be wrong. */
@@ -476,6 +464,7 @@ export interface FixCensus {
 
 export interface FixCensusInput {
   arr: Pick<ArrClientBundle, 'read'>;
+  seerr?: SeerrRequestReader | null;
   /** Shows read at the same time (1 to 4). */
   concurrency?: number;
   now?: Date;
@@ -489,20 +478,19 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
   const [all, queue, settings, downloads, connections] = await guardArrCall('sonarr census reads', () =>
     Promise.all([sonarr.listSeries(), sonarr.getQueueAll(), sonarr.getMediaManagement(), sonarr.getDownloadClientConfig(), sonarr.listConnections()]),
   );
+  const awaited = await awaitedSeerrSeasons(input.seerr);
   const queuedEpisodeIds = new Set(queue.flatMap((r) => (r.episodeId != null ? [r.episodeId] : [])));
   const shows = all.filter((s) => s.statistics.episodeFileCount > 0).sort((a, b) => a.sortTitle.localeCompare(b.sortTitle));
   const out: FixCensus = {
     seriesRead: 0,
     seriesFailed: [],
     files: 0,
-    spares: { seriesWithPlain: 0, seriesWithPlainUnmonitored: 0, seriesWithUsable: 0, seriesWithNone: 0, continuingWithNone: 0, filesInSeriesWithNone: 0, largestWithNone: [] },
-    guests: [],
+    spares: { seriesWithPlain: 0, seriesWithPlainUnmonitored: 0, seriesWithUsable: 0, usableOnlyByCompletingASeason: 0, seerrRead: awaited !== null, seriesWithNone: 0, continuingWithNone: 0, filesInSeriesWithNone: 0, largestWithNone: [] },
     runtimes: { unknown: 0, sameSecond: 0, lengthSaysNothing: 0 },
-    twins: { sameLengthPairsWithin: TWIN_CENSUS_BUCKETS.map((b) => ({ bytes: b, pairs: 0 })), closeSizeOtherLength: 0, pairs: [] },
+    twins: { roundedSizeFiles: 0, roundedSizeShows: [], sameLengthPairsWithin: TWIN_CENSUS_BUCKETS.map((b) => ({ bytes: b, pairs: 0 })), closeSizeOtherLength: 0, pairs: [] },
     settings: { ...settings, searchesAfterFailure: downloads.autoRedownloadFailed === true },
     connections,
   };
-  const guests = new Map<string, { available: number; showsWithout: number }>();
   const widest = TWIN_CENSUS_BUCKETS[TWIN_CENSUS_BUCKETS.length - 1]!;
   let next = 0;
   let finished = 0;
@@ -517,17 +505,18 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
     const plain = episodes.filter((e) => isPlainSpare(e, now));
     if (plain.length > 0) out.spares.seriesWithPlain += 1;
     if (plain.some((e) => !e.monitored)) out.spares.seriesWithPlainUnmonitored += 1;
-    const root = guests.get(s.rootFolderPath) ?? { available: 0, showsWithout: 0 };
-    guests.set(s.rootFolderPath, root);
-    root.available += guestEpisodes(episodes, { now, queuedEpisodeIds }, Number.POSITIVE_INFINITY).length;
-    if (spareEpisodes(episodes, { now, queuedEpisodeIds, unmonitoredOnly: settings.unmonitorsDeleted === true }).usable.length > 0) {
+    const rules = { now, queuedEpisodeIds, unmonitoredOnly: settings.unmonitorsDeleted === true };
+    const awaitedSeasons = awaited ? (awaited.get(s.tvdbId) ?? NO_SEASONS) : undefined;
+    const usable = spareEpisodes(episodes, { ...rules, awaitedSeasons }).usable;
+    if (usable.length > 0) {
       out.spares.seriesWithUsable += 1;
+      const kept = new Set(spareEpisodes(episodes, rules).usable.map((e) => e.id));
+      if (!usable.some((e) => kept.has(e.id))) out.spares.usableOnlyByCompletingASeason += 1;
     } else {
       out.spares.seriesWithNone += 1;
       if (!s.ended) out.spares.continuingWithNone += 1;
       out.spares.filesInSeriesWithNone += files.length;
       out.spares.largestWithNone.push({ title: s.title, files: files.length });
-      root.showsWithout += 1;
     }
 
     const labels = new Map<number, string>();
@@ -554,7 +543,12 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
         if (runtimeNeighbours(f, season) >= RUNTIME_VOID_NEIGHBOURS) out.runtimes.lengthSaysNothing += 1;
       }
     }
-    const sized = files.filter((f) => f.size && f.runtimeSeconds !== null && labels.has(f.id)).sort((a, b) => a.size! - b.size!);
+    const rounded = files.filter(hasRoundedSize).length;
+    if (rounded > 0) {
+      out.twins.roundedSizeFiles += rounded;
+      out.twins.roundedSizeShows.push(s.title);
+    }
+    const sized = files.filter((f) => f.size && !hasRoundedSize(f) && f.runtimeSeconds !== null && labels.has(f.id)).sort((a, b) => a.size! - b.size!);
     for (let i = 0; i < sized.length; i += 1) {
       for (let j = i + 1; j < sized.length && sized[j]!.size! - sized[i]!.size! <= widest; j += 1) {
         const a = sized[i]!;
@@ -586,7 +580,7 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
   };
   await Promise.all(Array.from({ length: Math.min(4, Math.max(1, input.concurrency ?? 2)) }, worker));
   out.spares.largestWithNone = out.spares.largestWithNone.sort((a, b) => b.files - a.files || a.title.localeCompare(b.title)).slice(0, 10);
-  out.guests = [...guests].map(([rootFolder, g]) => ({ rootFolder, ...g })).sort((a, b) => a.rootFolder.localeCompare(b.rootFolder));
+  out.twins.roundedSizeShows.sort((a, b) => a.localeCompare(b));
   out.twins.pairs.sort((a, b) => a.sizeDifference - b.sizeDifference || a.show.localeCompare(b.show) || a.a.localeCompare(b.a));
   return out;
 }

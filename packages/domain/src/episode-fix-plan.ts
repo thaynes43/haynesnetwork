@@ -1,4 +1,4 @@
-// ADR-129 (Proposed) / DESIGN-055 D-16 step 1 — the one-press Fix's plan for ONE Sonarr episode, PURE: what looks wrong
+// ADR-130 (Proposed) / DESIGN-055 D-16 step 1 — the one-press Fix's plan for ONE Sonarr episode, PURE: what looks wrong
 // and what says so, which release would replace the file and why the others would not, and where the new file would be
 // checked before anything happens to the current one. It decides nothing by itself and writes nothing: the reads live in
 // `episode-fix-plan-read.ts`, staff see it through `repair-guide.ts fix-plan`, and no engine runs it yet.
@@ -19,8 +19,14 @@ import { episodeTitleEvidence, parseReleaseName, type TitleVerdict } from './tit
 // Starting values (D-16). `fix-census` measures the library before any of them is fixed.
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** Two files of one show this close in size, with the same length, hold the same content (one measured pair: 2,408 bytes). */
-export const TWIN_SIZE_BYTES = 64 * 1024;
+/**
+ * Two files of one show this close in size, with the same length, LIKELY hold the same content; it is never proof. The
+ * recorded Ghosts pair is 2,408 bytes apart. Of 103 pairs of exactly the same size outside Cops, 97 also matched at two
+ * sampled points (2026-12-29).
+ */
+export const TWIN_SIZE_BYTES = 4 * 1024;
+/** A size that is a whole number of these was rounded by whoever made the file (Cops: to 64 KiB), so it can match by chance. */
+export const ROUNDED_SIZE_STEP = 4 * 1024;
 /** Sonarr gives a length in whole seconds, so two lengths up to 1 apart cannot be told apart. */
 export const RUNTIME_NEAR_SECONDS = 1;
 /** With this many other files of the season that near, a length says nothing about which episode a file is. */
@@ -81,10 +87,17 @@ export const episodeCodeOf = (e: { seasonNumber: number; episodeNumber: number }
 
 type Measured = Pick<FixPlanFile, 'id' | 'size' | 'runtimeSeconds'>;
 
-/** Whether two files hold the same content: nearly the same size AND the same length. Unknown on either side is no. */
+/** Whether a file's size was rounded, and so says nothing about which other file it matches. */
+export const hasRoundedSize = (f: Pick<FixPlanFile, 'size'>): boolean => !!f.size && f.size % ROUNDED_SIZE_STEP === 0;
+
+/**
+ * Whether two files LIKELY hold the same content: nearly the same size AND the same length. Unknown on either side is no,
+ * and so is a rounded size.
+ */
 export function isTwin(a: Measured, b: Measured): boolean {
   if (a.id === b.id) return false;
   if (!a.size || !b.size || a.runtimeSeconds === null || b.runtimeSeconds === null) return false;
+  if (hasRoundedSize(a) || hasRoundedSize(b)) return false;
   return a.runtimeSeconds === b.runtimeSeconds && Math.abs(a.size - b.size) <= TWIN_SIZE_BYTES;
 }
 
@@ -123,7 +136,7 @@ export function fileTitleVerdict(
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Spare episodes (D-16 decision 4) and Guest Episodes
+// Spare episodes (D-16 decision 4)
 // ---------------------------------------------------------------------------------------------------------------------
 
 export type SpareExclusion =
@@ -133,6 +146,9 @@ export type SpareExclusion =
   | 'in_queue'
   | 'open_request'
   | 'named_by_a_file'
+  /** Someone is still waiting for this season in Seerr: a file here for a minute can tell them it is ready. */
+  | 'season_awaited_in_seerr'
+  /** Seerr could not be read, and this is the season's only missing episode. */
   | 'would_complete_season';
 
 export interface SpareRules {
@@ -145,6 +161,8 @@ export interface SpareRules {
   namedEpisodeIds?: ReadonlySet<number>;
   /** Sonarr unmonitors an episode whose file is deleted: only an unmonitored one is unharmed. */
   unmonitoredOnly?: boolean;
+  /** Seasons an unfinished Seerr request includes. Absent: Seerr was not read, so no spare may complete its season. */
+  awaitedSeasons?: ReadonlySet<number>;
 }
 
 /** An episode with no file that is not in its airing window: the plain count the coordinator measured on 2026-12-29. */
@@ -178,11 +196,13 @@ export function spareEpisodes(
             ? 'open_request'
             : rules.namedEpisodeIds?.has(e.id)
               ? 'named_by_a_file'
-              : missingBySeason.get(e.seasonNumber) === 1
-                ? 'would_complete_season'
-                : rules.unmonitoredOnly && e.monitored
-                  ? 'monitored'
-                  : null;
+              : rules.awaitedSeasons?.has(e.seasonNumber)
+                ? 'season_awaited_in_seerr'
+                : !rules.awaitedSeasons && missingBySeason.get(e.seasonNumber) === 1
+                  ? 'would_complete_season'
+                  : rules.unmonitoredOnly && e.monitored
+                    ? 'monitored'
+                    : null;
     if (why) excluded.push({ episode: e, why });
     else usable.push(e);
   }
@@ -198,22 +218,6 @@ export function spareEpisodes(
       a.episodeNumber - b.episodeNumber,
   );
   return { usable, excluded };
-}
-
-/** The most Guest Episodes one show may lend: unmonitored, and never so many of a season that it is completed. */
-export function guestEpisodes(episodes: readonly FixPlanEpisode[], rules: SpareRules, want: number): FixPlanEpisode[] {
-  const { usable } = spareEpisodes(episodes, { ...rules, unmonitoredOnly: true });
-  const missing = new Map<number, number>();
-  for (const e of episodes) if (e.episodeFileId === null) missing.set(e.seasonNumber, (missing.get(e.seasonNumber) ?? 0) + 1);
-  const taken: FixPlanEpisode[] = [];
-  for (const e of usable) {
-    if (taken.length === want) break;
-    const left = missing.get(e.seasonNumber)!;
-    if (left <= 1) continue;
-    missing.set(e.seasonNumber, left - 1);
-    taken.push(e);
-  }
-  return taken;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -376,8 +380,8 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
       source: 'twin',
       finding: `same length and ${bytes(difference)} apart from ${label}'s file (names: this one ${own.verdict}, that one ${theirs.verdict})`,
       proves: twinIsWrong
-        ? `the two hold the same content, and ${label}'s file is the misplaced one: tell staff about ${label}`
-        : 'the two hold the same content; the person pressing Fix here says this is the misplaced one',
+        ? `the two are likely the same, and by its name ${label}'s file is the misplaced one: tell staff about ${label}`
+        : 'the two are likely the same, not proof; the person pressing Fix here says this is the misplaced one',
     });
   }
   if (twinSaysReplace) return done('same_as_another_episode', 'replace', { wrongContent: true });
