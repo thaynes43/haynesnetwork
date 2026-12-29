@@ -28,6 +28,7 @@ export type ActivityImportCheck =
 const SUMMARY: Record<ForceSearchPlanState, string> = {
   search: 'Nothing is queued for this target now. Force Search would search.',
   on_its_way: 'A download for this target is still on its way. Force Search would send nothing.',
+  stopped: 'A copy was found, but its download has stopped. Force Search would send nothing and point to staff.',
   import: 'Ready to import. Force Search on the title would import this download.',
   import_onto:
     'The download names another episode. Force Search offers "Import this download onto..." for that episode.',

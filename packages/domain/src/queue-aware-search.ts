@@ -25,6 +25,7 @@ import { resolveSearchTarget, type SearchScope } from './action-scope';
 import { episodeLabel } from './media-children';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 import { createRepairRequest, recordRepairTransition } from './repair-requests';
+import { leadQueueState, queueRecordState, QUEUE_STATE_ORDER, type QueueRecordState } from './queue-state';
 import {
   findOwnedSonarrImport,
   planOwnedSonarrImport,
@@ -46,12 +47,16 @@ import {
   type SonarrImportCheckInput,
 } from './import-check';
 
+export { queueRecordState };
+
 /** What a Force Search press will do (D-07 table). */
 export type ForceSearchPlanState =
   /** Nothing queued (or the remedy is off): search, as today. */
   | 'search'
   /** Something is downloading, queued, held by a delay profile or being imported: nothing to do. */
   | 'on_its_way'
+  /** A copy was found, but its download is paused or stalled: nothing is written, staff can get it going (OP1559). */
+  | 'stopped'
   /** A finished download passes the Import Check: import it. */
   | 'import'
   /** The download's title names another episode: the person may import it onto that one (or the grab's own target). */
@@ -161,23 +166,6 @@ interface InternalPlan extends ForceSearchPlan {
 
 type QueueRecord = SonarrQueueRecord | RadarrQueueRecord;
 
-const FAILED_STATES = new Set(['failed', 'failedpending']);
-const STUCK_STATES = new Set(['importblocked', 'importpending', 'importfailed']);
-
-/** One queue record's place in the D-07 table. */
-export function queueRecordState(r: {
-  status?: string | null;
-  trackedDownloadState?: string | null;
-  trackedDownloadStatus?: string | null;
-}): 'failed' | 'stuck' | 'on_its_way' {
-  const state = (r.trackedDownloadState ?? '').toLowerCase();
-  const status = (r.status ?? '').toLowerCase();
-  const tracked = (r.trackedDownloadStatus ?? '').toLowerCase();
-  if (FAILED_STATES.has(state) || status === 'failed' || tracked === 'error') return 'failed';
-  if (STUCK_STATES.has(state)) return 'stuck';
-  return 'on_its_way';
-}
-
 function planDigest(parts: unknown): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24);
 }
@@ -198,7 +186,7 @@ function downloadSummary(records: QueueRecord[]): ForceSearchDownload {
 }
 
 /** Group a target's queue records by download, newest grab first; the D-07 priority picks one. */
-function pickDownload(records: QueueRecord[]): { state: 'failed' | 'stuck' | 'on_its_way'; records: QueueRecord[] } | null {
+function pickDownload(records: QueueRecord[]): { state: QueueRecordState; records: QueueRecord[] } | null {
   if (records.length === 0) return null;
   const byDownload = new Map<string, QueueRecord[]>();
   for (const r of records) {
@@ -207,17 +195,11 @@ function pickDownload(records: QueueRecord[]): { state: 'failed' | 'stuck' | 'on
   }
   const groups = [...byDownload.values()].map((rs) => ({
     records: rs,
-    state: rs.map(queueRecordState).includes('on_its_way')
-      ? ('on_its_way' as const)
-      : rs.map(queueRecordState).includes('stuck')
-        ? ('stuck' as const)
-        : ('failed' as const),
+    state: leadQueueState(rs)!,
     added: Math.max(...rs.map((r) => Date.parse(r.added ?? '') || 0)),
   }));
-  // Something on its way wins (searching would only be refused); then a stuck download (a good file may be there);
-  // then a failed one. Within a state, the newest grab.
-  const rank = { on_its_way: 0, stuck: 1, failed: 2 } as const;
-  groups.sort((a, b) => rank[a.state] - rank[b.state] || b.added - a.added);
+  // Within a state, the newest grab.
+  groups.sort((a, b) => QUEUE_STATE_ORDER.indexOf(a.state) - QUEUE_STATE_ORDER.indexOf(b.state) || b.added - a.added);
   return groups[0]!;
 }
 
@@ -247,6 +229,24 @@ export function publicPlan(plan: ForceSearchPlan): ForceSearchPlan {
       : {}),
     ...(plan.activeRequest ? { activeRequest: true } : {}),
   };
+}
+
+/**
+ * What an owned download's plan shows. One still in the download client goes by the queue. A finished one is Sonarr's
+ * to add when nothing is wrong with it and Sonarr has it on exactly the episodes it was grabbed for; otherwise the owned
+ * import is offered, as when Sonarr has it on another episode.
+ */
+function ownedPlanState(
+  plan: OwnedSonarrImportPlan,
+  records: readonly SonarrQueueRecord[],
+  lead: QueueRecordState | null,
+): ForceSearchPlanState {
+  if (plan.state === 'observe') return 'on_its_way';
+  if (plan.state === 'waiting') return lead === 'on_its_way' || lead === 'stopped' ? lead : 'staff';
+  const targets = new Set(plan.targetEpisodeIds);
+  const queued = new Set(records.map((r) => r.episodeId));
+  const onItsOwn = queued.size === targets.size && [...targets].every((id) => queued.has(id));
+  return lead === 'on_its_way' && onItsOwn ? 'on_its_way' : 'import';
 }
 
 async function guarded<T>(what: string, fn: () => Promise<T>): Promise<T> {
@@ -315,7 +315,7 @@ async function buildPlan(input: ForceSearchPlanInput): Promise<InternalPlan> {
     if (!picked) return finish(plan);
     plan.download = downloadSummary(picked.records);
     plan.queueItemId = picked.records[0]!.id;
-    if (picked.state === 'on_its_way') return finish({ ...plan, state: 'on_its_way' });
+    if (picked.state === 'on_its_way' || picked.state === 'stopped') return finish({ ...plan, state: picked.state });
     if (picked.state === 'failed') return finish({ ...plan, state: 'remove_and_search', removeWhy: 'failed' });
     const downloadId = picked.records[0]!.downloadId;
     if (!downloadId) return finish({ ...plan, state: 'staff' });
@@ -387,17 +387,30 @@ async function buildPlan(input: ForceSearchPlanInput): Promise<InternalPlan> {
           : queue.filter((r) => r.episodeId === target.id);
         return finish({
           ...plan,
-          state: ownedInput.state === 'waiting' ? 'on_its_way' : 'staff',
+          state: ownedInput.state === 'waiting' ? 'on_its_way' : ownedInput.state,
           activeRequest: true,
           download: records.length ? downloadSummary(records) : null,
         });
       }
-      const ownedPlan = await guarded('owned import plan', () => planOwnedSonarrImport(ownedInput));
-      const records = queue.filter((r) => r.downloadId === ownedPlan.downloadId);
+      const records = queue.filter((r) => r.downloadId === ownedInput.downloadId);
+      const lead = leadQueueState(records);
+      const download = records.length ? downloadSummary(records) : null;
+      let ownedPlan: OwnedSonarrImportPlan;
+      try {
+        ownedPlan = await guarded('owned import plan', () => planOwnedSonarrImport(ownedInput));
+      } catch (err) {
+        // Its download has left the queue, or failed: that is how the open request stands, not a failed read (OP1559).
+        if (err instanceof FixRefusedError && (lead === null || lead === 'failed')) {
+          return finish({ ...plan, state: 'staff', activeRequest: true, download });
+        }
+        throw err;
+      }
+      const state = ownedPlanState(ownedPlan, records, lead);
       return finish({
         ...plan,
-        state: ownedPlan.state === 'observe' || ownedPlan.state === 'waiting' ? 'on_its_way' : 'import',
-        download: records.length ? downloadSummary(records) : null,
+        state,
+        ...(state === 'staff' ? { activeRequest: true } : {}),
+        download,
         check: ownedPlan.check ? publicCheck(ownedPlan.check) : null,
         sonarrCheck: ownedPlan.check,
         needsTargetCheck: ownedPlan.state === 'reevaluate',
@@ -410,7 +423,7 @@ async function buildPlan(input: ForceSearchPlanInput): Promise<InternalPlan> {
   if (!picked) return finish(plan);
   plan.download = downloadSummary(picked.records);
   plan.queueItemId = picked.records[0]!.id;
-  if (picked.state === 'on_its_way') return finish({ ...plan, state: 'on_its_way' });
+  if (picked.state === 'on_its_way' || picked.state === 'stopped') return finish({ ...plan, state: picked.state });
   if (picked.state === 'failed') return finish({ ...plan, state: 'remove_and_search', removeWhy: 'failed' });
   const downloadId = picked.records[0]!.downloadId;
   if (!downloadId) return finish({ ...plan, state: 'staff' });
@@ -516,6 +529,7 @@ export async function planForceSearch(input: ForceSearchPlanInput): Promise<Forc
 export type ForceSearchOutcome =
   | 'searched'
   | 'on_its_way'
+  | 'stopped'
   /** The ManualImport landed and the target has its file. */
   | 'imported'
   /** The ManualImport was sent and is still running; the sync completes the Repair Request when it lands. */
@@ -541,6 +555,8 @@ export interface QueueAwareSearchResult {
   fixRequestId: string | null;
   targetLabel: string | null;
   commandName: string | null;
+  /** On its way or stopped: the download that is already there (OP1559), so a "Search again" can show it. */
+  download?: ForceSearchDownload | null;
 }
 
 /** The search half, supplied by search-flow.ts (it records the event and sends the *arr command). */
@@ -608,9 +624,9 @@ export async function runQueueAwareForceSearch(
       'This download must cover all the episodes in its original request.',
     );
   }
-  if (plan.state === 'on_its_way') {
+  if (plan.state === 'on_its_way' || plan.state === 'stopped') {
     return {
-      outcome: 'on_its_way',
+      outcome: plan.state,
       eventId: null,
       repairRequestId:
         plan.ownedImport?.plan.parent.kind === 'release_pick'
@@ -620,12 +636,15 @@ export async function runQueueAwareForceSearch(
         plan.ownedImport?.plan.parent.kind === 'fix' ? plan.ownedImport.plan.parent.id : null,
       targetLabel: label,
       commandName: null,
+      download: plan.download,
     };
   }
   if (!input.confirm || plan.state === 'staff') {
     throw new FixRefusedError(
       'needs_guide',
-      REFUSAL_COPY[plan.state] ?? 'Open Force Search again to review it.',
+      plan.state === 'staff' && plan.activeRequest && plan.download === null
+        ? 'A repair of this is still open, and no download for it is in the queue. Staff can check what happened to it.'
+        : (REFUSAL_COPY[plan.state] ?? 'Open Force Search again to review it.'),
     );
   }
 
@@ -726,7 +745,7 @@ export async function runQueueAwareForceSearch(
       transition: 'failed',
       actions: [{ step: 'manual_import', at: new Date().toISOString(), ok: false, error: errText(err) }],
     });
-    if (err instanceof ArrError) throw new ArrUpstreamError(`manual import: ${errText(err)}`, { cause: err });
+    if (err instanceof ArrError) throw new ArrUpstreamError(`manual import: ${errText(err)}`, { cause: err, recorded: true });
     throw err;
   }
   await recordRepairTransition({

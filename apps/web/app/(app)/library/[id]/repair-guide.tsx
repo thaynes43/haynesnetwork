@@ -28,7 +28,8 @@ import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { ConsumeLink } from '@hnet/ui';
 import { trpc, type RouterOutputs } from '@/lib/trpc-client';
 import { ticketComposeHref } from '@/lib/ticket-compose-link';
-import { appCodeOf, describeMutationError } from '@/lib/app-error';
+import { appCodeOf, canTryAgain, describeGuideError, downloadStopped } from '@/lib/app-error';
+import type { FoundDownload } from '@/lib/force-search-guide';
 import {
   FIX_REASON_LABELS,
   fixReasonsForKind,
@@ -47,7 +48,9 @@ import {
   episodeReplacementChoice,
   filesLacking,
   firstGuideStep,
+  fixDoneLead,
   goneLinesFor,
+  languageUnblockedText,
   joinServerNames,
   languagePlans,
   orderPlayTargets,
@@ -72,6 +75,7 @@ import {
   type SearchProgressInput,
 } from '@/components/action-progress';
 import { EpisodeRemap } from './episode-remap';
+import { AskStaffAboutDownload, FoundInQueue } from './queued-download';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
 export type { GuideRemedies };
@@ -122,6 +126,10 @@ interface DoneState {
   searchInput: SearchProgressInput;
   /** DESIGN-055 D-08 rule 4 — the Language Replace's grab (null: it fell back to a search). */
   grabbedRelease?: string | null;
+  /** What was done before the search (absent on a season Fix). */
+  grabBlocked?: boolean;
+  fileRemoved?: boolean;
+  mayFindOldRelease?: boolean;
 }
 
 type AudioPreview = RouterOutputs['fix']['audioPreference'];
@@ -235,6 +243,8 @@ export function RepairGuide({
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<DoneState | null>(null);
   const [retried, setRetried] = useState(false);
+  /** "Search again" found a download that was already there. */
+  const [onItsWay, setOnItsWay] = useState<FoundDownload | null>(null);
   const [audioDone, setAudioDone] = useState<AudioResult | null>(null);
   // DESIGN-055 D-04 — the re-map chosen on "What's wrong?", and the question its Back returns to.
   const [remapPicked, setRemapPicked] = useState(false);
@@ -294,7 +304,7 @@ export function RepairGuide({
     },
   );
   const setPref = trpc.fix.setAudioPreference.useMutation({
-    onError: (err) => setError(describeMutationError(err)),
+    onError: (err) => setError(describeGuideError(err)),
     onSuccess: (result) => {
       setError(null);
       setAudioDone(result);
@@ -322,7 +332,7 @@ export function RepairGuide({
   const utils = trpc.useUtils();
   const create = trpc.fix.create.useMutation({
     onError: (err) => {
-      setError(describeMutationError(err));
+      setError(describeGuideError(err));
       if (appCodeOf(err) === 'FIX_PLAN_CHANGED') {
         setAcks(new Set());
         void utils.fix.preview.invalidate();
@@ -335,6 +345,9 @@ export function RepairGuide({
         pathTaken: result.pathTaken,
         targetLabel: result.targetLabel,
         grabbedRelease: result.grabbedRelease,
+        grabBlocked: result.grabBlocked,
+        fileRemoved: result.fileRemoved,
+        mayFindOldRelease: result.mayFindOldRelease,
         searchInput: {
           mediaItemId: variables.mediaItemId,
           scope: variables.scope,
@@ -347,14 +360,28 @@ export function RepairGuide({
     },
   });
   const retrySearch = trpc.fix.forceSearch.useMutation({
-    onError: (err) => setError(describeMutationError(err)),
-    onSuccess: () => {
+    onError: (err) => setError(describeGuideError(err)),
+    onSuccess: (result) => {
       setError(null);
+      if (result.outcome === 'on_its_way' || result.outcome === 'stopped') {
+        // Nothing was searched, so there is no new search to follow: follow what is already there.
+        setOnItsWay({ state: result.outcome, download: result.download ?? null, at: Date.now() });
+        onSubmitted();
+        return;
+      }
       setRetried(true);
       void utils.fix.searchProgress.invalidate();
       onSubmitted();
     },
   });
+  /** A copy was found but its download has stopped: the way on is staff (DESIGN-005 D-15). */
+  const askStaffStopped = (
+    <AskStaffAboutDownload
+      input={{ mediaItemId: item.id, ...scopeInput }}
+      label={effectiveTarget?.label ?? item.title}
+      download={null}
+    />
+  );
   const isSubtitlePath = done?.pathTaken === 'bazarr_subtitle';
   const source: ProgressSource | null =
     open && done !== null && !isSubtitlePath
@@ -376,6 +403,7 @@ export function RepairGuide({
     setError(null);
     setDone(null);
     setRetried(false);
+    setOnItsWay(null);
     setAudioDone(null);
     setRemapPicked(false);
     setRemapBack(firstStep);
@@ -471,7 +499,7 @@ export function RepairGuide({
             {children.isLoading ? (
               <p className="muted">Loading episodes…</p>
             ) : children.error ? (
-              <p className="alert">Could not load the episode list: {children.error.message}</p>
+              <p className="alert">Could not load the episode list. {describeGuideError(children.error)}</p>
             ) : (
               <label className="field">
                 <span className="sr-only">Episode</span>
@@ -512,7 +540,7 @@ export function RepairGuide({
             {seasonChoices.isLoading ? (
               <p className="muted">Loading the season…</p>
             ) : seasonChoices.error ? (
-              <p className="alert">Could not load the season: {seasonChoices.error.message}</p>
+              <p className="alert">Could not load the season. {describeGuideError(seasonChoices.error)}</p>
             ) : (seasonChoices.data ?? []).length === 0 ? (
               <p className="muted">No episode of this season is on disk, so there is nothing to fix.</p>
             ) : (
@@ -1003,9 +1031,21 @@ export function RepairGuide({
               <p className="muted" role="status">
                 Checking what this would do. Looking for a replacement can take up to a minute…
               </p>
+            ) : preview.error && !canTryAgain(preview.error) ? (
+              <>
+                <p role="status">
+                  {describeGuideError(preview.error)}
+                  {downloadStopped(preview.error) ? <> {askStaffStopped}.</> : null}
+                </p>
+                <div className="form-actions">
+                  <button type="button" className="btn primary" onClick={close}>
+                    Done
+                  </button>
+                </div>
+              </>
             ) : preview.error ? (
               <>
-                <p className="alert">Couldn&rsquo;t check what this would do: {preview.error.message}</p>
+                <p className="alert">Couldn&rsquo;t check what this would do. {describeGuideError(preview.error)}</p>
                 <p className="muted">Nothing was changed.</p>
                 <div className="form-actions">
                   <button type="button" className="btn" onClick={() => void preview.refetch()}>
@@ -1092,7 +1132,7 @@ export function RepairGuide({
             <p>
               {reason === 'missing_subtitles'
                 ? 'This searches for the missing subtitles. The video file is not touched.'
-                : 'This marks the current download as failed (or removes the file when there is no download record) and searches for a replacement.'}
+                : 'This searches for a replacement. The download this file came from is marked as failed when we can tell which one it was. With no download record at all, the file is removed first.'}
             </p>
             <div className="form-actions">
               <button type="button" className="btn primary" disabled={create.isPending} onClick={() => submit()}>
@@ -1124,32 +1164,41 @@ export function RepairGuide({
         return done ? (
           <div className="fix-done repair-guide__step">
             <p className="fix-done__lead">
-              {done.pathTaken === 'bazarr_subtitle'
-                ? 'Bazarr is searching for subtitles. The video file is untouched.'
-                : done.grabbedRelease
-                  ? `The old file was removed, and the release with ${languageName(wanted, audio.data?.languages ?? [])} audio is on its way.`
-                  : done.pathTaken === 'blocklist_search'
-                  ? 'The bad release is blocked and a search for a replacement is running.'
-                  : 'The file was removed and a search for a replacement is running.'}
+              {fixDoneLead({
+                ...done,
+                language: languageName(wanted, audio.data?.languages ?? []),
+                foundInQueue: onItsWay !== null,
+              })}
             </p>
             {done.targetLabel ? <p className="muted">Target: {done.targetLabel}</p> : null}
             {isSubtitlePath ? (
               <p className="muted">Subtitle downloads finish on their own.</p>
             ) : (
               <>
-                <ActionProgressBlock
-                  progress={live.progress}
-                  pending={live.pending}
-                  checkFailed={live.checkFailed}
-                  kind={item.arrKind}
-                  onRetry={() => retrySearch.mutate({ ...done.searchInput })}
-                  retryLabel="Search again"
-                  retryPending={retrySearch.isPending}
-                />
-                <p className="muted">
-                  You can close this. The live status stays on the title and under{' '}
-                  <Link href="/my-fixes">My Fixes</Link>.
-                </p>
+                {onItsWay ? (
+                  <FoundInQueue
+                    found={onItsWay}
+                    label={done.targetLabel ?? item.title}
+                    input={done.searchInput}
+                    onLeft={() => onSubmitted()}
+                  />
+                ) : (
+                  <>
+                    <ActionProgressBlock
+                      progress={live.progress}
+                      pending={live.pending}
+                      checkFailed={live.checkFailed}
+                      kind={item.arrKind}
+                      onRetry={() => retrySearch.mutate({ ...done.searchInput })}
+                      retryLabel="Search again"
+                      retryPending={retrySearch.isPending}
+                    />
+                    <p className="muted">
+                      You can close this. The live status stays on the title and under{' '}
+                      <Link href="/my-fixes">My Fixes</Link>.
+                    </p>
+                  </>
+                )}
               </>
             )}
             <div className="form-actions">
@@ -1168,7 +1217,14 @@ export function RepairGuide({
       title={`Fix ${item.title}`}
       onClose={close}
       className="modal--guide"
-      banner={error ? <p className="alert">{error}</p> : null}
+      banner={
+        error ? (
+          <p className="alert">
+            {error}
+            {downloadStopped(create.error) && error === describeGuideError(create.error) ? <> {askStaffStopped}.</> : null}
+          </p>
+        ) : null
+      }
     >
       <div className="repair-guide">
         {intro && done === null ? intro : null}
@@ -1239,11 +1295,27 @@ function PlanView({
         {plan.packCost.length > 0 && remedies.season_guard ? packChooser(plan.packCost) : null}
         <h3 className="repair-guide__question">Here&rsquo;s what will happen</h3>
         <ul className="repair-guide__facts">
-          <li>
-            The download it came from is marked as failed:{' '}
-            <span className="repair-guide__release">{plan.grab.sourceTitle ?? 'the last download'}</span>
-          </li>
-          <li>A search for a replacement starts right after.</li>
+          {plan.grab ? (
+            <>
+              <li>
+                The download it came from is marked as failed:{' '}
+                <span className="repair-guide__release">{plan.grab.sourceTitle ?? 'the last download'}</span>
+              </li>
+              <li>A search for a replacement starts right after.</li>
+            </>
+          ) : (
+            <>
+              <li>A search for a replacement starts.</li>
+              <li>
+                Nothing is blocked or removed.{' '}
+                {plan.grabState === 'already_failed'
+                  ? 'The download this file came from is already blocked.'
+                  : plan.grabState === 'no_file'
+                    ? 'There is no file on disk to replace.'
+                    : 'We could not tell which download this file came from.'}
+              </li>
+            </>
+          )}
         </ul>
       </div>
     );
@@ -1389,7 +1461,7 @@ function PlanView({
             this release. Only the file is replaced.
           </p>
         ) : !plan.grab ? (
-          <p className="muted">There is no download record to block, so only the file is replaced.</p>
+          <p className="muted">{languageUnblockedText(plan)}</p>
         ) : null}
       </div>
     );

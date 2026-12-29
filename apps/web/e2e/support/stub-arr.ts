@@ -436,14 +436,42 @@ function importCheckCandidates(downloadId: string): Record<string, unknown>[] {
   ];
 }
 
+/**
+ * The import that put an episode's current file on disk, naming its download (Sonarr's `data.fileId` and `downloadId`):
+ * a Fix marks a download failed only when this record ties it to the file (DESIGN-005 D-15, OP1559).
+ */
+function importRecordFor(episode: { id: number; episodeFileId?: number }, grab: { downloadId: string; sourceTitle: string }) {
+  return {
+    id: 600_000 + episode.id,
+    eventType: 'downloadFolderImported',
+    date: '2026-07-01T11:00:00Z',
+    sourceTitle: grab.sourceTitle,
+    downloadId: grab.downloadId,
+    episodeId: episode.id,
+    seriesId: STUB_SERIES_ID,
+    quality: { quality: { id: 4, name: 'WEBDL-1080p', resolution: 1080 } },
+    data: { fileId: String(episode.episodeFileId) },
+  };
+}
+
+/** Breaking Prod's series history as every other spec sees it: one grab and its import per on-disk episode. */
+function defaultSeriesHistory() {
+  return episodes()
+    .filter((e) => e.hasFile)
+    .flatMap((e) => {
+      const grab = grabRecord(e.id);
+      return [importRecordFor(e, grab), grab];
+    });
+}
+
 /** Breaking Prod's series history for the season guard: E01..E03 one pack download, E04..E09 one download each. */
 function repairGuideSeriesHistory() {
   return episodes()
     .filter((e) => e.seasonNumber === 1 && e.hasFile)
-    .map((e) => {
+    .flatMap((e) => {
       const inPack = (STUB_PACK_EPISODES as readonly number[]).includes(e.id);
       const code = `S01E${String(e.episodeNumber).padStart(2, '0')}`;
-      return {
+      const grab = {
         id: repairGuideGrabIdFor(e.id),
         eventType: 'grabbed',
         date: '2026-07-01T10:00:00Z',
@@ -454,6 +482,7 @@ function repairGuideSeriesHistory() {
         quality: { quality: { id: 4, name: 'WEBDL-1080p', resolution: 1080 } },
         data: { indexer: 'StubIndexer', releaseGroup: inPack ? 'PACKGRP' : 'STUB' },
       };
+      return [importRecordFor(e, grab), grab];
     });
 }
 
@@ -2022,7 +2051,8 @@ export async function startStubArr(): Promise<StubArrServer> {
           if (repairGuideFixtures && Number(query.seriesId) === STUB_SERIES_ID) {
             return json(res, 200, repairGuideSeriesHistory());
           }
-          return json(res, 200, []);
+          // The grab and import behind each on-disk file, so an episode's Fix can tell which download to mark (OP1559).
+          return json(res, 200, Number(query.seriesId) === STUB_SERIES_ID ? defaultSeriesHistory() : []);
         case '/album': {
           // Lidarr album picker (D-06): the seeded artist 701 has one on-disk album so its
           // detail offers Fix — used to assert Music offers no 'Missing subtitles' radio

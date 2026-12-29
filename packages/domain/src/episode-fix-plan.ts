@@ -12,6 +12,7 @@ import {
   sameReleaseBasis,
   type CurrentFileIdentity,
 } from './fix-guards';
+import type { QueueRecordState } from './queue-state';
 import { classifyReleases, releaseKey, type ReleasePickRow, type ReleasePickTarget } from './release-pick';
 import { episodeTitleEvidence, parseReleaseName, type TitleVerdict } from './title-evidence';
 
@@ -243,6 +244,7 @@ export function spareEpisodes(
 
 export type FixCause =
   | 'on_its_way'
+  | 'download_stopped'
   | 'search_running'
   | 'stuck_download'
   | 'missing'
@@ -292,7 +294,7 @@ export interface FixDiagnosisInput {
   /** The episode Fix was pressed on. */
   episodeId: number;
   /** `held`: accepted by Sonarr and not sent to the downloader yet, which its searches count as 0 downloaded. */
-  queue: ReadonlyArray<{ episodeId: number | null; title: string | null; state: 'on_its_way' | 'stuck' | 'failed'; held?: 'delay' | 'no_downloader' }>;
+  queue: ReadonlyArray<{ episodeId: number | null; title: string | null; state: QueueRecordState; held?: 'delay' | 'no_downloader' }>;
   /** Running or queued Sonarr searches that could take this episode. */
   runningSearches: readonly string[];
   /** Fix Requests on this episode in the last 30 days, newest first. */
@@ -340,6 +342,12 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
   if (coming) {
     evidence.push({ source: 'queue', finding: `${coming.held === 'no_downloader' ? 'waiting in Sonarr until the downloader answers' : coming.held === 'delay' ? 'waiting in Sonarr for its set delay' : 'downloading now'}: ${coming.title ?? 'unnamed'}`, proves: 'a copy is already coming' });
     return done('on_its_way', 'wait');
+  }
+  // Paused, or stalled in the client: waiting does not end that, and nothing is written beside it (D-07, D-15).
+  const stopped = queued.find((q) => q.state === 'stopped');
+  if (stopped) {
+    evidence.push({ source: 'queue', finding: `found, and its download has stopped: ${stopped.title ?? 'unnamed'}`, proves: 'a copy may still come; a person has to get it going or remove it' });
+    return done('download_stopped', 'staff');
   }
   const stuck = queued.find((q) => q.state === 'stuck');
   const failed = queued.find((q) => q.state === 'failed');

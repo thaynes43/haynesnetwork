@@ -115,6 +115,9 @@ function ownedArr(mickey = false) {
     complete: true,
     queueStatus: 'completed',
     queueTrackedState: 'importPending',
+    queueTrackedStatus: 'warning',
+    /** The episodes Sonarr's queue puts the download on. */
+    queueEpisodeIds: rawIds,
     queueForgotten: false,
     writes: [] as Array<{ path: string; body: unknown; query: Record<string, string> }>,
   };
@@ -139,8 +142,8 @@ function ownedArr(mickey = false) {
         return json({
           page: 1,
           pageSize: 200,
-          totalRecords: state.queueForgotten ? 0 : rawIds.length,
-          records: (state.queueForgotten ? [] : rawIds).map((episodeId, i) => ({
+          totalRecords: state.queueForgotten ? 0 : state.queueEpisodeIds.length,
+          records: (state.queueForgotten ? [] : state.queueEpisodeIds).map((episodeId, i) => ({
             id: 1000 + i,
             seriesId,
             episodeId,
@@ -148,7 +151,7 @@ function ownedArr(mickey = false) {
             title,
             status: state.queueStatus,
             trackedDownloadState: state.queueTrackedState,
-            trackedDownloadStatus: 'warning',
+            trackedDownloadStatus: state.queueTrackedStatus,
             statusMessages: [],
           })),
         });
@@ -596,5 +599,52 @@ describe('authenticated parent-owned Force Search continuation', () => {
       .from(ledgerEvents)
       .where(eq(ledgerEvents.mediaItemId, s.item.id));
     expect(events.some((e) => e.eventType === 'search_requested')).toBe(false);
+  });
+
+  it.each(['paused', 'warning'])('says an owned download that is %s has stopped, with no write (OP1559 N1)', async (status) => {
+    const s = await setup();
+    s.state.queueStatus = status;
+    s.state.queueTrackedState = 'downloading';
+    const plan = await s.api.fix.searchPlan(s.target);
+    expect(plan).toMatchObject({ state: 'stopped', download: { status } });
+    expect(await s.api.fix.forceSearch({ ...s.target, planDigest: plan.digest })).toMatchObject({
+      outcome: 'stopped',
+      repairRequestId: s.parentId,
+    });
+    expect(s.state.writes).toEqual([]);
+  });
+
+  it('leaves a finished owned download to Sonarr when nothing is wrong and it is on its own episode (OP1559 N1)', async () => {
+    const s = await setup();
+    s.state.queueTrackedStatus = 'ok';
+    s.state.queueEpisodeIds = [49199];
+    const plan = await s.api.fix.searchPlan(s.target);
+    expect(plan).toMatchObject({ state: 'on_its_way', intendedImportTargetIds: [49199] });
+    expect(await s.api.fix.forceSearch({ ...s.target, planDigest: plan.digest })).toMatchObject({ outcome: 'on_its_way' });
+    expect(s.state.writes).toEqual([]);
+    // Sonarr has it on another episode: it would be added there, so the owned import is still offered.
+    s.state.queueEpisodeIds = [49210];
+    expect(await s.api.fix.searchPlan(s.target)).toMatchObject({ state: 'import' });
+  });
+
+  it('an owned download that failed goes to staff with its name, not to an error (OP1559 N1)', async () => {
+    const s = await setup();
+    s.state.queueStatus = 'failed';
+    s.state.queueTrackedState = 'failedPending';
+    expect(await s.api.fix.searchPlan(s.target)).toMatchObject({ state: 'staff', activeRequest: true, download: { title: s.title } });
+    await expect(s.api.fix.forceSearch(s.target)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(s.state.writes).toEqual([]);
+  });
+
+  it('an owned download that left the queue is read as gone, not as an error (OP1559 N1)', async () => {
+    const s = await setup();
+    s.state.queueForgotten = true;
+    expect(await s.api.fix.searchPlan(s.target)).toMatchObject({ state: 'staff', activeRequest: true, download: null });
+    const e = s.state.episodes.find((x) => x.id === 49199)!;
+    e.hasFile = true;
+    e.episodeFileId = 90001;
+    expect(await s.api.fix.searchPlan(s.target)).toMatchObject({ state: 'staff', activeRequest: true, download: null });
+    await expect(s.api.fix.forceSearch(s.target)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(s.state.writes).toEqual([]);
   });
 });

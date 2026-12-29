@@ -1,7 +1,7 @@
 import type { WrongContentRetryPlan } from './wrong-content-retry';
 // DESIGN-055 P4 decision 40. Private staff continuation; the original deletion and Carry never repeat.
 import { createHash, randomUUID } from 'node:crypto';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, ne, isNull } from 'drizzle-orm';
 import {
   fixRequests,
   mediaItems,
@@ -615,6 +615,7 @@ async function planPart(
         and(
           eq(fixRequests.mediaItemId, s.item.id),
           inArray(fixRequests.status, [...OPEN_FIX_STATUSES]),
+          ne(fixRequests.reason, 'missing_subtitles'),
         ),
       ),
     resolveDb(input.db)

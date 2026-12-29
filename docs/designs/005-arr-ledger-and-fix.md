@@ -1,7 +1,9 @@
 # DESIGN-005: *arr media ledger, Fix, and failsafe Restore — Phase 2
 
 - **Status:** Accepted
-- **Last updated:** 2026-10-13 (**D-15 pointer**: the language-aware Wrong language, DESIGN-055 D-08, PLAN-077 P6).
+- **Last updated:** 2026-12-29 (**D-09/D-15/D-19**, OP1559: an episode's Fix reads the queue first and marks only the
+  download its current file came from; a subtitle request and a file repair no longer hold each other up).
+  Before that 2026-10-13 (**D-15 pointer**: the language-aware Wrong language, DESIGN-055 D-08, PLAN-077 P6).
   Before that 2026-10-13 (**D-17 pointer**: the Release Pick behind Force Search, DESIGN-055 D-06, PLAN-077 P5).
   Before that 2026-10-13 (**D-15 pointer**: the Episode Re-map behind a TV Fix, DESIGN-055 D-04, PLAN-077 P4).
   Before that 2026-10-12 (**D-15/D-17 pointer**: queue-aware Force Search and the Import Check, DESIGN-055 D-07,
@@ -505,6 +507,9 @@ target**: an existing `pending`/`actioned`/`search_triggered` row for the same t
 `target_scope` + `target_season` — D-13/D-15) so two different sonarr **seasons** of one
 show, which both carry a null `target_arr_child_id`, no longer collide on the old
 2-tuple `(media_item_id, target_arr_child_id)`.
+**Subtitles are separate work (2026-12-29, OP1559).** A `missing_subtitles` request touches no video file, so an open one
+does not hold up a file repair of the same target (a Fix, a Repair Request, or the import of a repair's download), nor
+the other way round. Two subtitle requests for one target still conflict, as do two file repairs.
 
 ### D-10 `restore_runs`
 
@@ -725,6 +730,38 @@ sequenceDiagram
     W-->>U: fix status + path taken
     Note over D,A: later: incremental sync ingests the replacement 'imported' event →<br/>completeFixRequests flips search_triggered → completed (ADR-007 C-06)
 ```
+
+**Which download an episode's Fix marks, and when it waits (2026-12-29, OP1559).** For one Sonarr episode, on every
+path that can mark or delete (the flow above, the guarded plan and the Language Replace), this replaces "the latest grab":
+
+1. **The queue is read before anything is written**, and by the preview too. When a copy of the episode is on its way
+   (a queue record that is downloading, waiting its turn, or finished and about to be added: `importPending` with
+   `trackedDownloadStatus` `ok`), the Fix writes nothing, uses no budget and answers
+   `FIX_REFUSED` (`on_its_way`): "A new copy of this episode is already on its way, so nothing was changed." When its
+   download has stopped (client status `paused` or `warning`, which is how a stalled torrent reads), waiting would never
+   end, so the answer is `FIX_REFUSED` (`download_stopped`), which says so and offers "Ask staff"; nothing is written
+   then either. When the queue cannot be read it writes nothing (`ARR_UPSTREAM_UNAVAILABLE`). A failed or import-blocked
+   download does not hold a Fix up. A subtitle request does not read the queue. The queue is read twice: when the Fix
+   starts, and again right before its row is written, because working out the plan can take up to a minute. The refusal's
+   reason reaches the client as `data.refusal`, beside `appCode`.
+2. **Only the download that imported the current file is marked failed.** The file's own import record in
+   `GET /history/series` (`downloadFolderImported`, its `data.fileId`) names the `downloadId`; the record marked is the
+   episode's newest grab of that download. The episode's newest grab is never a stand-in for it: it can be the good copy.
+3. **When there is no such download, none is marked and nothing is deleted: the Fix only searches.** That covers a
+   download already marked failed since its grab (marking it again adds nothing), a file whose import record or grab is
+   gone, and an episode with no file. It is recorded as `path_taken = blocklist_search` with a `mark_failed` step that
+   says `skipped` and why. Deleting instead was rejected: it would remove a file on less evidence than before.
+   The admin list then reads "search only", not "blocklist+search".
+   **An episode Sonarr has no grab for at all** keeps the delete path above (AC-08).
+   **The one exception is the Language Replace** (DESIGN-055 D-08 rule 4): with no download to mark it still deletes the
+   file, because the file was measured to lack the wanted language and a named replacement is in hand before anything is
+   removed. Its preview says why nothing is blocked, and the skipped `mark_failed` step records it. When the replacement
+   cannot be grabbed, the fallback search is an ordinary one: unless the old download is blocked it can pick the old
+   release again, and the result (`mayFindOldRelease`) and the guide say so.
+4. The result carries `grabBlocked` and `fileRemoved`, so the guide says only what was done.
+
+A failure after the Fix's row was written answers `FIX_RECORDED_FAILED`; `ARR_UPSTREAM_UNAVAILABLE` no longer claims a
+record. Season, movie and music Fixes still use the latest grab and do not read the queue.
 
 **The Repair Guide's guards (ADR-109 C-03, DESIGN-055 D-08, D-09; PLAN-077 P1, 2026-10-12).** For Sonarr and Radarr,
 each guard runs only while its remedy is on in the audited `repair_guide_remedies` switch (every remedy ships off, and
@@ -1165,7 +1202,7 @@ Bazarr call. `runSubtitleFix`:
    `actions_taken`) then `search_triggered` — the resting state (fire-and-forget).
 
 Any Bazarr `ArrError` reuses the existing `fail(...)` helper → `failed` + `fix_failed` +
-`ArrUpstreamError` (D-17 / BAD_GATEWAY). Bazarr down = subtitle fix fails, no file touched
+`ArrUpstreamError` (D-17 / BAD_GATEWAY, `FIX_RECORDED_FAILED` since OP1559). Bazarr down = subtitle fix fails, no file touched
 (fail-closed).
 
 ```mermaid

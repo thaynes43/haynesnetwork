@@ -24,7 +24,7 @@ import { type ArrClientBundle } from './arr-clients';
 import { listMediaChildren } from './media-children';
 import { resolveSearchTarget, type SearchScope } from './action-scope';
 import { getRepairGuideRemedies } from './repair-guide-settings';
-import { queueAwareEligible, runQueueAwareForceSearch, type ForceSearchOutcome } from './queue-aware-search';
+import { queueAwareEligible, runQueueAwareForceSearch, type ForceSearchDownload, type ForceSearchOutcome } from './queue-aware-search';
 
 export interface RunForceSearchInput {
   /** PLAN-077 P7 — the Seerr issue the guide was opened from (kept only when it is open and on this title). */
@@ -74,6 +74,8 @@ export interface RunForceSearchResult {
   targetLabel: string | null;
   /** The *arr command that was accepted, e.g. 'EpisodeSearch' or 'ManualImport' — surfaced to the UI. */
   commandName: string | null;
+  /** On its way: the download that is already there (DESIGN-055 D-07, OP1559). */
+  download?: ForceSearchDownload | null;
 }
 
 export async function runForceSearch(input: RunForceSearchInput): Promise<RunForceSearchResult> {

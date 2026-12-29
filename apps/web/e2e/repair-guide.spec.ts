@@ -183,7 +183,7 @@ test.describe('the Repair Guide (ADR-109 / DESIGN-055, PLAN-077 P1)', () => {
     await expect(gone).not.toBeChecked();
     await gone.check();
     await confirm.click();
-    await expect(dialog).toContainText('The bad release is blocked and a search for a replacement is running.');
+    await expect(dialog).toContainText('The bad release is blocked.');
 
     // Only E05's download was marked failed; the pack's records were never touched.
     const writes = await arrCalls();

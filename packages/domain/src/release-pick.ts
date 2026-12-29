@@ -49,7 +49,7 @@ import { isExistingFileRejection } from './fix-guards';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 import { appendRepairActions, createRepairRequest, recordRepairTransition } from './repair-requests';
 import { consoleDomainLogger } from './domain-logger';
-import { queueRecordState } from './queue-aware-search';
+import { leadQueueState } from './queue-state';
 import { isVerifiedOwnedQueueForget } from './owned-sonarr-import';
 import {
   episodeTitleEvidence,
@@ -755,6 +755,8 @@ export type ReleasePickStatus =
   | 'has_file'
   /** A download for the target is on its way: nothing to pick. */
   | 'on_its_way'
+  /** A copy was found and its download has stopped (paused or stalled): staff can get it going again. */
+  | 'queue_stopped'
   /** A download for the target is stuck or failed in the queue: Force Search shows it (the Import Check). */
   | 'queue_stuck';
 
@@ -763,7 +765,7 @@ interface ResolvedTarget {
   target: ReleasePickTarget;
   hasFile: boolean;
   monitored: boolean;
-  queueState: 'none' | 'on_its_way' | 'queue_stuck';
+  queueState: 'none' | Exclude<ReleasePickStatus, 'list' | 'has_file'>;
   download: { title: string | null; progress: number | null; status: string | null } | null;
   /** Sonarr: every episode of the series with something in the queue (P5 decision 17's re-read of a multi-episode pick). */
   queuedEpisodeIds: number[];
@@ -781,9 +783,16 @@ async function guardedRead<T>(what: string, fn: () => Promise<T>): Promise<T> {
 }
 
 function queueStateOf(records: readonly (SonarrQueueRecord | RadarrQueueRecord)[]): ResolvedTarget['queueState'] {
-  if (records.length === 0) return 'none';
-  const states = records.map(queueRecordState);
-  return states.includes('on_its_way') ? 'on_its_way' : 'queue_stuck';
+  switch (leadQueueState(records)) {
+    case null:
+      return 'none';
+    case 'on_its_way':
+      return 'on_its_way';
+    case 'stopped':
+      return 'queue_stopped';
+    default:
+      return 'queue_stuck';
+  }
 }
 
 function downloadOf(records: readonly (SonarrQueueRecord | RadarrQueueRecord)[]): ResolvedTarget['download'] {
@@ -953,7 +962,7 @@ export interface ReleasePickList {
   budget: ReleasePickBudget;
   /** Whether a grab or an override can be pressed now (budget left). */
   canPick: boolean;
-  /** `on_its_way` / `queue_stuck`: the download in the queue. */
+  /** `on_its_way` / `queue_stopped` / `queue_stuck`: the download in the queue. */
   download: ResolvedTarget['download'];
   reasonsVersion: number;
 }
@@ -1151,15 +1160,11 @@ export async function previewReleaseList(
     download: resolved.download,
     reasonsVersion: RELEASE_REASONS_VERSION,
   };
-  if (resolved.hasFile || resolved.queueState !== 'none') {
-    const status: ReleasePickStatus = resolved.hasFile
-      ? 'has_file'
-      : resolved.queueState === 'on_its_way'
-        ? 'on_its_way'
-        : 'queue_stuck';
+  const nothingToList = resolved.hasFile ? 'has_file' : resolved.queueState;
+  if (nothingToList !== 'none') {
     return {
       ...base,
-      status,
+      status: nothingToList,
       searchedAt: null,
       rows: [],
       recommendedKey: null,
@@ -1219,7 +1224,7 @@ export async function sendReleaseGrab(input: {
 export async function previewReplacementList(
   input: ReleasePickTargetInput & { freedEpisodeIds: readonly number[] },
 ): Promise<{
-  status: 'list' | 'on_its_way' | 'queue_stuck';
+  status: Exclude<ReleasePickStatus, 'has_file'>;
   target: ReleasePickTarget;
   rows: ReleasePickRow[];
   offers: ReleasePickOffer[];
@@ -1257,7 +1262,7 @@ export type ReleaseGrabOutcome =
   | 'unsure'
   /** The target got a file since the list was read. Nothing was sent. */
   | 'has_file'
-  /** A download for the target appeared in the queue since. Nothing was sent. */
+  /** A download for the target appeared in the queue since, moving or not. Nothing was sent. */
   | 'on_its_way'
   /** The row is not one the person may pick (or no longer exists). Nothing was sent. */
   | 'not_allowed';
@@ -1289,7 +1294,7 @@ const GRAB_COPY: Record<Exclude<ReleaseGrabOutcome, 'grabbed' | 'unsure'>, strin
   list_stale: 'This list is out of date. Search again to see what is there now.',
   grab_failed: "That release couldn't be fetched from the site it was found on. Pick another one.",
   has_file: 'This one has a file now, so nothing was grabbed.',
-  on_its_way: 'Something for this is already downloading, so nothing was grabbed.',
+  on_its_way: 'There is already a download for this, so nothing was grabbed.',
   not_allowed: "That release can't be picked. Choose another one, or ask staff.",
 };
 
