@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.133.1](https://github.com/thaynes43/haynesnetwork/compare/v0.133.0...v0.133.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* a book list request finds the exact edition below a special one ([#1112](https://github.com/thaynes43/haynesnetwork/issues/1112)) ([341c3bf](https://github.com/thaynes43/haynesnetwork/commit/341c3bf4369e9c0a3945c4b5add9649dba9adc9f))
+
 ## [0.133.0](https://github.com/thaynes43/haynesnetwork/compare/v0.132.2...v0.133.0) (2026-12-29)
 
 
