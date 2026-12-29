@@ -135,6 +135,29 @@ describe('syncBooks', () => {
     expect(await liveRows()).toHaveLength(1);
   });
 
+  it('OP1539: keeps the rows of a protected library and tombstones the rest of the source as usual', async () => {
+    await syncBooks({
+      db: t.db,
+      syncedSources: ['kavita', 'audiobookshelf'],
+      now: NOW,
+      rows: [
+        row({ source: 'kavita', mediaKind: 'book', externalId: '1', title: 'Gone from Books', libraryId: '1' }),
+        row({ source: 'kavita', mediaKind: 'comic', externalId: '2', title: 'Unseen comic', libraryId: '2' }),
+        row({ source: 'audiobookshelf', mediaKind: 'audiobook', externalId: 'a', title: 'Gone audio', libraryId: '2' }),
+      ],
+    });
+    const report = await syncBooks({
+      db: t.db,
+      syncedSources: ['kavita', 'audiobookshelf'],
+      protectedLibraries: [{ source: 'kavita', libraryId: '2' }],
+      now: later(1000),
+      rows: [],
+    });
+    // Kavita library 1 and the ABS row (same library id, other source) tombstone; Kavita library 2 is kept.
+    expect(report.tombstoned).toBe(2);
+    expect((await liveRows()).map((r) => r.externalId)).toEqual(['2']);
+  });
+
   it('scopes tombstoning to syncedSources (a partial run never tombstones the unsynced source)', async () => {
     await syncBooks({
       db: t.db,

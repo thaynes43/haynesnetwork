@@ -1,10 +1,17 @@
 // ADR-046 / DESIGN-024 (PLAN-023) — the e2e/dev-local stub for BOTH book servers (Kavita + Audiobookshelf)
-// in one HTTP server, routed by path (mirrors the *arr stubs). It answers the login exchanges, the library
+// in one HTTP server, routed by path (mirrors the *arr stubs). It answers the sign-ins (Kavita: the auth
+// key, as 0.9.2 — the password login is refused; ABS: the login exchange), the library
 // + series/item lists (with the Kavita `Pagination` total header), and the cover endpoints (a 1×1 PNG), so
 // the `books-sync` mode + the /api/books/cover proxy exercise their real client → normalizer → writer path.
 import { createServer, type Server } from 'node:http';
 
 export const STUB_KAVITA_PASSWORD = 'stub-kavita-pass';
+/** OP1539 — the stub Kavita auth key the e2e env sets as KAVITA_API_KEY (Kavita-shaped: 8–32 alphanumerics). */
+export const STUB_KAVITA_API_KEY = 'stubKavitaKey0123';
+/** A JWT the stub still honours on its API routes (the password path's token shape, for local experiments). */
+const STUB_KAVITA_JWT = 'stub-kavita-jwt';
+/** Kavita's own routes (PascalCase); the ABS routes are lowercase, so the two never collide. */
+const KAVITA_AUTHED_PATH = /^\/api\/(Library|Series|Collection|ReadingList|Image)(\/|$)/;
 export const STUB_ABS_PASSWORD = 'stub-abs-pass';
 
 export interface StubBooksServer {
@@ -155,8 +162,19 @@ export async function startStubBooks(): Promise<StubBooksServer> {
       const method = req.method ?? 'GET';
 
       // --- Kavita ---
+      // OP1539 — Kavita 0.9.2 with OIDC on refuses every password sign-in. The e2e env carries BOTH
+      // credentials, so a green suite proves the app signs in with the key and never needs the password.
       if (path === '/api/Account/login' && method === 'POST') {
-        return json(res, 200, { token: 'stub-kavita-jwt', apiKey: 'stub-kavita-apikey', username: 'hnetadmin' });
+        return json(res, 401, 'Password authentication has been disabled, login via OpenID Connect');
+      }
+      // OP1539 — Kavita 0.9.2 authenticates every API call by the auth key (`x-api-key` header or
+      // `apiKey` query) or a Bearer JWT; anything else is a 401, as upstream.
+      if (KAVITA_AUTHED_PATH.test(path)) {
+        const key = req.headers['x-api-key'] ?? url.searchParams.get('apiKey');
+        const bearer = req.headers.authorization;
+        if (key !== STUB_KAVITA_API_KEY && bearer !== `Bearer ${STUB_KAVITA_JWT}`) {
+          return json(res, 401, { message: 'Unauthorized' });
+        }
       }
       if (path === '/api/Library/libraries') {
         return json(res, 200, [

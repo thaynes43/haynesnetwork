@@ -437,6 +437,8 @@ export interface SyncReport {
   booksSync?:
     | (SyncBooksReport & {
         syncedSources: string[];
+        /** OP1539 — libraries whose rows were kept (the listing did not show them); empty normally. */
+        protectedLibraries?: { source: string; libraryId: string }[];
         absProgress?: SyncAbsUserProgressReport | null;
       })
     | null;
@@ -599,6 +601,8 @@ async function loadExistingKavitaEnrichment(
       publisher: booksItems.publisher,
       year: booksItems.year,
       attrs: booksItems.attrs,
+      coverRef: booksItems.coverRef,
+      libraryId: booksItems.libraryId,
     })
     .from(booksItems)
     .where(and(eq(booksItems.source, 'kavita'), isNull(booksItems.deletedAt)));
@@ -635,6 +639,10 @@ async function loadExistingKavitaEnrichment(
         typeof (r.attrs as Record<string, unknown> | null)?.heldBooksSyncedAt === 'string'
           ? new Date((r.attrs as Record<string, unknown>).heldBooksSyncedAt as string)
           : r.metadataSyncedAt,
+      // OP1539 — Kavita 0.9.2 lists no cover file name; the stored ref is kept (kavitaCoverRef).
+      coverRef: r.coverRef,
+      // OP1539 — a held library missing from the listing keeps its rows (fetchBooksSnapshot protectedLibraries).
+      libraryId: r.libraryId,
     });
   }
   return map;
@@ -1496,6 +1504,7 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
     let booksSync:
       | (SyncBooksReport & {
           syncedSources: string[];
+          protectedLibraries?: { source: string; libraryId: string }[];
           absProgress?: SyncAbsUserProgressReport | null;
         })
       | null = null;
@@ -1514,9 +1523,14 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
         db,
         rows: snapshot.rows,
         syncedSources: snapshot.syncedSources,
+        protectedLibraries: snapshot.protectedLibraries,
         now: options.now,
       });
-      booksSync = { ...report, syncedSources: snapshot.syncedSources };
+      booksSync = {
+        ...report,
+        syncedSources: snapshot.syncedSources,
+        protectedLibraries: snapshot.protectedLibraries,
+      };
       // ADR-053 / DESIGN-026 D-07 — per-user ABS listening-progress read (ISOLATED: a failure here never
       // fails books-sync; a no-op when no user has an ABS handle). Runs after the books mirror upsert so
       // the external_id → books_items join sees the fresh rows.
@@ -1540,6 +1554,7 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
         tombstoned: report.tombstoned,
         byKind: report.byKind,
         syncedSources: snapshot.syncedSources,
+        protectedLibraries: snapshot.protectedLibraries,
       });
       if (snapshot.syncedSources.length === 0) {
         booksSyncError = 'books-sync: neither Kavita nor Audiobookshelf could be fully read';

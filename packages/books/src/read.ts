@@ -1,7 +1,8 @@
 // ADR-046 / DESIGN-024 (PLAN-023) — the READ-ONLY Kavita + Audiobookshelf clients (@hnet/books/read).
 // There is deliberately NO write client and NO ./write export: Kavita/ABS are the source of truth for
-// book media (hard rule 4 extension); the app only reads (sync IN + authed cover proxy). Both clients
-// manage a session token (Kavita JWT + apiKey, ABS bearer) with lazy login + one 401 re-auth.
+// book media (hard rule 4 extension); the app only reads (sync IN + authed cover proxy). ABS and Kavita's
+// password path manage a session token (Kavita JWT + apiKey, ABS bearer) with lazy, shared login + one
+// 401 re-auth; Kavita's key path (OP1539) sends its auth key in the `x-api-key` header on every call.
 import {
   absAuthorsResponseSchema,
   absCollectionsResponseSchema,
@@ -33,7 +34,8 @@ import {
   type KavitaVolume,
 } from './schemas';
 import { z } from 'zod';
-import { BooksAuthError, BooksHttpError } from './errors';
+import type { KavitaAuth } from './config';
+import { BooksAuthError, BooksHttpError, redactSecrets } from './errors';
 import { parseJson, rawFetch } from './http';
 
 export interface BooksClientOptions {
@@ -43,6 +45,21 @@ export interface BooksClientOptions {
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
+
+/** OP1539 — Kavita signs in by auth key (preferred) or password; see KavitaAuth in ./config. */
+export interface KavitaClientOptions {
+  baseUrl: string;
+  auth: KavitaAuth;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * The header Kavita 0.9.2 reads an auth key from (Kavita.Common/Constants/Headers.cs `ApiKey`;
+ * AuthKeyAuthenticationHandler.ExtractAuthKey takes it on any `[Authorize]` endpoint, after the
+ * `apiKey` query, which the app never uses on this path).
+ */
+export const KAVITA_API_KEY_HEADER = 'x-api-key';
 
 /** Kavita LibraryType → the app media_kind. 2=Book (EBooks) → 'book'; 1=Comic → 'comic'. */
 export function kavitaLibraryKind(type: number): 'book' | 'comic' | null {
@@ -96,46 +113,102 @@ export interface KavitaReadingListPage {
   hasAuthoritativeTotal: boolean;
 }
 
+/** Password path: one signed-in Kavita session. */
+interface KavitaSession {
+  token: string;
+  /** The user's API key from the login answer — the pre-0.9.2 cover endpoint's `?apiKey=`. */
+  apiKey: string;
+}
+
 export class KavitaClient {
   private readonly baseUrl: string;
-  private readonly opts: BooksClientOptions;
-  private token: string | null = null;
-  private apiKeyValue: string | null = null;
+  private readonly opts: KavitaClientOptions;
+  /** Password path only: the signed-in session (JWT + the user's cover apiKey). */
+  private session: KavitaSession | null = null;
+  /**
+   * Password path only: the login in progress, shared by every request that needs a session meanwhile
+   * (the ABS pattern since #1132) — a burst of requests meeting an expired JWT signs in once, not once each.
+   */
+  private pendingLogin: Promise<KavitaSession> | null = null;
 
-  constructor(options: BooksClientOptions) {
+  constructor(options: KavitaClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.opts = options;
   }
 
-  private async login(): Promise<void> {
+  /** Which sign-in this client uses (OP1539); never the credential itself. */
+  get authKind(): KavitaAuth['kind'] {
+    return this.opts.auth.kind;
+  }
+
+  private login(auth: Extract<KavitaAuth, { kind: 'password' }>): Promise<KavitaSession> {
+    this.pendingLogin ??= this.requestLogin(auth).finally(() => {
+      this.pendingLogin = null;
+    });
+    return this.pendingLogin;
+  }
+
+  private async currentSession(auth: Extract<KavitaAuth, { kind: 'password' }>): Promise<KavitaSession> {
+    return this.session ?? this.login(auth);
+  }
+
+  /**
+   * After a 401: forget the refused session and sign in again, once. If another request already replaced
+   * it, use that newer session instead of signing in a second time.
+   */
+  private async renewSession(
+    auth: Extract<KavitaAuth, { kind: 'password' }>,
+    refused: KavitaSession,
+  ): Promise<KavitaSession> {
+    if (this.session === refused) this.session = null;
+    return this.currentSession(auth);
+  }
+
+  private async requestLogin(auth: Extract<KavitaAuth, { kind: 'password' }>): Promise<KavitaSession> {
     const url = `${this.baseUrl}/api/Account/login`;
     let response: Response;
     try {
       response = await rawFetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ username: this.opts.username, password: this.opts.password }),
+        body: JSON.stringify({ username: auth.username, password: auth.password }),
         retries: 0,
         timeoutMs: this.opts.timeoutMs,
         fetchImpl: this.opts.fetchImpl,
+        redact: [auth.password],
       });
     } catch (error) {
       throw new BooksAuthError('Kavita', error instanceof Error ? error.message : undefined);
     }
     const login = await parseJson(response, kavitaLoginSchema, 'POST', url);
-    this.token = login.token;
-    this.apiKeyValue = login.apiKey;
+    const session: KavitaSession = { token: login.token, apiKey: login.apiKey };
+    this.session = session;
+    return session;
   }
 
-  /** Run an authed GET/POST, logging in first and re-authing once on a 401. */
+  /** A key-path 401: the key itself was refused. Never retried (there is no token to renew). */
+  private keyRefused(method: string, path: string): BooksAuthError {
+    return new BooksAuthError(
+      'Kavita',
+      `the auth key was refused (HTTP 401 on ${method} ${path.split('?')[0]}) — check KAVITA_API_KEY`,
+    );
+  }
+
+  /**
+   * Run an authed GET/POST. Key path: the key in the `x-api-key` header, a 401 is a refused key. Password
+   * path: a Bearer JWT, signing in first (shared) and re-signing in once on a 401.
+   */
   private async authed(method: 'GET' | 'POST', path: string, body?: unknown): Promise<Response> {
-    if (!this.token) await this.login();
     const url = `${this.baseUrl}${path}`;
-    const doFetch = (): Promise<Response> =>
+    const doFetch = (
+      authHeader: Record<string, string>,
+      redact: readonly string[],
+      redirect?: RequestRedirect,
+    ): Promise<Response> =>
       rawFetch(url, {
         method,
         headers: {
-          Authorization: `Bearer ${this.token ?? ''}`,
+          ...authHeader,
           Accept: 'application/json',
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         },
@@ -143,24 +216,32 @@ export class KavitaClient {
         retries: method === 'GET' ? 2 : 0,
         timeoutMs: this.opts.timeoutMs,
         fetchImpl: this.opts.fetchImpl,
+        redact,
+        ...(redirect ? { redirect } : {}),
       });
+
+    const auth = this.opts.auth;
+    if (auth.kind === 'apiKey') {
+      try {
+        // `manual`: the custom key header must never follow a redirect to another origin.
+        return await doFetch({ [KAVITA_API_KEY_HEADER]: auth.apiKey }, [auth.apiKey], 'manual');
+      } catch (error) {
+        if (error instanceof BooksHttpError && error.status === 401) throw this.keyRefused(method, path);
+        throw error;
+      }
+    }
+
+    const session = await this.currentSession(auth);
+    const bearer = (s: KavitaSession) => ({ Authorization: `Bearer ${s.token}` });
     try {
-      return await doFetch();
+      return await doFetch(bearer(session), [session.token, session.apiKey]);
     } catch (error) {
       if (error instanceof BooksHttpError && error.status === 401) {
-        this.token = null;
-        await this.login();
-        return doFetch();
+        const renewed = await this.renewSession(auth, session);
+        return doFetch(bearer(renewed), [renewed.token, renewed.apiKey]);
       }
       throw error;
     }
-  }
-
-  /** The stable per-user API key (used server-side as the cover-endpoint query param). */
-  async apiKey(): Promise<string> {
-    if (!this.apiKeyValue) await this.login();
-    if (!this.apiKeyValue) throw new BooksAuthError('Kavita', 'no apiKey in login response');
-    return this.apiKeyValue;
   }
 
   async listLibraries(): Promise<KavitaLibrary[]> {
@@ -282,23 +363,42 @@ export class KavitaClient {
   }
 
   /**
-   * Fetch a series cover image server-side (the apiKey stays in the URL server-side only — the app cover
-   * PROXY streams the bytes so the key never reaches the browser). Returns the RAW Response so the caller
-   * decides on status (a 404 upstream → the fallback tile, not a thrown 500). Re-auths once on a 401.
+   * Fetch a series cover image server-side; the app cover PROXY streams the bytes, so no credential ever
+   * reaches the browser. Returns the RAW Response so the caller decides on status (a 404 upstream → the
+   * fallback tile, not a thrown 500).
+   *
+   * OP1539 — where the credential comes from: on the KEY path it is the configured `KAVITA_API_KEY`, in
+   * the `x-api-key` header (0.9.2's series-cover is a normal `[Authorize]` + `[SeriesAccess]` endpoint),
+   * never in the URL, never sent on through a redirect, and a 401 is not retried (the key was refused). On the PASSWORD path it is
+   * the `apiKey` the login answer carries, in the `?apiKey=` query as before (pre-0.9.2 Kavita reads it
+   * there), and a 401 renews the shared session once.
    */
   async fetchSeriesCover(seriesId: string): Promise<Response> {
     const fetchImpl = this.opts.fetchImpl ?? fetch;
-    const attempt = async (): Promise<Response> => {
-      const key = await this.apiKey();
-      const url = `${this.baseUrl}/api/Image/series-cover?seriesId=${encodeURIComponent(seriesId)}&apiKey=${encodeURIComponent(key)}`;
-      return fetchImpl(url, { headers: { Accept: 'image/*' }, signal: AbortSignal.timeout(10_000) });
-    };
-    const response = await attempt();
-    if (response.status === 401) {
-      this.token = null;
-      this.apiKeyValue = null;
-      return attempt();
+    const coverUrl = `${this.baseUrl}/api/Image/series-cover?seriesId=${encodeURIComponent(seriesId)}`;
+    const auth = this.opts.auth;
+    if (auth.kind === 'apiKey') {
+      // `manual`: a 3xx comes back as is (→ the fallback tile) and the key header never follows it.
+      try {
+        return await fetchImpl(coverUrl, {
+          headers: { [KAVITA_API_KEY_HEADER]: auth.apiKey, Accept: 'image/*' },
+          signal: AbortSignal.timeout(10_000),
+          redirect: 'manual',
+        });
+      } catch (error) {
+        throw error instanceof Error && error.message.includes(auth.apiKey)
+          ? new Error(redactSecrets(error.message, [auth.apiKey]))
+          : error;
+      }
     }
+    const attempt = (session: KavitaSession): Promise<Response> =>
+      fetchImpl(`${coverUrl}&apiKey=${encodeURIComponent(session.apiKey)}`, {
+        headers: { Accept: 'image/*' },
+        signal: AbortSignal.timeout(10_000),
+      });
+    const session = await this.currentSession(auth);
+    const response = await attempt(session);
+    if (response.status === 401) return attempt(await this.renewSession(auth, session));
     return response;
   }
 }
@@ -536,13 +636,17 @@ export interface BooksReadClients {
 /** Build both read clients from a resolved BooksEnvConfig (see assertBooksEnv). */
 export function booksReadClients(
   config: {
-    kavita: { baseUrl: string; username: string; password: string };
+    kavita: { baseUrl: string; auth: KavitaAuth };
     audiobookshelf: { baseUrl: string; username: string; password: string };
   },
   fetchImpl?: typeof fetch,
 ): BooksReadClients {
   return {
-    kavita: new KavitaClient({ ...config.kavita, ...(fetchImpl ? { fetchImpl } : {}) }),
+    kavita: new KavitaClient({
+      baseUrl: config.kavita.baseUrl,
+      auth: config.kavita.auth,
+      ...(fetchImpl ? { fetchImpl } : {}),
+    }),
     audiobookshelf: new AudiobookshelfClient({
       ...config.audiobookshelf,
       ...(fetchImpl ? { fetchImpl } : {}),

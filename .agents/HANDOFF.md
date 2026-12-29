@@ -41,8 +41,10 @@
   a search for "Foundation" said search was unavailable. Fixed in v0.129.1, live and checked
   against the real Open Library in every web pod (PLAN-092). He retried it that evening: search and sign-in work.
 - Open, OP1539: `books-sync` has read nothing from Kavita since 2026-12-19, because Kavita 0.9.2.0 refuses the admin
-  password. The app's ebook library is frozen at that date. The sign-in choice is with the owner; change no credential or
-  Kavita setting before it is answered.
+  password. The app's ebook library is frozen at that date. Owner ruling 2026-12-29: the app signs in with a Kavita
+  auth key, and password sign-in stays off. The site part (`KAVITA_API_KEY` in the `x-api-key` header, cover refs kept
+  on 0.9.2, a missing-library guard on tombstoning) is a draft PR the OP547 coordinator merges; the coordinator adds
+  the setting in haynes-ops. DESIGN-024 D-02/D-03/D-09 amendments 2026-12-29.
 
 ## 2026-12-05: OP1008 Destination Guard proposal
 

@@ -26,6 +26,11 @@ export interface BooksSnapshot {
   rows: BooksItemInput[];
   /** Sources whose snapshot is COMPLETE (all libraries paged without error) — tombstoning scope. */
   syncedSources: BooksSource[];
+  /**
+   * OP1539 — libraries whose rows syncBooks keeps this run (never tombstoned): a Kavita library the mirror
+   * holds rows for that the listing did not show as a Books or Comics library.
+   */
+  protectedLibraries: { source: BooksSource; libraryId: string }[];
   counts: { kavitaSeries: number; absItems: number };
 }
 
@@ -172,6 +177,24 @@ export interface KavitaEnrichmentApply {
   metadataSyncedAt: Date | null;
 }
 
+/**
+ * OP1539 — the Kavita cover version (`cover_ref`; it versions the cover-proxy URL and ETag, and a null
+ * ref shows the KindIcon tile). Up to 0.9.0.2 the series list carried `coverImage`, the stored cover file
+ * name, used as is. Kavita 0.9.2 dropped it for a `hasCoverImage` flag, so with the flag set the row KEEPS
+ * the ref it already has (its cover URL, ETag and every browser cache stay valid), and a series new to the
+ * mirror gets `series<id>` (Kavita's own cover file stem). A false flag is an honest null; a list with
+ * neither field stays null as before. 0.9.2 gives no cover version, so a cover replaced in place keeps its
+ * URL until the flag flips.
+ */
+export function kavitaCoverRef(
+  series: Pick<KavitaSeries, 'id' | 'coverImage' | 'hasCoverImage'>,
+  existingCoverRef?: string | null,
+): string | null {
+  if (series.coverImage) return series.coverImage;
+  if (series.hasCoverImage === true) return existingCoverRef || `series${series.id}`;
+  return null;
+}
+
 export function normalizeKavitaSeries(
   series: KavitaSeries,
   mediaKind: 'book' | 'comic',
@@ -181,6 +204,8 @@ export function normalizeKavitaSeries(
   /** Issue #661 — the books a BOOK series holds (`attrs.heldBooks`); undefined = not read (omitted). */
   heldBooks?: HeldBook[],
   heldBooksSyncedAt?: Date | null,
+  /** OP1539 — the mirror row's current `cover_ref` (kept on Kavita 0.9.2; see kavitaCoverRef). */
+  existingCoverRef?: string | null,
 ): BooksItemInput {
   const libraryId = String(series.libraryId);
   const sort = (series.sortName || series.name || String(series.id)).trim().toLowerCase();
@@ -206,7 +231,7 @@ export function normalizeKavitaSeries(
     // DESIGN-026 D-05 — Kavita carries no precise release date → honest null (only a year).
     releasedAt: null,
     genres: e?.genres ?? [],
-    coverRef: series.coverImage ?? null,
+    coverRef: kavitaCoverRef(series, existingCoverRef),
     deepLinkUrl: `${publicUrl}/library/${libraryId}/series/${series.id}`,
     pageCount: series.pages ?? null,
     wordCount: series.wordCount ?? null,
@@ -320,6 +345,10 @@ export interface ExistingKavitaEnrichment {
   heldBooks?: HeldBook[];
   /** Last successful chapter read, independent of metadata reads (authorless rows re-enrich every run). */
   heldBooksSyncedAt?: Date | null;
+  /** OP1539 — the row's `cover_ref`, kept when Kavita 0.9.2 lists only `hasCoverImage` (kavitaCoverRef). */
+  coverRef?: string | null;
+  /** OP1539 — the row's Kavita library id: a held library missing from the listing keeps its rows. */
+  libraryId?: string;
 }
 
 /**
@@ -419,6 +448,7 @@ export async function fetchBooksSnapshot(
 ): Promise<BooksSnapshot> {
   const rows: BooksItemInput[] = [];
   const syncedSources: BooksSource[] = [];
+  const protectedLibraries: { source: BooksSource; libraryId: string }[] = [];
   const now = options.now ?? new Date();
   const existingKavita = options.existingKavita;
   let kavitaSeries = 0;
@@ -431,6 +461,27 @@ export async function fetchBooksSnapshot(
   let kavitaComplete = true;
   try {
     const libs = await bundle.kavita.listLibraries();
+    // OP1539 — a library the mirror holds live rows for that the listing no longer shows (as a Books or
+    // Comics library) means this sign-in sees LESS than the mirror was built from — e.g. a key of an
+    // account without that library. Its rows would all tombstone, and format pairing / the shelf sync
+    // would then ask LazyLibrarian or Kapowarr for books the household holds. So that library's rows are
+    // PROTECTED this run (kept, never tombstoned) until the listing shows it again; every other library
+    // syncs and tombstones as usual.
+    const listed = new Set(libs.filter((l) => kavitaLibraryKind(l.type)).map((l) => String(l.id)));
+    const missingHeld = [
+      ...new Set(
+        [...(existingKavita?.values() ?? [])]
+          .map((row) => row.libraryId)
+          .filter((id): id is string => typeof id === 'string' && !listed.has(id)),
+      ),
+    ].sort();
+    if (missingHeld.length > 0) {
+      for (const libraryId of missingHeld) protectedLibraries.push({ source: 'kavita', libraryId });
+      logger.error(
+        'books-sync: kavita libraries the mirror holds are missing from the listing; their rows are kept, not tombstoned',
+        { libraryIds: missingHeld },
+      );
+    }
     for (const lib of libs) {
       const kind = kavitaLibraryKind(lib.type);
       if (!kind) continue;
@@ -549,6 +600,7 @@ export async function fetchBooksSnapshot(
               applied.get(s.id) ?? null,
               held.get(s.id),
               heldReadAt.get(s.id),
+              existingKavita?.get(String(s.id))?.coverRef,
             ),
           );
           kavitaSeries += 1;
@@ -635,5 +687,5 @@ export async function fetchBooksSnapshot(
     kavitaHeldRead,
     absItems,
   });
-  return { rows, syncedSources, counts: { kavitaSeries, absItems } };
+  return { rows, syncedSources, protectedLibraries, counts: { kavitaSeries, absItems } };
 }

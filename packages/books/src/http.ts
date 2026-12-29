@@ -4,7 +4,7 @@
 // (Kavita returns totals in the `Pagination` header) or re-auth on 401. `fetchImpl` is injectable
 // so the unit tests run offline (no live-API tests in CI — ADR-010).
 import type { z } from 'zod';
-import { BooksHttpError, BooksParseError, BooksTimeoutError } from './errors';
+import { BooksHttpError, BooksParseError, BooksTimeoutError, redactSecrets } from './errors';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_RETRIES = 2;
@@ -18,6 +18,17 @@ export interface RawFetchOptions {
   /** Only idempotent GETs retry; a caller doing a POST login passes retries: 0. */
   retries?: number;
   fetchImpl?: typeof fetch;
+  /**
+   * OP1539 — credential values to scrub from the error's body snippet (the URL is already redacted by
+   * query-parameter name in the error class). The Kavita key client passes its key here.
+   */
+  redact?: readonly string[];
+  /**
+   * OP1539 — fetch's redirect mode. The Kavita key path passes `'manual'`: fetch drops only `Authorization`
+   * on a cross-origin redirect, so a custom `x-api-key` header must never follow one (a 3xx then fails as
+   * a BooksHttpError instead).
+   */
+  redirect?: RequestRedirect;
 }
 
 /**
@@ -42,6 +53,7 @@ export async function rawFetch(url: string, options: RawFetchOptions = {}): Prom
         headers: options.headers,
         body: options.body,
         signal: controller.signal,
+        ...(options.redirect ? { redirect: options.redirect } : {}),
       });
     } catch (error) {
       clearTimeout(timer);
@@ -50,7 +62,7 @@ export async function rawFetch(url: string, options: RawFetchOptions = {}): Prom
         attempt += 1;
         continue;
       }
-      throw error;
+      throw scrubError(error, options.redact ?? []);
     }
     clearTimeout(timer);
 
@@ -59,11 +71,27 @@ export async function rawFetch(url: string, options: RawFetchOptions = {}): Prom
         attempt += 1;
         continue;
       }
-      const snippet = (await response.text().catch(() => '')).slice(0, 300);
+      const text = await response.text().catch(() => '');
+      const snippet = redactSecrets(text, options.redact ?? []).slice(0, 300);
       throw new BooksHttpError(response.status, method, url, snippet || undefined);
     }
     return response;
   }
+}
+
+/**
+ * OP1539 — a network-level failure (fetch's TypeError) passed through as is, unless its message quotes a
+ * credential (undici quotes an invalid header value): then a plain Error with the message redacted and
+ * no `cause` (which could hold the same value).
+ */
+function scrubError(error: unknown, secrets: readonly string[]): unknown {
+  if (!(error instanceof Error) || secrets.length === 0) return error;
+  const message = redactSecrets(error.message, secrets);
+  const stack = error.stack ?? '';
+  if (message === error.message && redactSecrets(stack, secrets) === stack) return error;
+  const scrubbed = new Error(message);
+  scrubbed.name = error.name;
+  return scrubbed;
 }
 
 /** Parse a 2xx JSON body through a zod schema; a ZodError becomes BooksParseError (ACL boundary). */

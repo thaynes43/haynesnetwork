@@ -39,7 +39,10 @@ export const kavitaSeriesSchema = z.object({
   libraryName: z.string().nullable().optional(),
   folderPath: z.string().nullable().optional(),
   lowestFolderPath: z.string().nullable().optional(),
+  /** ≤0.9.0.2 only: the stored cover file name. Kavita 0.9.2 dropped it from SeriesDto (OP1539). */
   coverImage: z.string().nullable().optional(),
+  /** Kavita 0.9.2+: whether the series has a cover (SeriesDto.HasCoverImage replaced CoverImage). */
+  hasCoverImage: z.boolean().nullable().optional(),
   created: z.string().nullable().optional(),
   lastChapterAddedUtc: z.string().nullable().optional(),
 });

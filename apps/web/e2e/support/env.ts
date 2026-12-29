@@ -18,7 +18,7 @@ import { STUB_MAINTAINERR_API_KEY } from './stub-maintainerr';
 import { STUB_GATUS_ENDPOINT_KEY } from './stub-gatus';
 import { STUB_OPENWEBUI_API_KEY } from './stub-openwebui';
 import { STUB_AUTHENTIK_API_TOKEN } from './stub-authentik';
-import { STUB_ABS_PASSWORD, STUB_KAVITA_PASSWORD } from './stub-books';
+import { STUB_ABS_PASSWORD, STUB_KAVITA_API_KEY, STUB_KAVITA_PASSWORD } from './stub-books';
 import { STUB_GOOGLE_BOOKS_API_KEY } from './stub-goodreads';
 import { STUB_LAZYLIBRARIAN_API_KEY } from './stub-lazylibrarian';
 import { STUB_SABNZBD_API_KEY } from './stub-sabnzbd';
@@ -118,6 +118,8 @@ export interface RuntimeEnv {
    *  AUDIOBOOKSHELF_* point at the one stub; the public URLs seed the stored deep links). */
   STUB_BOOKS_URL: string;
   KAVITA_URL: string;
+  /** OP1539 — the Kavita auth key; with it set the password below is never used (the stub refuses it). */
+  KAVITA_API_KEY: string;
   KAVITA_USERNAME: string;
   KAVITA_PASSWORD: string;
   KAVITA_PUBLIC_URL: string;
@@ -270,6 +272,7 @@ export function composeRuntimeEnv(opts: {
     AUTHENTIK_API_TOKEN: STUB_AUTHENTIK_API_TOKEN,
     STUB_BOOKS_URL: opts.stubBooksBaseUrl,
     KAVITA_URL: opts.stubBooksBaseUrl,
+    KAVITA_API_KEY: STUB_KAVITA_API_KEY,
     KAVITA_USERNAME: 'hnetadmin',
     KAVITA_PASSWORD: STUB_KAVITA_PASSWORD,
     KAVITA_PUBLIC_URL: 'https://kavita.haynesnetwork.com',
