@@ -25,7 +25,7 @@ import { resolveSearchTarget, type SearchScope } from './action-scope';
 import { episodeLabel } from './media-children';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 import { createRepairRequest, recordRepairTransition } from './repair-requests';
-import { queueRecordState, type QueueRecordState } from './queue-state';
+import { leadQueueState, queueRecordState, QUEUE_STATE_ORDER, type QueueRecordState } from './queue-state';
 import {
   findOwnedSonarrImport,
   planOwnedSonarrImport,
@@ -187,7 +187,6 @@ function downloadSummary(records: QueueRecord[]): ForceSearchDownload {
 
 /** Group a target's queue records by download, newest grab first; the D-07 priority picks one. */
 function pickDownload(records: QueueRecord[]): { state: QueueRecordState; records: QueueRecord[] } | null {
-  const order: QueueRecordState[] = ['on_its_way', 'stopped', 'stuck', 'failed'];
   if (records.length === 0) return null;
   const byDownload = new Map<string, QueueRecord[]>();
   for (const r of records) {
@@ -196,13 +195,11 @@ function pickDownload(records: QueueRecord[]): { state: QueueRecordState; record
   }
   const groups = [...byDownload.values()].map((rs) => ({
     records: rs,
-    state: order.find((s) => rs.some((r) => queueRecordState(r) === s))!,
+    state: leadQueueState(rs)!,
     added: Math.max(...rs.map((r) => Date.parse(r.added ?? '') || 0)),
   }));
-  // Something on its way wins (searching would only be refused), then one that has stopped (it holds the search up just
-  // the same, and nothing is written beside it); then a stuck download (a good file may be there); then a failed one.
   // Within a state, the newest grab.
-  groups.sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || b.added - a.added);
+  groups.sort((a, b) => QUEUE_STATE_ORDER.indexOf(a.state) - QUEUE_STATE_ORDER.indexOf(b.state) || b.added - a.added);
   return groups[0]!;
 }
 
@@ -232,6 +229,24 @@ export function publicPlan(plan: ForceSearchPlan): ForceSearchPlan {
       : {}),
     ...(plan.activeRequest ? { activeRequest: true } : {}),
   };
+}
+
+/**
+ * What an owned download's plan shows. One still in the download client goes by the queue. A finished one is Sonarr's
+ * to add when nothing is wrong with it and Sonarr has it on exactly the episodes it was grabbed for; otherwise the owned
+ * import is offered, as when Sonarr has it on another episode.
+ */
+function ownedPlanState(
+  plan: OwnedSonarrImportPlan,
+  records: readonly SonarrQueueRecord[],
+  lead: QueueRecordState | null,
+): ForceSearchPlanState {
+  if (plan.state === 'observe') return 'on_its_way';
+  if (plan.state === 'waiting') return lead === 'on_its_way' || lead === 'stopped' ? lead : 'staff';
+  const targets = new Set(plan.targetEpisodeIds);
+  const queued = new Set(records.map((r) => r.episodeId));
+  const onItsOwn = queued.size === targets.size && [...targets].every((id) => queued.has(id));
+  return lead === 'on_its_way' && onItsOwn ? 'on_its_way' : 'import';
 }
 
 async function guarded<T>(what: string, fn: () => Promise<T>): Promise<T> {
@@ -372,17 +387,30 @@ async function buildPlan(input: ForceSearchPlanInput): Promise<InternalPlan> {
           : queue.filter((r) => r.episodeId === target.id);
         return finish({
           ...plan,
-          state: ownedInput.state === 'waiting' ? 'on_its_way' : 'staff',
+          state: ownedInput.state === 'waiting' ? 'on_its_way' : ownedInput.state,
           activeRequest: true,
           download: records.length ? downloadSummary(records) : null,
         });
       }
-      const ownedPlan = await guarded('owned import plan', () => planOwnedSonarrImport(ownedInput));
-      const records = queue.filter((r) => r.downloadId === ownedPlan.downloadId);
+      const records = queue.filter((r) => r.downloadId === ownedInput.downloadId);
+      const lead = leadQueueState(records);
+      const download = records.length ? downloadSummary(records) : null;
+      let ownedPlan: OwnedSonarrImportPlan;
+      try {
+        ownedPlan = await guarded('owned import plan', () => planOwnedSonarrImport(ownedInput));
+      } catch (err) {
+        // Its download has left the queue, or failed: that is how the open request stands, not a failed read (OP1559).
+        if (err instanceof FixRefusedError && (lead === null || lead === 'failed')) {
+          return finish({ ...plan, state: 'staff', activeRequest: true, download });
+        }
+        throw err;
+      }
+      const state = ownedPlanState(ownedPlan, records, lead);
       return finish({
         ...plan,
-        state: ownedPlan.state === 'observe' || ownedPlan.state === 'waiting' ? 'on_its_way' : 'import',
-        download: records.length ? downloadSummary(records) : null,
+        state,
+        ...(state === 'staff' ? { activeRequest: true } : {}),
+        download,
         check: ownedPlan.check ? publicCheck(ownedPlan.check) : null,
         sonarrCheck: ownedPlan.check,
         needsTargetCheck: ownedPlan.state === 'reevaluate',
@@ -614,7 +642,9 @@ export async function runQueueAwareForceSearch(
   if (!input.confirm || plan.state === 'staff') {
     throw new FixRefusedError(
       'needs_guide',
-      REFUSAL_COPY[plan.state] ?? 'Open Force Search again to review it.',
+      plan.state === 'staff' && plan.activeRequest && plan.download === null
+        ? 'A repair of this is still open, and no download for it is in the queue. Staff can check what happened to it.'
+        : (REFUSAL_COPY[plan.state] ?? 'Open Force Search again to review it.'),
     );
   }
 

@@ -401,6 +401,38 @@ describe('the Seerr Issue bridge (embedded Postgres)', () => {
     expect((await pass(seerr)).resolves).toEqual({ resolved: 1 });
   });
 
+  it.each(['failed', 'closed_manually'] as const)(
+    'a subtitle request that ended %s is not a time-out: it leaves the report for staff (OP1559 N3)',
+    async (status) => {
+      await turnOn({ comment: false });
+      const seerr = fakeSeerr([baseIssue({ id: 3 })]);
+      await mirror(seerr);
+      const r = await createRepairRequest({ db: t.db, requesterId: memberId, mediaItemId: paperId, kind: 'import_download', scope: 'episode', seasonNumber: 2, targetChildIds: [85215], targetLabel: 'S02E06', preview: {}, seerrIssueId: 3 });
+      await recordRepairTransition({ db: t.db, repairRequestId: r.repairRequestId, transition: 'completed' });
+      const subs = await createFixRequest({ db: t.db, requesterId: memberId, mediaItemId: paperId, scope: 'episode', targetArrChildId: 85215, reason: 'missing_subtitles', seerrIssueId: 3 });
+      await t.db.update(fixRequests).set({ status }).where(eq(fixRequests.id, subs.fixRequestId));
+      await pass(seerr);
+      expect(seerr.state.calls).toEqual([]);
+    },
+  );
+
+  it('a report about subtitles is never resolved by a repair of the file alone (OP1559 N3)', async () => {
+    await turnOn({ comment: false });
+    const seerr = fakeSeerr([baseIssue({ id: 3, issueType: 3 })]);
+    await mirror(seerr);
+    const r = await createRepairRequest({ db: t.db, requesterId: memberId, mediaItemId: paperId, kind: 'import_download', scope: 'episode', seasonNumber: 2, targetChildIds: [85215], targetLabel: 'S02E06', preview: {}, seerrIssueId: 3 });
+    await recordRepairTransition({ db: t.db, repairRequestId: r.repairRequestId, transition: 'completed' });
+    await pass(seerr);
+    expect(seerr.state.calls).toEqual([]);
+    const subs = await createFixRequest({ db: t.db, requesterId: memberId, mediaItemId: paperId, scope: 'episode', targetArrChildId: 85215, reason: 'missing_subtitles', seerrIssueId: 3 });
+    const set = (status: 'timed_out' | 'completed') => t.db.update(fixRequests).set({ status }).where(eq(fixRequests.id, subs.fixRequestId));
+    await set('timed_out');
+    await pass(seerr);
+    expect(seerr.state.calls).toEqual([]);
+    await set('completed');
+    expect((await pass(seerr)).resolves).toEqual({ resolved: 1 });
+  });
+
   it('a resolve whose note posted but whose resolve failed retries the resolve without a second note', async () => {
     await turnOn({ comment: false });
     const seerr = fakeSeerr([baseIssue({ id: 3 })]);

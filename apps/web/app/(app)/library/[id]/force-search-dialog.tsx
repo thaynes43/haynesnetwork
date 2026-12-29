@@ -121,6 +121,8 @@ interface DoneState {
   input: SearchProgressInput;
   /** On its way or stopped: the download that is already there. */
   download: SearchPlanDownload | null;
+  /** When the press answered (epoch ms). */
+  at: number;
 }
 
 function QueueAwareForceSearch({
@@ -199,7 +201,7 @@ function QueueAwareForceSearch({
         targetChildId: variables.targetChildId,
         seasonNumber: variables.seasonNumber,
       };
-      setDone({ outcome: result.outcome, removeWhy: data?.removeWhy ?? null, targetLabel: label, input, download: result.download ?? null });
+      setDone({ outcome: result.outcome, removeWhy: data?.removeWhy ?? null, targetLabel: label, input, download: result.download ?? null, at: Date.now() });
       if (outcomeSearched(result.outcome)) {
         // A retry lands while the previous poll is STOPPED on its terminal — invalidate so the fresh anchor is fetched.
         void utils.fix.searchProgress.invalidate();
@@ -341,7 +343,7 @@ function QueueAwareForceSearch({
           {targetLine}
           {done.outcome === 'on_its_way' || done.outcome === 'stopped' ? (
             <FoundInQueue
-              found={{ state: done.outcome, download: done.download }}
+              found={{ state: done.outcome, download: done.download, at: done.at }}
               label={done.targetLabel}
               input={done.input}
               onLeft={refreshItem}
@@ -640,6 +642,7 @@ function QueueAwareForceSearch({
           targetLabel: label,
           kind,
           activeRequest: data.activeRequest,
+          hasDownload: data.download !== null,
         });
         return (
           <div className="repair-guide__step">

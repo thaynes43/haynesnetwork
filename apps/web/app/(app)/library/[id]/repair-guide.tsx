@@ -365,7 +365,7 @@ export function RepairGuide({
       setError(null);
       if (result.outcome === 'on_its_way' || result.outcome === 'stopped') {
         // Nothing was searched, so there is no new search to follow: follow what is already there.
-        setOnItsWay({ state: result.outcome, download: result.download ?? null });
+        setOnItsWay({ state: result.outcome, download: result.download ?? null, at: Date.now() });
         onSubmitted();
         return;
       }

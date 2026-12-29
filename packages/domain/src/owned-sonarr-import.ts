@@ -27,6 +27,7 @@ import {
   recordRepairTransition,
 } from './repair-requests';
 import { checkSonarrImport, queueTexts, type SonarrImportCheck } from './import-check';
+import { leadQueueState, queueRecordState } from './queue-state';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 
 /** Read-only proof that an ignored event is this parent's own post-verified neutral queue forget. */
@@ -151,7 +152,8 @@ export interface OwnedSonarrImportInput {
 }
 /** An existing request blocks another write but does not grant a continuation handle. */
 export interface OwnedSonarrImportDiscoveryStatus {
-  state: 'waiting' | 'staff';
+  /** `staff` without a download: the request is open and nothing for it is in the queue. */
+  state: 'waiting' | 'stopped' | 'staff';
   downloadId: string | null;
 }
 type Episode = Awaited<ReturnType<ArrClientBundle['read']['sonarr']['listEpisodes']>>[number];
@@ -1281,24 +1283,11 @@ export async function findOwnedSonarrImport(input: {
         )),
   );
   const status = (): OwnedSonarrImportDiscoveryStatus => {
-    const waiting = relevantQueue.find((r) => {
-      const state = (r.trackedDownloadState ?? '').toLowerCase();
-      return (
-        (r.status ?? '').toLowerCase() !== 'failed' &&
-        (r.trackedDownloadStatus ?? '').toLowerCase() !== 'error' &&
-        ![
-          'failed',
-          'failedpending',
-          'downloadfailed',
-          'importfailed',
-          'importblocked',
-          'importpending',
-        ].includes(state)
-      );
-    });
+    const lead = leadQueueState(relevantQueue);
+    const record = relevantQueue.find((r) => queueRecordState(r) === lead);
     return {
-      state: waiting ? 'waiting' : 'staff',
-      downloadId: waiting?.downloadId ?? relevantQueue[0]?.downloadId ?? null,
+      state: lead === 'on_its_way' ? 'waiting' : lead === 'stopped' ? 'stopped' : 'staff',
+      downloadId: record?.downloadId ?? null,
     };
   };
   const owned = (p: (typeof parents)[number]) =>

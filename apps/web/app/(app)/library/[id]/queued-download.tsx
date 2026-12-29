@@ -5,6 +5,7 @@
 // Fix or Force Search, which then searches nothing and follows that download instead.
 import { useEffect, useRef } from 'react';
 import Link from 'next/link';
+import { useQuery } from '@tanstack/react-query';
 import { ProgressMeter } from '@hnet/ui';
 import { trpc } from '@/lib/trpc-client';
 import {
@@ -15,6 +16,7 @@ import {
   stoppedTicketText,
   type FoundDownload,
   type SearchPlanDownload,
+  type StoppedDownload,
 } from '@/lib/force-search-guide';
 import { ticketComposeHref } from '@/lib/ticket-compose-link';
 import { SLOW_POLL_MS, type SearchProgressInput } from '@/components/action-progress';
@@ -43,7 +45,7 @@ export function AskStaffAboutDownload({
 }: {
   input: SearchProgressInput;
   label: string;
-  download: SearchPlanDownload | null;
+  download: StoppedDownload | null;
 }) {
   const text = stoppedTicketText({ targetLabel: label, download });
   return (
@@ -74,7 +76,12 @@ export function FoundInQueue({
   /** The download is no longer in the queue, so the title may have changed. */
   onLeft: () => void;
 }) {
-  const plan = trpc.fix.searchPlan.useQuery(input, {
+  const { client } = trpc.useUtils();
+  // Each press reads under its own key, so an answer from before it (Force Search's own plan is cached for this target)
+  // is never shown, not even while the next reading fails.
+  const plan = useQuery({
+    queryKey: ['found-in-queue', input, found.at],
+    queryFn: ({ signal }) => client.fix.searchPlan.query(input, { signal }),
     // Anything but a download still in the queue ends the reading: it left, or it needs Force Search's own step.
     refetchInterval: (query) => {
       const state = query.state.data?.state;

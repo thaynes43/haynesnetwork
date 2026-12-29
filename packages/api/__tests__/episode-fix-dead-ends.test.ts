@@ -370,3 +370,98 @@ describe('subtitles and file repairs of one episode (DESIGN-005 D-19)', () => {
     await expect(t.api.fix.forceSearch(t.target)).resolves.toMatchObject({ outcome: 'searched' });
   });
 });
+
+describe("Force Search while the person's own Fix of the episode is open (OP1559 N1, N5)", () => {
+  type Rec = Record<string, unknown>;
+  const HEALTHY: Rec = {};
+  const ADDING: Rec = { status: 'completed', trackedDownloadState: 'importPending', trackedDownloadStatus: 'ok', sizeleft: 0 };
+  const STUCK: Rec = { status: 'completed', trackedDownloadState: 'importPending', trackedDownloadStatus: 'warning', sizeleft: 0 };
+
+  /** The episode with an ordinary Fix that has searched, and a queue the test moves on. */
+  async function openFix() {
+    await setRepairGuideRemedies({ db: tdb.db, remedies: { ...allRemediesOff(), import_check: true }, actorId: null });
+    const now: { queue: Rec[] } = { queue: [] };
+    const route: ArrStubRoute = {
+      path: '/api/v3/queue',
+      body: () => historyPage(now.queue.map((r) => queueRecord(nextSeries, nextSeries + 1, r))),
+    };
+    const t = await episode({ routes: [route] });
+    const { fixRequestId } = await createFixRequest({
+      db: tdb.db,
+      requesterId: t.member.id,
+      mediaItemId: t.item.id,
+      scope: 'episode',
+      targetArrChildId: t.ep,
+      reason: 'wont_play_corrupt',
+    });
+    await recordFixAction({ db: tdb.db, fixRequestId, transition: 'actioned', pathTaken: 'blocklist_search' });
+    await recordFixAction({ db: tdb.db, fixRequestId, transition: 'search_triggered' });
+    return { t, now, route, plan: () => t.api.fix.searchPlan(t.target) };
+  }
+
+  it.each([
+    { what: 'a moving download', record: HEALTHY, state: 'on_its_way' },
+    { what: 'a stalled download', record: { status: 'warning' }, state: 'stopped' },
+    { what: 'a paused download', record: { status: 'paused' }, state: 'stopped' },
+    { what: 'a finished download about to be added', record: ADDING, state: 'on_its_way' },
+  ])('reads $what as $state, and a press writes nothing', async ({ record, state }) => {
+    const { t, now, plan } = await openFix();
+    now.queue = [record];
+    expect(await plan()).toMatchObject({ state, activeRequest: true, download: { downloadId: NEWEST_DOWNLOAD } });
+    expect(await t.api.fix.forceSearch(t.target)).toMatchObject({ outcome: state, download: { downloadId: NEWEST_DOWNLOAD } });
+    expect(t.writes()).toEqual([]);
+  });
+
+  it('still sends a download that is really stuck or failed to staff', async () => {
+    const { t, now, plan } = await openFix();
+    for (const record of [STUCK, { trackedDownloadState: 'failedPending' }, { trackedDownloadStatus: 'error' }]) {
+      now.queue = [record];
+      expect(await plan()).toMatchObject({ state: 'staff', activeRequest: true, download: { downloadId: NEWEST_DOWNLOAD } });
+    }
+    expect(t.writes()).toEqual([]);
+  });
+
+  it('a moving copy wins over a stopped one, and a stopped one over a stuck one', async () => {
+    const { now, plan } = await openFix();
+    now.queue = [{ ...STUCK, id: 1, downloadId: 'dl-stuck' }, { id: 2, status: 'paused', downloadId: 'dl-paused' }];
+    expect(await plan()).toMatchObject({ state: 'stopped', download: { downloadId: 'dl-paused' } });
+    now.queue.push({ id: 3, downloadId: 'dl-moving' });
+    expect(await plan()).toMatchObject({ state: 'on_its_way', download: { downloadId: 'dl-moving' } });
+  });
+
+  it('an empty queue is never called a stuck download, and starts no second search', async () => {
+    const { t, plan } = await openFix();
+    expect(await plan()).toMatchObject({ state: 'staff', activeRequest: true, download: null });
+    const err = await t.api.fix.forceSearch(t.target).catch((e: unknown) => e);
+    expect(wireShape(err, 'fix.forceSearch')).toMatchObject({
+      message: 'A repair of this is still open, and no download for it is in the queue. Staff can check what happened to it.',
+      data: { appCode: 'FIX_REFUSED' },
+    });
+    expect(t.writes()).toEqual([]);
+  });
+
+  it('read again: moving, then being added, then gone from the queue', async () => {
+    const { now, plan } = await openFix();
+    const seen: Array<[string, string | null]> = [];
+    for (const queue of [[HEALTHY], [ADDING], []]) {
+      now.queue = queue;
+      const p = await plan();
+      seen.push([p.state, p.download?.title ?? null]);
+    }
+    const title = 'Show.S01E01.1080p.WEB-DL-NEW';
+    expect(seen).toEqual([['on_its_way', title], ['on_its_way', title], ['staff', null]]);
+  });
+
+  it('read again: moving, then stalled, then moving once staff get it going; a failed read is an error, never a state', async () => {
+    const { now, route, plan } = await openFix();
+    now.queue = [HEALTHY];
+    expect((await plan()).state).toBe('on_its_way');
+    now.queue = [{ status: 'warning' }];
+    expect((await plan()).state).toBe('stopped');
+    route.status = 500;
+    await expect(plan()).rejects.toMatchObject({ code: 'BAD_GATEWAY' });
+    route.status = 200;
+    now.queue = [HEALTHY];
+    expect((await plan()).state).toBe('on_its_way');
+  });
+});

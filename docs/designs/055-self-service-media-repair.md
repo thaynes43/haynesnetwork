@@ -649,6 +649,12 @@ do not edit)", "must not contain" terms only, no tags.
     `on_its_way`; a blocked or unanchored request shows the existing staff state. A missing grab-history anchor never
     permits a new search or import. Only a fully validated owned parent and exact history can expose an import handle;
     read-only status does not grant ownership or bypass another open request.
+    **Amended 2026-12-29 (OP1559).** This status reads the queue by D-07's table: a finished download about to be added is
+    on its way, and a paused or stalled one is `stopped`. An open request with nothing in the queue still permits no
+    search, but it is not called a stuck download: the step says **A repair is still open** and that no download for it
+    is in the queue, with "Ask staff". An owned download that has left the queue reads the same way, and one that failed
+    goes to staff with its name; both used to end in an error. An owned download that is finished, has nothing wrong with it and is queued on exactly the
+    episodes it was grabbed for is left to Sonarr; on any other episode the owned import is offered as before.
     The public plan marks this read-only case `activeRequest: true`, retaining any native queue evidence. Waiting uses
     **A repair is already running** and **This episode already has a repair in progress. You can check it again in
     a little while.** Staff uses **This repair needs staff** and **A repair is already open for {targetLabel}.
@@ -938,7 +944,9 @@ Tapes S01E11 and S01E13, Sonarr 4.0.20.3012, read 2026-10-13):
    target with a file or a download in the queue gets no list and costs nothing. The grab is a Repair Request (`release_pick`):
    another unit. P1's member throttle (12 live searches an hour per web pod) also covers the list's search.
 9. **Missing items only (Q-01).** A target with a file answers `has_file`; a download on its way `on_its_way`, with its
-   progress; a stuck or failed one `queue_stuck`, for Force Search's Import Check. The grab reads the target and its queue
+   progress; a stopped one (paused or stalled, 2026-12-29, OP1559) `queue_stopped`, with "Ask staff", because Force
+   Search does not add it; a stuck or failed one `queue_stuck`, for Force Search's Import Check. The states are D-07's
+   (`queue-state.ts`). The grab reads the target and its queue
    again just before sending and refuses, sending nothing, when either changed.
 10. **The follow-through is P2's.** The grab goes to the chosen episode; when the *arr cannot file the download (a
     renumbered name: "were not found in the grabbed release"), the Import Check imports it there, from the person's Force
@@ -1044,7 +1052,9 @@ Force Search reads the queue for its target before it searches:
 only answer that it has one; a movie is unchanged. When a press finds a download on its way, the answer carries that
 download, and "Search again" on a finished Fix or Force Search shows it (name, state, progress) instead of following a
 search that was never sent. It reads the queue again every 5 seconds, like the other live lines, and says when the
-download stops, leaves the queue or needs Force Search's own step. A stopped download (outcome `stopped`) is a prefilled
+download stops, leaves the queue or needs Force Search's own step. An answer from before the press is never shown, and a
+reading that fails keeps what was known and is tried again. The person's own Fix is usually still open then: its
+download reads by the same table, and once nothing is in the queue it has left, which is not a stuck download. A stopped download (outcome `stopped`) is a prefilled
 Helpdesk ticket away from staff, wherever a press meets it. The line above the live status says only what the press did, so it stays true once the
 result is known. Errors are plain sentences with no id and no API path, and "Try again" is offered only where it can
 work: not while a repair is open, after a refusal, over the hourly limit, or for a title that is gone.
@@ -1536,10 +1546,11 @@ and resolve, as a dedicated Seerr user, never as the owner's account), with the 
    `releaseGrab`) from the guide's context; the staff tools never set it.
 7. **When the resolve happens:** among the Repair Requests and Fixes that name the issue, nothing is still open
    (`pending`, `actioned`, `search_triggered`) and the newest has `completed`, which is read, never assumed (D-02). A
-   failed, timed-out or closed newest record leaves the issue for staff. A Missing subtitles Fix that ended without
-   completing is left out when a repair or another Fix names the issue too (2026-12-29, OP1559): nothing completes one,
-   so it always times out and says nothing about the repair. While it is open it still holds the resolve, and on its own
-   it decides as before. A Force Search on its own leaves no record with
+   failed, timed-out or closed newest record leaves the issue for staff. A Missing subtitles Fix that timed out
+   is left out when a repair or another Fix names the issue too (2026-12-29, OP1559): nothing completes one, so it always
+   times out and says nothing about the repair. One that failed or that staff closed still counts. While it is open it
+   still holds the resolve, and on its own it decides as before. A report whose Seerr type is subtitles is never resolved
+   by a repair of the file alone: only a completed Missing subtitles Fix, as the newest record, does that. A Force Search on its own leaves no record with
    an end, so it never resolves anything; nor does a Missing subtitles Fix, which rests at `search_triggered`. One
    resolve per issue, ever: a report the reporter reopens stays with staff.
 8. **The resolve** is the outcome note as a bridge comment, then `POST /api/v1/issue/{id}/resolved` (no body, as the

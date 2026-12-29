@@ -491,8 +491,10 @@ const OPEN_FIX = new Set(['pending', 'actioned', 'search_triggered']);
 /**
  * What earns a resolve: among the Repair Requests and Fixes that name this issue, none is still open and the newest has
  * completed. Null otherwise (nothing linked, something still running, or the newest failed, timed out or was closed).
- * A subtitle request that ended without completing is left out when a repair of the file is linked too: nothing ever
- * completes one, so it always runs out and says nothing about the repair (OP1559). On its own it still decides.
+ * A subtitle request that timed out is left out when a repair of the file is linked too: nothing ever completes one, so
+ * it always runs out and says nothing about the repair (OP1559). One that failed or that staff closed still counts, and
+ * on its own a subtitle request decides. A report about subtitles is resolved only by a subtitle request that completed,
+ * never by a repair of the file alone.
  */
 export async function resolveSourceFor(
   db: DbClient | undefined,
@@ -530,10 +532,15 @@ export async function resolveSourceFor(
     })),
   ].sort((a, b) => a.at.getTime() - b.at.getTime() || a.id.localeCompare(b.id));
   if (all.length === 0 || all.some((r) => r.open)) return null;
-  const ranOut = (r: (typeof all)[number]) => r.subtitles && r.status !== 'completed';
-  const deciding = all.some((r) => !r.subtitles) ? all.filter((r) => !ranOut(r)) : all;
+  const [issue] = await exec
+    .select({ issueType: seerrIssues.issueType })
+    .from(seerrIssues)
+    .where(eq(seerrIssues.seerrIssueId, seerrIssueId));
+  const aboutSubtitles = issue?.issueType === 3;
+  const ranOut = (r: (typeof all)[number]) => r.subtitles && r.status === 'timed_out';
+  const deciding = !aboutSubtitles && all.some((r) => !r.subtitles) ? all.filter((r) => !ranOut(r)) : all;
   const latest = deciding[deciding.length - 1]!;
-  if (latest.status !== 'completed') return null;
+  if (latest.status !== 'completed' || (aboutSubtitles && !latest.subtitles)) return null;
   return { kind: latest.source, id: latest.id, repairKind: latest.kind, targetLabel: latest.label };
 }
 

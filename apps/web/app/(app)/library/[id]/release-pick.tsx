@@ -63,6 +63,7 @@ import {
 } from '@/lib/release-pick-guide';
 import { ticketComposeHref } from '@/lib/ticket-compose-link';
 import { ActionProgressBlock, useActionProgress } from '@/components/action-progress';
+import { AskStaffAboutDownload } from './queued-download';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
 export interface ReleasePickProps {
@@ -282,6 +283,16 @@ export function ReleasePick({
           </div>
         ) : null}
         <p>{text.body}</p>
+        {list.status === 'queue_stopped' ? (
+          <p>
+            <AskStaffAboutDownload
+              input={{ mediaItemId: item.id, ...(kind === 'sonarr' && episodeId !== null ? { scope: 'episode', targetChildId: episodeId } : {}) }}
+              label={label}
+              download={d}
+            />{' '}
+            to get it going again.
+          </p>
+        ) : null}
         {list.status === 'queue_stuck' ? forceSearchControl : null}
         <div className="form-actions">
           {backButton}

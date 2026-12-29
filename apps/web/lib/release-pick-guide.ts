@@ -84,6 +84,8 @@ export function statusStepText(
           ? `A download for ${targetLabel} is in the queue, so there is nothing to pick. ${free}`
           : `A release picked for ${targetLabel} is still on its way or being added, so there is nothing to pick. ${free}`,
       };
+    case 'queue_stopped':
+      return { heading: 'A copy was found, but its download has stopped', body: `Nothing can be picked while it is there. ${free}` };
     case 'queue_stuck':
       return {
         heading: `A download for ${targetLabel} is stuck in the queue`,
@@ -400,7 +402,7 @@ export function grabOutcomeText(input: { outcome: ReleaseGrabOutcome; targetLabe
     case 'has_file':
       return `${targetLabel} has a file, so nothing was grabbed.`;
     case 'on_its_way':
-      return `Something for ${targetLabel} is already downloading, so nothing was grabbed.`;
+      return `There is already a download for ${targetLabel}, so nothing was grabbed.`;
     case 'not_allowed':
       return 'That release can’t be picked, so nothing was grabbed. Choose another one, or ask staff.';
   }

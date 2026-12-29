@@ -559,6 +559,25 @@ describe('the Release Pick over embedded Postgres (DESIGN-055 D-06)', () => {
     expect(failedEvents).toHaveLength(1);
   });
 
+  it.each([
+    { what: 'paused', record: { status: 'paused' } as Record<string, unknown>, status: 'queue_stopped' },
+    { what: 'stalled', record: { status: 'warning' }, status: 'queue_stopped' },
+    { what: 'finished and about to be added', record: { status: 'completed', trackedDownloadState: 'importPending' }, status: 'on_its_way' },
+    {
+      what: 'blocked',
+      record: { status: 'completed', trackedDownloadState: 'importBlocked', trackedDownloadStatus: 'warning' },
+      status: 'queue_stuck',
+    },
+  ])('a download that is $what is $status, costs nothing and searches nothing (OP1559 N4)', async ({ record, status }) => {
+    const arr = stubArr();
+    arr.state.queue = [
+      { id: 4100, seriesId: lostTapes.seriesId, episodeId: E11.id, seasonNumber: 1, downloadId: 'dl-x', title: 'x', status: 'downloading', trackedDownloadStatus: 'ok', trackedDownloadState: 'downloading', size: 1e9, sizeleft: 5e8, ...record },
+    ];
+    const list = await openReleaseList({ db: t.db, arr: arr.bundle, ...e11(), requesterId: memberId });
+    expect(list).toMatchObject({ status, listId: null, rows: [], download: { title: 'x' } });
+    expect(arr.releaseSearches()).toHaveLength(0);
+  });
+
   it('a two-episode release lands on both missing episodes: one override grab, one Repair Request, completion waits for both (P5 decision 17)', async () => {
     const arr = stubArr();
     const E14 = lostTapes.episodes.find((e) => e.episodeNumber === 14)!;

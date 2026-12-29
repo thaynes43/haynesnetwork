@@ -115,7 +115,7 @@ const FILE_NAME_ONLY = /\.(?:mkv|mp4|m4v|avi|wmv|ts|mov|rar|zip|7z|nzb)$/i;
  * or the download, which the evidence already shows.
  */
 export function arrMessages(
-  download: Pick<SearchPlanDownload, 'title' | 'messages'> | null,
+  download: StoppedDownload | null,
   check: Pick<SearchPlanCheck, 'file'> | null,
 ): string[] {
   const skip = new Set([download?.title, check?.file?.fileName].filter((x): x is string => !!x));
@@ -164,11 +164,21 @@ export function joinLabels(labels: readonly string[]): string {
 // The step's question, per state
 // ---------------------------------------------------------------------------
 
+/** OP1559 — a repair of the target is still open and nothing for it is in the queue: no download is stuck. */
+export function openWithNothingQueued(plan: {
+  state: SearchPlanState;
+  activeRequest?: boolean;
+  download?: SearchPlanDownload | null;
+}): boolean {
+  return plan.state === 'staff' && plan.activeRequest === true && plan.download === null;
+}
+
 /** The heading of the step for a plan. */
 export function stepHeading(
   plan: Pick<SearchPlan, 'state' | 'removeWhy'> & {
     needsTargetCheck?: boolean;
     activeRequest?: boolean;
+    download?: SearchPlanDownload | null;
   },
   targetLabel: string,
   ontoSuggested: string | null,
@@ -193,6 +203,7 @@ export function stepHeading(
         ? `The download for ${targetLabel} is broken.`
         : `The last download for ${targetLabel} failed.`;
     case 'staff':
+      if (openWithNothingQueued(plan)) return 'A repair is still open';
       return plan.activeRequest
         ? 'This repair needs staff'
         : `A download for ${targetLabel} needs staff`;
@@ -216,10 +227,14 @@ export function staffText(input: {
   targetLabel: string;
   kind: GuideArrKind;
   activeRequest?: boolean;
+  /** False when an open repair has nothing in the queue. */
+  hasDownload?: boolean;
 }): string {
   const { check, targetLabel, kind } = input;
   const app = arrName(kind);
   const what = kind === 'radarr' ? 'movie' : 'episode';
+  if (input.activeRequest && input.hasDownload === false)
+    return `An earlier repair of ${targetLabel} is still being checked. No download for it is in the queue.`;
   if (input.activeRequest)
     return `A repair is already open for ${targetLabel}. Staff can check its progress and the download.`;
   if (!check)
@@ -335,10 +350,13 @@ export function outcomeSearched(outcome: ForceSearchOutcome): boolean {
 // The staff path: a prefilled Helpdesk ticket
 // ---------------------------------------------------------------------------
 
+/** What a ticket needs to know of a stopped download. */
+export type StoppedDownload = Pick<SearchPlanDownload, 'title'> & Partial<Pick<SearchPlanDownload, 'messages'>>;
+
 /** DESIGN-055 D-07 (OP1559) — the ticket for a copy whose download is paused or stalled. */
 export function stoppedTicketText(input: {
   targetLabel: string;
-  download: Pick<SearchPlanDownload, 'title' | 'messages'> | null;
+  download: StoppedDownload | null;
 }): { subject: string; note: string } {
   const { targetLabel, download } = input;
   const lines = [
@@ -351,12 +369,13 @@ export function stoppedTicketText(input: {
 
 /** The ticket a stuck download prefills: a subject and a note that says what Force Search found. */
 export function staffTicketText(input: {
-  plan: Pick<SearchPlan, 'state' | 'check' | 'download'>;
+  plan: Pick<SearchPlan, 'state' | 'check' | 'download' | 'activeRequest'>;
   targetLabel: string;
   kind: GuideArrKind;
   reasonLine: string;
 }): { subject: string; note: string } {
   const { plan, targetLabel, kind } = input;
+  if (openWithNothingQueued(plan)) return { subject: `Open repair: ${targetLabel}`, note: input.reasonLine };
   const lines = [`Force Search found a download for ${targetLabel} that it could not add on its own.`, '', input.reasonLine];
   if (plan.download?.title) lines.push('', `Download: ${plan.download.title}`);
   if (plan.check?.file?.fileName) lines.push(`File: ${plan.check.file.fileName}`);
@@ -372,19 +391,21 @@ export function staffTicketText(input: {
 export interface FoundDownload {
   state: 'on_its_way' | 'stopped';
   download: SearchPlanDownload | null;
+  /** When the press answered (epoch ms). It names this press's own readings, so none from before it is ever shown. */
+  at: number;
 }
 
 /**
  * DESIGN-055 D-07 (OP1559) — the found download as the queue has it now: still there (moving or stopped), gone from the
- * queue, or waiting for a decision only Force Search's own step can offer. Until the queue is read again it is what the
- * press found.
+ * queue (the Fix that asked for it may still be open), or waiting for a decision only Force Search's own step can offer.
+ * Until the queue is read again it is what the press found.
  */
 export function followQueuedDownload(
   found: FoundDownload,
-  now: Pick<SearchPlan, 'queueAware' | 'state' | 'download'> | undefined,
+  now: Pick<SearchPlan, 'queueAware' | 'state' | 'download' | 'activeRequest'> | undefined,
 ): { state: FoundDownload['state'] | 'left' | 'needs_look'; download: SearchPlanDownload | null } {
-  if (!now || !now.queueAware) return found;
+  if (!now || !now.queueAware) return { state: found.state, download: found.download };
   if (now.state === 'on_its_way' || now.state === 'stopped') return { state: now.state, download: now.download };
-  if (now.state === 'search') return { state: 'left', download: null };
+  if (now.state === 'search' || openWithNothingQueued(now)) return { state: 'left', download: null };
   return { state: 'needs_look', download: now.download };
 }
