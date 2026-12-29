@@ -1,7 +1,7 @@
 // ADR-109 / DESIGN-055 (PLAN-077 P1) — the Repair Guide's in-cluster tool parses its commands strictly: a read can never
 // be mistaken for a write, and `settings` writes only with --set / --known-issue.
 import { describe, expect, it } from 'vitest';
-import { formatAudioScan, formatCarryResult, formatFixCensus, formatFixPlan, formatReleaseList, formatSeasonPlan, formatTitleCheckBackfill, parseRepairGuideArgs } from '../src/scripts/repair-guide';
+import { formatAudioScan, formatCarryResult, formatFixCensus, formatFixPlan, formatReleaseList, formatSeasonPlan, formatTitleCheckBackfill, openFixRunsCheck, parseRepairGuideArgs } from '../src/scripts/repair-guide';
 import type { EpisodeFixPlan, FixCensus, SeasonRemapView, WatchCarryResult } from '@hnet/domain';
 
 describe('repair-guide.ts arguments', () => {
@@ -124,6 +124,15 @@ describe('repair-guide.ts arguments', () => {
     expect(() => parseRepairGuideArgs(['remap-run', '--tvdb', '1', '--season', '1', '--move', '2:1', '--digest', 'nope'])).toThrow(/plan digest/);
   });
 
+  it('says before a rollout whether a one-press Fix is open, and its exit code says it too (OPS-020)', () => {
+    expect(openFixRunsCheck([], { on: false })).toEqual({ code: 0, lines: ['No Fix run is open.'] });
+    expect(openFixRunsCheck([], { on: true })).toEqual({ code: 0, lines: ['No Fix run is open.', expect.stringContaining('--fix-engine off') as string] });
+    const { code, lines } = openFixRunsCheck([{ id: 'run-1', state: 'downloading', createdAt: new Date('2026-12-29T12:00:00Z') }], { on: false });
+    expect(code).toBe(2);
+    expect(lines[0]).toBe('DO NOT CHANGE THE IMAGE: 1 Fix run is open.');
+    expect(lines.join('\n')).toContain('run-1  2026-12-29T12:00:00.000Z  downloading');
+  });
+
   it('starts, shows and stops a one-press Fix, and turns its engine on or off (DESIGN-055 D-16)', () => {
     const id = '0f14451a-8294-42c4-ae83-2465a425dd2a';
     expect(parseRepairGuideArgs(['fix-start', '--tvdb', '1', '--episode', 'S06E03'])).toMatchObject({ command: 'fix-start', tvdb: 1, episode: { season: 6, episode: 3 } });
@@ -136,6 +145,8 @@ describe('repair-guide.ts arguments', () => {
       expect(() => parseRepairGuideArgs(bad)).toThrow(/fix-start needs only|--search/);
     }
     expect(() => parseRepairGuideArgs(['fix-show', '--run', 'x'])).toThrow(/--run needs the id/);
+    expect(parseRepairGuideArgs(['fix-open'])).toMatchObject({ command: 'fix-open' });
+    expect(() => parseRepairGuideArgs(['fix-open', '--run', id])).toThrow(/fix-open takes nothing/);
     expect(() => parseRepairGuideArgs(['queue-check', '--run', id])).toThrow(/--run is for/);
     expect(() => parseRepairGuideArgs(['queue-check', '--fix-engine', 'on'])).toThrow(/is for settings/);
     expect(() => parseRepairGuideArgs(['settings', '--fix-engine', 'yes'])).toThrow(/needs on or off/);

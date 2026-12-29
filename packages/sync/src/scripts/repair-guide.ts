@@ -11,6 +11,7 @@
 //   tsx repair-guide.ts release-grab (--tmdb <id> | --tvdb <id> --episode S01E05) --key <row key from release-list>
 //   tsx repair-guide.ts queue-check
 //   tsx repair-guide.ts fix-plan --tvdb <id> --episode S06E03 [--search] [--json]
+//   tsx repair-guide.ts fix-open   (before a rollout or rollback: exit code 2 while a Fix run is open)
 //   tsx repair-guide.ts fix-start --tvdb <id> --episode S06E03   (then the `episode-fix` sync mode does the work)
 //   tsx repair-guide.ts fix-census [--concurrency <1-4>] [--json]
 //   tsx repair-guide.ts title-check (--backfill [--dry-run] [--json] | --flags <sonarr series id>)
@@ -199,6 +200,7 @@ const USAGE = `Usage:
   repair-guide.ts fix-start --tvdb <id> --episode S06E03
   repair-guide.ts fix-show [--run <id>] [--json]
   repair-guide.ts fix-stop --run <id>
+  repair-guide.ts fix-open
   repair-guide.ts title-check (--backfill [--dry-run] [--json] | --flags <sonarr series id>)
   repair-guide.ts remap-plan --tvdb <id> --season <n> [--shift <from>:<+1|-1>[:<through>] | --move <from>:<to>]
   repair-guide.ts remap-run  --tvdb <id> --season <n> (--shift ... | --move ...) --digest <the remap-plan digest>
@@ -254,6 +256,7 @@ in and deletes the old file last. It is refused while --fix-engine is off, which
 open run where it is and lists it; fix-stop still ends one and takes its download out. fix-show prints one run, its
 old file, its download client and job, the next step and what it did (docs/ops/020 is the run under supervision), or the last 20 without --run; a staff run files no ticket, so its report is here and on /admin/fixes. fix-stop
 asks a run to stop: before the swap it removes its own download and leaves the current file; after it, it finishes.
+fix-open only reads. Run it before every rollout or rollback: it lists the open runs and exits with 2 while there is one.
 Remedies: ${REPAIR_GUIDE_REMEDIES.join(', ')}.`;
 
 export interface RepairGuideArgs {
@@ -271,6 +274,7 @@ export interface RepairGuideArgs {
     | 'fix-start'
     | 'fix-show'
     | 'fix-stop'
+    | 'fix-open'
     | 'title-check'
     | 'remap-plan'
     | 'remap-run'
@@ -440,6 +444,7 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
     command !== 'fix-start' &&
     command !== 'fix-show' &&
     command !== 'fix-stop' &&
+    command !== 'fix-open' &&
     command !== 'title-check' &&
     command !== 'remap-plan' &&
     command !== 'remap-run' &&
@@ -731,6 +736,10 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
     }
     return args;
   }
+  if (command === 'fix-open') {
+    if (rest.length > 0) throw new Error('fix-open takes nothing');
+    return args;
+  }
   if (args.search) throw new Error('--search is for fix-plan');
   if (args.fixEngine !== undefined && command !== 'settings') throw new Error('--fix-engine is for settings');
   if (command === 'fix-start' || command === 'fix-show' || command === 'fix-stop') {
@@ -962,6 +971,20 @@ const FIX_REMEDY_TEXT: Record<FixRemedy, string> = {
 };
 
 const inMiB = (n: number | null) => (n === null ? 'size unknown' : `${(n / 1_048_576).toFixed(1)} MiB`);
+
+/** `fix-open` (OPS-020): may the image be changed now? Exit code 2 while a Fix run is open (exported for the test). */
+export function openFixRunsCheck(runs: ReadonlyArray<{ id: string; state: string; createdAt: Date }>, engine: { on: boolean }): { code: 0 | 2; lines: string[] } {
+  if (runs.length === 0) return { code: 0, lines: ['No Fix run is open.', ...(engine.on ? ['The engine is on, so one can start at any moment. Before a rollout: settings --fix-engine off, then this check again.'] : [])] };
+  return {
+    code: 2,
+    lines: [
+      `DO NOT CHANGE THE IMAGE: ${runs.length} Fix ${runs.length === 1 ? 'run is' : 'runs are'} open.`,
+      'An older image does not know that a run holds a download, and can import it over the current file.',
+      ...runs.map((r) => `${r.id}  ${r.createdAt.toISOString()}  ${r.state}`),
+      'End each one first (fix-stop, then the episode-fix mode until fix-show says that it has ended), and run this check again.',
+    ],
+  };
+}
 
 /** `fix-plan` in plain lines (exported for the test). */
 export function formatFixPlan(plan: EpisodeFixPlan): string {
@@ -1254,6 +1277,11 @@ async function main(): Promise<number> {
 
   if (args.command === 'title-check') return titleCheck(args, db);
 
+  if (args.command === 'fix-open') {
+    const { code, lines } = openFixRunsCheck(await listEpisodeFixRuns({ db, openOnly: true, limit: 1000 }), { on: await episodeFixEngineOn(db) });
+    console.log(lines.join('\n'));
+    return code;
+  }
   if (args.command === 'fix-show' && !args.run) {
     const runs = await listEpisodeFixRuns({ db, limit: 20 });
     const on = await episodeFixEngineOn(db);

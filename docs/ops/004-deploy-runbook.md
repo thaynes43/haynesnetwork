@@ -142,6 +142,19 @@ cosign verify ghcr.io/thaynes43/haynesnetwork:vX.Y.Z \
 There is no Flux image-update automation watching GHCR. Rolling a new version = editing the
 tag in the HelmRelease and committing to `haynes-ops`.
 
+**Before anything is merged there: no one-press Fix may be open** (OPS-020, DESIGN-055 D-16). This holds for a new image, an
+older one, and every other change that restarts these pods. An older image does not know that a run holds a download, and can
+import it over the current episode.
+
+```bash
+kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-open
+```
+
+Go on only when it says `No Fix run is open.` and ends with exit code 0. It ends with 2 while a run is open, and lists it: end that run
+first (OPS-020 section 1, step 2). When it adds that the engine is on, turn the engine off, run it again, and turn it on after
+the rollout. An image from before this command answers `unknown command`: use `fix-show` there, which lists the runs. An image
+without `fix-show` has no engine, so nothing can be open.
+
 1. In `haynes-ops`, edit
    `kubernetes/main/apps/frontend/haynesnetwork/app/helmrelease.yaml`: change the single
    `tag:` under `controllers.main.initContainers.migrate.image` (the `&mainImage` anchor) —
