@@ -12,11 +12,19 @@
   what is deployed and accepted.
 - `fix-plan` and `fix-census` in `repair-guide.ts` only read. Treat a plan as a hint: its review found faults in the
   diagnosis and in the spare episodes, and those are fixed on the engine branch.
-- The engine (the Checked Swap) is on `agent/op1562-engine`, off by default. Its first review said not ready for a live
-  episode. Before one: every finding on OP1562 fixed, the disposable Sonarr run repeated, the review repeated, and the
-  owner's yes for a named episode.
+- Live since v0.132.0 to v0.132.2 (2026-12-29): a season Fix and Force Search leave out what is already downloading, two
+  repairs of the same thing cannot both open, Search Missing works through long collections, and a repair of one episode
+  no longer throws away a download another one needs (OP1563, OP1571, OP1572). Nobody has used them yet: not accepted.
+- The engine (the Checked Swap) is draft PR #1123 on `agent/op1562-engine`, off by default. **On hold: do not merge it.**
+  Every web pod runs the migrator at start, so the next ordinary release after a merge would install migration 0119, even
+  with the engine off. Its reviews found nothing serious left. The owner decides twice: install it switched off, then one
+  named episode under supervision with `docs/ops/020-one-press-fix-supervised-run.md` (on that branch).
+- The engine refuses shows tagged `mediarequests` (531 of 1,106): Sonarr sends those to SABnzbd-Fast, which the app
+  cannot read. The tags are the owner's routing and stay as they are.
 - Open for the owner: the names in the top bar (OP1564), DESIGN-055 Q-15 (recycle bin) and Q-16 (a staging show for shows
-  with no spare episode). OP1568 holds the files that may be copies of each other: candidates only, no repair without him.
+  with no spare episode), and whether the janitor should leave a download alone while a Fix waits for it (OP1574). OP1568
+  holds the files that may be copies of each other: candidates only, no repair without him. Next small fix: OP1576, a
+  season Fix counts as done at its first new episode.
 
 ## 2026-12-29: OP1504 a book list request looks for both formats (v0.130.0, live)
 
