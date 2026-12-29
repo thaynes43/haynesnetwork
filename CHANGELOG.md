@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.133.6](https://github.com/thaynes43/haynesnetwork/compare/v0.133.5...v0.133.6) (2026-12-29)
+
+
+### Bug Fixes
+
+* nothing else touches an episode the one-press engine works on, and it lets go in time ([#1131](https://github.com/thaynes43/haynesnetwork/issues/1131)) ([7d3dceb](https://github.com/thaynes43/haynesnetwork/commit/7d3dceb36a3a35e54db5bde76105fdc29a87ecdb))
+
 ## [0.133.5](https://github.com/thaynes43/haynesnetwork/compare/v0.133.4...v0.133.5) (2026-12-29)
 
 
