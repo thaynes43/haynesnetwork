@@ -92,6 +92,9 @@ and the "62% toward text" mix used for some green text reached only 3.5:1. WCAG 
 - **`--color-text-muted-on-tint` is muted text on a colored wash** (gray badges, a chosen ticket category, a selected
   row): `#5c6167` in light, plain muted in dark. One rule in `app.css` and one in `filters.css` list those places and
   swap the token for everything inside them.
+- **A plain link has one default color, `--color-accent-text`**, in every state, instead of the browser's blue and purple.
+  `app.css` sets it with `:where(a[href])`, which any class or context rule outweighs, so links that look like buttons,
+  chips, tabs, cards or nav are unchanged. The test checks it on every surface and in the red, teal and amber boxes.
 - A chip that takes one `--x-tone` for border, wash and text carries an `--x-text` beside it when the tone is green or
   muted gray.
 

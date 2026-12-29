@@ -59,9 +59,10 @@ afterEach(async () => {
 });
 
 describe('the live block', () => {
-  const block = (p: ActionProgressData) =>
+  const block = (p: ActionProgressData, fileKept?: boolean) =>
     render(
       createElement(ActionProgressBlock, {
+        fileKept,
         progress: p,
         pending: false,
         checkFailed: false,
@@ -79,8 +80,15 @@ describe('the live block', () => {
     const href = decodeURIComponent(staffLink()!.getAttribute('href')!.replace(/\+/g, ' '));
     expect(href).toContain(ABOUT.label);
     expect(href).toContain('episode=5');
-    expect(host.textContent).toContain('No release found yet. A repair of this is still open, so it cannot search again.');
-    expect(host.textContent).not.toContain('try again');
+    expect(host.textContent).toContain('No new copy was found. Staff can take it from here.');
+    expect(host.textContent).not.toMatch(/try again|current file/);
+    // The size and shape of the button it stands in for.
+    expect(staffLink()!.className).toBe('btn sm');
+  });
+
+  it('says the current file is still there only when that is known', async () => {
+    await block(HELD, true);
+    expect(host.textContent).toContain('No other copy was found. The current file is still there. Staff can take it from here.');
   });
 
   it('keeps the button where a press works', async () => {
@@ -107,13 +115,15 @@ describe("the title page's row", () => {
     targetSeason: null,
     watchable: true,
   };
-  const row = () =>
+  const onSearchTerminal = vi.fn<() => void>();
+  const onFixTerminal = vi.fn<() => void>();
+  const row = (searched = false) =>
     render(
       createElement(ActionSlot, {
-        fix,
-        liveSearch: null,
-        onSearchTerminal: () => {},
-        onFixTerminal: () => {},
+        fix: searched ? null : fix,
+        liveSearch: searched ? { input: { mediaItemId: ABOUT.mediaItemId, scope: 'episode', targetChildId: 5 }, label: ABOUT.label } : null,
+        onSearchTerminal,
+        onFixTerminal,
         fixButton: createElement('button', null, 'Fix'),
         searchButton: createElement('button', null, 'Force Search'),
         staffAbout: ABOUT,
@@ -127,6 +137,45 @@ describe("the title page's row", () => {
     expect(host.querySelector('.phase-chip')).not.toBeNull();
     expect(staffLink()!.textContent).toBe('Ask staff');
     expect(staffLink()!.closest('.action-slot')).not.toBeNull();
+    expect(staffLink()!.className).toBe('btn sm');
+  });
+
+  it('a search that ends while a season fix holds the episode keeps its status', async () => {
+    onSearchTerminal.mockClear();
+    onFixTerminal.mockClear();
+    progress = HELD;
+    await row(true);
+    expect(onSearchTerminal).not.toHaveBeenCalled();
+    expect(onFixTerminal).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('.phase-chip')!.textContent).toContain('Nothing found');
+    expect(staffLink()!.textContent).toBe('Ask staff');
+    expect(buttons()).toEqual([]);
+    // The season fix ends and the title is read again: the search lets go, so the buttons can come back.
+    progress = FREE;
+    await act(async () => {
+      void client.invalidateQueries();
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(onSearchTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it('a second search is not dropped for the first one’s end, which is still in memory', async () => {
+    progress = FREE;
+    await row(true);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    onSearchTerminal.mockClear();
+    progress = { phase: 'searching' };
+    await row(true);
+    expect(onSearchTerminal).not.toHaveBeenCalled();
+    expect(host.querySelector('.phase-chip')!.textContent).toContain('Searching');
+  });
+
+  it('a search that ends with nothing holding the episode lets go at once', async () => {
+    onSearchTerminal.mockClear();
+    progress = FREE;
+    await row(true);
+    expect(onSearchTerminal).toHaveBeenCalledTimes(1);
   });
 
   it('keeps Force Search where a press works', async () => {

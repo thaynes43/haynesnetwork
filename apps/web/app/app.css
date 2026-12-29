@@ -54,6 +54,19 @@ body {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
+/* A link with no style of its own (DESIGN-006 D-04): one text-safe color in every state, instead of the browser's blue
+   and purple. `:where()` adds no weight, so any class or context rule below still decides: buttons, chips, tabs, cards
+   and nav keep their looks. Keyboard focus is the ring above. */
+:where(a[href]) {
+  color: var(--color-accent-text);
+}
+:where(a[href]:not([class])) {
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+:where(a[href]:not([class]):hover) {
+  text-decoration-thickness: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -3362,12 +3375,18 @@ input[aria-invalid='true'] {
   flex-direction: column;
   gap: 10px;
 }
+/* One body size for the whole outcome, the live block's sentence included. */
+.fix-done p,
 .fix-done__lead {
   margin: 0;
   font-size: 14px;
 }
-.fix-done p {
-  margin: 0;
+/* The box carries the tone. Its text stays at full contrast: amber and teal are too faint in light (DESIGN-006 D-04). */
+.fix-done .status-note {
+  color: var(--color-text);
+}
+.fix-done .status-note a {
+  white-space: nowrap;
 }
 /* The pre-chosen target line in the Fix dialog (per-episode / per-album entry). */
 .fix-target {
@@ -4148,9 +4167,21 @@ input[aria-invalid='true'] {
   font-size: 13px;
 }
 .action-progress__retry {
-  min-height: 30px; /* reserved — the retry button fills in on the never-stuck terminals */
+  min-height: 32px; /* reserved — the retry button fills in on the never-stuck terminals */
   display: flex;
   align-items: center;
+}
+/* "Ask staff" stands in for the small button, so it looks like one. */
+.action-progress__retry a.btn,
+.action-slot a.btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+@media (max-width: 480px) {
+  .action-progress__copy {
+    min-height: 3.9em; /* three lines there */
+  }
 }
 
 /* Per-child roll-up (season fix / artist search) — a deliberate in-place expansion

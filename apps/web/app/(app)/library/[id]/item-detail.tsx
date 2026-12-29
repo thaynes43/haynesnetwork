@@ -163,7 +163,11 @@ export function ActionSlot({
         ? { kind: 'fix', fixRequestId: fix.id }
         : null;
   const live = useActionProgress(source, {
-    onTerminal: liveSearch !== null ? onSearchTerminal : onFixTerminal,
+    // A search that ended while an open request still holds this keeps its row, which is where "Ask staff" is.
+    onTerminal: (_phase, progress) => {
+      if (liveSearch !== null && !progress.askStaff) onSearchTerminal();
+      else onFixTerminal();
+    },
   });
   const phase = live.progress?.phase ?? null;
 
@@ -437,6 +441,8 @@ export function ItemDetail({
     void utils.ledger.events.invalidate();
     void utils.ledger.children.invalidate({ mediaItemId });
     void utils.fix.myFixes.invalidate();
+    // A row an open request held lets go once that request is closed.
+    void utils.fix.searchProgress.invalidate({ mediaItemId });
     // DESIGN-055 D-05 — a re-map moves files, so the Title Check flags and the season's re-map view are re-read.
     void utils.fix.titleFlags.invalidate({ mediaItemId });
     void utils.fix.remapSeason.invalidate();
@@ -570,7 +576,7 @@ export function ItemDetail({
                 const flag = scope === 'episode' ? flagByEpisode.get(child.arrChildId) : undefined;
                 setAction({
                   mode: 'fix',
-                  target: { scope, childId: child.arrChildId, label: child.label },
+                  target: { scope, childId: child.arrChildId, label: child.label, hasFile: child.hasFile },
                   reason: flag ? 'wrong_content' : null,
                 });
               }}
@@ -1149,6 +1155,7 @@ export function ItemDetail({
         item={{ id: item.id, arrKind: item.arrKind, title: item.title }}
         target={action?.mode === 'fix' ? action.target : null}
         onSubmitted={refresh}
+        onSearched={registerSearch}
         play={item.play}
         initialReason={action?.mode === 'fix' ? (action.reason ?? null) : null}
         intro={action?.mode === 'fix' && action.intro ? <GuideIntro text={action.intro} /> : undefined}

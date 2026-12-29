@@ -87,11 +87,12 @@ export interface UseActionProgressResult {
 /**
  * Poll the progress source. `source: null` disables entirely (no query, no poll).
  * `onTerminal` fires once per terminal transition (refresh hooks — e.g. re-arming
- * the Fix button state on the item).
+ * the Fix button state on the item), and again when an ended action stops, or starts,
+ * being held by an open request (`askStaff`).
  */
 export function useActionProgress(
   source: ProgressSource | null,
-  opts?: { slowMs?: number; onTerminal?: (phase: string) => void },
+  opts?: { slowMs?: number; onTerminal?: (phase: string, progress: ActionProgressData) => void },
 ): UseActionProgressResult {
   const slowMs = opts?.slowMs ?? SLOW_POLL_MS;
 
@@ -138,17 +139,26 @@ export function useActionProgress(
   const progress = (active?.data as ActionProgressData | undefined) ?? null;
 
   // Fire onTerminal once per ENTRY into a terminal phase — a later non-terminal
-  // observation (e.g. a retry re-opened the window) re-arms it.
-  const wasTerminal = useRef(false);
+  // observation (e.g. a retry re-opened the window) re-arms it. An answer that is being
+  // read again is not acted on: after "Search again" it can still be the last search's end.
+  const firedFor = useRef<'free' | 'held' | null>(null);
   const onTerminal = opts?.onTerminal;
-  const phase = progress?.phase ?? null;
-  const settled = phase !== null && isTerminalActionPhase(phase) && !progress?.awaitingSync;
+  const ended =
+    progress === null || !isTerminalActionPhase(progress.phase) || progress.awaitingSync
+      ? null
+      : progress.askStaff
+        ? 'held'
+        : 'free';
+  const reading = active?.isFetching ?? false;
   useEffect(() => {
-    if (phase === null) return;
-    const enteringTerminal = settled && !wasTerminal.current;
-    wasTerminal.current = settled;
-    if (enteringTerminal) onTerminal?.(phase);
-  }, [phase, settled, onTerminal]);
+    if (progress === null || ended === null) {
+      firedFor.current = null;
+      return;
+    }
+    if (reading || firedFor.current === ended) return;
+    firedFor.current = ended;
+    onTerminal?.(progress.phase, progress);
+  }, [progress, ended, reading, onTerminal]);
 
   return {
     progress,
@@ -240,6 +250,7 @@ export function AskStaffAboutHeld({ about, progress }: { about: StaffAbout; prog
   const text = heldTicketText({ targetLabel: about.label, status: progress.label ?? ACTION_PHASE_LABELS[progress.phase] ?? null });
   return (
     <Link
+      className="btn sm"
       href={ticketComposeHref({
         mediaItemId: about.mediaItemId,
         episodeId: about.episodeId,
@@ -261,6 +272,8 @@ export interface ActionProgressBlockProps extends UseActionProgressResult {
   retryPending?: boolean;
   /** Who the "Ask staff" ticket is about, shown in the retry's place when only staff can move it on. */
   staffAbout?: StaffAbout;
+  /** The target had a file and this action did not remove it, so an empty end can say it is still there. */
+  fileKept?: boolean;
 }
 
 /**
@@ -278,6 +291,7 @@ export function ActionProgressBlock({
   retryLabel = 'Search again',
   retryPending = false,
   staffAbout,
+  fileKept,
 }: ActionProgressBlockProps) {
   const phase = progress?.phase ?? null;
   const terminal = phase !== null && isTerminalActionPhase(phase);
@@ -311,6 +325,7 @@ export function ActionProgressBlock({
                   etaSeconds: progress.etaSeconds,
                   message: progress.message,
                   held: progress.askStaff,
+                  fileKept,
                 })}
       </p>
       {/* The retry slot is ALWAYS rendered (reserved height) — it fills in on the

@@ -28,7 +28,7 @@ import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { ConsumeLink } from '@hnet/ui';
 import { trpc, type RouterOutputs } from '@/lib/trpc-client';
 import { ticketComposeHref } from '@/lib/ticket-compose-link';
-import { appCodeOf, canTryAgain, describeGuideError, downloadStopped } from '@/lib/app-error';
+import { appCodeOf, canTryAgain, copyInQueue, describeGuideError } from '@/lib/app-error';
 import type { FoundDownload } from '@/lib/force-search-guide';
 import {
   FIX_REASON_LABELS,
@@ -75,7 +75,7 @@ import {
   type SearchProgressInput,
 } from '@/components/action-progress';
 import { EpisodeRemap } from './episode-remap';
-import { AskStaffAboutDownload, FoundInQueue } from './queued-download';
+import { AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue } from './queued-download';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
 export type { GuideRemedies };
@@ -105,6 +105,8 @@ export interface RepairGuideProps {
   remedies: GuideRemedies;
   knownIssueServers: readonly string[];
   onSubmitted: () => void;
+  /** "Search again" started a search: the title page follows it too, and refreshes. */
+  onSearched: (search: { input: SearchProgressInput; label: string }) => void;
   /** DESIGN-055 D-10 (PLAN-077 P3) — opened from a Seerr report: the reason its type points at, preselected. */
   initialReason?: FixReasonName | null;
   /** D-11 — a short note above the guide's steps when it opened from a Seerr report. */
@@ -130,6 +132,8 @@ interface DoneState {
   grabBlocked?: boolean;
   fileRemoved?: boolean;
   mayFindOldRelease?: boolean;
+  /** The target had a file and this Fix did not remove it. */
+  fileKept: boolean;
 }
 
 type AudioPreview = RouterOutputs['fix']['audioPreference'];
@@ -211,6 +215,7 @@ export function RepairGuide({
   remedies,
   knownIssueServers,
   onSubmitted,
+  onSearched,
   initialReason = null,
   intro,
   remapOn = false,
@@ -254,11 +259,12 @@ export function RepairGuide({
     { mediaItemId: item.id },
     { enabled: open && step === 'pick' },
   );
-  const pickedLabel = (children.data ?? []).find((c) => c.arrChildId === pickedChild)?.label ?? '';
+  const picked = (children.data ?? []).find((c) => c.arrChildId === pickedChild);
   const effectiveTarget: ActionTarget | null =
     target ??
-    (isTv && pickedChild !== '' ? { scope: 'episode', childId: pickedChild, label: pickedLabel } : null);
+    (isTv && pickedChild !== '' ? { scope: 'episode', childId: pickedChild, label: picked?.label ?? '', hasFile: picked?.hasFile } : null);
   const scopeInput = targetToInput(effectiveTarget);
+  const targetHasFile = effectiveTarget?.hasFile === true;
   const isSeason = effectiveTarget?.scope === 'season';
   const isEpisode = effectiveTarget?.scope === 'episode';
   const titleFlags = trpc.fix.titleFlags.useQuery(
@@ -332,7 +338,7 @@ export function RepairGuide({
   const utils = trpc.useUtils();
   const create = trpc.fix.create.useMutation({
     onError: (err) => {
-      setError(describeGuideError(err));
+      setError(copyInQueue(err) ? null : describeGuideError(err));
       if (appCodeOf(err) === 'FIX_PLAN_CHANGED') {
         setAcks(new Set());
         void utils.fix.preview.invalidate();
@@ -348,6 +354,7 @@ export function RepairGuide({
         grabBlocked: result.grabBlocked,
         fileRemoved: result.fileRemoved,
         mayFindOldRelease: result.mayFindOldRelease,
+        fileKept: result.fileRemoved === false && targetHasFile,
         searchInput: {
           mediaItemId: variables.mediaItemId,
           scope: variables.scope,
@@ -371,7 +378,7 @@ export function RepairGuide({
       }
       setRetried(true);
       void utils.fix.searchProgress.invalidate();
-      onSubmitted();
+      if (done !== null) onSearched({ input: done.searchInput, label: done.targetLabel ?? item.title });
     },
   });
   /** A copy was found but its download has stopped: the way on is staff (DESIGN-005 D-15). */
@@ -462,6 +469,9 @@ export function RepairGuide({
     });
   }
 
+  // A copy is already in the queue, found by the preview or by the press itself: the outcome takes the step's place.
+  const refused =
+    [create.error, step === 'preview' && !preview.isFetching ? preview.error : null].find((e) => copyInQueue(e) !== null) ?? null;
   const plan: GuidePlan | null = preview.data?.plan ?? null;
   const goneLines = useMemo(() => goneLinesFor(plan), [plan]);
   const refusal = refusalFor(plan, remedies);
@@ -1033,10 +1043,7 @@ export function RepairGuide({
               </p>
             ) : preview.error && !canTryAgain(preview.error) ? (
               <>
-                <p role="status">
-                  {describeGuideError(preview.error)}
-                  {downloadStopped(preview.error) ? <> {askStaffStopped}.</> : null}
-                </p>
+                <p role="status">{describeGuideError(preview.error)}</p>
                 <div className="form-actions">
                   <button type="button" className="btn primary" onClick={close}>
                     Done
@@ -1192,6 +1199,7 @@ export function RepairGuide({
                       onRetry={() => retrySearch.mutate({ ...done.searchInput })}
                       retryLabel="Search again"
                       retryPending={retrySearch.isPending}
+                      fileKept={done.fileKept}
                       staffAbout={{
                         mediaItemId: item.id,
                         episodeId: item.arrKind === 'sonarr' ? (done.searchInput.targetChildId ?? null) : null,
@@ -1224,16 +1232,19 @@ export function RepairGuide({
       className="modal--guide"
       banner={
         error ? (
-          <p className="alert">
-            {error}
-            {downloadStopped(create.error) && error === describeGuideError(create.error) ? <> {askStaffStopped}.</> : null}
-          </p>
+          <p className="alert">{error}</p>
         ) : null
       }
     >
       <div className="repair-guide">
-        {intro && done === null ? intro : null}
-        {body}
+        {intro && done === null && refused === null ? intro : null}
+        <FixRefusedOutcome
+          refusal={copyInQueue(refused)}
+          message={describeGuideError(refused)}
+          askStaff={askStaffStopped}
+          onDone={close}
+        />
+        {refused === null ? body : null}
       </div>
     </Modal>
   );

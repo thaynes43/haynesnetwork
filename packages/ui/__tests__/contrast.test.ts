@@ -205,3 +205,64 @@ describe('muted text on a wash', () => {
     expect(washed.filter((n) => !swapped.has(n))).toEqual([]);
   });
 });
+
+// A link with no style of its own takes the browser's blue, which is nearly unreadable in the dark theme. app.css gives
+// every link one color from the tokens; `:where()` keeps it weaker than any class, so a button or a chip is unchanged.
+function linkDefault(css: string): string | null {
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if ((selector ?? '').trim() !== ':where(a[href])') continue;
+    return /(?:^|[;\s])color:\s*var\((--[\w-]+)\)/.exec(body ?? '')?.[1] ?? null;
+  }
+  return null;
+}
+/** The boxes a sentence with a link sits in: a failure, a note, a warning (app.css `.alert` and `.status-note`). */
+const BOXES: ReadonlyArray<readonly [string, string]> = [
+  ['.alert', '--color-danger'],
+  ['.status-note', '--color-info'],
+  ['.status-note--warn', '--color-warning'],
+];
+function washPercent(css: string, box: string, tone: string): number {
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if ((selector ?? '').trim() !== box) continue;
+    const pct = new RegExp(
+      `background:\\s*color-mix\\(in srgb, var\\(${tone}\\) (\\d+)%, transparent\\)`,
+    ).exec(body ?? '');
+    if (pct) return Number(pct[1]);
+  }
+  throw new Error(`${box} has no ${tone} wash in app.css`);
+}
+
+describe('plain links', () => {
+  const css = readCss(APP_CSS);
+
+  it('have one default color, for unvisited, visited and hovered links alike', () => {
+    expect(linkDefault(css)).toBe('--color-accent-text');
+    // No state brings a color of its own back.
+    expect(css).not.toMatch(
+      /(?:^|\})\s*(?::where\()?a(?:\[href\])?:(?:link|visited|hover|active)[^{]*\{[^}]*[;{\s]color:/,
+    );
+  });
+
+  it('the check above fails when the default is missing', () => {
+    const without = css.replace(/:where\(a\[href\]\)\s*\{[^}]*\}/, '');
+    expect(without).not.toBe(css);
+    expect(linkDefault(without)).toBeNull();
+  });
+
+  describe.each(THEMES.map((t) => [t] as const))('%s', (theme) => {
+    const token = tokenReader(theme);
+    const link = () => {
+      const name = linkDefault(css);
+      if (name === null) throw new Error('app.css gives plain links no color');
+      return token(name);
+    };
+
+    it.each(SURFACES)('are at least 4.5:1 on %s, and in every box on it', (surface) => {
+      expect(contrast(link(), token(surface))).toBeGreaterThanOrEqual(AA_TEXT);
+      for (const [box, tone] of BOXES) {
+        const back = tinted(token(tone), token(surface), washPercent(css, box, tone));
+        expect(contrast(link(), back), box).toBeGreaterThanOrEqual(AA_TEXT);
+      }
+    });
+  });
+});

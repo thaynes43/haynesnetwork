@@ -17,7 +17,7 @@ export interface ActionTarget {
   childId?: number;
   /** Sonarr season number — for 'season'. */
   seasonNumber?: number;
-  /** One episode: it has a file on disk (never sent; "See every release" is for a missing episode). */
+  /** One episode: it has a file on disk (never sent; "See every release" is for a missing episode, and an empty end says the file is still there). */
   hasFile?: boolean;
 }
 
@@ -277,8 +277,10 @@ export function actionPhaseCopy(input: {
   progressPct?: number;
   etaSeconds?: number;
   message?: string;
-  /** The request is still open, so nothing can be tried again yet. */
+  /** A repair of this is still open, so nothing can be tried again from the app. */
   held?: boolean;
+  /** The file it had is known to be there still: it had one, and this action removed nothing. */
+  fileKept?: boolean;
 }): string {
   const manager = ARR_MANAGER_NAMES[input.kind] ?? 'the manager';
   switch (input.phase) {
@@ -302,7 +304,7 @@ export function actionPhaseCopy(input: {
       return 'Done. The new copy is in.';
     case 'nothing_found':
       return input.held
-        ? 'No release found yet. A repair of this is still open, so it cannot search again.'
+        ? `${input.fileKept ? 'No other copy was found. The current file is still there.' : 'No new copy was found.'} Staff can take it from here.`
         : 'No release found yet. You can try again later.';
     case 'stalled':
       return input.message

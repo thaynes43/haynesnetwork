@@ -3,7 +3,7 @@
 // DESIGN-055 D-07 (OP1559) — a download a Force Search press found already in the queue: what it is and how far along it
 // is, or that it has stopped and staff can help. Shown by Force Search's own step, and by "Search again" on a finished
 // Fix or Force Search, which then searches nothing and follows that download instead.
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { ProgressMeter } from '@hnet/ui';
@@ -60,6 +60,48 @@ export function AskStaffAboutDownload({
     >
       Ask staff
     </Link>
+  );
+}
+
+/**
+ * DESIGN-005 D-15 — a Fix refused because a copy is already in the queue: what is true, with "Done" in place of the form.
+ * It is information, or a warning when that download has stopped, never an error. Rendered with the dialog and empty until
+ * then, so the live region exists before its text does and a screen reader says it.
+ */
+export function FixRefusedOutcome({
+  refusal,
+  message,
+  askStaff,
+  onDone,
+}: {
+  refusal: 'on_its_way' | 'download_stopped' | null;
+  message: string;
+  askStaff: ReactNode;
+  onDone: () => void;
+}) {
+  const done = useRef<HTMLButtonElement>(null);
+  // The pressed button is gone with its form, so focus moves to the one that is left.
+  useEffect(() => {
+    if (refusal !== null) done.current?.focus();
+  }, [refusal]);
+  return (
+    <div className={refusal !== null ? 'fix-done' : undefined}>
+      <div role="status" data-testid="fix-outcome">
+        {refusal !== null ? (
+          <p className={`status-note${refusal === 'download_stopped' ? ' status-note--warn' : ''}`}>
+            {message}
+            {refusal === 'download_stopped' ? <> {askStaff}.</> : null}
+          </p>
+        ) : null}
+      </div>
+      {refusal !== null ? (
+        <div className="form-actions">
+          <button ref={done} type="button" className="btn primary" onClick={onDone}>
+            Done
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
