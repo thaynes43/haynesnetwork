@@ -132,7 +132,7 @@ interface DoneState {
   searchInput: SearchProgressInput;
   /** DESIGN-055 D-08 rule 4 — the Language Replace's grab (null: it fell back to a search). */
   grabbedRelease?: string | null;
-  /** What was done before the search (absent on a season Fix). */
+  /** What was done before the search. */
   grabBlocked?: boolean;
   fileRemoved?: boolean;
   mayFindOldRelease?: boolean;
@@ -1526,6 +1526,9 @@ function PlanView({
             ))}
           </ul>
         </section>
+      ) : null}
+      {plan.actionable && plan.marks.length + plan.deletes.length === 0 ? (
+        <p>Only the missing episodes are searched for, because every episode here already has a new copy found.</p>
       ) : null}
       {plan.leftOut.length > 0 ? (
         <section className="repair-guide__group">

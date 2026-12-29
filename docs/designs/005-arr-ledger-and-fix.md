@@ -522,6 +522,9 @@ are blocked. The refusal says that a fix that covers this, or part of it, is ope
 - *The episode's season* comes from the live episode list the server reads while it plans (`episodeSeasons`), never from
   the client. When that list cannot be read the Fix fails before anything is written. When it does not hold the episode,
   the episode counts as covered, so the Fix is refused.
+- *A left-out episode is not covered* (D-15 below). A season Fix records what it left out as it acts; from then on it does
+  not hold those episodes, so Fix works on one once its copy is in. Until then the Fix holds the whole season. The other
+  way round, an open Fix on an episode does not hold up a season Fix that leaves that episode out.
 - *Two people at once.* The requester lock does not order two people, so `createFixRequest` takes a second
   `pg_advisory_xact_lock` per title (`fix_titles`, media item id), always straight after the requester lock, and nothing
   else takes it. A caller that holds the title lock waits for no other advisory lock, so no two can wait for each other.
@@ -784,22 +787,27 @@ record. Season, movie and music Fixes still use the latest grab, and movie and m
 
 **A season Fix leaves out an episode whose new copy was already found (2026-12-29, OP1563).** With the guards on or off:
 
-1. **The queue is read first, and again right before the row is written.** An episode with a copy on its way or stopped
-   (rule 1 above; a failed or import-blocked download does not count) is **left out**: its file is not deleted, its
-   download is not marked and it is not searched. An episode that shares its file is left out with it. When the queue
-   cannot be read, nothing is written.
+1. **The queue is read first, and again right before the row is written**, every page of it. The downloads to mark are
+   resolved before that last read, so a copy grabbed after it is never the one marked. An episode with a copy on its way
+   or stopped (rule 1 above; a failed or import-blocked download does not count) is **left out**: its file is not
+   deleted, its download is not marked and it is not searched. An episode that shares its file is left out with it. When the queue
+   cannot be read, nothing is written. A copy whose record names no episode may hold any episode of its season, or of the
+   show when it names no season either. Which episodes to leave out cannot be told then, so nothing is written
+   (`on_its_way` or `download_stopped`). An episode's own Fix does not look at such a record.
 2. **A copy that turns up while the Fix is planned** is left out as well. If the person had confirmed a preview, the Fix
    refuses instead (`FIX_PLAN_CHANGED`), so nothing happens that was not shown.
-3. **A download that was also grabbed for a left-out episode is not marked.** A mark fails the whole download, and with
-   Redownload Failed on Sonarr then searches every episode it was grabbed for (D-25). With the season guard on, its other
-   episodes are held back for an episode Fix; with it off they are searched and their pack is not blocked.
+3. **A pack is left alone for a left-out episode in two cases only:** it is itself the queued or stopped download, or
+   Sonarr's Redownload Failed would search after the mark, which covers every episode the pack was grabbed for (D-25).
+   Any other old pack is marked as usual. With the season guard on, the other episodes of a pack left alone are held back
+   for an episode Fix; with it off they are searched and their pack is not blocked.
 4. **The rest is searched by id.** `SeasonSearch` would search the left-out episodes too, so the Fix sends
    `EpisodeSearch` for the season's other episodes that have a file or are monitored. With nothing left out it is
-   `SeasonSearch`, as before.
+   `SeasonSearch`, as before. When every episode on disk has a copy, a Fix of the whole season searches the missing ones
+   and marks nothing.
 5. **It refuses only when nothing is left**: `FIX_REFUSED` with `on_its_way` or `download_stopped` when every episode it
-   would fix has a copy, and `nothing_safe` when all that is left came in such a pack.
-6. The preview (`leftOut`) and the result (`leftOut`, `packKept`) name the episodes, and each stopped one offers "Ask
-   staff". The audit trail has a `left_out` step.
+   would fix has a copy, or when all that is left came in a pack left alone. The second names the episode with the copy.
+6. The result says what was done (`grabBlocked`, `fileRemoved`), and the preview (`leftOut`) and the result (`leftOut`,
+   `packKept`) name the episodes, and each stopped one offers "Ask staff". The audit trail has a `left_out` step.
 
 **Force Search on a season or a show is unchanged:** it sends `SeasonSearch` or `SeriesSearch` without reading the queue,
 so an episode with a copy on its way is searched again. It deletes and marks nothing.

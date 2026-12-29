@@ -387,6 +387,11 @@ describe('OP1563: what a season Fix leaves out', () => {
     );
   });
 
+  it('names the button for a season where only missing episodes are left to search', () => {
+    expect(confirmLabelFor(seasonPlan(0, true))).toBe('Search for the missing episodes');
+    expect(refusalFor(seasonPlan(0, true), ON)).toBeNull();
+  });
+
   it('says when a pack was searched past without being blocked', () => {
     expect(packKeptText(undefined)).toBeNull();
     expect(packKeptText(['S01E01', 'S01E03'])).toBe(

@@ -1400,10 +1400,11 @@ is not offered for blocking again; replacing just this episode's file still is. 
 
 **Amended 2026-12-29 (OP1563), decisions 5 and 7.** A season's plan reads the queue first and leaves out every episode
 with a new copy on its way or stopped (DESIGN-005 D-15 has the rules). The preview lists them under "Left alone: a new
-copy was already found", with "Ask staff" on each stopped one, and the last step repeats it. A pack that was also grabbed
-for such an episode is held back like one that holds an episode marked fine, with its own reason. When every chosen episode
-has a copy the guide shows the same note or warning as an episode Fix, with "Done". Leaving episodes out changes the
-plan's digest. "A Fix already open on the grain" (decision 7) now includes a Fix of another scope that covers the same
+copy was already found", with "Ask staff" on each stopped one, and the last step repeats it. A pack is held back
+for such an episode only when it is the queued download itself, or when Redownload Failed would search for the episode
+again; the guide gives that reason. When every episode on disk has a copy, a Fix of the whole season offers "Search for the
+missing episodes". With none missing, or when only episodes with a copy were chosen, the guide shows the same note or
+warning as an episode Fix, with "Done". Leaving episodes out changes the plan's digest. "A Fix already open on the grain" (decision 7) now includes a Fix of another scope that covers the same
 episode (DESIGN-005 D-09).
 
 ### D-10 The Seerr Issue mirror, its surfaces and its writes (ADR-111)

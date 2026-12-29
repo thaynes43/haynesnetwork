@@ -112,7 +112,7 @@ interface DoneState {
   fixRequestId: string;
   pathTaken: string;
   targetLabel: string | null;
-  /** What was done before the search (absent on a season Fix). */
+  /** What was done before the search. */
   grabBlocked?: boolean;
   fileRemoved?: boolean;
   /** DESIGN-005 D-15 (OP1563) — a season Fix's episodes with a new copy already found, and any pack left unblocked. */

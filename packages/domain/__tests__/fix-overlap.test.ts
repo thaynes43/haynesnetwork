@@ -4,7 +4,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { fixRequests } from '@hnet/db/schema';
-import { FixAlreadyOpenError, createFixRequest, upsertMediaItemsBatch, type CreateFixRequestInput } from '../src/index';
+import { FixAlreadyOpenError, createFixRequest, recordFixAction, upsertMediaItemsBatch, type CreateFixRequestInput } from '../src/index';
 import { bootMigratedDb, createUser, type TestDb } from './helpers';
 
 /** The live episode list: episodes 101 and 102 are in Season 1, 201 in Season 2. */
@@ -97,6 +97,24 @@ describe('open file Fixes that overlap', () => {
     await t.db.update(fixRequests).set({ status: 'closed_manually' });
     await episodeFix(101, { reason: 'missing_subtitles' });
     await seasonFix(1);
+  });
+
+  it('stops holding the episodes a season Fix left out once it has recorded them, and holds all of them until then', async () => {
+    const { fixRequestId } = await seasonFix(1);
+    await refused(episodeFix(101), COVERED);
+    const leftOut = [{ episodeId: 101, label: 'S01E01', state: 'on_its_way' }];
+    await recordFixAction({
+      db: t.db, fixRequestId, transition: 'actioned', pathTaken: 'blocklist_search',
+      actions: [{ step: 'left_out', at: new Date().toISOString(), ok: true, episodes: leftOut }],
+    });
+    await refused(episodeFix(102), COVERED);
+    await episodeFix(101);
+  });
+
+  it('lets a season Fix that leaves an episode out start beside that episode’s own Fix', async () => {
+    await episodeFix(101);
+    await refused(seasonFix(1, { leftOutEpisodeIds: [102] }), PART);
+    await seasonFix(1, { leftOutEpisodeIds: [101] });
   });
 
   it("refuses when it was not told the episode's season, and never guesses", async () => {

@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm';
 import * as schema from '@hnet/db/schema';
 import {
   allRemediesOff,
+  closeFixManually,
   completeFixRequests,
   createFixRequest,
   ingestLedgerEvents,
@@ -26,17 +27,22 @@ afterAll(async () => {
 const GUARDS_ON = { ...allRemediesOff(), replacement_preview: true, season_guard: true } as const;
 let nextSeries = 96_000;
 
-type Queued = { episode: number; status?: string; state?: string; tracked?: string };
+const closeFix = async (fixRequestId: string) =>
+  closeFixManually({ db: tdb.db, fixRequestId, actorId: (await createUser(tdb.db)).id, actorIsAdmin: true });
+
+/** `episode: null` is a record that names no episode; `download` defaults to one of its own. */
+type Queued = { episode: number | null; season?: number | null; download?: string; status?: string; state?: string; tracked?: string };
 
 /**
  * Season 1: E1 to E3 on disk, E4 and E5 missing (E5 is not monitored). `grabs` maps an episode to its downloads, oldest
- * first; `files` lets two episodes share one file. E1 of Season 2 is there to prove it is never touched.
+ * first; `files` lets two episodes share one file; `redownload` is Sonarr's own Redownload Failed. E1 of Season 2 is there to prove it is never touched.
  */
 async function season(input: {
   grabs?: Record<number, string[]>;
   queue?: () => Queued[];
   queueStatus?: number;
   files?: Record<number, number>;
+  redownload?: boolean;
   routes?: ArrStubRoute[];
 } = {}) {
   const series = (nextSeries += 100);
@@ -60,15 +66,18 @@ async function season(input: {
     {
       path: '/api/v3/queue',
       status: input.queueStatus ?? 200,
-      body: () =>
-        historyPage(
-          queue().map((q, i) => ({
-            id: i + 1, seriesId: series, episodeId: id(q.episode), seasonNumber: 1, downloadId: `queued-${q.episode}`,
+      body: (url: URL) => {
+        const all = queue().map((q, i) => ({
+            id: i + 1, seriesId: series, episodeId: q.episode === null ? null : id(q.episode),
+            seasonNumber: q.season === undefined ? 1 : q.season, downloadId: q.download ?? `queued-${q.episode}`,
             title: 'Show.S01.NEW', status: q.status ?? 'downloading', trackedDownloadState: q.state ?? 'downloading',
             trackedDownloadStatus: q.tracked ?? 'ok', size: 100, sizeleft: 40,
-          })),
-        ),
+        }));
+        const [page, size] = [Number(url.searchParams.get('page')), Number(url.searchParams.get('pageSize'))];
+        return { ...historyPage(all.slice((page - 1) * size, page * size)), page, totalRecords: all.length };
+      },
     },
+    { path: '/api/v3/config/downloadclient', body: { autoRedownloadFailed: input.redownload ?? false, autoRedownloadFailedFromInteractiveSearch: true } },
     { path: '/api/v3/history/series', body: history },
     {
       path: '/api/v3/history',
@@ -140,7 +149,7 @@ describe.each([
       expect.objectContaining({ step: 'left_out', episodes: [{ episodeId: t.id(2), label: 'S01E02 · Episode 2', state }] }),
     );
     if (guards === 'on') {
-      await tdb.db.update(schema.fixRequests).set({ status: 'closed_manually' }).where(eq(schema.fixRequests.id, row!.id));
+      await closeFix(row!.id);
       expect((await t.api.fix.preview(t.target)).plan).toMatchObject({ leftOut: [{ episodeId: t.id(2), state }], wholeSeason: false });
     }
   });
@@ -163,14 +172,26 @@ describe.each([
     expect(result.leftOut?.map((e) => e.episodeId)).toEqual([t.id(4)]);
   });
 
-  it("does not mark a pack that also holds that episode, since the media manager may then search for it again", async () => {
-    const t = await season({ grabs: { 1: ['pack'], 2: ['pack', 'queued-2'], 3: ['c'] }, queue: () => [{ episode: 2 }] });
+  it('marks an old pack that also held that episode, when nothing would search for it again', async () => {
+    const t = await season({ grabs: { 1: ['pack'], 2: ['pack', 'queued-2'], 3: ['pack'] }, queue: () => [{ episode: 2 }] });
+    const result = await t.fix();
+    expect(t.marked()).toEqual([t.grab('pack')]);
+    expect(t.searched()).toEqual([{ name: 'EpisodeSearch', episodeIds: [t.id(1), t.id(3), t.id(4)] }]);
+    expect(result.packKept).toBeUndefined();
+    expect(result.leftOut?.map((e) => e.episodeId)).toEqual([t.id(2)]);
+  });
+
+  it.each([
+    { why: 'it is the download in the queue', redownload: false, grabs: { 1: ['pack'], 2: ['pack'], 3: ['c'] }, download: 'pack' },
+    { why: 'the media manager would search for that episode again', redownload: true, grabs: { 1: ['pack'], 2: ['pack', 'queued-2'], 3: ['c'] }, download: undefined },
+  ])('does not mark a pack when $why', async ({ redownload, grabs, download }) => {
+    const t = await season({ redownload, grabs, queue: () => [{ episode: 2, download }] });
     const result = await t.fix();
     expect(t.marked()).toEqual([t.grab('c')]);
     expect(t.searched()).not.toContainEqual(expect.objectContaining({ episodeIds: expect.arrayContaining([t.id(2)]) }));
     if (guards === 'on') {
       const [row] = await t.fixes();
-      await tdb.db.update(schema.fixRequests).set({ status: 'closed_manually' }).where(eq(schema.fixRequests.id, row!.id));
+      await closeFix(row!.id);
       expect((await t.api.fix.preview(t.target)).plan).toMatchObject({
         heldBack: [{ chosen: [{ episodeId: t.id(1) }], others: [{ episodeId: t.id(2) }], copyFound: true }],
       });
@@ -183,7 +204,7 @@ describe.each([
     { queued: {}, message: ON_ITS_WAY, refusal: 'on_its_way' },
     { queued: { status: 'warning' }, message: STOPPED, refusal: 'download_stopped' },
   ])('refuses with $refusal when no episode is left, and writes nothing', async ({ queued, message, refusal }) => {
-    const t = await season({ grabs: SOLO, queue: () => [{ episode: 1 }, { episode: 2 }, { episode: 3, ...queued }] });
+    const t = await season({ grabs: SOLO, queue: () => [{ episode: 1 }, { episode: 2 }, { episode: 3, ...queued }, { episode: 4 }] });
     const err = await t.fix().catch((e: unknown) => e);
     expect(wireShape(err, 'fix.create')).toMatchObject({ message, data: { appCode: 'FIX_REFUSED', refusal } });
     if (guards === 'on') {
@@ -194,11 +215,89 @@ describe.each([
     expect([t.marked(), t.deleted(), t.searched(), await t.fixes()]).toEqual([[], [], [], []]);
   });
 
-  it('refuses when every download left also holds that episode, and writes nothing', async () => {
-    const t = await season({ grabs: { 1: ['pack'], 2: ['pack', 'queued-2'], 3: ['pack'] }, queue: () => [{ episode: 2 }] });
-    const err = await t.fix().catch((e: unknown) => e);
-    expect(wireShape(err, 'fix.create').data).toMatchObject({ appCode: 'FIX_REFUSED', refusal: 'nothing_safe' });
+  it('searches the missing episodes when every episode on disk has a copy coming', async () => {
+    const t = await season({ grabs: SOLO, queue: () => [{ episode: 1 }, { episode: 2, status: 'paused' }, { episode: 3 }] });
+    if (guards === 'on') {
+      expect((await t.api.fix.preview(t.target)).plan).toMatchObject({ actionable: true, marks: [], deletes: [], searchEpisodeIds: [t.id(4)] });
+      // Someone who picked only episodes that have a copy coming asked for nothing else.
+      const picked = await t.api.fix.create({ ...t.target, reason: 'wont_play_corrupt', episodeIds: [t.id(1)] }).catch((e: unknown) => e);
+      expect(wireShape(picked, 'fix.create').data).toMatchObject({ refusal: 'on_its_way' });
+    }
+    const result = await t.fix();
+    expect([t.marked(), t.deleted()]).toEqual([[], []]);
+    expect(t.searched()).toEqual([{ name: 'EpisodeSearch', episodeIds: [t.id(4)] }]);
+    expect(result).toMatchObject({ pathTaken: 'blocklist_search', grabBlocked: false, fileRemoved: false });
+    expect(result.leftOut?.map((e) => e.episodeId)).toEqual([t.id(1), t.id(2), t.id(3)]);
+    expect((await t.fixes())[0]!.actionsTaken).toContainEqual(expect.objectContaining({ step: 'mark_failed', skipped: true }));
+  });
+
+  it.each([
+    { queued: {}, refusal: 'on_its_way', says: 'S01E02 · Episode 2, which already has a new copy on its way' },
+    { queued: { status: 'paused' }, refusal: 'download_stopped', says: 'S01E02 · Episode 2, whose new copy was found but has stopped downloading' },
+  ])('names the episode when every download left is held for its copy ($refusal), and writes nothing', async ({ queued, refusal, says }) => {
+    const t = await season({ redownload: true, grabs: { 1: ['pack'], 2: ['pack', 'queued-2'], 3: ['pack'] }, queue: () => [{ episode: 2, ...queued }] });
+    const shape = wireShape(await t.fix().catch((e: unknown) => e), 'fix.create');
+    expect(shape.data).toMatchObject({ appCode: 'FIX_REFUSED', refusal });
+    expect(shape.message).toContain(says);
     expect([t.marked(), t.deleted(), t.searched(), await t.fixes()]).toEqual([[], [], [], []]);
+  });
+
+  it.each([
+    { record: 'only the season', season: 1, status: 'downloading', refusal: 'on_its_way' },
+    { record: 'neither season nor episode', season: null, status: 'paused', refusal: 'download_stopped' },
+  ])('changes nothing when a queued download names $record', async ({ season: seasonNumber, status, refusal }) => {
+    const t = await season({ grabs: SOLO, queue: () => [{ episode: null, season: seasonNumber, status }] });
+    const shape = wireShape(await t.fix().catch((e: unknown) => e), 'fix.create');
+    expect(shape.data).toMatchObject({ appCode: 'FIX_REFUSED', refusal });
+    expect(shape.message).toContain('does not say which episodes it holds');
+    expect([t.marked(), t.deleted(), t.searched(), await t.fixes()]).toEqual([[], [], [], []]);
+  });
+
+  it('reads every page of the queue, and passes over a download that names another season or has failed', async () => {
+    const t = await season({
+      grabs: SOLO,
+      queue: () => [{ episode: null, season: 2 }, { episode: null, state: 'failed' }, ...Array.from({ length: 200 }, () => ({ episode: 21, season: 2 })), { episode: 2 }],
+    });
+    const result = await t.fix();
+    expect(result.leftOut?.map((e) => e.episodeId)).toEqual([t.id(2)]);
+    expect(t.marked()).toEqual([t.grab('a'), t.grab('c')]);
+  });
+
+  it('leaves out a copy that is grabbed while the downloads are being read', async () => {
+    // The history already names the new copy when the queue first shows it: its record must never be the one marked.
+    const t: Awaited<ReturnType<typeof season>> = await season({
+      grabs: { ...SOLO, 2: ['b', 'queued-2'] },
+      queue: () => (t.stub.callsFor('GET', '/api/v3/history').length > 0 ? [{ episode: 2 }] : []),
+    });
+    const result = await t.fix();
+    expect(t.marked()).toEqual([t.grab('a'), t.grab('c')]);
+    expect(t.searched()).toEqual([{ name: 'EpisodeSearch', episodeIds: [t.id(1), t.id(3), t.id(4)] }]);
+    expect(result.leftOut?.map((e) => e.episodeId)).toEqual([t.id(2)]);
+  });
+
+  it('lets an episode it left out be fixed again once its copy is in, and still holds the others', async () => {
+    let queued: Queued[] = [{ episode: 2 }];
+    const t = await season({ grabs: { ...SOLO, 2: ['b', 'queued-2'] }, queue: () => queued });
+    await t.fix();
+    queued = [];
+    const episode = (n: number) => t.api.fix.create({ mediaItemId: t.item.id, scope: 'episode', reason: 'wont_play_corrupt', targetChildId: t.id(n) });
+    expect(await episode(2)).toMatchObject({ status: 'search_triggered' });
+    for (const again of [() => episode(1), () => t.fix()]) {
+      expect(wireShape(await again().catch((e: unknown) => e), 'fix.create').data).toMatchObject({ appCode: 'FIX_ALREADY_OPEN' });
+    }
+  });
+
+  it('goes ahead beside an open Fix of an episode only while that episode has a copy coming', async () => {
+    let queued: Queued[] = [];
+    const t = await season({ grabs: SOLO, queue: () => queued });
+    const other = await createUser(tdb.db);
+    await createFixRequest({ db: tdb.db, requesterId: other.id, mediaItemId: t.item.id, reason: 'wont_play_corrupt', scope: 'episode', targetArrChildId: t.id(2) });
+    const refused = wireShape(await t.fix().catch((e: unknown) => e), 'fix.create');
+    expect(refused).toMatchObject({ message: 'A fix for part of this season is already open.' });
+    queued = [{ episode: 2 }];
+    if (guards === 'on') expect((await t.api.fix.preview(t.target)).plan).toMatchObject({ leftOut: [{ episodeId: t.id(2) }] });
+    expect((await t.fix()).leftOut?.map((e) => e.episodeId)).toEqual([t.id(2)]);
+    expect(t.marked()).toEqual([t.grab('a'), t.grab('c')]);
   });
 
   it('sees a copy that turns up while the Fix is being planned', async () => {
@@ -207,6 +306,13 @@ describe.each([
     await t.fix();
     expect(t.deleted()).toEqual([1, 3]);
     expect(t.searched()).toEqual([{ name: 'EpisodeSearch', episodeIds: [t.id(1), t.id(3), t.id(4)] }]);
+  });
+
+  it('keeps leaving out a copy that came in while the Fix was being planned', async () => {
+    let reads = 0;
+    const t = await season({ grabs: { ...SOLO, 2: ['b', 'queued-2'] }, queue: () => ((reads += 1) === 2 ? [{ episode: 2 }] : []) });
+    expect((await t.fix()).leftOut?.map((e) => e.episodeId)).toEqual([t.id(2)]);
+    expect(t.marked()).toEqual([t.grab('a'), t.grab('c')]);
   });
 
   it('writes nothing when the queue cannot be read', async () => {
@@ -250,13 +356,13 @@ describe.each([
     const open = (o: Record<string, unknown>) =>
       createFixRequest({ db: tdb.db, requesterId: other.id, mediaItemId: t.item.id, reason: 'wont_play_corrupt', ...o });
     const { fixRequestId } = await open({ scope: 'episode', targetArrChildId: t.id(3) });
-    const attempts = [t.fix(), ...(guards === 'on' ? [t.api.fix.preview(t.target)] : [])];
+    const attempts = [() => t.fix() as Promise<unknown>, ...(guards === 'on' ? [() => t.api.fix.preview(t.target)] : [])];
     for (const attempt of attempts) {
-      const err = await attempt.catch((e: unknown) => e);
+      const err = await attempt().catch((e: unknown) => e);
       expect(wireShape(err, 'fix.create')).toMatchObject({ message: 'A fix for part of this season is already open.', data: { appCode: 'FIX_ALREADY_OPEN' } });
     }
     expect(t.stub.callsFor('GET', '/api/v3/release')).toEqual([]);
-    await tdb.db.update(schema.fixRequests).set({ status: 'closed_manually' }).where(eq(schema.fixRequests.id, fixRequestId));
+    await closeFix(fixRequestId);
 
     await open({ scope: 'season', seasonNumber: 1 });
     const episode = { mediaItemId: t.item.id, scope: 'episode' as const, reason: 'wont_play_corrupt' as const };

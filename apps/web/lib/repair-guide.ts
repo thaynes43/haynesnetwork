@@ -316,6 +316,7 @@ export function confirmLabelFor(plan: GuidePlan | null): string {
   if (plan.kind === 'blocklist') return plan.grab ? 'Block it and search again' : 'Search again';
   if (plan.kind === 'delete') return plan.file ? 'Delete it and search again' : 'Search again';
   if (plan.kind === 'language') return `Replace it with the ${plan.wanted.name} release`;
+  if (plan.marks.length + plan.deletes.length === 0) return 'Search for the missing episodes';
   if (plan.mode === 'blocklist') {
     return plan.marks.length === 1
       ? 'Block it and search again'
@@ -338,8 +339,8 @@ export function languageUnblockedText(plan: { grabState?: string }): string {
 
 /**
  * DESIGN-005 D-15 (OP1559) — what a finished Fix did, and only that. The line stays on screen after the search has ended,
- * so it never says a search is running; the live status under it says how that went. A season Fix reports no detail, so
- * its path speaks for it.
+ * so it never says a search is running; the live status under it says how that went. The path speaks for a Fix that
+ * reported no detail.
  */
 export function fixDoneLead(done: {
   pathTaken: string;

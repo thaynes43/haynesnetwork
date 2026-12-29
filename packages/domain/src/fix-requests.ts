@@ -29,6 +29,7 @@ import { resolveFixTarget, type FixScope, type SearchScope } from './action-scop
 import type { ArrClientBundle } from './arr-clients';
 import { leftOutEpisodeIds } from './fix-guards';
 import { guardArrCall } from './media-children';
+import { leftOutStates, readQueuedCopies } from './queued-copies';
 import {
   endLeavesFixOpen,
   findHeldFixGrab,
@@ -156,27 +157,36 @@ function sameWork(reason: FixReason | undefined) {
 /** The live episode list's seasons, by episode id: read from Sonarr by the caller, never taken from a client. */
 export type EpisodeSeasons = ReadonlyMap<number, number>;
 
-type FixGrain = { scope: string; targetArrChildId: number | null; seasonNumber: number | null };
+type FixGrain = {
+  scope: string;
+  targetArrChildId: number | null;
+  seasonNumber: number | null;
+  /** Season: the episodes it left out, which it does not hold (D-15). */
+  leftOutEpisodeIds?: readonly number[];
+};
 
 /** Whether two file Fixes of one title cover the same episode. An episode whose season is not known counts as covered. */
 function fixesOverlap(a: FixGrain, b: FixGrain, seasons: EpisodeSeasons | undefined): boolean {
   if (a.scope === 'item' || b.scope === 'item') return true;
   if (a.scope === b.scope) return a.targetArrChildId === b.targetArrChildId && a.seasonNumber === b.seasonNumber;
   const [season, episode] = a.scope === 'season' ? [a, b] : [b, a];
+  if (episode.targetArrChildId !== null && season.leftOutEpisodeIds?.includes(episode.targetArrChildId)) return false;
   const known = episode.targetArrChildId === null ? undefined : seasons?.get(episode.targetArrChildId);
   return known === undefined || season.seasonNumber === null || known === season.seasonNumber;
 }
 
 /**
  * DESIGN-005 D-09 (OP1563) — the open file Fixes of the title that are not on this Fix's own grain but may cover the same
- * episodes. A subtitle request takes no part, on either side.
+ * episodes. A subtitle request takes no part, on either side. A season Fix records what it left out as it acts, so until
+ * then it holds every episode.
  */
 async function openFixesOfOtherGrain(tx: Transaction, mediaItemId: string, grain: FixGrain): Promise<FixGrain[]> {
-  return tx
+  const open = await tx
     .select({
       scope: fixRequests.targetScope,
       targetArrChildId: fixRequests.targetArrChildId,
       seasonNumber: fixRequests.targetSeason,
+      actionsTaken: fixRequests.actionsTaken,
     })
     .from(fixRequests)
     .where(
@@ -187,6 +197,7 @@ async function openFixesOfOtherGrain(tx: Transaction, mediaItemId: string, grain
         sameWork(undefined),
       ),
     );
+  return open.map(({ actionsTaken, ...o }) => ({ ...o, leftOutEpisodeIds: leftOutEpisodeIds(actionsTaken) }));
 }
 
 function refuseOverlap(open: readonly FixGrain[], grain: FixGrain, seasons: EpisodeSeasons | undefined): void {
@@ -230,6 +241,8 @@ export interface CreateFixRequestInput {
    * Without it such a Fix is refused while the other kind is open on the title.
    */
   episodeSeasons?: EpisodeSeasons;
+  /** Season: the episodes this Fix leaves out (D-15, OP1563). An open Fix on one of them does not hold it up. */
+  leftOutEpisodeIds?: readonly number[];
   /** Display-durable label, e.g. 'S06E02 · Rich' / album title / 'Season 6'. */
   targetLabel?: string | null;
   reason: FixReason;
@@ -355,7 +368,7 @@ export async function createFixRequest(
       throw new FixAlreadyOpenError(`A repair for this ${targetNoun(scope)} is already open.`);
     }
     if (input.reason !== 'missing_subtitles') {
-      const grain = { scope, targetArrChildId, seasonNumber };
+      const grain = { scope, targetArrChildId, seasonNumber, leftOutEpisodeIds: input.leftOutEpisodeIds };
       refuseOverlap(await openFixesOfOtherGrain(tx, input.mediaItemId, grain), grain, input.episodeSeasons);
     }
 
@@ -472,7 +485,14 @@ export async function assertFixAllowed(input: {
   const episodes = await guardArrCall(`sonarr GET /episode?seriesId=${arrItemId}`, () =>
     arr.read.sonarr.listEpisodes(arrItemId),
   );
-  refuseOverlap(others, input, new Map(episodes.map((e) => [e.id, e.seasonNumber])));
+  // An episode with a copy in the queue is left out of a season Fix, so its own open Fix does not hold the season up.
+  const files = episodes.map((e) => ({ arrChildId: e.id, episodeFileId: e.episodeFileId ?? null }));
+  const leftOut = input.scope === 'season' ? leftOutStates(await readQueuedCopies(arr, arrItemId), files) : new Map();
+  refuseOverlap(
+    others,
+    { scope: input.scope, targetArrChildId: input.targetArrChildId, seasonNumber: input.seasonNumber, leftOutEpisodeIds: [...leftOut.keys()] },
+    new Map(episodes.map((e) => [e.id, e.seasonNumber])),
+  );
 }
 
 /** The lifecycle steps recordFixAction may land (D-09; 'completed' is completeFixRequests'). */

@@ -126,6 +126,7 @@ export * from './fix-flow';
 export * from './repair-guide-settings';
 export * from './fix-guards';
 export * from './fix-plan';
+export * from './queued-copies';
 export {
   readFileAudio,
   languageVerdict,
