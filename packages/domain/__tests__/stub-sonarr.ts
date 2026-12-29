@@ -51,6 +51,8 @@ interface Job {
   file: { path: string; content: Content };
   sizeLeft: number;
   state: 'downloading' | 'paused' | 'done' | 'failed';
+  /** Sonarr has not looked at its client since it sent this one: 2 seconds on the disposable one (probe of run 013). */
+  unlisted?: boolean;
 }
 interface Command {
   id: number;
@@ -99,8 +101,9 @@ export class StubSonarr {
   /**
    * What happens once inside the next ManualImport: `cut` stops the copy, `unrecorded` stops it after the copy
    * and the clean-up of the download, before the file is recorded, and `between` stops after its first entry.
+   * `unwritten` stops it in the next grab, between its client and its history.
    */
-  crash: 'cut' | 'unrecorded' | 'between' | null = null;
+  crash: 'unwritten' | 'cut' | 'unrecorded' | 'between' | null = null;
   /** Called between the two entries of an exchange. */
   between: (() => void) | null = null;
   /** Deletes of episode files and renames that do nothing. */
@@ -156,6 +159,8 @@ export class StubSonarr {
   event(eventType: string, sourceTitle: string, downloadId: string | null, episodeId: number, data: Record<string, string> = {}): void {
     this.history.push({ id: this.ids++, eventType, date: this.now().toISOString(), sourceTitle, downloadId, episodeId, data });
   }
+  /** What the download client itself lists. Sonarr's queue is a view of it that can be late. */
+  client = { jobs: async () => this.jobs.map((j) => ({ id: j.downloadId, name: j.title, finishedAt: j.state === 'done' ? this.now() : null })) };
   /** Stop the worker at its next matching request: it never hears back. Resolves when that happens. */
   kill(what: string, after: boolean): Promise<void> {
     return new Promise((resolve) => {
@@ -172,6 +177,7 @@ export class StubSonarr {
   /** One round of Sonarr's monitor (every minute): import what is finished, unless its grab names another episode. */
   round(): void {
     this.forgets = false;
+    for (const j of this.jobs) j.unlisted = false;
     for (const j of [...this.jobs]) {
       if (j.state !== 'done') continue;
       const named = this.namedBy(j.file.path) ?? this.namedBy(j.title);
@@ -343,13 +349,13 @@ export class StubSonarr {
       }
       if (path === '/config/mediamanagement') return json({ recycleBin: '', enableMediaInfo: this.mediaInfoOn, autoUnmonitorPreviouslyDownloadedEpisodes: false, copyUsingHardlinks: true });
       if (path === '/config/downloadclient') return json({ autoRedownloadFailed: this.redownloadFailed });
-      if (path === '/queue') return page(this.forgets ? [] : this.jobs.flatMap((j) => this.queueRecords(j)).filter((r) => !q.get('seriesIds') || r.seriesId === Number(q.get('seriesIds'))));
+      if (path === '/queue') return page(this.forgets ? [] : this.jobs.filter((j) => !j.unlisted).flatMap((j) => this.queueRecords(j)).filter((r) => !q.get('seriesIds') || r.seriesId === Number(q.get('seriesIds'))));
       if (path === '/release') return json(this.releases.map((r) => this.release(r)));
       if (path === '/rename') {
         return json(this.records.filter((r) => r.seasonNumber === Number(q.get('seasonNumber')) && this.proper(r) !== r.path).map((r) => ({ seriesId: 77, seasonNumber: r.seasonNumber, episodeNumbers: [], episodeFileId: r.id, existingPath: r.path, newPath: this.proper(r) })));
       }
       if (path === '/manualimport' && q.get('downloadId')) {
-        const j = this.forgets ? undefined : this.jobs.find((x) => x.downloadId === q.get('downloadId') && x.state === 'done');
+        const j = this.forgets ? undefined : this.jobs.find((x) => x.downloadId === q.get('downloadId') && x.state === 'done' && !x.unlisted);
         return json(j ? [{ id: 1, path: j.file.path, name: j.title, folderName: j.title, size: j.file.content.size, quality: Q('WEBDL-1080p'), languages: EN, releaseGroup: 'NEW', downloadId: j.downloadId, rejections: [{ reason: 'Episode was not found in the grabbed release', type: 'permanent' }] }] : []);
       }
       if (path === '/manualimport') {
@@ -366,6 +372,14 @@ export class StubSonarr {
       if (this.refuse.has('grab')) return json({ message: 'refused' }, 409);
       const r = this.releases.find((x) => x.guid === body.guid)!;
       this.grab(r.title, r.content, this.recordGrabOn ?? (body.episodeIds as number[]), `nzo-${r.guid}`, r.inner);
+      this.jobs.at(-1)!.unlisted = true;
+      if (this.crash === 'unwritten') {
+        // Stopped after the client took it and before the grab was written down: nothing holds this download.
+        this.crash = null;
+        this.history = this.history.filter((h) => h.downloadId !== `nzo-${r.guid}`);
+        this.down = true;
+        return json({}, 503);
+      }
       return json({});
     }
     if (method === 'POST' && path === '/command') {

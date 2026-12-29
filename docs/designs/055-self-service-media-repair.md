@@ -1763,7 +1763,9 @@ history every minute or so; it is not a stored state. It held through restarts, 
 file named for P or for a third episode.
 
 Right after the grab the run reads the history back. If the grab is not recorded on exactly P, it removes the download at
-once. Grabbing for E is never safe: Sonarr imports an equal release by itself and removes the old file first.
+once, also when the call timed out and the grab turns up on E later. When Sonarr stopped between its download client and its
+history, only the client and the queue show the download, under the release's name. Nothing holds such a download, so it is
+removed as soon as it is seen. Two of them: neither is touched, and staff get both ids. Grabbing for E is never safe: Sonarr imports an equal release by itself and removes the old file first.
 
 **The hold is not a lock.** It depends on the download id and on P's history, so some events get past it ("Bypasses that
 remain", below). While a download is held, every pass of the worker checks:
@@ -1775,6 +1777,12 @@ remain", below). While a download is held, every pass of the worker checks:
 
 If one of these fails, the run ends without touching E. It removes only its own download, by its id. A second copy of the job
 is left alone, because a person may have started it, and the ticket names it.
+
+**When a download is gone.** An empty queue proves nothing: on the disposable Sonarr it was empty for 60 seconds after a start
+and for 2 seconds after a grab. A download counts as gone only when the run's own removal was read back from Sonarr's queue
+**and** the download client, or when neither of them listed it for 10 minutes. A read that fails starts the 10 minutes again.
+The same rule holds for a grab whose outcome is unknown, with Sonarr's history as a third place to look. Until then the run
+does not take the next release and does not end, also not after a Stop or its deadline.
 
 **Keep the hold short.** Staging starts on the first pass after the download has finished. A download still held 30 minutes
 after it finished is removed and the run ends `not_fixed`.
@@ -1833,6 +1841,11 @@ Sonarr stopped runs after the restart.
 name, which is free only now; ask Bazarr for subtitles once; carry the release name into the Title Check and the run's record.
 A failed rename loses nothing and is retried. The old release is then blocked, only when it was a single-episode grab
 and only while Sonarr's own Redownload Failed is off (ADR-098). A pack is never blocked from here (D-09).
+
+**What an ending says is read first.** `stopped` and `not_fixed` say that the current file is still there, so the run reads E
+before it ends. Another file there, or none: it ends `superseded`, and staff are told. `completed` needs a last read that
+shows the staged file's exact size on E; otherwise `needs_staff`. A download that Sonarr left in the client after the import
+is removed before `completed`.
 
 **8. What the check can and cannot say.** The Copy Check runs on P, before the exchange. It fails a copy when any of these is
 true:
@@ -2057,7 +2070,7 @@ Row "On disk" is about the episode being fixed. Copy is the exact viewer text.
 | `diagnosing` | Current file | "Finding out what's wrong" | Reads again |
 | `remedy` (audio, subtitles, stuck import) | Current file | "Fixing the sound", "Looking for subtitles" or "Adding the copy we already have" | Reads the setting, file or command back; repeats only when it is not there |
 | `choosing` | Current file | "Looking for a better copy" | Reads again |
-| `grabbing` | Current file | "Looking for a better copy" | The intent row is saved first. Looks for the grab on P in Sonarr's history. Found: continue. Not found: reads the queue, pending releases included. Still nothing after 10 minutes: next release |
+| `grabbing` | Current file | "Looking for a better copy" | The intent row is saved first. Looks for the grab on P in Sonarr's history. Found: continue. Not found: looks for the release's name in the queue, pending releases included, and in the download client. Found there: removed, next release. Nowhere for 10 minutes: next release |
 | `downloading`, held included | Current file | "Downloading a new copy", with a percentage | Reads the queue by download id, then decision 3's checks |
 | `staging` | Current file. The new file is being copied to P | "Checking the new copy" | Waits until no `ManualImport` is queued or running, then reads P. A file of exactly the download's size: continue. A file of another size: deletes it and stages again. None: has Sonarr scan the show once, because a copy that was cut off can lie there without a record, then stages again. A download that is not listed counts as lost only after 10 minutes, because Sonarr lists nothing until its first round after a start |
 | `checking` | Current file. New file on P | "Checking the new copy" | Reads P, the exact size included, and checks again |
@@ -2079,11 +2092,13 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 
 | What happens | Result |
 |---|---|
-| Sonarr, the download client or an indexer is down | The run waits and retries reads until its 24 hours end, then `not_fixed`. The current file is untouched. **A run with a download or a staged copy still in Sonarr does not end before that is removed**, however long Sonarr is down: once it ends, the janitor and Sonarr itself may import the download onto E, unchecked. Meanwhile the viewer sees the waiting text of the state table |
+| Sonarr, the download client or an indexer is down | The run waits and retries reads until its 24 hours end, then `not_fixed`, once Sonarr answers again and shows that the current file is there. The current file is untouched. **A run with a download or a staged copy still in Sonarr does not end before that is removed**, however long Sonarr is down: once it ends, the janitor and Sonarr itself may import the download onto E, unchecked. Meanwhile the viewer sees the waiting text of the state table |
 | The app restarts, or two workers run | A lease on the run row lets one worker act. Every write has an intent row first. An unknown result is read back, never repeated blind |
 | Another copy of the episode is in the queue, and its download has stopped (paused, or stalled in the client) | It is somebody's download. The run ends `not_fixed` for staff before anything is downloaded, also when it is seen only right before the grab. Nothing is started or removed. Our own download is different: the 6-hour rule below applies to it. Test: `downloads and removes nothing beside a copy whose download was paused` |
 | Double press, or two people press | A unique open-run index per episode file. The second press joins the first. Another Fix or repair on any episode of the file, or on its season, is refused while the run is open, and a Force Search on any of them never offers the held download |
-| The grab is recorded on the wrong episode, or on none | The download is removed at once. Next release |
+| The grab is recorded on the wrong episode, or on none, also after a timeout | The download is removed at once. Next release. Tests: `removes a grab at once that timed out and was recorded on E`; `removes a download at once that Sonarr took but never wrote down, and takes the next release` |
+| Stop, or the deadline, while the outcome of a grab is unknown | The run waits until the grab is found and removed, or until 10 minutes passed in which nothing showed it. Tests: `a stop during a grab waits until the grab is found, and removes it`; `does not end on an unknown grab before 10 minutes in which nothing showed it` |
+| Stop, or the deadline, right after Sonarr started again | The run waits until Sonarr lists the download, and removes it. Tests: `does not end while the download is only out of the queue of a Sonarr that has just started`; `nor when its deadline passed while Sonarr was down` |
 | Sonarr's own Redownload Failed is on | A run does not start, and an open run takes no new copy: a copy that is marked failed would make Sonarr search for P. Tests: `does not start while Sonarr searches after a failure by itself, takes no new copy once that is on, and blocks nothing` |
 | The stuck download of E also holds other episodes, or Sonarr does not say which | Staff, and it is not touched. Test: `never removes a stuck download that …` |
 | The download client answers our grab with a download it already had (a torrent keeps its id) | It is not ours to remove. The run ends for staff and names it. Test: `never removes a download that was in the client before its own grab` |
@@ -2119,7 +2134,7 @@ that behaves as the real one did. The number is the proof's scenario.
 | An undo sent during the exchange was joined to it and never ran (5c) | 6 | Waits until nothing is queued or running | `sends no repeat or undo while an import is queued or running` |
 | A command queued when Sonarr was killed ran after the restart (5c) | 6 | The same wait before anything is read or sent | `waits for an import left over from before a restart` |
 | The exchange named one of a pair. The other episode had no file (5g) | 6 | Every episode of both files is named | `names every episode of a two-episode file in the exchange` |
-| Sonarr was killed in the staging copy and started again. It listed no download until its first round. The engine took the download for lost, asked for another release, and then ended because of its own first download. A partial file stayed at P's name (the engine's own run 011) | 5 | An empty queue counts as a lost download, or as a removed one, only after 10 minutes. After a staging import with no file on P, one scan shows what lies there | `recovers from a Sonarr killed in the staging copy, with the job still in the client`; `leaves no partial file behind when it is stopped after a Sonarr killed in the staging copy`; `uses a copy that was whole on the disk before Sonarr was killed, and had no record` |
+| Sonarr was killed in the staging copy and started again. It listed no download until its first round. The engine took the download for lost, asked for another release, and then ended because of its own first download. A partial file stayed at P's name (the engine's own run 011) | 5 | An empty queue counts as a lost download, or as a removed one, only after 10 minutes in which the download client did not have it either. After a staging import with no file on P, one scan shows what lies there | `recovers from a Sonarr killed in the staging copy, with the job still in the client`; `leaves no partial file behind when it is stopped after a Sonarr killed in the staging copy`; `uses a copy that was whole on the disk before Sonarr was killed, and had no record` |
 | Import straight onto E: a failed write, a kill in the copy and a stray file at the target name each lost the old file (6b) | No usable spare episode | Never done | `downloads nothing when the show has no usable spare episode` |
 
 **Bypasses that remain, and what each can cost.** None of these can be closed from the app. All of them are shorter with a
