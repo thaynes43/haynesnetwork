@@ -16,7 +16,7 @@
 // - No scan is sent while Sonarr does not see the show's folder: that scan would drop every file record of the show.
 //
 // Hard rule 4: every Sonarr write goes through `@hnet/arr/write`, and only from here. The one write to the download client,
-// the removal of the run's own job (decision 10), goes through `@hnet/downloads/write` in episode-fix-worker.ts.
+// the removal of the run's own job (decision 11), goes through `@hnet/downloads/write` in episode-fix-worker.ts.
 import { ArrHttpError, type ArrDownloadClient, type ArrQueueRecordBase, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrManualImportFile, type SonarrQueueRecord } from '@hnet/arr';
 import { mediaItems, type DbClient, type EpisodeFixAttemptRow, type EpisodeFixCall, type EpisodeFixFinalState, type EpisodeFixRunRow, type EpisodeFixState } from '@hnet/db';
 import { eq } from 'drizzle-orm';
@@ -107,7 +107,7 @@ export interface FixJob {
   /** When it was added. Absent when the client does not say. */
   addedAt?: Date;
 }
-/** The one download client whose own list this app reads (decision 10). Sonarr may have others, which it cannot look into. */
+/** The one download client whose own list this app reads (decision 11). Sonarr may have others, which it cannot look into. */
 export interface FixDownloadClient {
   /** Where this app reads it, to find the same client among Sonarr's. */
   address: { host: string; port: number };

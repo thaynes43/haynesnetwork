@@ -102,3 +102,20 @@ it('shows the download client, the job and the next step, with the paths as they
   expect(text).toContain('Its download: job SABnzbd_nzo_x in SABnzbd (client 1 in Sonarr)');
   expect(text).toContain('The copy on the spare episode: /tv/Some Show/S01E05.mkv (2000 bytes)');
 });
+
+it('warns about a run that is still open an hour after its end, on every pass, and writes its report', async () => {
+  await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
+  await upsertMediaItemsBatch({
+    db: t.db,
+    arrKind: 'sonarr',
+    items: [{ arrItemId: 78, tvdbId: 2, title: 'Old Show', sortTitle: 'old show', monitored: true, qualityProfileId: 1, qualityProfileName: 'Any', rootFolder: '/tv' }],
+  });
+  const mediaItemId = (await t.db.query.mediaItems.findMany()).find((m) => m.arrItemId === 78)!.id;
+  const old = await startEpisodeFixRun({ db: t.db, mediaItemId, requesterId: null, seriesId: 78, seasonNumber: 1, episodeId: 4, episodeIds: [4], oldFile: { id: 40, path: '/tv/b.mkv', size: 1000 }, label: 'S01E04 · Four', now: new Date(Date.now() - 26 * 3_600_000) });
+  const warn = vi.fn();
+  await run({ info: () => {}, warn, error: () => {} });
+  await run({ info: () => {}, warn, error: () => {} });
+  const line = [expect.stringContaining('past its end') as string, expect.objectContaining({ runId: old.runId })];
+  expect(warn.mock.calls).toEqual([line, line]);
+  expect((await readEpisodeFixRun({ db: t.db, runId: old.runId })).run.report).toContain('is still open');
+});

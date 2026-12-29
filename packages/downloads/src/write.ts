@@ -153,7 +153,7 @@ const SAB_JOB_ID = /^SABnzbd_nzo_\w+$/;
  * LazyLibrarian reads the snatch as 0% and aborts it after its task age (Failed, the format Wanted again). It never passes
  * `del_files` and never touches a completed folder; the folder is the `leftover` class's business.
  *
- * `removeJob` is the Checked Swap's (ADR-130 / DESIGN-055 D-16 decision 10).
+ * `removeJob` is the Checked Swap's (ADR-130 / DESIGN-055 D-16 decision 11).
  */
 export class SabnzbdWriteClient extends SabnzbdReadClient {
   constructor(options: SabnzbdReadClientOptions) {

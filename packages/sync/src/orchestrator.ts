@@ -1439,6 +1439,7 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
     const result = await advanceEpisodeFixRuns({ ...options.episodeFix, db });
     for (const f of result.failed) logger.error('episode-fix run broke off', f);
     for (const p of result.paused) logger.warn('episode-fix run is paused: the engine is off, and its download stays hidden', { ...p });
+    for (const p of result.passes) if (p.overdue) logger.warn('episode-fix run is past its end and still open: fix-show has its report', { runId: p.runId, state: p.state, waiting: p.waiting });
     logger.info('episode-fix complete', { off: result.off, passes: result.passes });
     return {
       mode: options.mode,

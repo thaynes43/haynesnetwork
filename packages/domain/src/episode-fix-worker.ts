@@ -10,7 +10,7 @@ import { seerrIssueReaderFromEnv } from './seerr-issues';
 
 /**
  * SABnzbd's own list of jobs, running and finished: a second copy of a held download shows here before Sonarr lists it. And
- * the removal of the run's own job, which the engine alone decides on and records (D-16 decision 10).
+ * the removal of the run's own job, which the engine alone decides on and records (D-16 decision 11).
  */
 export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'listHistory' | 'removeJob'>, baseUrl: string): FixDownloadClient {
   const url = new URL(baseUrl);
@@ -32,7 +32,7 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
 
 /**
  * The worker's clients. SONARR_, RADARR_, LIDARR_ and BAZARR_API_KEY (the *arr bundle) and SABNZBD_API_KEY are required:
- * without the download client nobody could watch the download (D-16 decisions 3 and 10). SEERR_API_KEY is optional; without
+ * without the download client nobody could watch the download (D-16 decisions 3 and 11). SEERR_API_KEY is optional; without
  * it a spare episode that would complete its season is never used.
  */
 export function episodeFixDepsFromEnv(env: Record<string, string | undefined> = process.env): Pick<EpisodeFixEngineDeps, 'arr' | 'seerr' | 'downloadClient' | 'owner'> {

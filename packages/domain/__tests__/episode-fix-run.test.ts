@@ -35,6 +35,7 @@ import {
   setEpisodeFixEnding,
   settleEpisodeFixCall,
   startEpisodeFixRun,
+  tellStaffOfOpenEpisodeFixRun,
   type StartEpisodeFixRunInput,
   upsertMediaItemsBatch,
 } from '../src/index';
@@ -306,6 +307,19 @@ describe('ending', () => {
     await finishEpisodeFixRun({ ...own(two.runId, later(1000)), state: 'needs_staff', reason: 'Again.', report: { ...report, body: 'Second.' } });
     expect(await t.db.select().from(tickets)).toHaveLength(1);
     expect((await t.db.select().from(ticketReplies)).map((r) => [r.body, r.authorUserId])).toEqual([['Second.', viewer]]);
+  });
+
+  it('names an open run to staff once, and its end lands in the same ticket', async () => {
+    const { runId } = await start({ requesterId: viewer });
+    await claim();
+    await tellStaffOfOpenEpisodeFixRun({ ...own(runId), report });
+    await tellStaffOfOpenEpisodeFixRun({ ...own(runId), report: { ...report, body: 'Again.' } });
+    const [row] = await t.db.select().from(tickets);
+    expect((await readEpisodeFixRun({ db: t.db, runId })).run).toMatchObject({ finishedAt: null, state: 'diagnosing', report: 'What was tried.', ticketId: row!.id });
+    expect(await t.db.select().from(ticketReplies)).toHaveLength(0);
+    await finishEpisodeFixRun({ ...own(runId), state: 'not_fixed', reason: 'x', report: { ...report, body: 'The end.' } });
+    expect(await t.db.select().from(tickets)).toHaveLength(1);
+    expect((await t.db.select().from(ticketReplies)).map((r) => r.body)).toEqual(['The end.']);
   });
 
   it('files no ticket for a run staff started, and keeps the report on the run', async () => {
