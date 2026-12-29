@@ -69,6 +69,8 @@ export interface RecordRestoreResultInput {
     searched?: boolean;
     /** ADR-022 D-02 — the add/monitor succeeded but the (best-effort) search command failed. */
     searchError?: string;
+    /** What of the show the search left out, because it is being repaired (DESIGN-055 D-16). */
+    searchNote?: string;
     error?: string;
   };
 }
@@ -101,6 +103,7 @@ export async function recordRestoreResult(
       at: new Date().toISOString(),
       ...(input.result.outcome !== undefined ? { outcome } : {}),
       ...(input.result.searched ? { searched: true } : {}),
+      ...(input.result.searchNote !== undefined ? { searchNote: input.result.searchNote } : {}),
       ...(input.result.searchError !== undefined ? { searchError: input.result.searchError } : {}),
       ...(input.result.newArrItemId !== undefined
         ? { newArrItemId: input.result.newArrItemId }

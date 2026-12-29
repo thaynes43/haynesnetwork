@@ -28,7 +28,8 @@ import { type ArrClientBundle } from './arr-clients';
 import { listMediaChildren } from './media-children';
 import { resolveSearchTarget, type SearchScope } from './action-scope';
 import { consoleDomainLogger } from './domain-logger';
-import { planRollupSearch, sendRollupSearch, type RollupSearch, type SearchLeftOutEpisode, type UnplacedDownload } from './rollup-search';
+import { episodeBeingRepaired, planRollupSearch, sendRollupSearch, type RollupSearch, type SearchLeftOutEpisode, type UnplacedDownload } from './rollup-search';
+import { hasOpenFixRunOn } from './episode-fix-holds';
 import type { QueuedCopies } from './queued-copies';
 import { getRepairGuideRemedies } from './repair-guide-settings';
 import { queueAwareEligible, runQueueAwareForceSearch, type ForceSearchDownload, type ForceSearchOutcome, type FreedFix } from './queue-aware-search';
@@ -132,6 +133,15 @@ export async function runForceSearch(input: RunForceSearchInput): Promise<RunFor
         })
       ) {
         return runQueueAwareForceSearch(input, (opts) => searchOnce(input, opts));
+      }
+      // The queue-aware search refuses for a held episode itself; without it nothing else would.
+      if (
+        row.arrKind === 'sonarr' &&
+        resolved.scope === 'episode' &&
+        resolved.targetChildId !== null &&
+        (await hasOpenFixRunOn(db, { mediaItemId: row.id, episodeIds: [resolved.targetChildId], seasonNumber: null }))
+      ) {
+        throw episodeBeingRepaired();
       }
       if (row.arrKind === 'sonarr' && row.deletedFromArrAt === null && (resolved.scope === 'season' || resolved.scope === 'show')) {
         rollup = await planRollupSearch({ db: input.db, arr: input.arr, item: row, seasonNumber: resolved.seasonNumber, copies: input.copies });

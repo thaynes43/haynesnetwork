@@ -62,7 +62,7 @@ import {
   type FixRunHold,
   type HeldShow,
 } from './episode-fix-holds';
-import { searchShowBesideFixRuns } from './rollup-search';
+import { planShowBesideFixRuns } from './rollup-search';
 import { QueueCleanupConfigInvalidError } from './errors';
 import {
   JANITOR_BLOCK_KINDS,
@@ -973,8 +973,9 @@ export function buildQueueCleanupClients(clients: {
         )) {
           const held = beside?.shows.get(seriesId);
           if (beside && held) {
-            const { searched } = await searchShowBesideFixRuns({ db: beside.db, arr: clients, seriesId, held });
-            sent ||= searched;
+            const { send } = await planShowBesideFixRuns({ db: beside.db, arr: clients, seriesId, held });
+            await send?.();
+            sent ||= send !== null;
             continue;
           }
           await clients.write.sonarr.searchSeries(seriesId);

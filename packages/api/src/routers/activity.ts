@@ -15,6 +15,7 @@ import {
   lazyActivityAdapter,
   parseArrActivityRef,
   parseKapowarrActivityRef,
+  planActivitySearchBesideFixRuns,
   recordActivityAction,
   ARR_ACTIVITY_SOURCE,
   BOOKS_ACTIVITY_SOURCE,
@@ -276,14 +277,19 @@ export const activityRouter = router({
     }),
 
   /** Force a fresh re-search (Admin / granted role). Audited; the confined per-kind Force-Search write
-   *  (the *arr search command or the books LL `searchBook`) fires after commit, per source. */
+   *  (the *arr search command or the books LL `searchBook`) fires after commit, per source. While a one-press Fix holds
+   *  the episode it is refused, and a whole show is searched without the held episodes (`leftOut` says which; DESIGN-055
+   *  D-16). */
   forceSearch: activityActionProcedure('force_research')
     .input(z.object({ failureId: z.string().uuid() }))
     .mutation(async ({ ctx, input }) => {
+      const beside = await mapDomainErrors(() => planActivitySearchBesideFixRuns({ db: ctx.db, arr: () => resolveArrBundle(ctx), failureId: input.failureId }));
       const { failure } = await mapDomainErrors(() =>
         recordActivityAction({ db: ctx.db, failureId: input.failureId, action: 'force_research', actorId: ctx.user.id }),
       );
-      await fireActivityWrite(ctx, failure, 'force_research');
-      return { ok: true as const, failureId: failure.id };
+      if (!beside) await fireActivityWrite(ctx, failure, 'force_research');
+      // Best effort, as every write here.
+      else await beside.send().catch(() => undefined);
+      return { ok: true as const, failureId: failure.id, ...(beside?.leftOut ? { leftOut: beside.leftOut } : {}) };
     }),
 });

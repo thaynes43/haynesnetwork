@@ -1106,9 +1106,10 @@ function RunReport({
                         <span className="badge badge--warn">search failed</span>
                         {c.note !== null ? <span className="muted"> {c.note}</span> : null}
                       </>
-                    ) : (
+                    ) : c.leftOut === null ? (
                       <span className="muted">—</span>
-                    )}
+                    ) : null}
+                    {c.leftOut !== null ? <span className="muted"> {c.leftOut}</span> : null}
                   </td>
                 </tr>
               );

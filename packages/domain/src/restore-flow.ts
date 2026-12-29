@@ -26,6 +26,8 @@ import { RestoreProfileUnmappedError, SearchCapExceededError } from './errors';
 import { finishRestoreRun, recordRestoreResult, startRestoreRun } from './restore-runs';
 import { guardArrCall } from './media-children';
 import type { ArrClientBundle } from './arr-clients';
+import { readFixRunHolds, showsHeldByFixRuns } from './episode-fix-holds';
+import { beingRepairedText, planShowBesideFixRuns } from './rollup-search';
 
 /**
  * ADR-022 D-02 — a Ledger bulk Add-&-search (reason 'ledger_add', searches ON) is capped at
@@ -203,6 +205,8 @@ export interface ExecuteArrAddResultItem {
   newArrItemId?: number;
   /** A search command was triggered for this item (searchOnAdd). */
   searched?: boolean;
+  /** What of the show the search left out, because it is being repaired (DESIGN-055 D-16). */
+  searchNote?: string;
   error?: string;
   /** True when the item was approved but skipped at execute time (present / ineligible). */
   skipped?: boolean;
@@ -435,6 +439,7 @@ export async function executeArrAdd(input: ExecuteArrAddInput): Promise<ExecuteA
     preview,
   });
 
+  const heldShows = showsHeldByFixRuns(searchOnAdd && input.arrKind === 'sonarr' && actions.length > 0 ? await readFixRunHolds({ db: input.db }) : []);
   const results: ExecuteArrAddResultItem[] = [];
   for (const skip of skipped) {
     await recordRestoreResult({
@@ -496,10 +501,19 @@ export async function executeArrAdd(input: ExecuteArrAddInput): Promise<ExecuteA
       // command does NOT fail the item (the *arrs queue search internally; indexers may throttle).
       let searched = false;
       let searchError: string | undefined;
+      let searchNote: string | undefined;
       if (searchOnAdd) {
         try {
-          await triggerArrSearch(input.arr, input.arrKind, targetArrId);
-          searched = true;
+          const held = heldShows.get(targetArrId);
+          if (held) {
+            const { leftOut, send } = await planShowBesideFixRuns({ db: input.db, arr: input.arr, seriesId: targetArrId, held });
+            if (leftOut.length > 0) searchNote = beingRepairedText(leftOut);
+            await send?.();
+            searched = send !== null;
+          } else {
+            await triggerArrSearch(input.arr, input.arrKind, targetArrId);
+            searched = true;
+          }
         } catch (err) {
           searchError = errMessage(err);
         }
@@ -512,6 +526,7 @@ export async function executeArrAdd(input: ExecuteArrAddInput): Promise<ExecuteA
         outcome,
         ...(newArrItemId !== undefined ? { newArrItemId } : {}),
         ...(searched ? { searched: true } : {}),
+        ...(searchNote !== undefined ? { searchNote } : {}),
         ...(searchError !== undefined ? { error: `search failed: ${searchError}` } : {}),
       };
       await recordRestoreResult({
@@ -523,6 +538,7 @@ export async function executeArrAdd(input: ExecuteArrAddInput): Promise<ExecuteA
           outcome,
           searched,
           ...(newArrItemId !== undefined ? { newArrItemId } : {}),
+          ...(searchNote !== undefined ? { searchNote } : {}),
           ...(searchError !== undefined ? { searchError } : {}),
         },
       });
