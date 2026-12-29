@@ -1377,6 +1377,115 @@ describe('ADR-128: every list request looks for both formats', () => {
     await runListBookRequests({ db: t.db, ...f, now });
     expect(await request('ebook')).toMatchObject({ ebookStatus: 'wanted' });
   });
+  describe('one lookup and one add per person and work per run', () => {
+    const day = 86_400_000;
+    const later = (ms: number) => new Date(now.getTime() + ms);
+    const pressBoth = async () => {
+      await addBookListItem({ db: t.db, userId, book });
+      await requestListBook({ db: t.db, userId, workKey: book.workKey });
+    };
+    const backoffs = async () =>
+      (await getListRequests({ db: t.db, userId })).map((r) => [
+        r.mintBackoffCount,
+        r.mintBackoffUntil?.toISOString() ?? null,
+        r.mintBackoffKey,
+      ]);
+    const labels = async () => {
+      const states = (await getListBookStates({ db: t.db, userId, works: [book] }))[book.workKey]!;
+      return [states.ebook.label, states.audiobook.label];
+    };
+
+    it('no match: one ISBN and one English lookup for both formats, one shared backoff, one retry after it', async () => {
+      await pressBoth();
+      const f = fixture([]);
+      f.gb.resolveVolume.mockResolvedValue(null);
+      await runListBookRequests({ db: t.db, ...f, now });
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(2);
+      expect(f.gb.resolveVolume.mock.calls[0]![0]).toMatchObject({ isbn: book.edition!.isbn13 });
+      expect(f.gb.resolveVolume.mock.calls[1]![0]).toMatchObject({ language: 'en' });
+      expect(f.gb.resolveVolume.mock.calls[1]![0]).not.toHaveProperty('isbn');
+      const [first, second] = await backoffs();
+      expect(first).toEqual(second);
+      expect(first![0]).toBe(1);
+      expect(await labels()).toEqual(['Not found yet', 'Not found yet']);
+      // Inside the backoff: nothing.
+      await runListBookRequests({ db: t.db, ...f, now: later(day / 2) });
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(2);
+      // After it: one attempt for both, and both back off again together.
+      await runListBookRequests({ db: t.db, ...f, now: later(day + 60_000) });
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(4);
+      const [again, againTwin] = await backoffs();
+      expect(again).toEqual(againTwin);
+      expect(again![0]).toBe(2);
+      expect(f.add).not.toHaveBeenCalled();
+    });
+    it('addBook throws: one lookup and one add per run, and the other format is not failed', async () => {
+      await pressBoth();
+      const f = fixture([]);
+      f.add.mockRejectedValue(new Error('fixture add failure'));
+      const report = await runListBookRequests({ db: t.db, ...f, now });
+      expect(report).toMatchObject({ failed: 1, pushed: 0 });
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(1);
+      expect(f.add).toHaveBeenCalledTimes(1);
+      expect(await labels()).toEqual(['Looking for it', 'Looking for it']);
+      await runListBookRequests({ db: t.db, ...f, now: later(3_600_000) });
+      expect(f.add).toHaveBeenCalledTimes(2);
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(1);
+      expect(f.queue).not.toHaveBeenCalled();
+    });
+    it('addBook never lists the book: one add, one shared backoff, one add again after it', async () => {
+      await pressBoth();
+      const f = fixture([]);
+      f.add.mockResolvedValue('ok');
+      await runListBookRequests({ db: t.db, ...f, now });
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(1);
+      expect(f.add).toHaveBeenCalledTimes(1);
+      const [first, second] = await backoffs();
+      expect(first).toEqual(second);
+      expect(first![0]).toBe(1);
+      expect(await labels()).toEqual(['Not found yet', 'Not found yet']);
+      await runListBookRequests({ db: t.db, ...f, now: later(day / 2) });
+      expect(f.add).toHaveBeenCalledTimes(1);
+      await runListBookRequests({ db: t.db, ...f, now: later(day + 60_000) });
+      expect(f.add).toHaveBeenCalledTimes(2);
+      const [again, againTwin] = await backoffs();
+      expect(again).toEqual(againTwin);
+      expect(again![0]).toBe(2);
+      expect(f.queue).not.toHaveBeenCalled();
+    });
+    it.each(['budget', 'network'] as const)(
+      'a %s outcome is not a miss: no backoff for either format, and the other format still tries as before',
+      async (failure) => {
+        await pressBoth();
+        const f = fixture([]);
+        if (failure === 'network')
+          f.gb.resolveVolume.mockRejectedValue(new Error('fixture failure'));
+        const canSpend = vi.fn(() => false);
+        const budget = {
+          consumer: 'goodreads' as const,
+          canSpend,
+          spend: vi.fn(),
+          used: () => 999,
+        };
+        await runListBookRequests({
+          db: t.db,
+          ...f,
+          now,
+          ...(failure === 'budget' ? { budget } : {}),
+        });
+        if (failure === 'budget') {
+          expect(f.gb.resolveVolume).not.toHaveBeenCalled();
+          expect(canSpend).toHaveBeenCalledTimes(2);
+        } else expect(f.gb.resolveVolume).toHaveBeenCalledTimes(2);
+        expect(await backoffs()).toEqual([
+          [0, null, null],
+          [0, null, null],
+        ]);
+        expect(await labels()).toEqual(['Looking for it', 'Looking for it']);
+        expect(f.add).not.toHaveBeenCalled();
+      },
+    );
+  });
   it('two people with the same work keep their own rows and twins', async () => {
     await legacyRequest('ebook');
     await legacyRequest('audiobook', otherId);

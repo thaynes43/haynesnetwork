@@ -347,7 +347,10 @@ async function listMintDetails(db: DbClient, requestIds: readonly string[]) {
 }
 
 export interface ListRequestFormatView {
-  /** Null for a format with no row yet: a request from before ADR-128, until the next pass adds it. */
+  /**
+   * Null for a format with no row: a request from before ADR-128, until the next pass adds it (never beside a parked
+   * row).
+   */
   requestId: string | null;
   requestedAt: Date | null;
   /** A requested format reads its request; one with no row can only read "In your library", or nothing. */
@@ -552,23 +555,27 @@ export async function runListBookRequests(input: {
     )(writeIndex++);
   const note = (row: BookRequestRow, reason: string) =>
     input.logger?.info?.('goodreads-sync: list request held back', { requestId: row.id, reason });
+  // ADR-128: the two formats of one person's work share one lookup and one add per run. A miss or a failed add on one
+  // format (for the same lookup key) holds the other back with no second Google Books call or addBook.
+  const workOf = (row: BookRequestRow) => `${row.listUserId} ${row.listWorkKey}`;
+  const keyOf = (row: BookRequestRow) =>
+    mintBackoffKey({ title: row.title, author: row.author, isbn: row.listIsbn13 });
+  const failedThisRun = new Set<string>();
   const miss = async (
     row: BookRequestRow,
     reason: string,
     previousCount = row.mintBackoffCount,
-  ) => {
+  ): Promise<BookRequestRow> => {
     const count = Math.max(previousCount, row.mintBackoffCount) + 1;
-    await changeRequest(input.db, row, 'list_lookup_missed', {
+    const [missed] = await changeRequest(input.db, row, 'list_lookup_missed', {
       mintBackoffCount: count,
       mintBackoffUntil: mintBackoffUntil(count, now),
-      mintBackoffKey: mintBackoffKey({
-        title: row.title,
-        author: row.author,
-        isbn: row.listIsbn13,
-      }),
+      mintBackoffKey: keyOf(row),
       updatedAt: now,
     });
+    failedThisRun.add(`${workOf(row)} ${keyOf(row)}`);
     note(row, reason);
+    return missed ?? row;
   };
   const recent = await recentlySearchedLlBookIds(input.db, now);
   const coverage = input.searchCoverage ?? new Map<string, Set<ListBookFormat>>();
@@ -645,6 +652,35 @@ export async function runListBookRequests(input: {
         row = resolved!;
         report.resolved++;
       }
+      // Still no usable book, and its other format already failed this lookup this run, or is backing off from it: no
+      // second lookup or add. It shares the other's Mint Backoff, so both read "Not found yet" and retry together.
+      const sibling = twinOf(row);
+      const bookless = (r: BookRequestRow) =>
+        !r.llBookId || (snapshotUsable && !snapshot.has(r.llBookId));
+      if (
+        bookless(row) &&
+        sibling &&
+        bookless(sibling) &&
+        !sibling.unroutableReason &&
+        keyOf(sibling) === keyOf(row)
+      ) {
+        const failed = failedThisRun.has(`${workOf(row)} ${keyOf(row)}`);
+        const until = sibling.mintBackoffUntil;
+        const backingOff = until !== null && until > now && sibling.mintBackoffKey === keyOf(row);
+        if (failed || backingOff) {
+          if (backingOff && !(row.mintBackoffUntil && row.mintBackoffUntil >= until)) {
+            const [shared] = await changeRequest(input.db, row, 'list_lookup_missed', {
+              mintBackoffCount: sibling.mintBackoffCount,
+              mintBackoffUntil: until,
+              mintBackoffKey: sibling.mintBackoffKey,
+              updatedAt: now,
+            });
+            row = shared ?? row;
+          }
+          note(row, 'other_format_attempt_failed');
+          continue;
+        }
+      }
       if (!row.llBookId) {
         if (row.mintBackoffUntil && row.mintBackoffUntil > now) {
           note(row, 'mint_backoff');
@@ -673,7 +709,7 @@ export async function runListBookRequests(input: {
             });
           } catch (error) {
             if (!(error instanceof GbClassificationUnavailableError)) throw error;
-            await miss(row, 'comic_check_unavailable');
+            row = await miss(row, 'comic_check_unavailable');
             return { outcome: 'unclassified' as const };
           } finally {
             if (input.budget) await input.budget.spend((input.meter?.taken() ?? 0) - before);
@@ -697,7 +733,7 @@ export async function runListBookRequests(input: {
           volume?.isComic &&
           listBookIdentityMatches(identity, { ...volume, author: volume.authors?.join(', ') })
         ) {
-          await miss(row, 'comic');
+          row = await miss(row, 'comic');
           continue;
         }
         if (!usable(volume)) {
@@ -710,7 +746,7 @@ export async function runListBookRequests(input: {
           volume = result.outcome === 'resolved' ? result.volume : null;
         }
         if (!volume || !usable(volume)) {
-          await miss(row, 'no_matching_english_edition');
+          row = await miss(row, 'no_matching_english_edition');
           continue;
         }
         const [resolved] = await changeRequest(input.db, row, 'list_want_resolved', {
@@ -798,17 +834,22 @@ export async function runListBookRequests(input: {
         }
         book = beforeAdd.get(row.llBookId!);
         if (!book) {
-          await input.ll.write.addBook(row.llBookId!);
+          try {
+            await input.ll.write.addBook(row.llBookId!);
+          } catch (error) {
+            failedThisRun.add(`${workOf(row)} ${keyOf(row)}`);
+            throw error;
+          }
           viaAdd = true;
           const fresh = await readSnapshot();
           if (!llSnapshotUsable(fresh)) {
             snapshotUsable = false;
-            await miss(row, 'll_add_unacknowledged_snapshot', previousMisses);
+            row = await miss(row, 'll_add_unacknowledged_snapshot', previousMisses);
             continue;
           }
           book = fresh.get(row.llBookId!);
           if (!book) {
-            await miss(row, 'll_add_not_listed', previousMisses);
+            row = await miss(row, 'll_add_not_listed', previousMisses);
             if (recovering)
               await changeRequest(input.db, row, 'll_rerequest', {
                 llRerequestFailures: row.llRerequestFailures + 1,
