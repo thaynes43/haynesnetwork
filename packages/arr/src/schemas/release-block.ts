@@ -211,6 +211,8 @@ export const arrReleaseHistoryRecordSchema = z
       releaseSource: str('releaseSource'),
       /** DESIGN-055 D-16 — the name of the download client a grab went to. Absent when the *arr does not say. */
       ...(str('downloadClientName') !== null ? { downloadClientName: str('downloadClientName')! } : {}),
+      /** DESIGN-055 D-16: why a download failed, in the words of its client (`downloadFailed` records). Absent otherwise. */
+      ...(str('message') !== null ? { message: str('message')! } : {}),
     };
   });
 export type ArrReleaseHistoryRecord = z.infer<typeof arrReleaseHistoryRecordSchema>;

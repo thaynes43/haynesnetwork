@@ -80,10 +80,11 @@ describe('SABnzbd janitor calls', () => {
     const calls: URL[] = [];
     const sab = new SabnzbdWriteClient({ baseUrl: 'http://sab.test', apiKey: 'sab-secret', fetchImpl: sabStub({ status: false, nzo_ids: [] }, calls) });
     await sab.removeJob(id);
-    const sent = (u: URL) => ['mode', 'name', 'value', 'del_files'].map((k) => u.searchParams.get(k));
+    const sent = (u: URL) => ['mode', 'name', 'value', 'del_files', 'archive'].map((k) => u.searchParams.get(k));
     expect(calls.map(sent)).toEqual([
-      ['queue', 'delete', id, '1'],
-      ['history', 'delete', id, '1'],
+      ['queue', 'delete', id, '1', null],
+      // Out of the history for good: a completed job in the archive makes SABnzbd refuse the same release later.
+      ['history', 'delete', id, '1', '0'],
     ]);
   });
 

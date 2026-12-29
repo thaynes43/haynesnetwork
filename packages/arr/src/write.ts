@@ -283,10 +283,11 @@ export class SonarrWriteClient extends ReleaseProfileWriteClient {
    * plain body (`{guid, indexerId}`) or the override body (the row grabbed for these episodes at its own quality), each
    * exactly as Sonarr 4.0.20.3012's UI sends it (pinned in write-clients.test.ts). The *arr fetches the file from the
    * indexer and hands it to the download client before it answers, so the call gets the release search's long bound
-   * and is never retried. Hard rule 4: the Release Pick's grab, after its Repair Request row is committed.
+   * and is never retried. Hard rule 4: the Release Pick's grab, after its Repair Request row is committed. `signal`: for a
+   * caller that looks for the download itself sooner. Sonarr goes on with the grab all the same.
    */
-  grabRelease(body: ArrReleaseGrab | SonarrReleaseOverrideGrab): Promise<void> {
-    return this.grabHttp.requestVoid('POST', 'release', { body });
+  grabRelease(body: ArrReleaseGrab | SonarrReleaseOverrideGrab, signal?: AbortSignal): Promise<void> {
+    return this.grabHttp.requestVoid('POST', 'release', { body, signal });
   }
 
   /** `POST /series` — Restore re-add (D-16). */

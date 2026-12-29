@@ -74,6 +74,8 @@ export interface Job {
   client?: number;
   /** The client verifies, repairs or unpacks it until then: a delete is answered with success and does nothing. */
   busyUntil?: Date;
+  /** What SABnzbd says of a failed one. */
+  failed?: string;
 }
 interface Command {
   id: number;
@@ -102,6 +104,8 @@ const SAB_URL = 'http://sab.downloads.svc.cluster.local:8080';
 const Q = (name: string) => ({ quality: { id: 3, name, source: 'web', resolution: name.includes('1080') ? 1080 : 720 }, revision: { version: 1, real: 0 } });
 const EN = [{ id: 1, name: 'English' }];
 
+const whyFailed = (j: Job) => j.failed ?? 'Aborted, cannot be completed - https://sabnzbd.org/not-complete';
+
 export class StubSonarr {
   episodes: Episode[] = [];
   records: Record_[] = [];
@@ -114,6 +118,8 @@ export class StubSonarr {
   mediaInfoOn = true;
   originalLanguage = 'English';
   redownloadFailed = false;
+  /** Sonarr's Remove Failed: it takes a failed download out of its client. On in the live system, for both SABnzbd clients. */
+  removesFailed = true;
   /** Sonarr leaves an imported download in its client. */
   keepsImported = false;
   /** Someone removed the show: its queue records are gone with it, the download is not. */
@@ -159,6 +165,13 @@ export class StubSonarr {
   /** What SABnzbd says of a job it is fetching: megabytes in all and left, and its speed in megabytes a second. A long way to go. */
   fetching: (j: Job) => { mb: number; left: number; speed: number } = () => ({ mb: 10_000, left: 8_000, speed: 10 });
   private stale: Job[] = [];
+  /** SABnzbd's duplicate check (`no_dupes` 3): a new job of a name that it has completed fails at once. On in the live system. */
+  noDupes = true;
+  /** Names of completed jobs that were taken out of its history and are still in its archive. */
+  archived = new Set<string>();
+  private archive(j: Job): void {
+    if (j.state === 'done') this.archived.add(j.title);
+  }
   now: () => Date = () => new Date();
   /** The id of the job a grab makes, by the release's guid. */
   idOf = nzo;
@@ -200,11 +213,15 @@ export class StubSonarr {
     return [...this.disk].filter(([, c]) => c.what === what && (c.partOf ?? c.size) === c.size).map(([p]) => p);
   }
   finish(title?: string): void {
-    for (const j of this.jobs) if (!title || j.title === title) Object.assign(j, { state: 'done', sizeLeft: 0 });
+    for (const j of this.jobs) if (j.state !== 'failed' && (!title || j.title === title)) Object.assign(j, { state: 'done', sizeLeft: 0 });
   }
   private busy = (j: Job) => j.busyUntil !== undefined && this.now() < j.busyUntil;
   grab(title: string, content: Content, episodeIds: number[], downloadId: string, inner?: string, client = 1): void {
-    this.jobs.push({ queueId: this.ids++, downloadId, title, file: { path: `/dl/${downloadId}/${inner ?? title}.mkv`, content }, sizeLeft: content.size, state: 'downloading', client });
+    // The same name: refused after a completed job, paused behind one that is still in the queue.
+    const same = this.noDupes ? this.jobs.filter((j) => j.title === title && j.state !== 'failed') : [];
+    const refused = this.noDupes && (this.archived.has(title) || same.some((j) => j.state === 'done'));
+    const state = refused ? 'failed' : same.length > 0 ? 'paused' : 'downloading';
+    this.jobs.push({ queueId: this.ids++, downloadId, title, file: { path: `/dl/${downloadId}/${inner ?? title}.mkv`, content }, sizeLeft: content.size, state, client, ...(refused ? { failed: 'Duplicate NZB' } : {}) });
     for (const id of episodeIds) this.event('grabbed', title, downloadId, id, { downloadClient: 'SABnzbd', downloadClientName: this.clientOf(client).name });
   }
   private clientOf(id = 1) {
@@ -214,8 +231,9 @@ export class StubSonarr {
     this.history.push({ id: this.ids++, eventType, date: this.now().toISOString(), sourceTitle, downloadId, episodeId, data });
   }
   /**
-   * SABnzbd's own API (api.py, nzbqueue.py, postproc.py, database.py of 5.2.0). Its queue has what is still fetched, its
-   * history the rest, also a job it is still working on, which has no folder yet. A delete asks each list for its own jobs,
+   * SABnzbd's own API, as the real 5.2.0 answered on the rig (D-16, "With the real SABnzbd"). Its queue has what is still fetched, its
+   * history the rest, also a job it is still working on, which has no path yet. A completed job names the one file in its
+   * folder, and stays in the archive after its removal, unless the delete says `archive=0`. A delete asks each list for its own jobs,
    * takes a comma-separated list or a word such as `all`, and compares ids letter by letter. The history answers an unknown
    * id and a job it is working on with success, and does nothing.
    */
@@ -232,6 +250,7 @@ export class StubSonarr {
       const ids = value.split(',').map((x) => x.trim());
       const hit = this.refuse.has('job') ? [] : own.filter((j) => (words.includes(value.toLowerCase()) || ids.includes(j.downloadId)) && !this.busy(j));
       this.removed.push(...hit.map((j) => j.downloadId));
+      if (q.get('archive') !== '0') for (const j of hit) this.archive(j);
       // Sonarr knows nothing of it, and shows the job until its next round (rig run 021).
       this.stale.push(...hit.filter((j) => this.lists(j)));
       this.jobs = this.jobs.filter((j) => !hit.includes(j));
@@ -245,7 +264,7 @@ export class StubSonarr {
       return json({ queue: { kbpersec: (own[0] ? this.fetching(own[0]).speed * 1024 : 0).toFixed(2), slots } });
     }
     const status = (j: Job) => (this.busy(j) ? 'Extracting' : j.state === 'failed' ? 'Failed' : 'Completed');
-    return json({ history: { slots: own.map((j) => ({ nzo_id: j.downloadId, name: j.title, status: status(j), category: 'tv', storage: status(j) === 'Completed' ? `/dl/${j.downloadId}` : '', fail_message: '', completed: Math.floor(this.now().getTime() / 1000) })) } });
+    return json({ history: { slots: own.map((j) => ({ nzo_id: j.downloadId, name: j.title, status: status(j), category: 'tv', storage: status(j) === 'Completed' ? j.file.path : status(j) === 'Failed' ? `/incomplete/${j.title}` : '', fail_message: status(j) === 'Failed' ? whyFailed(j) : '', completed: Math.floor(this.now().getTime() / 1000) })) } });
   }) as typeof fetch;
   /** What the download client itself lists. Sonarr's queue is a view of it that can be late. */
   client = sabnzbdFixClient(new SabnzbdWriteClient({ baseUrl: SAB_URL, apiKey: 'test', fetchImpl: this.sab }), SAB_URL);
@@ -262,15 +281,23 @@ export class StubSonarr {
 
   // ---- Its own work ---------------------------------------------------------------------------------------------------
 
-  /** One round of Sonarr's monitor (every minute): import what is finished, unless its grab names another episode. */
+  /** One round of Sonarr's monitor (every minute): import what is finished, unless its grab names another episode. A failed one is recorded, blocked and taken out of the client. */
   round(): void {
     this.forgets = false;
     this.stale = [];
     for (const j of this.jobs) j.unlisted = false;
     for (const j of [...this.jobs]) {
+      const grabs = this.history.filter((h) => h.eventType === 'grabbed' && h.downloadId === j.downloadId);
+      if (j.state === 'failed' && this.lists(j) && grabs.length > 0) {
+        if (!this.history.some((h) => h.eventType === 'downloadFailed' && h.downloadId === j.downloadId)) {
+          for (const h of grabs) this.event('downloadFailed', j.title, j.downloadId, h.episodeId, { message: whyFailed(j) });
+          this.blocked.push(j.title);
+        }
+        if (this.removesFailed) this.jobs = this.jobs.filter((x) => x !== j);
+      }
       if (j.state !== 'done' || !this.lists(j)) continue;
       const named = this.namedBy(j.file.path) ?? this.namedBy(j.title);
-      const grabbed = this.history.filter((h) => h.eventType === 'grabbed' && h.downloadId === j.downloadId).map((h) => h.episodeId);
+      const grabbed = grabs.map((h) => h.episodeId);
       const onto = named ?? (grabbed.length > 0 ? grabbed : null);
       if (!onto || (grabbed.length > 0 && onto.some((id) => !grabbed.includes(id)))) continue;
       this.importDownload(j, onto);
@@ -354,6 +381,7 @@ export class StubSonarr {
       this.commands.push({ id: this.ids++, name: 'RescanSeries', status: 'queued', body: { seriesId: 77 } });
       return;
     }
+    this.archive(job);
     if (!this.keepsImported) this.jobs = this.jobs.filter((j) => j !== job);
   }
   private manualImport(entries: Entry[]): void {
@@ -524,7 +552,10 @@ export class StubSonarr {
       if (!j) return json({}, 404);
       // Sonarr passes the delete on, believes the answer, and drops its own record until its next round.
       if (this.busy(j)) j.unlisted = true;
-      else if (!this.refuse.has('remove')) this.jobs = this.jobs.filter((x) => x !== j);
+      else if (!this.refuse.has('remove')) {
+        this.archive(j);
+        this.jobs = this.jobs.filter((x) => x !== j);
+      }
       if (q.get('blocklist') === 'true') this.blocked.push(j.title);
       return json({});
     }
@@ -563,6 +594,7 @@ export class StubSonarr {
       status: j.state === 'done' ? 'completed' : j.state,
       trackedDownloadStatus: moving ? 'ok' : 'warning',
       trackedDownloadState: moving ? 'downloading' : j.state === 'done' ? 'importPending' : 'failed',
+      ...(j.state === 'failed' ? { errorMessage: whyFailed(j) } : {}),
     }));
   }
   private release(r: Release) {

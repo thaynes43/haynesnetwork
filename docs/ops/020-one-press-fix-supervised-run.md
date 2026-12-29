@@ -35,6 +35,11 @@ a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5
    If a rollout or rollback cannot wait: stop the run (section 2), take
    steps until `fix-show` says that it has ended, run `fix-open` again, and only then change the image. Once the two files were exchanged a stop
    does not end the run: finish it, or put the old file back first (section 4).
+   **No restart of Sonarr or SABnzbd while a run is open**, and no change in haynes-ops that restarts one of them. A Sonarr that
+   stops in the moment it takes our download, and comes back while no step of the run is going on, imports it over the episode
+   30 seconds after its start. Nothing in the app can prevent that. If one of them restarts by itself in the middle of a run,
+   take the next step at once and read `fix-show`: `superseded` with "this Fix's own download" means that it happened. The old
+   file is gone then, and **the safe copy is the way back** (section 4, after the delete).
 3. **Nothing else at work.** No other repair on this show, and nobody downloads for it. **Until the run has ended, nobody uses
    Force Search, Search Missing or Fix on the site for this show, nobody requests it in Seerr, and nobody searches it in
    Sonarr.** Pick a show and an hour when that is unlikely, and tell whoever could do it. A copy found by such a search can
@@ -277,7 +282,8 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | `the show's folder: Sonarr does not see it` | Do not scan. Find out why the share is missing. A scan now makes Sonarr forget every file of the show. |
 | The run waits for the download to leave the client | Leave the job. SABnzbd ignores a delete while it verifies, repairs or unpacks, so the engine keeps asking until the job is gone. An hour after the run's 24 hours are over its report names the job once. Only then remove it by hand, by that id. |
 | `superseded`, with "this Fix's own download" | Sonarr imported the engine's download before it could be removed. The old file is gone from the episode and nobody checked the new one. Play it. Put the safe copy back when it is wrong (section 4, after the delete). |
-| `Left on the download disk: ...` | The engine removed a finished job in SABnzbd itself, and SABnzbd keeps that folder. Nothing imports it. A person may delete that one folder later. |
+| `Left on the download disk: ...` | The engine removed a finished job in SABnzbd itself, and SABnzbd keeps its folder. The line names the video itself when the folder holds only that. Nothing imports it. A person may delete that one folder later. |
+| A copy failed because `the download client refused the release as a duplicate` | SABnzbd has completed that release before, so it did not download it again. The run took the next one. Sonarr put the release on its blocklist. If it is wanted, a person can take it off there (Activity, Blocklist). |
 | A step ends with an error of the app | Nothing is lost by it. Take no other step. `fix-show` says where the run is. Report the error; if it stays, the run's report names it once, an hour after its 24 hours. |
 | The run waits for `a search of Sonarr's` | Someone searches for this show, or Sonarr does. It goes on by itself when that search has ended. Look at System, Tasks in Sonarr. |
 | `Another download for this episode appeared`, or `for the spare episode` | Somebody else's download. Before the exchange the run ends and the old file is in place. Leave that download or remove it by hand; it is not ours. |
@@ -295,6 +301,10 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 
 ## 7. Before this runs on a schedule
 
+- **A restart of Sonarr can cost an old file while no pass runs, and no schedule closes that.** Sonarr needs 30 seconds. The gap
+  between two passes of a run is one interval of the job, 5 minutes more when the pod was lost, or about 30 more when four other
+  runs are slow. DESIGN-055 D-16, "How long nobody looks", says what has to meet for it. There is no safe copy on a schedule, so
+  the owner decides whether that is acceptable.
 - **Nothing refuses a rollout by itself.** `fix-open` says whether a run is open, and a person has to ask it (section 1, step 2,
   and OPS-004 section 2). haynes-ops does not run it, and Flux does not wait for it.
 - **One start of the job can last about an hour.** It takes up runs for 30 minutes, and a pass that begins at the end of those can
