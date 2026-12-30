@@ -30,11 +30,11 @@
   step on a disposable Sonarr 4.0.20.3012: no old file lost, except in one forced case. Rollback: v0.133.9, only with no run open.
 - **That case is an open risk, not closed** (D-16 decision 6, "What is left open"): a scan, refresh or housekeeping started by
   hand inside the milliseconds of the first command, the worker dead just then, a finished copy, and nobody back in time.
-- **No schedule and no button yet, and no supervised run before the owner or the coordinator has judged that risk** and settled the
-  replacement source. Before the engine is ever switched on, the owner also approves the two changes to hard rule 4 in
-  `CLAUDE.md` (wording: PR 1155, comment of 2026-12-30). Conditions for a schedule: OPS-020 section 7. What nobody may start in
-  Sonarr during a run: OPS-020 section 3, step 5. `fix-marks` closes every run. After an update of Sonarr the cases of the
-  exchange run on the rig again before the engine is used.
+- **Owner ruling 2026-12-30:** that risk is acceptable for a supervised run with a proven safe copy and a person present, and hard
+  rule 4 in `CLAUDE.md` now names the two-command exchange and the Keep Mark. The ruling covers no schedule and no button.
+- **Still open before a supervised run: the replacement source.** Engine off until then. Conditions for a schedule: OPS-020
+  section 7. What nobody may start in Sonarr during a run: OPS-020 section 3, step 5. `fix-marks` closes every run. After an
+  update of Sonarr the cases of the exchange run on the rig again before the engine is used.
 - `CLAUDE.md`'s copy of the e2e path list still needs `redact` added (PR 1144 is merged; the script has it). The owner's file.
 - The engine refuses shows tagged `mediarequests` (531 of 1,106): Sonarr sends those to SABnzbd-Fast, which the app
   cannot read. The tags are the owner's routing and stay as they are.
