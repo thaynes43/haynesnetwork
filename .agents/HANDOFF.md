@@ -38,7 +38,8 @@
   needs a person and for a worker that does not run (DESIGN-055 D-16 decision 15, OPS-020 sections 7 and 9). A rollout to a newer image needs
   no `fix-open` any more; before a rollback it is `fix-open --to <tag>`. Next: install both, then the owner's ruling
   on running without a safe copy (OPS-020 section 7, condition 7), then the engine on for staff's runs, one on each file server, each with the
-  owner's yes for the source. The button is OP1615. After an update of Sonarr the cases of the exchange run on the rig again before
+  owner's yes for the source. The button (OP1615) is built for an episode that has a file and is off (`one_press_fix`); it and ADR-130 wait
+  for the owner's yes. After an update of Sonarr the cases of the exchange run on the rig again before
   the engine is used; Sonarr offers 5.0.0 today.
 - `CLAUDE.md`'s copy of the e2e path list still needs `redact` added (PR 1144 is merged; the script has it). The owner's file.
 - The engine refuses shows tagged `mediarequests` (531 of 1,106): Sonarr sends those to SABnzbd-Fast, which the app

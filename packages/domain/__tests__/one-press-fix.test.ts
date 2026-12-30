@@ -10,6 +10,7 @@ import {
   computeFixProgress,
   createFixRequest,
   ingestWebhookNotification,
+  listEpisodeFixRunsLeftForAPerson,
   ONE_PRESS_PHASES,
   onePressFixLabels,
   onePressFixOn,
@@ -269,6 +270,8 @@ describe('refused at once, with nothing downloaded', () => {
     expect(ticket).toMatchObject({ authorUserId: viewer, status: 'open', targetKind: 'episode', targetChildId: E, title: 'Fix needs a person: Some Show S01E03 · The Third Story' });
     expect(ticket!.body).toContain('no spare episode');
     expect((await read(r.runId!)).fix.status).toBe('failed');
+    // The ticket is all there is to do: no alert asks for a person as well (D-16 decision 15).
+    expect(await listEpisodeFixRunsLeftForAPerson(t.db)).toEqual([]);
 
     // Every other episode of the show would get the same answer.
     expect((await status(other)).blocked).toMatchObject({ why: 'cannot' });

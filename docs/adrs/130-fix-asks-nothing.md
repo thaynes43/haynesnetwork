@@ -59,9 +59,9 @@ This ADR is the decision. The details are in DESIGN-055 D-16.
 
 - The engine (C-03 for a replacement, C-04, C-09 to C-15 without the Feed rule of C-11) is built, has completed one supervised repair, and is switched off.
   Only staff can start a run, from the in-cluster tool. The schedule and its alerts are built and not installed.
-- C-07 is half built: a search of a season, a show or a collection leaves a held episode out. The progress on the episode itself is missing.
-- **Not built:** what a viewer sees or presses (C-01, C-06, the ticket's place in C-05), the Feed rule of C-11, the missing episode in C-01 to C-03
-  and the audio remedy in C-08. Until then a run that finds one of the last two ends for staff.
+- The button for an episode that has a file (C-01, C-05 to C-07, the Feed rule of C-11) is built and switched off by a setting of its own,
+  `one_press_fix` (OP1615). It waits for the owner's yes, and this ADR with it.
+- **Not built:** the missing episode in C-01 to C-03 and the audio remedy in C-08. Until then a run that finds one of the two ends for staff.
 - **What the owner allowed** (2026-12-30, OpenProject #1562 note 16305): he accepted the supervised run and allowed a few staff-started repairs on the
   schedule, and is asked again before viewers get the button. A schedule makes no safe copy, and he has not ruled on that.
 

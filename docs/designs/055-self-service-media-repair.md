@@ -1808,8 +1808,8 @@ says a new copy is on its way (DESIGN-005 D-15). A season Fix leaves such an epi
 
 ### D-16 One-press Fix for one episode: the Checked Swap (OpenProject #1562, Proposed)
 
-**Status: Proposed.** Steps 1 (read-only), 2 (the engine) and 8 (the Keep Mark) of the split are built, and decision 15 (the schedule and
-its alerts). The engine is staff only and off: the audited `episode_fix_engine` setting is off by default, and while it is off no run starts. No
+**Status: Proposed.** Steps 1 (read-only), 2 (the engine), 3 (the button for an episode that has a file, off by its own setting `one_press_fix`)
+and 8 (the Keep Mark) of the split are built, and decision 15 (the schedule and its alerts). The engine is staff only and off: the audited `episode_fix_engine` setting is off by default, and while it is off no run starts. No
 write described here may run for a viewer until ADR-130 is Accepted, which waits for the owner's yes to the button. Until then
 D-15 is the behavior. On 2026-12-30 the owner accepted the first supervised run and allowed a few staff-started repairs on the schedule (OP1562 note 16305).
 
