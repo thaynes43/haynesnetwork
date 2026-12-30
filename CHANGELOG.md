@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.135.0](https://github.com/thaynes43/haynesnetwork/compare/v0.134.0...v0.135.0) (2026-12-30)
+
+
+### Features
+
+* run the one-press Fix on a schedule and alert a person when it is stuck ([#1158](https://github.com/thaynes43/haynesnetwork/issues/1158)) ([ed55c1b](https://github.com/thaynes43/haynesnetwork/commit/ed55c1b55e1554ee4d8b626ae71664045403424d))
+
+
+### Documentation
+
+* record the first completed one-press Fix, and name the Keep Mark in hard rule 4 ([#1156](https://github.com/thaynes43/haynesnetwork/issues/1156)) ([f5f933f](https://github.com/thaynes43/haynesnetwork/commit/f5f933fc2b3a64059107423df80b3c116bb5037f))
+
 ## [0.134.0](https://github.com/thaynes43/haynesnetwork/compare/v0.133.9...v0.134.0) (2026-12-30)
 
 
