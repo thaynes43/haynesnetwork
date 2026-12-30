@@ -504,6 +504,15 @@ describe('Report a problem', () => {
     expect(await allTickets()).toHaveLength(1);
   });
 
+  it('takes as many posts of one person in an hour as they have presses of Fix', async () => {
+    const { ticketId } = await report();
+    await t.db.insert(ticketReplies).values(Array.from({ length: 23 }, () => ({ ticketId, authorUserId: viewer, body: 'And again.' })));
+    expect(await report()).toMatchObject({ added: true });
+    await expect(report()).rejects.toThrow('a lot in the last hour');
+    expect(await report({ authorId: other })).toMatchObject({ added: true });
+    expect(await report({ now: new Date(Date.now() + 61 * MIN) })).toMatchObject({ added: true });
+  });
+
   it('is not there while the switch is off, nor for an episode of another show', async () => {
     await expect(report({ episodeId: 999 })).rejects.toThrow('not found');
     await setOnePressFix({ db: t.db, on: false, actorId: null });
@@ -524,7 +533,10 @@ describe('the Feed', () => {
     expect(await news()).toMatchObject({ deduped: false });
     await until(runId, 'checking');
     expect(await news()).toEqual(dropped);
-    expect(await news({ tvdbId: null, mediaType: null })).toEqual(dropped);
+    expect(await news({ tvdbId: null })).toEqual(dropped);
+    // Without an id the name has to be the show's whole name, and music is never it.
+    expect(await news({ tvdbId: null, mediaType: null })).toMatchObject({ deduped: false });
+    expect(await news({ tvdbId: null, title: 'Some Show (1963) - Pilot' })).toMatchObject({ deduped: false });
     expect(await news({ type: 'play' })).toMatchObject({ deduped: false });
     expect(await news({ tvdbId: null, title: 'Some Showdown - Pilot' })).toMatchObject({ deduped: false });
     expect(await news({ tvdbId: null, mediaType: 'movie', title: 'Some Show' })).toMatchObject({ deduped: false });

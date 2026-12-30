@@ -3363,7 +3363,8 @@ itself the chip stands in its place.
 the spare episode until an hour after the run has ended, whatever episode it was about. It can cost the Feed a real new episode of that show in that
 time. It works with the switch off too, for runs that staff start.
 
-**Report a problem** is a dialog of its own. The app files the ticket, so the role needs no `post` grant. An episode has one open ticket: a second report, or
+**Report a problem** is a dialog of its own. The app files the ticket, so the role needs no `post` grant. In an hour a person
+can post here as often as their role can press Fix (25 for a member, admins without limit). An episode has one open ticket: a second report, or
 a run's end, adds to it.
 
 **What the plan had wrong, or left open:**

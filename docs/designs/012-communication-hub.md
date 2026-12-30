@@ -124,7 +124,8 @@ requesterEmail` (best-effort — the Plex account email may match an app user, A
 **A new copy that a Fix is only trying is no news** (2026-12-30, DESIGN-055 D-16 step 3). A one-press Fix checks a new copy on another
 episode of the show, where Plex sees it and Tautulli reports it. The body has no season or episode number, so the rule is about the show: a
 "recently added" for it is answered 202 and not stored from the run's first copy on that episode until an hour after the run has ended
-(`isNewsOfAFixRun`). A real new episode of that show in that time is missing from the Feed too.
+(`isNewsOfAFixRun`). The show is the one its id names or, without an id, the one whose whole name comes before the title's dash. A real
+new episode of that show in that time is missing from the Feed too.
 
 **Maintainerr** — the PLAN-006 Overseerr-style template, unchanged (its unit test is the contract);
 ADR-026 additionally lifts any `media.tmdbId/tvdbId` it carries so a Maintainerr event can link to a

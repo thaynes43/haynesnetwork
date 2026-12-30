@@ -7,7 +7,7 @@
 // - no Sonarr terms, no release names, no spare episode;
 // - an open run belongs to everyone who can see the episode, so its progress has no name in it.
 import type { SonarrQueueRecord } from '@hnet/arr';
-import { episodeFixRuns, fixRequests, mediaItems, tickets, type DbClient, type EpisodeFixAttemptRow } from '@hnet/db';
+import { episodeFixRuns, fixRequests, mediaItems, ticketReplies, tickets, users, type DbClient, type EpisodeFixAttemptRow } from '@hnet/db';
 import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNull, or } from 'drizzle-orm';
 import { getAppSetting, setAppSetting } from './app-settings';
 import type { ActionPhase, ActionProgress } from './action-progress';
@@ -16,10 +16,11 @@ import { inTransaction, resolveDb } from './db-client';
 import { fixClientRefusalPasses, type FixClientAddress } from './episode-fix-client';
 import { EpisodeFixRefusedError, episodeFixEngineOn, episodeFixWaitsForSwitch, FIX_DOWNLOADS_PER_EPISODE, startEpisodeFix } from './episode-fix-engine';
 import { planEpisodeFix, type EpisodeFixPlan, type SeerrRequestReader } from './episode-fix-plan-read';
-import { readEpisodeFixRun, recentEpisodeFixAttempts, recordRefusedEpisodeFixRun, requestEpisodeFixStop, type EpisodeFixRunRecord } from './episode-fix-run';
+import { EPISODE_FIX_BOUND_WINDOW_MS, readEpisodeFixRun, recentEpisodeFixAttempts, recordRefusedEpisodeFixRun, requestEpisodeFixStop, type EpisodeFixRunRecord } from './episode-fix-run';
 import { FixAlreadyOpenError, FixRateLimitError, InvalidFixTransitionError, NotFoundError } from './errors';
 import { lockForNewRequest, mediaActionBudgetSpent } from './fix-requests';
 import { listMediaChildren } from './media-children';
+import { effectiveMediaActionBudget } from './media-action-budgets';
 import { queueRecordState } from './queue-state';
 import { addTicketReply, createTicket } from './tickets';
 
@@ -258,7 +259,14 @@ export async function readOnePressStatus(o: OnePressReader & { mediaItemId: stri
   const rows = await db
     .select({ id: episodeFixRuns.id, episodeIds: episodeFixRuns.episodeIds, finishedAt: episodeFixRuns.finishedAt })
     .from(episodeFixRuns)
-    .where(eq(episodeFixRuns.mediaItemId, o.mediaItemId))
+    .leftJoin(tickets, eq(tickets.id, episodeFixRuns.ticketId))
+    // An older run changes nothing here, unless staff still have its ticket. The page asks every few seconds during a run.
+    .where(
+      and(
+        eq(episodeFixRuns.mediaItemId, o.mediaItemId),
+        or(isNull(episodeFixRuns.finishedAt), gte(episodeFixRuns.finishedAt, new Date(now.getTime() - EPISODE_FIX_BOUND_WINDOW_MS)), inArray(tickets.status, ['open', 'in_progress'])),
+      ),
+    )
     .orderBy(desc(episodeFixRuns.createdAt), desc(episodeFixRuns.id));
   // The newest run of an episode is the one that counts; the open one of a file always is.
   const seen = new Set<number>();
@@ -487,7 +495,7 @@ export async function openOnePressRunOf(input: { db?: DbClient; fixRequestId: st
 /**
  * "Report a problem" on an episode: the person's own words to staff, for what Fix cannot settle (DESIGN-055 D-16, "Where the
  * old choices go"). The app files it, as it files a failed Fix's ticket, so it needs no `post` grant. An episode has one
- * open ticket at most: a second report is a reply on it.
+ * open ticket at most: a second report is a reply on it. In an hour a person can post as often here as they can press Fix.
  */
 export async function reportEpisodeProblem(input: { db?: DbClient; arr: Pick<ArrClientBundle, 'read'>; mediaItemId: string; episodeId: number; authorId: string; text: string; now?: Date; adminEmail?: string }): Promise<{ ticketId: string; added: boolean }> {
   const db = resolveDb(input.db);
@@ -498,6 +506,13 @@ export async function reportEpisodeProblem(input: { db?: DbClient; arr: Pick<Arr
   return inTransaction(db, async (tx) => {
     // The lock every new request on this title takes: a Fix that fails just now files its ticket before or after this.
     await lockForNewRequest(tx, { mediaItemId: input.mediaItemId, requesterId: input.authorId });
+    const [author] = await tx.select({ roleId: users.roleId }).from(users).where(eq(users.id, input.authorId));
+    const limit = await effectiveMediaActionBudget({ db: tx, roleId: author?.roleId ?? null });
+    const hour = new Date((input.now ?? new Date()).getTime() - 60 * 60_000);
+    const posted =
+      (await tx.$count(tickets, and(eq(tickets.authorUserId, input.authorId), gte(tickets.createdAt, hour)))) +
+      (await tx.$count(ticketReplies, and(eq(ticketReplies.authorUserId, input.authorId), gte(ticketReplies.createdAt, hour))));
+    if (limit !== null && posted >= limit) throw new FixRateLimitError("You've sent the staff a lot in the last hour. Try again later.");
     const [open] = await tx
       .select({ id: tickets.id })
       .from(tickets)
@@ -530,6 +545,8 @@ export async function reportEpisodeProblem(input: { db?: DbClient; arr: Pick<Arr
 /** Tautulli's word for "recently added" in our template (`{action}`), and the ones a person may have typed there. */
 const ADDED = new Set(['created', 'recently_added', 'recently added', 'added']);
 const FEED_AFTER_MS = 60 * 60_000;
+/** Tautulli's title of an episode or season is "Show - Its title", and a show's own name can have a dash as well. */
+const names = (title: string, show: string) => title.split(' - ').some((_, i, parts) => plain(parts.slice(0, i + 1).join(' - ')) === plain(show));
 const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 /**
@@ -544,8 +561,7 @@ export async function isNewsOfAFixRun(input: { db?: DbClient; type: string; titl
     .from(episodeFixRuns)
     .innerJoin(mediaItems, eq(mediaItems.id, episodeFixRuns.mediaItemId))
     .where(or(isNull(episodeFixRuns.finishedAt), gte(episodeFixRuns.finishedAt, new Date(input.at.getTime() - FEED_AFTER_MS))));
-  const said = ` ${plain(input.title)} `;
-  const about = rows.filter((r) => (input.mediaItemId !== null ? r.mediaItemId === input.mediaItemId : said.startsWith(` ${plain(r.show)} `)));
+  const about = rows.filter((r) => (input.mediaItemId !== null ? r.mediaItemId === input.mediaItemId : input.mediaType === 'tv' && names(input.title, r.show)));
   for (const r of about) {
     const { attempts } = await readEpisodeFixRun({ db: input.db, runId: r.id });
     if (attempts.some((a) => a.calls.some((c) => c.kind === 'stage'))) return true;
