@@ -140,6 +140,8 @@ export interface StartEpisodeFixRunInput {
   /** The file as it is now: the only file this run may ever delete, beside the ones it staged itself. */
   oldFile: { id: number; path: string; size: number } | null;
   label: string;
+  /** The Seerr report the person came from (`createFixRequest`). */
+  seerrIssueId?: number | null;
   now?: Date;
 }
 
@@ -182,6 +184,7 @@ export async function startEpisodeFixRun(input: StartEpisodeFixRunInput): Promis
       fileEpisodeIds: input.episodeIds,
       targetLabel: input.label,
       reason: 'auto',
+      seerrIssueId: input.seerrIssueId,
     });
     const [run] = await tx
       .insert(episodeFixRuns)
@@ -218,6 +221,27 @@ export async function startEpisodeFixRun(input: StartEpisodeFixRunInput): Promis
       ],
     });
     return { runId: run.id, fixRequestId: fix.fixRequestId, joined: false };
+  });
+}
+
+/**
+ * OpenProject #1615 — a press on a show that no Fix can repair: the request, its run and its end `not_fixed` with the ticket, in
+ * one transaction, so the person reads the answer at once and the worker never sees it. `about` stays in `diagnosis.refused`.
+ */
+export async function recordRefusedEpisodeFixRun(
+  input: StartEpisodeFixRunInput & { about: 'show' | 'episode'; reason: string; report: EpisodeFixReport; adminEmail?: string },
+): Promise<{ runId: string; fixRequestId: string; joined: boolean }> {
+  const now = input.now ?? new Date();
+  return inTransaction(input.db, async (tx) => {
+    const started = await startEpisodeFixRun({ ...input, db: tx, now });
+    if (started.joined) return started;
+    const owner = `press:${started.runId}`;
+    await tx
+      .update(episodeFixRuns)
+      .set({ leaseOwner: owner, leaseUntil: newLease(), diagnosis: { refused: input.about } })
+      .where(eq(episodeFixRuns.id, started.runId));
+    await finishEpisodeFixRun({ db: tx, runId: started.runId, owner, now, state: 'not_fixed', reason: input.reason, report: input.report, adminEmail: input.adminEmail });
+    return started;
   });
 }
 

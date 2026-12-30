@@ -14,6 +14,7 @@ import {
   mediaItems,
   plexServers,
   users,
+  type DbClient,
 } from '@hnet/db';
 import {
   anyRemedyOn,
@@ -22,6 +23,8 @@ import {
   captureEpisodeFixSearch,
   computeRepairProgress,
   computeSearchProgress,
+  episodeFixEngineOn,
+  fixClientAddressFromEnv,
   grabFromReleaseList,
   openReleaseList,
   getKnownIssueServers,
@@ -29,6 +32,15 @@ import {
   addMislabelTermFromRemap,
   listMislabelTerms,
   listTitleFlags,
+  NotFoundError,
+  onePressFixOn,
+  openOnePressRunOf,
+  pressOnePressFix,
+  readOnePressStatus,
+  reportEpisodeProblem,
+  seerrIssueReaderFromEnv,
+  setOnePressFix,
+  stopOnePressFix,
   planEpisodeRemap,
   removeMislabelTerm,
   titleCheckSummary,
@@ -58,8 +70,15 @@ import {
 } from '../trpc';
 import { adminProcedure } from '../middleware/role';
 import { decodeCursor, encodeCursor } from '../cursor';
+import { itemAccessById, resolveLibraryAccessGate } from '../library-access';
 
 const iso = (d: Date) => d.toISOString();
+
+/** ADR-047: a one-press Fix's progress is for everyone who can see the title, and for nobody else. */
+async function assertItemVisible(ctx: { db: DbClient; user: { id: string } }, mediaItemId: string): Promise<void> {
+  const gate = await resolveLibraryAccessGate(ctx.user.id, ctx.db);
+  if (!(await itemAccessById(ctx.db, gate, mediaItemId))) throw new NotFoundError(`Media item ${mediaItemId} not found`);
+}
 
 // media-hierarchy actions: the roll-up scopes a Fix / Force Search may target. The wire
 // accepts the full set for both; the DOMAIN writers do the authoritative per-kind
@@ -143,6 +162,9 @@ export const fixRouter = router({
     return {
       remedies: await getRepairGuideRemedies(ctx.db),
       knownIssueServers: await getKnownIssueServers(ctx.db),
+      /** DESIGN-055 D-16 step 3 (OpenProject #1615). The engine's own switch is staff's in-cluster tool's. */
+      onePressFix: await onePressFixOn(ctx.db),
+      episodeFixEngineOn: await episodeFixEngineOn(ctx.db),
       servers,
     };
   }),
@@ -156,6 +178,7 @@ export const fixRouter = router({
       z.object({
         remedies: z.partialRecord(z.enum(REPAIR_GUIDE_REMEDIES), z.boolean()).optional(),
         knownIssueServers: z.array(z.string().min(1).max(64)).max(10).optional(),
+        onePressFix: z.boolean().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -166,10 +189,69 @@ export const fixRouter = router({
         if (input.knownIssueServers) {
           await setKnownIssueServers({ db: ctx.db, servers: input.knownIssueServers, actorId: ctx.user.id });
         }
+        if (input.onePressFix !== undefined) {
+          await setOnePressFix({ db: ctx.db, on: input.onePressFix, actorId: ctx.user.id });
+        }
         return {
           remedies: await getRepairGuideRemedies(ctx.db),
           knownIssueServers: await getKnownIssueServers(ctx.db),
+          onePressFix: await onePressFixOn(ctx.db),
         };
+      });
+    }),
+
+  /**
+   * ADR-130 / DESIGN-055 D-16 step 3 (OpenProject #1615) — one show's one-press Fixes: whether Fix is offered, every open run
+   * and the answers of the last day, in a viewer's words. Everyone who can see the show reads the same. `on: false` for a
+   * title that is not a show, and while the switch is off: then Fix is today's dialog.
+   */
+  onePressStatus: authedProcedure.input(z.object({ mediaItemId: z.uuid() })).query(async ({ ctx, input }) => {
+    return mapDomainErrors(async () => {
+      if (!(await onePressFixOn(ctx.db))) return { on: false, blocked: null, forStaff: [], runs: [] };
+      await assertItemVisible(ctx, input.mediaItemId);
+      const status = await readOnePressStatus({ db: ctx.db, arr: resolveArrBundle(ctx), mediaItemId: input.mediaItemId, userId: ctx.user.id, userIsAdmin: ctx.user.role.isAdmin });
+      return { ...status, runs: status.runs.map((r) => ({ ...r, startedAt: iso(r.startedAt), endedAt: r.endedAt === null ? null : iso(r.endedAt) })) };
+    });
+  }),
+
+  /**
+   * One press of Fix on an episode that has a file: it starts the run, joins the one that is there, or says at once why
+   * there is none. It takes nothing but the episode (ADR-130 C-01).
+   */
+  onePressStart: authedProcedure
+    .input(z.object({ mediaItemId: z.uuid(), episodeId: z.number().int().positive(), seerrIssueId: z.number().int().positive().optional() }))
+    .mutation(async ({ ctx, input }) => {
+      return mapDomainErrors(async () => {
+        await assertItemVisible(ctx, input.mediaItemId);
+        return pressOnePressFix({
+          db: ctx.db,
+          arr: resolveArrBundle(ctx),
+          seerr: seerrIssueReaderFromEnv(),
+          clientAddress: fixClientAddressFromEnv(),
+          mediaItemId: input.mediaItemId,
+          episodeId: input.episodeId,
+          seerrIssueId: input.seerrIssueId ?? null,
+          requesterId: ctx.user.id,
+          requesterIsAdmin: ctx.user.role.isAdmin,
+        });
+      });
+    }),
+
+  /** Stop, for the person who pressed Fix and for admins, until the new copy is being put in place. */
+  onePressStop: authedProcedure.input(z.object({ runId: z.uuid() })).mutation(async ({ ctx, input }) => {
+    return mapDomainErrors(async () => {
+      await stopOnePressFix({ db: ctx.db, runId: input.runId, userId: ctx.user.id, userIsAdmin: ctx.user.role.isAdmin });
+      return { ok: true as const };
+    });
+  }),
+
+  /** "Report a problem" on an episode: free text to staff, filed by the app like a failed Fix's ticket (D-16). */
+  reportProblem: authedProcedure
+    .input(z.object({ mediaItemId: z.uuid(), episodeId: z.number().int().positive(), text: z.string().trim().min(1).max(2_000) }))
+    .mutation(async ({ ctx, input }) => {
+      return mapDomainErrors(async () => {
+        await assertItemVisible(ctx, input.mediaItemId);
+        return reportEpisodeProblem({ db: ctx.db, arr: resolveArrBundle(ctx), mediaItemId: input.mediaItemId, episodeId: input.episodeId, authorId: ctx.user.id, text: input.text });
       });
     }),
 
@@ -778,14 +860,20 @@ export const fixRouter = router({
   close: authedProcedure
     .input(z.object({ fixRequestId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
-      return mapDomainErrors(async () =>
-        closeFixManually({
+      return mapDomainErrors(async () => {
+        // A one-press Fix that is still at work ends itself, so closing it asks it to stop.
+        const runId = await openOnePressRunOf({ db: ctx.db, fixRequestId: input.fixRequestId });
+        if (runId !== null) {
+          await stopOnePressFix({ db: ctx.db, runId, userId: ctx.user.id, userIsAdmin: ctx.user.role.isAdmin });
+          return { status: 'actioned' as const };
+        }
+        return closeFixManually({
           db: ctx.db,
           fixRequestId: input.fixRequestId,
           actorId: ctx.user.id,
           actorIsAdmin: ctx.user.role.isAdmin,
-        }),
-      );
+        });
+      });
     }),
 
   /** R-46 — the caller's own fix history, newest first. */

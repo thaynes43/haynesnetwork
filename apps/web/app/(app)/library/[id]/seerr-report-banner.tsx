@@ -8,6 +8,7 @@
 // Hard rule 9: the banner is present or not from the page's load, never from an interaction; its action slot keeps
 // its place while the episodes load (a muted placeholder of the same height), so nothing moves when the button lands.
 // Token colours only (hard rule 2).
+import type { ReactNode } from 'react';
 import { MediaAction } from '@hnet/ui';
 import { formatWhen } from '@/lib/media';
 import { issueKicker, seerrIssueUrl, type SeerrGuideEntry, type SeerrIssueTypeNumber } from '@/lib/seerr-issues';
@@ -48,6 +49,7 @@ export function SeerrReportBanner({
   entry,
   disabled,
   onOpen,
+  onePress,
 }: {
   report: SeerrReport;
   /** The person followed this report's `/r/seerr/<id>` link. */
@@ -57,6 +59,8 @@ export function SeerrReportBanner({
   /** The title was removed from the manager: nothing to open. */
   disabled: boolean;
   onOpen: (entry: SeerrGuideEntry) => void;
+  /** ADR-130 — one-press Fix on the reported episode, in place of the button that opens a guide. */
+  onePress?: ReactNode;
 }) {
   const yours = arrived && report.viewerIsReporter;
   const resolved = report.status === 'resolved';
@@ -90,11 +94,17 @@ export function SeerrReportBanner({
             Seerr has this one marked resolved. If it still isn&apos;t right, you can try again here.
           </p>
         ) : yours ? (
-          <p className="seerr-report__note">Here&apos;s what you can try first. Nothing changes until you confirm.</p>
+          <p className="seerr-report__note">
+            {onePress !== undefined
+              ? 'Press Fix and we take care of it. For anything else, use More beside the episode.'
+              : "Here's what you can try first. Nothing changes until you confirm."}
+          </p>
         ) : null}
       </div>
       <div className="seerr-report__action">
-        {entry !== null ? (
+        {onePress !== undefined ? (
+          onePress
+        ) : entry !== null ? (
           <MediaAction
             action={entry.mode === 'fix' ? 'fix' : 'forceSearch'}
             scopeLabel={entry.scopeLabel}

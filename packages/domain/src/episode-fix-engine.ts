@@ -2773,6 +2773,10 @@ function episodeFixReport(rec: EpisodeFixRunRecord, state: EpisodeFixFinalState,
 /** Fix cannot start here. The message is for the person who pressed it. */
 export class EpisodeFixRefusedError extends Error {
   readonly code = 'EPISODE_FIX_REFUSED' as const;
+  /** `episode`: another episode of the show may well be repaired. */
+  constructor(message: string, readonly about: 'show' | 'episode' = 'show') {
+    super(message);
+  }
 }
 
 export interface StartEpisodeFixInput {
@@ -2786,6 +2790,7 @@ export interface StartEpisodeFixInput {
   /** Null: staff, from the in-cluster tool. */
   requesterId: string | null;
   requesterIsAdmin?: boolean;
+  seerrIssueId?: number | null;
   now?: Date;
 }
 
@@ -2809,8 +2814,8 @@ export async function startEpisodeFix(input: StartEpisodeFixInput): Promise<{ ru
   if (!target) throw new NotFoundError(`sonarr episode ${input.episodeId} not found on series ${seriesId}`);
   const file = target.hasFile ? files.find((f) => f.id === target.episodeFileId) : undefined;
   // D-16 step 4: a missing episode keeps Force Search until then.
-  if (!file) throw new EpisodeFixRefusedError('This episode has no file. This repair only replaces one.');
-  if (!file.size || !file.relativePath) throw new EpisodeFixRefusedError('Sonarr does not know the size of this file, so it could not be replaced safely.');
+  if (!file) throw new EpisodeFixRefusedError('This episode has no file. This repair only replaces one.', 'episode');
+  if (!file.size || !file.relativePath) throw new EpisodeFixRefusedError('Sonarr does not know the size of this file, so it could not be replaced safely.', 'episode');
   const slot = episodes
     .filter((e) => e.hasFile && e.episodeFileId === file.id)
     .sort((a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber);
@@ -2819,6 +2824,7 @@ export async function startEpisodeFix(input: StartEpisodeFixInput): Promise<{ ru
     mediaItemId: item.id,
     requesterId: input.requesterId,
     requesterIsAdmin: input.requesterIsAdmin,
+    seerrIssueId: input.seerrIssueId,
     seriesId,
     seasonNumber: target.seasonNumber,
     episodeId: target.id,

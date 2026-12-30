@@ -54,6 +54,12 @@ export const CANONICAL_ACTION_LABELS = [
   'Move it',
   'See every release',
   'Grab this release',
+  // ADR-130 / DESIGN-055 D-16: what Fix used to ask, each under its own name.
+  'Playback help',
+  'Audio language',
+  'Find subtitles',
+  'Move to another episode',
+  'Report a problem',
 ];
 
 // The off-pattern label variants ADR-071 retired — a hand-rolled button using any of these is a
@@ -86,6 +92,11 @@ export const MEDIA_ACTION_KEYS = [
   'moveFile',
   'pickRelease',
   'grabRelease',
+  'playbackHelp',
+  'audioLanguage',
+  'findSubtitles',
+  'moveEpisode',
+  'reportProblem',
 ];
 
 // ── Selector construction ────────────────────────────────────────────────────────────────────────
@@ -137,7 +148,7 @@ const R2_MESSAGE =
 const R3_MESSAGE =
   'Unknown media-action key on <MediaAction action="…"> (ADR-071). The value must be a MEDIA_ACTIONS ' +
   'registry key (fix | forceSearch | consume | retryImport | notOnDisk | importDownload | checkImportDownload | moveFile | pickRelease | ' +
-  'grabRelease); add a registry entry rather ' +
+  'grabRelease | playbackHelp | audioLanguage | findSubtitles | moveEpisode | reportProblem); add a registry entry rather ' +
   'than passing an off-registry literal.';
 const unknownKeyPattern = `^(?!(${alternation(MEDIA_ACTION_KEYS)})$).+$`;
 

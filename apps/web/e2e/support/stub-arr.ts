@@ -97,6 +97,18 @@ export const grabHistoryIdFor = (episodeId: number) => 700_000 + episodeId;
 
 const EPISODE_COUNT = 10;
 
+/** A Sonarr request about series 77, or about Sonarr itself (its clients, its settings, its tasks). */
+function isOnePressShows(url: URL): boolean {
+  if (!url.pathname.startsWith('/api/v3/')) return false;
+  const path = url.pathname.slice('/api/v3'.length);
+  const series = url.searchParams.get('seriesId') ?? url.searchParams.get('seriesIds');
+  if (series !== null) return series === '77';
+  if (path === '/series/77') return true;
+  const episode = Number(url.searchParams.get('episodeId'));
+  if (episode > 100 && episode < 200) return true;
+  return /^\/(downloadclient|health|config\/(downloadclient|mediamanagement)|system\/task)$/.test(path);
+}
+
 /**
  * ADR-109 / DESIGN-055 D-09 — Stub Runner (no grab history): the Case C stand-in for the Replacement Preview. Seeded as
  * Radarr id 602, but ledger.spec's Monitor-&-search re-adds it (the stub answers every `POST /movie` with id 9701), so
@@ -1399,10 +1411,25 @@ export async function startStubArr(): Promise<StubArrServer> {
   const importedMovieIds = new Set<number>();
   let lastCommandName = 'UnknownCommand';
 
+  /** DESIGN-055 D-16 step 3 — where series 77 lives while e2e/support/one-press-show.ts runs; null: nowhere. */
+  let onePressShow: string | null = null;
+
   const server: Server = createServer((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? '/', 'http://localhost');
       const method = req.method ?? 'GET';
+      if (url.pathname === '/_stub/one-press' && method === 'POST') {
+        onePressShow = (JSON.parse(await readBody(req)) as { to: string | null }).to;
+        res.writeHead(204);
+        return res.end();
+      }
+      // Sonarr's own paths go there, but not what names another show, a movie, or Seerr's.
+      if (onePressShow !== null && isOnePressShows(url)) {
+        const body = method === 'GET' ? undefined : await readBody(req);
+        const r = await fetch(new URL(url.pathname + url.search, onePressShow), { method, ...(body ? { body } : {}) });
+        res.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'application/json' });
+        return res.end(await r.text());
+      }
       // Normalize the API base away: /api/v3/... and /api/v1/... share handlers.
       const path = url.pathname.replace(/^\/api\/v[13]/, '');
       const query = Object.fromEntries(url.searchParams.entries());

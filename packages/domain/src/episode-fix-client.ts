@@ -40,12 +40,15 @@ export function chooseFixClient(o: { clients: readonly ArrDownloadClient[]; tags
   const [first, ...equal] = could.filter((c) => c.priority === lowest);
   if (equal.length > 0) return { why: `Sonarr could send this show's downloads to more than one client (${[first!, ...equal].map((c) => c.name).join(', ')}), so it is not certain which one would get this one.` };
   if (could.length > 1 && o.avoids === null) return { why: UNREAD };
-  if (could.length > 1 && o.avoids) return { why: 'Sonarr is avoiding a download client after errors, so it is not certain which one would get this download.' };
+  if (could.length > 1 && o.avoids) return { why: AVOIDING };
   const { implementation, port } = first!;
   const ours = implementation.toLowerCase() === 'sabnzbd' && first!.host !== null && host(first!.host) === host(o.address.host) && port === o.address.port;
   return ours ? { id: first!.id, name: first!.name } : { why: `Sonarr sends this show's downloads to "${first!.name}", and this app cannot look into that client.` };
 }
 const UNREAD = 'Which download client Sonarr would use could not be read.';
+const AVOIDING = 'Sonarr is avoiding a download client after errors, so it is not certain which one would get this download.';
+/** A refusal that is over by itself: Sonarr answers again, or stops avoiding its client. The others need a person. */
+export const fixClientRefusalPasses = (client: { why: string }): boolean => client.why === UNREAD || client.why === AVOIDING;
 
 /** What Sonarr calls the check that says it avoids a client after errors. */
 const AVOIDS = 'DownloadClientStatusCheck';

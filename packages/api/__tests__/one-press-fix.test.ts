@@ -1,0 +1,134 @@
+// ADR-130 / DESIGN-055 D-16 step 3 (OpenProject #1615) — the one-press Fix over tRPC: who may see, press, stop and report,
+// the audited switch, what "Close" means on an open run, and that all of it is absent while the switch is off. The rules of
+// the run itself are proven in packages/domain/__tests__/one-press-fix.test.ts.
+import { eq } from 'drizzle-orm';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import * as schema from '@hnet/db/schema';
+import { buildArrClientBundle, setEpisodeFixEngine, setOnePressFix, syncPlexMatches, upsertPlexLibraries } from '@hnet/domain';
+import { StubSonarr } from '../../domain/__tests__/stub-sonarr';
+import { bootMigratedDb, caller, createUser, makeCtx, seedMediaItem, sessionUser, type TestDb } from './helpers';
+
+const E = 103;
+let t: TestDb;
+let s: StubSonarr;
+let show: string;
+let movie: string;
+let secret: string;
+let viewer: typeof schema.users.$inferSelect;
+let other: typeof schema.users.$inferSelect;
+let admin: typeof schema.users.$inferSelect;
+const env = { ...process.env };
+
+beforeAll(async () => {
+  t = await bootMigratedDb();
+  show = (await seedMediaItem(t.db, 'sonarr', { title: 'Some Show', arrItemId: 77, tvdbId: 1 })).id;
+  movie = (await seedMediaItem(t.db, 'radarr', { title: 'Some Movie' })).id;
+  // A show that is only in a Plex library these people have no share of.
+  secret = (await seedMediaItem(t.db, 'sonarr', { title: 'Hidden Show', arrItemId: 78, tvdbId: 2 })).id;
+  viewer = await createUser(t.db);
+  other = await createUser(t.db);
+  admin = await createUser(t.db, { admin: true });
+  await upsertPlexLibraries({ db: t.db, slug: 'haynesops', libraries: [{ sectionKey: 'hidden', name: 'Hidden', mediaType: 'show' }] });
+  const [library] = await t.db.select().from(schema.plexLibraries).where(eq(schema.plexLibraries.sectionKey, 'hidden'));
+  await syncPlexMatches({ db: t.db, scopedLibraryIds: [library!.id], matches: [{ mediaItemId: secret, plexLibraryId: library!.id, ratingKey: '1', matchedVia: 'tvdb' }] });
+}, 240_000);
+afterAll(async () => {
+  process.env = env;
+  await t?.stop();
+});
+beforeEach(async () => {
+  for (const table of [schema.episodeFixAttempts, schema.episodeFixRuns, schema.ledgerEvents, schema.fixRequests, schema.notificationOutbox, schema.tickets, schema.appSettings]) await t.db.delete(table);
+  await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
+  await setOnePressFix({ db: t.db, on: true, actorId: null });
+  const file = (what: string, size: number) => ({ what, size, runTime: '21:00' });
+  s = new StubSonarr({ 1: [
+    { n: 1, title: 'One', content: file('ONE', 1_100_000) },
+    { n: 3, title: 'Three', content: file('OLD', 1_300_000) },
+    { n: 5, title: 'Five' },
+    { n: 6, title: 'Six' },
+  ] });
+  process.env.SABNZBD_URL = `http://${s.client.address.host}:${s.client.address.port}`;
+  delete process.env.SEERR_API_KEY;
+});
+
+const as = (user: typeof schema.users.$inferSelect) => {
+  const opts = { apiKey: 'test', retryDelayMs: 0, getRetries: 0, fetchImpl: s.fetch } as const;
+  const arr = buildArrClientBundle({
+    sonarr: { ...opts, baseUrl: 'http://sonarr' },
+    radarr: { ...opts, baseUrl: 'http://radarr' },
+    lidarr: { ...opts, baseUrl: 'http://lidarr' },
+    bazarr: { ...opts, baseUrl: 'http://bazarr' },
+  });
+  return caller(makeCtx(t.db, sessionUser(user), arr)).fix;
+};
+const press = (user = viewer) => as(user).onePressStart({ mediaItemId: show, episodeId: E });
+const runs = () => t.db.select().from(schema.episodeFixRuns);
+
+describe('fix.onePress*', () => {
+  it('one press starts it, a second person joins it, and both read the same', async () => {
+    const mine = await press();
+    expect(mine).toMatchObject({ outcome: 'started' });
+    expect(await press(other)).toEqual({ outcome: 'joined', runId: mine.runId });
+    const theirs = await as(other).onePressStatus({ mediaItemId: show });
+    expect(theirs).toMatchObject({ on: true, blocked: null, runs: [{ runId: mine.runId, open: true, canStop: false, chip: 'Checking' }] });
+    // Nothing in the answer says who pressed.
+    expect(JSON.stringify(theirs)).not.toContain(viewer.displayName);
+    expect((await as(viewer).onePressStatus({ mediaItemId: show })).runs[0]!.canStop).toBe(true);
+  });
+
+  it('stops for the person who pressed and for an admin, and for nobody else', async () => {
+    const { runId } = await press();
+    await expect(as(other).onePressStop({ runId: runId! })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect((await runs())[0]!.stopRequestedAt).toBeNull();
+    await as(admin).onePressStop({ runId: runId! });
+    expect((await runs())[0]!.stopRequestedAt).not.toBeNull();
+  });
+
+  it('closing its request asks it to stop, and leaves the request to the run', async () => {
+    await press();
+    const [fix] = await t.db.select().from(schema.fixRequests);
+    expect(await as(viewer).close({ fixRequestId: fix!.id })).toEqual({ status: 'actioned' });
+    expect((await runs())[0]!.stopRequestedAt).not.toBeNull();
+    expect((await t.db.select().from(schema.fixRequests))[0]!.status).toBe('actioned');
+    await expect(as(other).close({ fixRequestId: fix!.id })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('a title the person cannot see is not there for them', async () => {
+    const gone = { code: 'NOT_FOUND' };
+    await expect(as(viewer).onePressStatus({ mediaItemId: secret })).rejects.toMatchObject(gone);
+    await expect(as(viewer).onePressStart({ mediaItemId: secret, episodeId: E })).rejects.toMatchObject(gone);
+    await expect(as(viewer).reportProblem({ mediaItemId: secret, episodeId: E, text: 'x' })).rejects.toMatchObject(gone);
+    expect(await runs()).toEqual([]);
+  });
+
+  it('is for shows: a movie keeps the Fix it has', async () => {
+    expect((await as(viewer).onePressStatus({ mediaItemId: movie })).on).toBe(false);
+  });
+
+  it('files a problem for a person without the Helpdesk\'s "post" grant', async () => {
+    const r = await as(viewer).reportProblem({ mediaItemId: show, episodeId: E, text: '  The end is cut off.  ' });
+    expect(r.added).toBe(false);
+    expect(await t.db.select().from(schema.tickets)).toMatchObject([{ id: r.ticketId, authorUserId: viewer.id, body: 'The end is cut off.', targetChildId: E }]);
+    await expect(as(viewer).reportProblem({ mediaItemId: show, episodeId: E, text: '   ' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('with the switch off nothing of it is there, and nothing in Sonarr is read', async () => {
+    await setOnePressFix({ db: t.db, on: false, actorId: null });
+    s.down = true;
+    expect(await as(viewer).onePressStatus({ mediaItemId: show })).toEqual({ on: false, blocked: null, forStaff: [], runs: [] });
+    expect(await press()).toMatchObject({ outcome: 'refused', why: 'off' });
+    await expect(as(viewer).reportProblem({ mediaItemId: show, episodeId: E, text: 'x' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await runs()).toEqual([]);
+  });
+
+  it('the switch is an admin\'s, saved with the guide\'s settings, and audited', async () => {
+    await expect(as(viewer).setGuideSettings({ onePressFix: false })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await t.db.delete(schema.permissionAudit);
+    expect(await as(admin).setGuideSettings({ onePressFix: false })).toMatchObject({ onePressFix: false });
+    expect(await as(admin).guideSettings()).toMatchObject({ onePressFix: false, episodeFixEngineOn: true });
+    expect(await t.db.select().from(schema.permissionAudit)).toMatchObject([{ actorId: admin.id, detail: { key: 'one_press_fix', before: true, after: false } }]);
+    // The other settings do not touch it.
+    await as(admin).setGuideSettings({ knownIssueServers: [] });
+    expect((await as(admin).guideSettings()).onePressFix).toBe(false);
+  });
+});

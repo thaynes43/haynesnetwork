@@ -10,6 +10,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MEDIA_ACTIONS, MEDIA_ACTION_TYPES, composeActionLabel } from './action-registry';
 import { MediaAction } from './MediaAction';
 import { MediaActionBar } from './MediaActionBar';
+import { MediaActionMenu } from './MediaActionMenu';
 import { ConsumeLink } from './ConsumeLink';
 import { ReservedActionSlot } from './ReservedActionSlot';
 import { MediaHero } from './MediaHero';
@@ -33,7 +34,7 @@ describe('MEDIA_ACTIONS registry', () => {
     expect(MEDIA_ACTIONS.forceSearch.variant).toBe('outline');
   });
 
-  it('has exactly the ten action types', () => {
+  it('has exactly the fifteen action types', () => {
     expect(MEDIA_ACTION_TYPES.sort()).toEqual(
       [
         'consume',
@@ -46,6 +47,11 @@ describe('MEDIA_ACTIONS registry', () => {
         'notOnDisk',
         'pickRelease',
         'retryImport',
+        'playbackHelp',
+        'audioLanguage',
+        'findSubtitles',
+        'moveEpisode',
+        'reportProblem',
       ].sort(),
     );
   });
@@ -75,6 +81,13 @@ describe('MEDIA_ACTIONS registry', () => {
     expect(MEDIA_ACTIONS.checkImportDownload).toMatchObject({
       label: 'Check and import', variant: 'primary', destructive: false,
     });
+  });
+
+  it('names what Fix used to ask, each an outline action of its own (ADR-130, DESIGN-055 D-16)', () => {
+    const names = { playbackHelp: 'Playback help', audioLanguage: 'Audio language', findSubtitles: 'Find subtitles', moveEpisode: 'Move to another episode', reportProblem: 'Report a problem' } as const;
+    for (const [type, label] of Object.entries(names)) {
+      expect(MEDIA_ACTIONS[type as keyof typeof names]).toMatchObject({ label, variant: 'outline', destructive: false });
+    }
   });
 
   it('never uses the retired forked labels', () => {
@@ -297,5 +310,55 @@ describe('MediaHero', () => {
   it('omits the play row when there is no consume', () => {
     wrap(<MediaHero testId="hero" poster={null} title="X" />);
     expect(screen.getByTestId('hero').querySelector('.detail-head__play')).toBeNull();
+  });
+});
+
+// ── <MediaActionMenu> ──
+describe('MediaActionMenu', () => {
+  const menu = (o: { help?: () => void; report?: () => void } = {}) =>
+    wrap(
+      <MediaActionMenu
+        about="S01E03"
+        items={[
+          { action: 'playbackHelp', onFire: o.help ?? (() => {}) },
+          { action: 'reportProblem', onFire: o.report ?? (() => {}) },
+        ]}
+      />,
+    );
+  const trigger = () => screen.getByRole('button', { name: 'More for S01E03' });
+
+  it('lists its actions by their registry names, and closes on the one that was picked', () => {
+    const report = vi.fn();
+    menu({ report });
+    expect(screen.queryByRole('menu')).toBeNull();
+    fireEvent.click(trigger());
+    expect(trigger().getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Playback help', 'Report a problem']);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Report a problem' }));
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('is worked with the keyboard, and Escape gives the focus back', () => {
+    menu();
+    fireEvent.click(trigger());
+    expect(document.activeElement?.textContent).toBe('Playback help');
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    expect(document.activeElement?.textContent).toBe('Report a problem');
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    expect(document.activeElement?.textContent).toBe('Playback help');
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  it('closes on a press outside, and is not there with nothing in it', () => {
+    menu();
+    fireEvent.click(trigger());
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('menu')).toBeNull();
+    cleanup();
+    wrap(<MediaActionMenu about="S01E03" items={[]} />);
+    expect(screen.queryByRole('button')).toBeNull();
   });
 });

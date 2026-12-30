@@ -37,7 +37,7 @@ import {
   type SearchProgressInput,
 } from '@/components/action-progress';
 import { AlsoSearched, AskStaffAboutDownload, FixRefusedOutcome, FoundInQueue, SearchLeftOutEpisodes, SeasonLeftOut } from './queued-download';
-import { RepairGuide, type GuidePlayTarget, type GuideRemapStart } from './repair-guide';
+import { RepairGuide, type GuideNamedAction, type GuidePlayTarget, type GuideRemapStart } from './repair-guide';
 import { titleFlagText } from '@/lib/remap-guide';
 import { useSeerrIssueLink } from '@/lib/seerr-issue-link-context';
 
@@ -74,6 +74,11 @@ export interface FixDialogProps {
    * download that needs a hand to Force Search, whose Import Check adds it).
    */
   onForceSearch?: (target: ActionTarget) => void;
+  /** ADR-130 / DESIGN-055 D-16 — one of the "More" menu's actions, alone. */
+  named?: GuideNamedAction | null;
+  /** One-press Fix is on: Fix on one episode is this, and no longer a question of the guide. */
+  onFixEpisode?: (target: ActionTarget) => void;
+  fixOffered?: (episodeId: number) => boolean;
 }
 
 /**
@@ -84,7 +89,9 @@ export interface FixDialogProps {
 export function FixDialog(props: FixDialogProps) {
   const guide = trpc.fix.guideConfig.useQuery(undefined, { staleTime: 60_000 });
   const kind = props.item.arrKind;
-  if (guide.data?.guideOn && (kind === 'sonarr' || kind === 'radarr')) {
+  // With one-press Fix on, "More" and the episode picker are the guide's also while every one of its checks is off.
+  const alone = props.onFixEpisode !== undefined && kind === 'sonarr' && (props.named != null || props.target == null);
+  if (guide.data && (guide.data.guideOn || alone) && (kind === 'sonarr' || kind === 'radarr')) {
     return props.open ? (
       <RepairGuide
         open
@@ -102,6 +109,9 @@ export function FixDialog(props: FixDialogProps) {
         initialRemap={props.initialRemap ?? null}
         releasePickOn={guide.data.releasePickOn}
         onForceSearch={props.onForceSearch}
+        named={props.named ?? null}
+        onFixEpisode={props.onFixEpisode}
+        fixOffered={props.fixOffered}
       />
     ) : null;
   }
