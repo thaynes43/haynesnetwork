@@ -1477,7 +1477,8 @@ describe('ADR-128: every list request looks for both formats', () => {
       const [first, second] = await backoffs();
       expect(first).toEqual(second);
       expect(first![0]).toBe(1);
-      expect(await labels()).toEqual(['Not found yet', 'Not found yet']);
+      // OP1594: the book was found; only its add failed, and both formats say so.
+      expect(await labels()).toEqual(['Found, trying again', 'Found, trying again']);
       await runListBookRequests({ db: t.db, ...f, now: later(day / 2) });
       expect(f.add).toHaveBeenCalledTimes(1);
       await runListBookRequests({ db: t.db, ...f, now: later(day + 60_000) });
@@ -1637,6 +1638,337 @@ describe('ADR-128: every list request looks for both formats', () => {
       expect(rows.map((r) => r.listFormat).sort()).toEqual(['audiobook', 'ebook']);
       expect(rows.every((r) => r.listUserId === owner)).toBe(true);
     }
+  });
+});
+
+// OP1594 (DESIGN-056 D-05, D-06): an add LazyLibrarian answers `false` is recorded as a refusal, and a book that was
+// found but not added reads "Found, trying again" on both formats. Retries, counts, backoff and calls are unchanged.
+describe('a failed LazyLibrarian add reads as what it is (OP1594)', () => {
+  const day = 86_400_000;
+  const later = (ms: number) => new Date(now.getTime() + ms);
+  const found = 'Found, trying again';
+  const pressBoth = async () => {
+    await addBookListItem({ db: t.db, userId, book });
+    await requestListBook({ db: t.db, userId, workKey: book.workKey });
+  };
+  const backoffs = async () =>
+    (await getListRequests({ db: t.db, userId })).map((r) => [
+      r.mintBackoffCount,
+      r.mintBackoffUntil?.toISOString() ?? null,
+    ]);
+  /** [ebook, audiobook], read by both readers, which must agree. */
+  const labels = async () => {
+    const states = (await getListBookStates({ db: t.db, userId, works: [book] }))[book.workKey]!;
+    const [view] = await getListRequestViews({ db: t.db, userId });
+    const read = [states.ebook.label, states.audiobook.label];
+    expect([view!.formats.ebook.state.label, view!.formats.audiobook.state.label]).toEqual(read);
+    return read;
+  };
+  const heldBack = (info: { mock: { calls: unknown[][] } }) =>
+    info.mock.calls
+      .filter(([message]) => message === 'goodreads-sync: list request held back')
+      .map(([, fields]) => fields as Record<string, unknown>);
+  /** The row that made the add (it holds the book id) and its twin, whichever the pass reached first. */
+  const pair = async () => {
+    const rows = await getListRequests({ db: t.db, userId });
+    const added = rows.find((r) => r.llBookId === volume.volumeId)!;
+    return { added, twin: rows.find((r) => r.id !== added.id)! };
+  };
+  const oneDay = [1, later(day).toISOString()];
+
+  it.each([
+    ['false', 'refused', 'll_add_refused'],
+    [' FALSE\n', 'refused', 'll_add_refused'],
+    ['true', 'added', 'll_add_not_listed'],
+    ['ok', 'unknown', 'll_add_not_listed'],
+    ['', 'unknown', 'll_add_not_listed'],
+  ])(
+    'answer %j and not listed: %s, noted %s, both formats found, backoff as before',
+    async (answer, llAnswer, reason) => {
+      await pressBoth();
+      const f = fixture([]);
+      f.add.mockResolvedValue(answer);
+      const info = vi.fn();
+      const report = await runListBookRequests({ db: t.db, ...f, now, logger: { info } });
+      expect(report).toMatchObject({ failed: 0, pushed: 0, resolved: 1 });
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(1);
+      expect(f.add).toHaveBeenCalledExactlyOnceWith(volume.volumeId);
+      expect(f.queue).not.toHaveBeenCalled();
+      expect(await backoffs()).toEqual([oneDay, oneDay]);
+      const { added, twin } = await pair();
+      expect(twin.llBookId).toBeNull();
+      for (const row of [added, twin])
+        expect(row[row.listFormat === 'ebook' ? 'ebookStatus' : 'audioStatus']).toBe('requested');
+      expect(heldBack(info)).toContainEqual({
+        requestId: added.id,
+        reason,
+        llBookId: volume.volumeId,
+        llAnswer,
+      });
+      expect(heldBack(info)).toContainEqual({
+        requestId: twin.id,
+        reason: 'other_format_attempt_failed',
+      });
+      const reasons = heldBack(info).map((fields) => fields.reason);
+      expect(reasons).not.toContain(
+        reason === 'll_add_refused' ? 'll_add_not_listed' : 'll_add_refused',
+      );
+      for (const words of [book.title, book.authors[0]!, userId])
+        expect(JSON.stringify(info.mock.calls)).not.toContain(words);
+      expect(await labels()).toEqual([found, found]);
+    },
+  );
+  it('a refused add retries exactly as before: nothing inside the backoff, one add after it, both still found', async () => {
+    await pressBoth();
+    const f = fixture([]);
+    f.add.mockResolvedValue('false');
+    await runListBookRequests({ db: t.db, ...f, now });
+    // A miss changes only the Mint Backoff, which is bookkeeping, so it records no Request Event.
+    expect(
+      await t.db
+        .select()
+        .from(bookRequestEvents)
+        .where(eq(bookRequestEvents.reason, 'list_lookup_missed')),
+    ).toEqual([]);
+    await runListBookRequests({ db: t.db, ...f, now: later(day / 2) });
+    expect(f.add).toHaveBeenCalledTimes(1);
+    expect(await backoffs()).toEqual([oneDay, oneDay]);
+    await runListBookRequests({ db: t.db, ...f, now: later(day + 60_000) });
+    expect(f.add).toHaveBeenCalledTimes(2);
+    const threeDays = [2, later(day + 60_000 + 3 * day).toISOString()];
+    expect(await backoffs()).toEqual([threeDays, threeDays]);
+    expect(await labels()).toEqual([found, found]);
+    expect(f.queue).not.toHaveBeenCalled();
+    expect(f.search).not.toHaveBeenCalled();
+  });
+  it('answer false but listed: the snapshot wins and the book goes on as today', async () => {
+    await pressBoth();
+    const f = fixture([]);
+    f.add.mockImplementation(async (id) => {
+      f.snapshot.set(id, llBook({ bookId: id }));
+      return 'false';
+    });
+    const info = vi.fn();
+    await runListBookRequests({ db: t.db, ...f, now, logger: { info } });
+    expect(f.add).toHaveBeenCalledExactlyOnceWith(volume.volumeId);
+    expect(f.queue.mock.calls.map(([id, format]) => `${id} ${format}`).sort()).toEqual([
+      `${volume.volumeId} audiobook`,
+      `${volume.volumeId} ebook`,
+    ]);
+    expect(f.search).toHaveBeenCalledTimes(1);
+    expect(heldBack(info).map((fields) => fields.reason)).not.toContain('ll_add_refused');
+    expect(await backoffs()).toEqual([
+      [0, null],
+      [0, null],
+    ]);
+    expect(await labels()).toEqual(['Looking for it', 'Looking for it']);
+  });
+  it('addBook throws: no backoff, both still "Looking for it", and no add reason noted', async () => {
+    await pressBoth();
+    const f = fixture([]);
+    f.add.mockRejectedValue(new Error('fixture add failure'));
+    const info = vi.fn();
+    const report = await runListBookRequests({ db: t.db, ...f, now, logger: { info } });
+    expect(report).toMatchObject({ failed: 1, pushed: 0 });
+    expect(f.add).toHaveBeenCalledTimes(1);
+    expect(
+      heldBack(info)
+        .map((fields) => String(fields.reason))
+        .filter((reason) => reason.startsWith('ll_add')),
+    ).toEqual([]);
+    expect(await backoffs()).toEqual([
+      [0, null],
+      [0, null],
+    ]);
+    expect(await labels()).toEqual(['Looking for it', 'Looking for it']);
+  });
+  it('an unusable snapshot after the add keeps its reason, logs the answer, and backs off as before', async () => {
+    await pressBoth();
+    const f = fixture([]);
+    f.add.mockResolvedValue('false');
+    let reads = 0;
+    // 1: the run's snapshot, 2: the read before the add, 3: the read after it.
+    f.get.mockImplementation(async () => (++reads === 3 ? new Map() : new Map(f.snapshot)));
+    const info = vi.fn();
+    await runListBookRequests({ db: t.db, ...f, now, logger: { info } });
+    expect(f.add).toHaveBeenCalledTimes(1);
+    expect(await backoffs()).toEqual([oneDay, oneDay]);
+    const { added } = await pair();
+    expect(heldBack(info)).toContainEqual({
+      requestId: added.id,
+      reason: 'll_add_unacknowledged_snapshot',
+      llBookId: volume.volumeId,
+      llAnswer: 'refused',
+    });
+    expect(await labels()).toEqual([found, found]);
+  });
+  it('a later success: both formats are queued, searched once, and read "Looking for it"', async () => {
+    await pressBoth();
+    const f = fixture([]);
+    f.add.mockResolvedValue('false');
+    await runListBookRequests({ db: t.db, ...f, now });
+    const afterRefusal = await labels();
+    f.add.mockImplementation(async (id) => {
+      f.snapshot.set(id, llBook({ bookId: id }));
+      return 'true';
+    });
+    await runListBookRequests({ db: t.db, ...f, now: later(day + 60_000) });
+    expect(f.add).toHaveBeenCalledTimes(2);
+    expect(f.search).toHaveBeenCalledTimes(1);
+    expect(
+      (await getListRequests({ db: t.db, userId })).map((r) => [
+        r.llBookId,
+        r.listFormat === 'ebook' ? r.ebookStatus : r.audioStatus,
+      ]),
+    ).toEqual([
+      [volume.volumeId, 'wanted'],
+      [volume.volumeId, 'wanted'],
+    ]);
+    expect(await backoffs()).toEqual([
+      [0, null],
+      [0, null],
+    ]);
+    expect(await labels()).toEqual(['Looking for it', 'Looking for it']);
+    expect(afterRefusal).toEqual([found, found]);
+  });
+  it('a later real miss (LazyLibrarian names the book as another work) reads "Not found yet" again', async () => {
+    await pressBoth();
+    const f = fixture([]);
+    f.add.mockResolvedValue('false');
+    await runListBookRequests({ db: t.db, ...f, now });
+    f.add.mockImplementation(async (id) => {
+      f.snapshot.set(
+        id,
+        llBook({ bookId: id, title: 'Some Other Book', author: 'Another Writer' }),
+      );
+      return 'true';
+    });
+    const at = later(day + 60_000);
+    await runListBookRequests({ db: t.db, ...f, now: at });
+    expect((await getListRequests({ db: t.db, userId })).map((r) => r.llBookId)).toEqual([
+      null,
+      null,
+    ]);
+    const threeDays = [2, new Date(at.getTime() + 3 * day).toISOString()];
+    expect(await backoffs()).toEqual([threeDays, threeDays]);
+    expect(await labels()).toEqual(['Not found yet', 'Not found yet']);
+    expect(f.queue).not.toHaveBeenCalled();
+  });
+  it('a real lookup miss still reads "Not found yet" on both formats', async () => {
+    await pressBoth();
+    const f = fixture([]);
+    f.gb.resolveVolume.mockResolvedValue(null);
+    await runListBookRequests({ db: t.db, ...f, now });
+    expect(f.add).not.toHaveBeenCalled();
+    expect(await backoffs()).toEqual([oneDay, oneDay]);
+    expect(await labels()).toEqual(['Not found yet', 'Not found yet']);
+  });
+  it('a book LazyLibrarian later lost keeps its present label when its add back is refused', async () => {
+    await save();
+    const f = fixture();
+    await runListBookRequests({ db: t.db, ...f, now });
+    expect(await request()).toMatchObject({ audioStatus: 'wanted', mintBackoffCount: 0 });
+    f.snapshot.delete(volume.volumeId);
+    f.add.mockResolvedValue('false');
+    const at = later(2 * day);
+    const info = vi.fn();
+    await runListBookRequests({ db: t.db, ...f, now: at, logger: { info } });
+    expect(f.add).toHaveBeenCalledTimes(1);
+    const row = await request();
+    expect(row).toMatchObject({
+      llBookId: volume.volumeId,
+      audioStatus: 'missing',
+      mintBackoffCount: 1,
+      mintBackoffUntil: new Date(at.getTime() + day),
+      llRerequestFailures: 1,
+      llRerequestFailedAt: at,
+    });
+    expect(heldBack(info)).toContainEqual({
+      requestId: row.id,
+      reason: 'll_add_refused',
+      llBookId: volume.volumeId,
+      llAnswer: 'refused',
+    });
+    const states = (await getListBookStates({ db: t.db, userId, works: [book] }))[book.workKey]!;
+    expect([states.ebook.label, states.audiobook.label]).toEqual([
+      'In your library',
+      'Not found yet',
+    ]);
+  });
+});
+
+describe('the state rule for "Found, trying again" (OP1594, D-06)', () => {
+  const setRow = (id: string, set: Parameters<typeof updateBookRequests>[3]) =>
+    t.db.transaction((tx) =>
+      updateBookRequests(
+        tx,
+        { writer: 'fixture', reason: 'll_reconciled' },
+        eq(bookRequests.id, id),
+        set,
+      ),
+    );
+  const until = new Date(now.getTime() + 86_400_000);
+  const waiting = { mintBackoffCount: 1, mintBackoffUntil: until, mintBackoffKey: 'key' };
+  const failedAdd = { ...waiting, llBookId: volume.volumeId };
+  const found = 'Found, trying again';
+  type RowSet = Parameters<typeof updateBookRequests>[3];
+  it.each<[string, RowSet, RowSet, [string, string]]>([
+    [
+      'a chosen book whose add failed, and its twin waiting on it',
+      failedAdd,
+      waiting,
+      [found, found],
+    ],
+    ['the same, its twin on the same book', failedAdd, failedAdd, [found, found]],
+    ['the same, its twin not waiting', failedAdd, {}, [found, 'Looking for it']],
+    [
+      'the same, its twin waiting under another lookup key',
+      failedAdd,
+      { ...waiting, mintBackoffKey: 'another key' },
+      [found, 'Not found yet'],
+    ],
+    [
+      'the same, its twin parked',
+      failedAdd,
+      { ...waiting, unroutableReason: 'wrong_volume' },
+      [found, 'Not found yet'],
+    ],
+    ['a real miss on both', waiting, waiting, ['Not found yet', 'Not found yet']],
+    [
+      'a book LazyLibrarian listed once and lost',
+      { ...failedAdd, lastReconciledAt: now },
+      waiting,
+      ['Not found yet', 'Not found yet'],
+    ],
+    [
+      'a format already wanted',
+      { ...failedAdd, ebookStatus: 'wanted' },
+      waiting,
+      ['Not found yet', 'Not found yet'],
+    ],
+    [
+      'a format settled missing',
+      { ...failedAdd, ebookStatus: 'missing' },
+      waiting,
+      ['Not found yet', 'Not found yet'],
+    ],
+    [
+      'a parked request',
+      { ...failedAdd, unroutableReason: 'wrong_volume' },
+      waiting,
+      ['Not found yet', 'Not found yet'],
+    ],
+  ])('%s', async (_case, ebook, audiobook, expected) => {
+    await addBookListItem({ db: t.db, userId, book });
+    const rows = await requestListBook({ db: t.db, userId, workKey: book.workKey });
+    if (Object.keys(ebook).length) await setRow(rows.ebook.id, ebook);
+    if (Object.keys(audiobook).length) await setRow(rows.audiobook.id, audiobook);
+    const states = (await getListBookStates({ db: t.db, userId, works: [book] }))[book.workKey]!;
+    expect([states.ebook.label, states.audiobook.label]).toEqual(expected);
+    const [view] = await getListRequestViews({ db: t.db, userId });
+    expect([view!.formats.ebook.state.label, view!.formats.audiobook.state.label]).toEqual(
+      expected,
+    );
   });
 });
 

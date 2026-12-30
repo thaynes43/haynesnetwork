@@ -44,6 +44,7 @@ import {
   recentlySearchedLlBookIds,
 } from './book-requests';
 import { decideLlGoneWant, planLlRerequest, llSnapshotUsable, LlRekeyIndex } from './ll-gone';
+import { readLlAddAnswer, type LlAddAnswer } from './ll-add-answer';
 import type { LlBookStatus } from '@hnet/lazylibrarian/read';
 import type { LazyLibrarianClientBundle } from './lazylibrarian-clients';
 import type { LlSearchCoverage } from './goodreads-sync';
@@ -296,17 +297,57 @@ export function listLibraryMatch(
 }
 
 export type ListBookLabel =
-  'In your library' | 'Arriving' | 'Downloading' | 'Looking for it' | 'Not found yet';
+  | 'In your library'
+  | 'Arriving'
+  | 'Downloading'
+  | 'Looking for it'
+  | 'Found, trying again'
+  | 'Not found yet';
 export type ListBookState = {
   label: ListBookLabel | null;
   libraryItemId: string | null;
   requestId: string | null;
 };
 
-/** D-06. The library answers first; a request speaks only for the format it asked for. */
+/**
+ * OP1594 (D-06): the pass chose this row's book, LazyLibrarian has never listed it for this request, and the add is
+ * waiting out its Mint Backoff to be tried again. A failed add is what leaves a row like this: every lookup miss and
+ * every book found to be another work has no book id, a settled or queued format is no longer `requested`, a book
+ * LazyLibrarian once listed has `last_reconciled_at`, and a parked row is never tried again. One edge reads alike: a
+ * book whose add later went through but that LazyLibrarian lists as non-English keeps its old backoff until the
+ * English-edition pass switches it (to a book still to be added) or parks it.
+ */
+function listAddFailed(row: BookRequestRow): boolean {
+  return (
+    row.llBookId !== null &&
+    row.lastReconciledAt === null &&
+    row.unroutableReason === null &&
+    row.mintBackoffCount > 0 &&
+    statusOf(row) === 'requested'
+  );
+}
+
+/** Its twin's add failed, and this format, with no book of its own, waits on that add under the same lookup key. */
+function listWaitsOnFailedAdd(row: BookRequestRow, twin: BookRequestRow | undefined): boolean {
+  return (
+    twin !== undefined &&
+    listAddFailed(twin) &&
+    row.llBookId === null &&
+    row.unroutableReason === null &&
+    row.mintBackoffCount > 0 &&
+    row.mintBackoffKey === twin.mintBackoffKey &&
+    statusOf(row) === 'requested'
+  );
+}
+
+/**
+ * D-06. The library answers first; a request speaks only for the format it asked for, and its twin (the same person's
+ * other format of the work) only to say that this format waits on the twin's failed add.
+ */
 function listBookState(
   held: { id: string } | null,
   request: BookRequestRow | undefined,
+  twin?: BookRequestRow,
 ): ListBookState {
   const status = request ? statusOf(request) : null;
   const label = held
@@ -315,11 +356,13 @@ function listBookState(
       ? 'Arriving'
       : status === 'grabbed'
         ? 'Downloading'
-        : status === 'missing' || (request?.mintBackoffCount ?? 0) > 0
-          ? 'Not found yet'
-          : status === 'requested' || status === 'wanted'
-            ? 'Looking for it'
-            : null;
+        : request && (listAddFailed(request) || listWaitsOnFailedAdd(request, twin))
+          ? 'Found, trying again'
+          : status === 'missing' || (request?.mintBackoffCount ?? 0) > 0
+            ? 'Not found yet'
+            : status === 'requested' || status === 'wanted'
+              ? 'Looking for it'
+              : null;
   return { label, libraryItemId: held?.id ?? null, requestId: request?.id ?? null };
 }
 
@@ -408,6 +451,7 @@ export async function getListRequestViews(input: Owner): Promise<ListRequestView
         state: listBookState(
           matchLibrary({ title: row.title, authors: authorsOf(row) }, format),
           row,
+          work.find((r) => r.listFormat === otherFormat(format)),
         ),
       };
     };
@@ -444,11 +488,10 @@ export async function getListBookStates(input: Owner & { works: readonly BookLis
     : [];
   const out: Record<string, Record<ListBookFormat, ListBookState>> = {};
   for (const book of input.works) {
+    const row = (format: ListBookFormat) =>
+      requests.find((r) => r.listWorkKey === book.workKey && r.listFormat === format);
     const state = (format: ListBookFormat) =>
-      listBookState(
-        matchLibrary(book, format),
-        requests.find((r) => r.listWorkKey === book.workKey && r.listFormat === format),
-      );
+      listBookState(matchLibrary(book, format), row(format), row(otherFormat(format)));
     out[book.workKey] = { ebook: state('ebook'), audiobook: state('audiobook') };
   }
   return out;
@@ -557,8 +600,13 @@ export async function runListBookRequests(input: {
       ((index: number) =>
         index === 0 ? Promise.resolve() : new Promise<void>((resolve) => setTimeout(resolve, 250)))
     )(writeIndex++);
-  const note = (row: BookRequestRow, reason: string) =>
-    input.logger?.info?.('goodreads-sync: list request held back', { requestId: row.id, reason });
+  // `extra` carries ids and coded values only, never a title or an author.
+  const note = (row: BookRequestRow, reason: string, extra: Record<string, string | null> = {}) =>
+    input.logger?.info?.('goodreads-sync: list request held back', {
+      requestId: row.id,
+      reason,
+      ...extra,
+    });
   // ADR-128: the two formats of one person's work share one lookup and one add per run. A miss or a failed add on one
   // format (for the same lookup key) holds the other back with no second Google Books call or addBook.
   const workOf = (row: BookRequestRow) => `${row.listUserId} ${row.listWorkKey}`;
@@ -569,6 +617,7 @@ export async function runListBookRequests(input: {
     row: BookRequestRow,
     reason: string,
     previousCount = row.mintBackoffCount,
+    extra: Record<string, string | null> = {},
   ): Promise<BookRequestRow> => {
     const count = Math.max(previousCount, row.mintBackoffCount) + 1;
     const [missed] = await changeRequest(input.db, row, 'list_lookup_missed', {
@@ -578,7 +627,7 @@ export async function runListBookRequests(input: {
       updatedAt: now,
     });
     failedThisRun.add(`${workOf(row)} ${keyOf(row)}`);
-    note(row, reason);
+    note(row, reason, extra);
     return missed ?? row;
   };
   const recent = await recentlySearchedLlBookIds(input.db, now);
@@ -658,8 +707,9 @@ export async function runListBookRequests(input: {
       }
       // Still no usable book, and its other format (same lookup key, and no book of its own beside the other's) already
       // failed this lookup this run, or is backing off from it: no second lookup or add. It shares the other's Mint
-      // Backoff, so both read "Not found yet" and retry together. On an unreadable snapshot nothing can be added this
-      // run, so a format with no id waits, with no backoff, while the other already holds one.
+      // Backoff, so both read alike ("Not found yet", or "Found, trying again" after a failed add, D-06) and retry
+      // together. On an unreadable snapshot nothing can be added this run, so a format with no id waits, with no
+      // backoff, while the other already holds one.
       const sibling = twinOf(row);
       const listed = (r: BookRequestRow) =>
         r.llBookId !== null && snapshotUsable && snapshot.has(r.llBookId);
@@ -859,22 +909,32 @@ export async function runListBookRequests(input: {
         }
         book = beforeAdd.get(row.llBookId!);
         if (!book) {
+          let answer: LlAddAnswer;
           try {
-            await input.ll.write.addBook(row.llBookId!);
+            answer = readLlAddAnswer(await input.ll.write.addBook(row.llBookId!));
           } catch (error) {
             failedThisRun.add(`${workOf(row)} ${keyOf(row)}`);
             throw error;
           }
           viaAdd = true;
+          // OP1594: what to look at next time. The volume id and the coded answer, never the answer's own text.
+          const addFields = { llBookId: row.llBookId, llAnswer: answer };
           const fresh = await readSnapshot();
           if (!llSnapshotUsable(fresh)) {
             snapshotUsable = false;
-            row = await miss(row, 'll_add_unacknowledged_snapshot', previousMisses);
+            row = await miss(row, 'll_add_unacknowledged_snapshot', previousMisses, addFields);
             continue;
           }
+          // The snapshot decides: a listed book goes on whatever the answer was. Unlisted after `false`,
+          // LazyLibrarian refused it (Google Books gave it no usable reply); after anything else, it is only unlisted.
           book = fresh.get(row.llBookId!);
           if (!book) {
-            row = await miss(row, 'll_add_not_listed', previousMisses);
+            row = await miss(
+              row,
+              answer === 'refused' ? 'll_add_refused' : 'll_add_not_listed',
+              previousMisses,
+              addFields,
+            );
             if (recovering)
               await changeRequest(input.db, row, 'll_rerequest', {
                 llRerequestFailures: row.llRerequestFailures + 1,

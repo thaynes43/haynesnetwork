@@ -37,6 +37,8 @@ export const LABEL_TONE: Record<BookLabel, 'ok' | 'info' | 'muted'> = {
   Arriving: 'info',
   Downloading: 'info',
   'Looking for it': 'info',
+  // Waiting, like a miss, until the next try (DESIGN-056 D-06).
+  'Found, trying again': 'muted',
   'Not found yet': 'muted',
 };
 
@@ -49,7 +51,8 @@ export const REQUEST_WORDS = {
     'Find a book, save it to a list, and request it. Requests are picked up within about an hour.',
   both: 'Request book looks for both the ebook and the audiobook, and each shows its own progress. If one is already in your library, it looks for the other only.',
   savesFirst: 'Requesting a book also saves it to this list.',
-  checking: 'We check for books about once an hour. “Not found yet” means we’ll keep checking.',
+  checking:
+    'We check for books about once an hour. “Not found yet” means we’ll keep checking. “Found, trying again” means we found the book but couldn’t start the download, so we’ll try again later.',
   none: 'Find a book and request it. We look for both the ebook and the audiobook.',
   hub: 'Find a book, save it to a list, and request it. We look for the ebook and the audiobook.',
   button: 'Request book',

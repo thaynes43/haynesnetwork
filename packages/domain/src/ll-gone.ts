@@ -47,6 +47,7 @@ import {
 import { inTransaction, resolveDb } from './db-client';
 import { updateBookRequests } from './book-request-events';
 import { isForeignLanguage, readLlLanguage } from './book-language';
+import { readLlAddAnswer } from './ll-add-answer';
 import { gbQuotaDayString } from './gb-call-budget';
 import { GB_DAILY_RESET_UTC_HOUR, peekGbQuotaGate } from './gb-quota-breaker';
 import type { LazyLibrarianClientBundle } from './lazylibrarian-clients';
@@ -637,10 +638,7 @@ export async function runLlRerequests(input: {
       await input.pace?.(i);
       i += 1;
       if (needsAdd) {
-        const answer = String((await input.ll.write.addBook(target)) ?? '')
-          .trim()
-          .toLowerCase();
-        if (answer === 'false') {
+        if (readLlAddAnswer(await input.ll.write.addBook(target)) === 'refused') {
           refused.push({ c, plan });
           if (refused.length >= LL_REREQUEST_FAIL_STREAK) {
             // Three in a row. If an add already went through this quota-day, the quota ran out: the three are
