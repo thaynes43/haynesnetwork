@@ -22,19 +22,21 @@
 - First live run (2026-12-29, Powerless S01E05): stopped by staff, nothing changed in the library. SABnzbd's job ids are
   UUIDs and the app refused them; fixed in v0.133.3. After that every case was run against a real SABnzbd 5.2.0 and Sonarr
   with generated files: no old file lost. Results by commit are in DESIGN-055 D-16 and on OP1562.
-- **No second real download until the replacement source is settled** by the owner or the coordinator (OP1562, condition 5).
-  Then one supervised run with `docs/ops/020-one-press-fix-supervised-run.md`: a checked safe copy first, no restart of
-  Sonarr or SABnzbd meanwhile, engine off again afterwards. Keep both files of run 676d038c in the backup folder.
+- Keep both files of run 676d038c in the backup folder.
 - **Live since v0.134.0 (2026-12-30, PRs 1152 and 1155), engine off:** the episode has a file at every step of the exchange that
   Sonarr refuses to replace (DESIGN-055 D-16 decisions 6 and 14, the Keep Mark). Sonarr and the worker were killed around every
   step on a disposable Sonarr 4.0.20.3012: no old file lost, except in one forced case. Rollback: v0.133.9, only with no run open.
 - **That case is an open risk, not closed** (D-16 decision 6, "What is left open"): a scan, refresh or housekeeping started by
   hand inside the milliseconds of the first command, the worker dead just then, a finished copy, and nobody back in time.
-- **Owner ruling 2026-12-30:** that risk is acceptable for a supervised run with a proven safe copy and a person present, and hard
-  rule 4 in `CLAUDE.md` now names the two-command exchange and the Keep Mark. The ruling covers no schedule and no button.
-- **Still open before a supervised run: the replacement source.** Engine off until then. Conditions for a schedule: OPS-020
-  section 7. What nobody may start in Sonarr during a run: OPS-020 section 3, step 5. `fix-marks` closes every run. After an
-  update of Sonarr the cases of the exchange run on the rig again before the engine is used.
+- **Owner rulings 2026-12-30:** that risk is acceptable for a supervised run with a proven safe copy and a person present; hard rule 4
+  in `CLAUDE.md` names the two-command exchange and the Keep Mark; the replacement for Powerless S01E05, that one episode, may come from
+  Sonarr's usual sources. They cover no schedule, no button and no other episode.
+- **The first supervised run is completed** (2026-12-30, Powerless S01E05, run 30b50251; OPS-020 section 8). A finished download waited an hour
+  without a pass and the old file stayed. Engine off again, no mark left. The owner has not said yet that he accepts it; ADR-130
+  stays Proposed. A person deletes the safe copy after 2027-01-06, by its full path (OP1562).
+- **No schedule and no button yet.** What is missing for a schedule: OPS-020 section 7, above all an alert that reaches a person
+  (condition 4) and the lifted freeze (condition 6). After an update of Sonarr the cases of the exchange run on the rig again before
+  the engine is used; Sonarr offers 5.0.0 today.
 - `CLAUDE.md`'s copy of the e2e path list still needs `redact` added (PR 1144 is merged; the script has it). The owner's file.
 - The engine refuses shows tagged `mediarequests` (531 of 1,106): Sonarr sends those to SABnzbd-Fast, which the app
   cannot read. The tags are the owner's routing and stay as they are.
