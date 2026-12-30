@@ -42,8 +42,9 @@
   for the owner's yes. After an update of Sonarr the cases of the exchange run on the rig again before
   the engine is used; Sonarr offers 5.0.0 today.
 - `CLAUDE.md`'s copy of the e2e path list still needs `redact` added (PR 1144 is merged; the script has it). The owner's file.
-- The engine refuses shows tagged `mediarequests` (531 of 1,106): Sonarr sends those to SABnzbd-Fast, which the app
-  cannot read. The tags are the owner's routing and stay as they are.
+- **Shows tagged `mediarequests` (502 of 1,014 with files), OP1623:** the engine also reads SABnzbd-Fast, where Sonarr sends those (the owner:
+  "Yes, add the key"). It needs `SABNZBD_FAST_API_KEY`, which goes into haynes-ops only after an image with OP1623 is live everywhere. Without
+  the key such a show is refused, as before. The tags are the owner's routing and stay as they are.
 - Open for the owner: the names in the top bar (OP1564), DESIGN-055 Q-15 (recycle bin) and Q-16 (a staging show for shows
   with no spare episode), and whether the janitor should leave a download alone while a Fix waits for it (OP1574). OP1568
   holds the files that may be copies of each other: candidates only, no repair without him. Next small fix: OP1576, a

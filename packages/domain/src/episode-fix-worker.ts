@@ -2,11 +2,11 @@
 // built from the environment, for the `episode-fix` sync mode and `repair-guide.ts fix-start`.
 import { hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { assertSabnzbdEnv } from '@hnet/downloads';
+import { assertSabnzbdEnv, sabnzbdFastEnv, type SabnzbdConfig } from '@hnet/downloads';
 import { SabnzbdWriteClient } from '@hnet/downloads/write';
 import { arrClientBundleFromEnv } from './arr-clients';
-import { fixClientAddress } from './episode-fix-client';
-import type { EpisodeFixEngineDeps, FixDownloadClient, FixJob } from './episode-fix-engine';
+import { fixClientAddress, fixClientAt } from './episode-fix-client';
+import { episodeFixErrorText, type EpisodeFixEngineDeps, type FixDownloadClient, type FixJob } from './episode-fix-engine';
 import { seerrIssueReaderFromEnv } from './seerr-issues';
 
 /**
@@ -34,18 +34,17 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
 }
 
 /**
- * The oldest image that can take over an open Fix Run of this one, and that leaves its download and its files alone while the run is
- * open (DESIGN-055 D-16 decision 15). Raise it with every change after which an older image would do either wrong: another meaning
- * of what is saved on a run or an attempt, or a step whose state an older image does not know. A newer image always takes over. The
- * release that raises it has older janitor jobs and web pods beside it for a while, so its notes must ask for the switch off and no open run.
+ * The last release that can NOT take over an open Fix Run of this image (DESIGN-055 D-16 decision 15). Every later one can. It names a
+ * release that exists, because nobody knows the number of the next one. Set it with every change after which an older image would misread
+ * what is saved on a run or an attempt, or would not know a step's state: to the version in the root package.json, with a part of the
+ * change's title for the test `the last release that cannot take a run over`, long enough that no other line of a changelog has it. That
+ * test fails when a release without the change came first.
+ * The older janitor jobs and web pods run beside the new worker for a while, so say in the PR whether the switch has to be off for that.
+ *
+ * SABnzbd-Fast (OpenProject #1623): a grab says which of the two SABnzbds it named. An older image looks for every download in the first
+ * one, finds none, and takes the mark off while the other one still has it.
  */
-export const EPISODE_FIX_OLDEST_IMAGE = 'v0.134.0';
-/**
- * The oldest image that may run with the engine on (decision 15): its worker starts nothing new after an hour, so that its time limit
- * does not kill it in the middle of an exchange, and it says which runs need a person. An older one can take a run over, but the
- * switch has to be off. This is the release that OP1614 is in.
- */
-export const EPISODE_FIX_OLDEST_IMAGE_ENGINE_ON = 'v0.135.0';
+export const EPISODE_FIX_LAST_IMAGE_BEFORE = { release: 'v0.135.0', change: 'works for shows on SABnzbd-Fast' } as const;
 /** Is release `a` older than (< 0), the same as (0) or newer than (> 0) `b`? Null: one of them is not a release tag. */
 export function compareReleases(a: string, b: string): number | null {
   const parts = (v: string) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(v)?.slice(1).map(Number);
@@ -56,15 +55,28 @@ export function compareReleases(a: string, b: string): number | null {
 
 /**
  * The worker's clients. SONARR_, RADARR_, LIDARR_ and BAZARR_API_KEY (the *arr bundle) and SABNZBD_API_KEY are required:
- * without the download client nobody could watch the download (D-16 decisions 3 and 11). SEERR_API_KEY is optional; without
+ * without the download client nobody could watch the download (D-16 decisions 3 and 11). SABNZBD_FAST_API_KEY is optional: without
+ * it no Fix downloads for a show that Sonarr sends to that client. SEERR_API_KEY is optional; without
  * it a spare episode that would complete its season is never used.
  */
-export function episodeFixDepsFromEnv(env: Record<string, string | undefined> = process.env): Pick<EpisodeFixEngineDeps, 'arr' | 'seerr' | 'downloadClient' | 'owner'> {
-  const sab = assertSabnzbdEnv(env);
+export function episodeFixDepsFromEnv(env: Record<string, string | undefined> = process.env): Pick<EpisodeFixEngineDeps, 'arr' | 'seerr' | 'downloadClients' | 'owner'> {
+  const first = assertSabnzbdEnv(env);
+  const fast = sabnzbdFastEnv(env);
+  const client = (sab: SabnzbdConfig) => sabnzbdFixClient(new SabnzbdWriteClient({ ...sab, timeoutMs: 60_000 }), sab.baseUrl);
   return {
     arr: arrClientBundleFromEnv(env),
     seerr: seerrIssueReaderFromEnv(env),
-    downloadClient: sabnzbdFixClient(new SabnzbdWriteClient({ ...sab, timeoutMs: 60_000 }), sab.baseUrl),
+    downloadClients: [client(first), ...(fast ? [client(fast)] : [])],
     owner: `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`,
   };
+}
+
+/** For staff: does the client at `at` (`fixClientAt`) answer with the key this app has for it? */
+export async function fixClientAnswers(at: string, clients = () => episodeFixDepsFromEnv().downloadClients): Promise<string> {
+  try {
+    const client = clients().find((c) => fixClientAt(c.address) === at);
+    return client ? `it answers and lists ${(await client.jobs()).length} job(s)` : 'this app has no key for it';
+  } catch (err) {
+    return `it could not be asked: ${episodeFixErrorText(err)}`;
+  }
 }

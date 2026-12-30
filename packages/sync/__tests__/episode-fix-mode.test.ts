@@ -27,7 +27,7 @@ const run = (logger?: { info: () => void; warn: (...a: unknown[]) => void; error
   };
   const at = (name: string) => ({ ...o, baseUrl: `http://${name}` });
   const arr = buildArrClientBundle({ sonarr: at('sonarr'), radarr: at('radarr'), lidarr: at('lidarr'), bazarr: at('bazarr') });
-  return runSync({ mode: 'episode-fix', clients: {}, db: t.db, ...(logger ? { logger } : {}), episodeFix: { arr, seerr: null, downloadClient: { address: { host: 'sab', port: 80 }, jobs: async () => [], remove: async () => {} }, owner: 'worker' } });
+  return runSync({ mode: 'episode-fix', clients: {}, db: t.db, ...(logger ? { logger } : {}), episodeFix: { arr, seerr: null, downloadClients: [{ address: { host: 'sab', port: 80 }, jobs: async () => [], remove: async () => {} }], owner: 'worker' } });
 };
 
 beforeAll(async () => {
@@ -141,7 +141,7 @@ it('writes a line that an alert can match, one JSON object with plain fields, an
     const lines: string[] = [];
     const write = vi.spyOn(console, 'error').mockImplementation((l: string) => void lines.push(l));
     const log = vi.spyOn(console, 'log').mockImplementation((l: string) => void lines.push(l));
-    await runSync({ mode: 'episode-fix', clients: {}, db: t.db, logger: createConsoleLogger(), episodeFix: { arr: buildArrClientBundle({ sonarr: NOWHERE, radarr: NOWHERE, lidarr: NOWHERE, bazarr: NOWHERE }), seerr: null, downloadClient: { address: { host: 'sab', port: 80 }, jobs: async () => [], remove: async () => {} }, owner: 'worker' } });
+    await runSync({ mode: 'episode-fix', clients: {}, db: t.db, logger: createConsoleLogger(), episodeFix: { arr: buildArrClientBundle({ sonarr: NOWHERE, radarr: NOWHERE, lidarr: NOWHERE, bazarr: NOWHERE }), seerr: null, downloadClients: [{ address: { host: 'sab', port: 80 }, jobs: async () => [], remove: async () => {} }], owner: 'worker' } });
     write.mockRestore();
     log.mockRestore();
     return lines.filter((l) => l.includes('needs_person'));

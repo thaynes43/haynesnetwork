@@ -193,7 +193,9 @@ Agent working state lives in `.agents/` (`HANDOFF.md` is the resume point; dated
    grab, staging import, new exchange or delete of an old file is sent (a run still takes back or finishes what it started), and nothing here may run
    for a viewer until ADR-130 is Accepted. For one Sonarr episode file, started with `repair-guide.ts fix-start` and advanced
    by the sync mode `episode-fix`, one worker per run by a lease, the app may: grab one release at a time (`POST /release`,
-   override body, naming the download client Sonarr itself would choose for the show, and only when that is certain and is the SABnzbd this app reads; so no Fix for a `mediarequests` show for now) for a Staging Episode (an episode of the same series with no file), Usenet releases only; import it there with one `ManualImport`;
+   override body, naming the download client Sonarr itself would choose for the show, and only when that is certain and is one of the two
+   SABnzbds this app reads: `SABnzbd`, or with `SABNZBD_FAST_API_KEY` also `SABnzbd-Fast`, where the `mediarequests` shows go (owner ruling 2026-12-30);
+   the run then looks for its download only in the client it named, and only the Fix uses the second one) for a Staging Episode (an episode of the same series with no file), Usenet releases only; import it there with one `ManualImport`;
    exchange it with the current file through two `ManualImport`s of one entry each, the new file onto the episode first and, once
    that is read back, the current file onto the Staging Episode, both with the Keep Mark as their quality and never with a download id;
    send `RescanSeries` (also before a staging import, and before an empty Staging Episode is believed); rename the new file; and ask Bazarr for subtitles once. A series with no such episode goes to staff
@@ -201,7 +203,7 @@ Agent working state lives in `.agents/` (`HANDOFF.md` is the resume point; dated
    current file is deleted (`DELETE /episodefile`) only after that `RescanSeries` has finished and one read shows the new file
    on the episode and the old one on the Staging Episode, each with its recorded size. A copy that fails is deleted from the
    Staging Episode, or its own download is removed from the queue; an earlier download stuck for this episode is removed
-   without a blocklist; the run's own job that Sonarr does not list is removed in SABnzbd itself (`removeJob`, one id, only
+   without a blocklist; the run's own job that Sonarr does not list is removed in the SABnzbd that its grab named (`removeJob`, one id, only
    when Sonarr's grab record proves it is the run's, or it is the only job of that name that was not there before the grab); a paused, stalled or moving copy that is not the run's is never touched. A release is marked failed
    (`POST /history/failed`) only when its copy failed the check, or for the replaced file's single-episode grab, and only while
    the *arr's own Redownload Failed is off. Every call has a durable intent first and a read-back after it; a call with an
