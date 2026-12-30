@@ -336,6 +336,18 @@ describe('choosing the release', () => {
     expect(c.dropped.map((d) => RELEASE_DROP_TEXT[d.why])).toEqual(Array(2).fill('is a torrent, or Sonarr does not say; this Fix takes only Usenet releases for now'));
   });
 
+  it('takes no release that says remux, at any resolution, nor one of the best quality of the profile: Sonarr could import it over the marked file', () => {
+    const uhd = { quality: { id: 19, name: 'Bluray-2160p', source: 'bluray', resolution: 2160 }, revision: { version: 1 } };
+    const best = release('Ghosts.S06E03.2160p.BluRay-TOP', { quality: uhd });
+    const remuxes = ['Ghosts.S06E03.2160p.BluRay.REMUX-A', 'Ghosts S06E03 1080p BDRemux-B', 'Ghosts.S06E03.UHD-Remux.2160p-C'].map((x) => release(x));
+    const c = choose([...remuxes, best, release(silent)], { bestQualityId: 19 });
+    expect(c.ranked.map((r) => r.title)).toEqual([silent]);
+    expect(c.dropped.map((d) => d.why)).toEqual(Array(4).fill('passes_the_mark'));
+    expect(choose([best, release(silent)]).ranked).toHaveLength(2);
+    // An episode without a file has nothing to protect.
+    expect(choose(remuxes, { current: null, bestQualityId: 19 }).ranked).toHaveLength(3);
+  });
+
   it('drops the current release, its group and quality, one already tried, a pack and another episode', () => {
     const c = choose(
       [

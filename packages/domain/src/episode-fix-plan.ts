@@ -612,6 +612,7 @@ export type ReleaseDrop =
   | 'not_allowed'
   | 'not_usenet'
   | 'needs_override'
+  | 'passes_the_mark'
   | 'pack_or_other_episodes'
   | 'same_release'
   | 'same_group_and_quality'
@@ -624,6 +625,7 @@ export const RELEASE_DROP_TEXT: Record<ReleaseDrop, string> = {
   not_allowed: 'Sonarr or the hard-refusal list would not take it even with no file there',
   not_usenet: 'is a torrent, or Sonarr does not say; this Fix takes only Usenet releases for now',
   needs_override: 'needs an override, which an episode with a file never gets',
+  passes_the_mark: "says remux, or has the best quality of the show's profile: Sonarr could import it over the current file in spite of the mark",
   pack_or_other_episodes: 'does not hold exactly this episode',
   same_release: 'is the release the current file came from',
   same_group_and_quality: 'same release group and quality as the current file',
@@ -662,6 +664,8 @@ export interface ReleaseChoiceInput {
   /** Release names grabbed for the slot in the last 30 days. */
   tried: readonly string[];
   triedGuids?: readonly string[];
+  /** The best quality of the show's profile, when it was read: the Keep Mark has it too (decision 14). */
+  bestQualityId?: number;
   wrongContent: boolean;
   needsLanguages: readonly string[];
 }
@@ -693,6 +697,8 @@ export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
     // A torrent keeps its id, goes on seeding and is copied or linked, none of which the Checked Swap was proven with.
     if (release.protocol?.toLowerCase() !== 'usenet') return 'not_usenet';
     if (row.state === 'override' && onDisk) return 'needs_override';
+    // At any resolution: Sonarr takes that from the picture, so a "1080p Remux" can turn out to be the best entry of the profile.
+    if (onDisk && (/remux/i.test(release.title) || (input.bestQualityId !== undefined && release.qualityModel?.quality?.id === input.bestQualityId))) return 'passes_the_mark';
     if (input.current && sameReleaseBasis(input.current, release)) return 'same_release';
     if (input.current && same(input.current.releaseGroup, release.releaseGroup) && same(input.current.qualityName, release.qualityName)) {
       return 'same_group_and_quality';

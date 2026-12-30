@@ -7,6 +7,7 @@ import {
   queueRecordBaseSchema,
   singleRatingSchema,
 } from './common';
+import { manualImportQualitySchema } from './manual-import';
 
 /** Full eventType enum per Sonarr's `EpisodeHistoryEventType` (D-02). */
 export const SONARR_HISTORY_EVENT_TYPES = [
@@ -210,14 +211,35 @@ export const sonarrMediaManagementSchema = z
     enableMediaInfo: z.boolean().nullish(),
     autoUnmonitorPreviouslyDownloadedEpisodes: z.boolean().nullish(),
     copyUsingHardlinks: z.boolean().nullish(),
+    downloadPropersAndRepacks: z.string().nullish(),
   })
   .transform((c) => ({
     recycleBinSet: (c.recycleBin ?? '').trim() !== '',
     mediaInfoOn: c.enableMediaInfo ?? null,
     unmonitorsDeleted: c.autoUnmonitorPreviouslyDownloadedEpisodes ?? null,
     hardlinksOn: c.copyUsingHardlinks ?? null,
+    propers: c.downloadPropersAndRepacks ?? null,
   }));
 export type SonarrMediaManagement = z.infer<typeof sonarrMediaManagementSchema>;
+
+/**
+ * DESIGN-055 D-16 decision 14 — `GET /qualityprofile/{id}`, reduced to its last entry: Sonarr compares qualities by their place
+ * in the profile, and the last place is the best, allowed or not. `best` is null when that entry is a group.
+ */
+export const sonarrQualityLadderSchema = z
+  .object({ id: z.number().int(), name: z.string(), items: z.array(z.object({ quality: manualImportQualitySchema.shape.quality.nullish() })) })
+  .transform((p) => ({ id: p.id, name: p.name, best: p.items.at(-1)?.quality ?? null }));
+export type SonarrQualityLadder = z.infer<typeof sonarrQualityLadderSchema>;
+
+/** DESIGN-055 D-16 decision 14 — `GET /episodefile/{id}`: one file, with its quality as Sonarr sent it, every field of it. */
+export const sonarrEpisodeFileRecordSchema = z.object({
+  id: z.number().int(),
+  seriesId: z.number().int(),
+  path: z.string(),
+  size: z.number(),
+  quality: manualImportQualitySchema,
+});
+export type SonarrEpisodeFileRecord = z.infer<typeof sonarrEpisodeFileRecordSchema>;
 
 /**
  * DESIGN-055 D-16 — one Sonarr connection (`GET /notification`): its name, its kind and the events it takes. Its

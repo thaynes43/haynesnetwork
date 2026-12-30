@@ -87,6 +87,11 @@ export const FIX_GRAB_LOOKUP_MS = 10 * MINUTE;
  * is fetched in half a minute, and one that Sonarr did not write down has to be found before that.
  */
 export const FIX_GRAB_SEND_MS = 30_000;
+/**
+ * So long a refused grab is looked for. Sonarr answers 409 to anything that goes wrong while it fetches the release, also after
+ * its client took it, and such a job may show up a moment later (decision 14).
+ */
+export const FIX_GRAB_REFUSED_LOOK_MS = 20_000;
 /** After a grab, how long to ask a Sonarr that is away while the client does not list the download either. */
 export const FIX_GRAB_ANSWER_MS = 2 * MINUTE;
 /** And how long while the client is certainly still fetching it. Then it is taken out of the client without asking Sonarr. */
@@ -1155,7 +1160,8 @@ class Pass {
   /**
    * Where did our grab go? Sonarr's history says it, on whatever episode it was recorded. When Sonarr stopped before it wrote
    * the grab down, only the download client and the queue have it, under the release's name. Such a download is held by
-   * nothing. An unknown grab counts as never taken only after FIX_GRAB_LOOKUP_MS in which none of the three showed it. All
+   * nothing. An unknown grab counts as never taken only after FIX_GRAB_LOOKUP_MS in which none of the three showed it, a refused
+   * one after FIX_GRAB_REFUSED_LOOK_MS, and one of a release that Sonarr had forgotten at once: nobody was asked for that. All
    * reads have to be done by `until`, and `each` in so many milliseconds. Not `inSonarr`: the show is gone, and its history with it.
    */
   private async locate(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, grab: EpisodeFixCall, may: { each: number; until: number }, inSonarr: boolean): Promise<Located> {
@@ -1191,7 +1197,7 @@ class Pass {
       const client = later[0]?.downloadClientName ?? (ours.length > 0 ? (grab.intent.client as { name: string }).name : (listed[0]?.downloadClient ?? null));
       return { at: 'here', id: ids[0], on: [...new Set(later.map((h) => h.episodeId))], client };
     }
-    if (grab.result?.ok === false) return { at: 'nowhere' };
+    if (grab.result?.ok === false) return grab.result.forgotten === true || this.since(grab.resultAt ?? grab.at) >= FIX_GRAB_REFUSED_LOOK_MS ? { at: 'nowhere' } : { at: 'looking' };
     return (await this.absent(a, FIX_GRAB_LOOKUP_MS)) ? { at: 'nowhere' } : { at: 'looking' };
   }
   /** Jobs that can be this grab's: the name of the release, and not there right before the grab. It is ours when it is the only one. */

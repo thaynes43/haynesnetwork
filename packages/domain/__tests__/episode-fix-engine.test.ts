@@ -4523,6 +4523,55 @@ describe('grabs that Sonarr refuses (D-16, bounds)', () => {
       expect(seen.grabs[1]! - seen.grabs[0]!).toBeGreaterThanOrEqual(HOUR);
     });
 
+    // ReleaseController answers 409 to anything that goes wrong while it fetches the release, also after the client took it.
+    it.each([1, 10, 19])('finds a job that shows up %i seconds after a 409, and takes it out before anything else', async (seconds) => {
+      let at = Infinity;
+      const seen = recorded(async (n, go) => {
+        if (n > 1) return go();
+        at = clock + seconds * 1000;
+        return no();
+      });
+      const runId = await press();
+      const d = deps();
+      const sleep = async (ms: number) => {
+        await d.sleep!(ms);
+        if (clock < at) return;
+        at = Infinity;
+        s.grab(s.releases[0]!.title, s.releases[0]!.content, [], nzo('late'));
+      };
+      await pass({ sleep, maxSteps: 3 });
+      await pass({ sleep, maxSteps: 1 });
+      const [first] = (await read(runId)).attempts;
+      expect(first).toMatchObject({ outcome: 'failed', downloadId: nzo('late') });
+      expect(first!.calls.map((c) => [c.kind, c.result])).toEqual([
+        ['grab', { ok: false, error: expect.any(String) }],
+        [expect.stringMatching(/^remove_/), expect.objectContaining({ gone: true })],
+      ]);
+      expect(s.jobs).toEqual([]);
+      untouched();
+      expect((await toEnd(runId)).run.state).toBe('completed');
+      expect(seen.grabs).toHaveLength(2);
+    });
+
+    it('looks for 20 seconds after a 409, and not at all when Sonarr no longer knew the release', async () => {
+      const looks = async (how: () => void) => {
+        fresh();
+        const runId = await press();
+        await before(runId, 'grabbing');
+        how();
+        const from = clock;
+        await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
+        expect((await read(runId)).attempts[0]!.outcome).toBe('failed');
+        const took = clock - from;
+        await toEnd(runId);
+        return took;
+      };
+      const refused = await looks(() => void s.refuse.add('grab'));
+      expect(refused).toBeGreaterThanOrEqual(20_000);
+      expect(refused).toBeLessThan(30_000);
+      expect(await looks(() => s.restart())).toBeLessThan(5_000);
+    });
+
     it.each([
       ['is not there', 'Download.Clients.DownloadClientUnavailableException', 'Unable to connect to SABnzbd, HTTP request failed at [http://sab:8080/api?mode=addfile&apikey=a-secret-key&output=json]'],
       ['answers with an error', 'Download.Clients.DownloadClientException', 'Error response received from SABnzbd: API Key Incorrect'],
