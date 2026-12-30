@@ -1789,7 +1789,7 @@ describe('the switch', () => {
     await t.db.delete(appSettings);
     await expect(press()).rejects.toThrow('switched off');
     expect(await t.db.select().from(fixRequests)).toEqual([]);
-    expect(await advanceEpisodeFixRuns(deps())).toEqual({ off: true, passes: [], failed: [], paused: [] });
+    expect(await advanceEpisodeFixRuns(deps())).toEqual({ off: true, passes: [], failed: [], tellError: null, paused: [] });
   });
 
   it.each(['downloading', 'staging', 'exchanging', 'cleaning'])('turned off during a run at %s, sends nothing more, and goes on when it is on again', async (state) => {
