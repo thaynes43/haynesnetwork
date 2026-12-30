@@ -337,6 +337,7 @@ export * from './episode-fix-holds';
 export * from './episode-fix-run';
 export * from './episode-fix-checks';
 export * from './episode-fix-engine';
+export * from './episode-fix-marks';
 export * from './episode-fix-worker';
 export * from './episode-fix-plan';
 export * from './episode-fix-plan-read';

@@ -51,6 +51,8 @@ export interface EpisodeFixKeepMark {
   propers: string | null;
   /** Each `mark` and `unmark`, like the calls of an attempt. They belong to the run: a mark outlives a release. */
   calls: EpisodeFixCall[];
+  /** Written when the run ends: does the file keep its mark? Then staff take it off. Absent: the run is open, or an older image ended it. */
+  kept?: boolean;
 }
 
 /** How a run is going to end, once its own download and staged copy are gone. */

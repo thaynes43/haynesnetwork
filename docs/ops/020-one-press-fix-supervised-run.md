@@ -295,13 +295,25 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | After a stop the run waits for `our download to leave the queue`, and the download is in neither Sonarr nor SABnzbd | It ends by itself: after a minute of looks when Sonarr had recorded the grab, otherwise after 10 minutes. |
 | `Sonarr did not answer after the grab, so its download was taken out again` | As designed. The engine waits for Sonarr only while the download certainly has some way to go, for 10 minutes at most. It takes the same release again or the next one. |
 | Someone has to roll out or roll back | Stop the run and let it end first (section 1, step 2). |
+| Sonarr shows the episode's file as `Bluray-2160p Remux`, with `Proper` and `REAL` | The Keep Mark: the engine sets it before the grab, so that Sonarr imports nothing over the file. **Do not change it and do not rename the show meanwhile.** `fix-show` prints the file's own quality, which goes back at the end. |
+| `The old file keeps its mark in Sonarr` | A download of the run's release is still there, or the old file is on the spare episode. Remove that download first. Then take the mark off (below). |
+| `The old file was renamed while it was marked` | Its name has a false quality. Do what the report says: when it asks for `fix-unmark`, do that first. Then rename that file in Sonarr. |
+| `Somebody changed the old file during the run` | It is another file now, and Sonarr shows the old one's quality for it. Do not trust that. Find out who changed it. |
 | `needs_staff` | Nothing more happens by itself. Read the report: it says what is on the episode and on the spare episode. |
+
+**Marks that were left.** The first command lists every marked file in Sonarr; it reads each show once and changes nothing. The second says
+what it would write for one ended run, and with `--apply` at the end it writes it. It refuses while a download of that run is left.
+
+```sh
+kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-marks
+kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-unmark --run "$RUN"
+```
 
 ## 6. What the engine cannot see
 
 - **The other SABnzbd.** The app has a key for one client. Jobs in the other one show only in Sonarr's queue, about once a minute, and not at all while that client is down or once they fall outside its 60 newest finished jobs. A Retry pressed there can be imported before the engine sees it.
 - **A job that is being unpacked and that nothing holds.** SABnzbd ignores the delete until it is done. That holds also for a job that is being unpacked when Sonarr comes back. The engine asks every 6 seconds, but Sonarr imports in its first round after the unpacking. When that round comes in those last seconds, Sonarr wins and the old file is gone. The run then says that it was its own download. This needs a grab that went wrong first.
-- **A worker that dies right after the grab** together with a Sonarr that did not write the grab down. If the download finishes before the next step, Sonarr imports it over the episode. The run then ends as `superseded` and says so. This is why the first steps run back to back, and why the safe copy comes first.
+- **A worker that dies right after the grab** together with a Sonarr that did not write the grab down. With the Keep Mark Sonarr refuses that import, unless the file inside reads as a Remux. An image from before the mark loses the old file there, and so does a copy that reads as a Remux. The run then ends as `superseded` and says so. This is why the first steps run back to back, and why the safe copy comes first.
 
 - **A Sonarr whose first round comes within 6 seconds of its start**, after it stopped in the moment it took our download. A step that is running needs that long to see it and take the job out. By itself Sonarr waits 30 seconds. A grab or an import by somebody else right after the start brings the round forward.
 
@@ -309,13 +321,14 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 
 **Today neither is allowed.** When Sonarr stops in the moment it takes a download, and no pass runs when it comes back, it imports
 that download over the episode, and the old file is gone. No schedule closes that (DESIGN-055 D-16, "How long nobody looks").
-Decision 14 there, the Keep Mark, is proposed to close it. It is not built.
+Decision 14 there, the Keep Mark, closes it but for a file that reads as a Remux inside while its release name does not say so. It is built
+(2026-12-30) and has not run live.
 
 **A schedule needs all of these:**
 
 1. The Keep Mark is built and in the running image, and cases R1 to R11 and R13 to R19 of D-16 have passed. Its core was tried by hand on
    2026-12-29 and held.
-2. The staff listing of marks left behind exists, and is empty before the schedule starts.
+2. The staff listing of marks left behind (`fix-marks`) is empty before the schedule starts.
 3. A supervised run was completed with the mark. In it, no pass runs for an hour while the finished download is held. Afterwards `fix-show` shows the original quality again, or the old file deleted.
 4. Somebody is told when a run is still open an hour after its deadline, or ends with the mark still on. Today that is only in the
    job's log and in `fix-show`.

@@ -1,7 +1,7 @@
 // ADR-109 / DESIGN-055 (PLAN-077 P1) — the Repair Guide's in-cluster tool parses its commands strictly: a read can never
 // be mistaken for a write, and `settings` writes only with --set / --known-issue.
 import { describe, expect, it } from 'vitest';
-import { formatAudioScan, formatCarryResult, formatFixCensus, formatFixPlan, formatReleaseList, formatSeasonPlan, formatTitleCheckBackfill, openFixRunsCheck, parseRepairGuideArgs } from '../src/scripts/repair-guide';
+import { formatAudioScan, formatCarryResult, formatFixCensus, formatFixPlan, formatKeepMarks, formatReleaseList, formatSeasonPlan, formatTitleCheckBackfill, openFixRunsCheck, parseRepairGuideArgs } from '../src/scripts/repair-guide';
 import type { EpisodeFixPlan, FixCensus, SeasonRemapView, WatchCarryResult } from '@hnet/domain';
 
 describe('repair-guide.ts arguments', () => {
@@ -125,12 +125,45 @@ describe('repair-guide.ts arguments', () => {
   });
 
   it('says before a rollout whether a one-press Fix is open, and its exit code says it too (OPS-020)', () => {
+    const open = { id: 'run-1', state: 'downloading' as const, createdAt: new Date('2026-12-29T12:00:00Z'), finishedAt: null, keepMark: null, oldPath: '/tv/a.mkv' };
     expect(openFixRunsCheck([], { on: false })).toEqual({ code: 0, lines: ['No Fix run is open.'] });
     expect(openFixRunsCheck([], { on: true })).toEqual({ code: 3, lines: ['No Fix run is open.', expect.stringContaining('--fix-engine off') as string] });
-    const { code, lines } = openFixRunsCheck([{ id: 'run-1', state: 'downloading', createdAt: new Date('2026-12-29T12:00:00Z') }], { on: false });
+    const { code, lines } = openFixRunsCheck([open], { on: false });
     expect(code).toBe(2);
     expect(lines[0]).toBe('DO NOT CHANGE THE IMAGE: 1 Fix run is open.');
     expect(lines.join('\n')).toContain('run-1  2026-12-29T12:00:00.000Z  downloading');
+  });
+
+  it('names every file that is marked in Sonarr, and a mark that was left holds no rollout up (D-16 decision 14)', () => {
+    const quality = (name: string, n = 1) => ({ quality: { id: n, name }, revision: { version: n, real: n === 1 ? 0 : n } });
+    const call = { id: 'mark-1', kind: 'mark', at: '2026-12-29T12:00:00.000Z', intent: {}, result: { on: true } };
+    const keepMark = { original: quality('WEBDL-1080p'), marks: [quality('Bluray-2160p Remux', 99)], propers: null, calls: [call] };
+    const open = { id: 'run-1', state: 'downloading' as const, createdAt: new Date('2026-12-29T12:00:00Z'), finishedAt: null, keepMark, oldPath: '/tv/a.mkv' };
+    expect(openFixRunsCheck([open], { on: true }).lines.join('\n')).toContain('marked in Sonarr as Bluray-2160p Remux, version 99, real 99, so that nothing is imported over it. Its own quality is WEBDL-1080p, and goes back when the run ends.');
+    const ended = { ...open, id: 'run-2', state: 'needs_staff' as const, finishedAt: new Date(), keepMark: { ...keepMark, kept: true } };
+    const { code, lines } = openFixRunsCheck([], { on: false }, [ended]);
+    expect(code).toBe(0);
+    expect(lines.join('\n')).toContain('1 ended run has left a file marked. This does not hold up a rollout.');
+    expect(lines.join('\n')).toContain('fix-unmark --run run-2 --apply');
+    expect(openFixRunsCheck([], { on: false }, [{ ...ended, keepMark: { ...keepMark, kept: false } }]).lines).toEqual(['No Fix run is open.']);
+
+    const m = { series: 'Some Show', seriesId: 1, fileId: 30, path: '/tv/a.mkv', size: 5, quality: 'Bluray-2160p Remux, version 99, real 99' };
+    const text = formatKeepMarks({ shows: 2, files: 9, failed: ['Other: HTTP 500'], marks: [{ ...m, run: { id: 'run-2', open: false, state: 'needs_staff', ownQuality: 'WEBDL-1080p' } }, { ...m, fileId: 31, run: null }, { ...m, fileId: 32, run: { id: 'run-1', open: true, state: 'staging', ownQuality: 'WEBDL-1080p' } }] });
+    expect(text).toContain('Marked: 3, of which 2 belong to no open Fix run.');
+    expect(text).toContain('fix-unmark --run run-2 --file 30 --apply');
+    expect(text).toContain('Could not read 1 show(s)');
+  });
+
+  it('lists the marks and takes one off only with a run (D-16 decision 14)', () => {
+    const id = '0f14451a-8294-42c4-ae83-2465a425dd2a';
+    expect(parseRepairGuideArgs(['fix-marks', '--json'])).toMatchObject({ command: 'fix-marks', json: true });
+    const plan = parseRepairGuideArgs(['fix-unmark', '--run', id]);
+    expect(plan).toMatchObject({ command: 'fix-unmark', run: id });
+    expect((plan as { apply?: boolean }).apply).toBeUndefined();
+    expect(parseRepairGuideArgs(['fix-unmark', '--run', id, '--file', '30', '--apply'])).toMatchObject({ run: id, file: 30, apply: true });
+    for (const bad of [['fix-unmark'], ['fix-unmark', '--apply'], ['fix-marks', '--run', id], ['fix-unmark', '--run', id, '--json']]) expect(() => parseRepairGuideArgs(bad)).toThrow(/fix-unmark needs --run/);
+    expect(() => parseRepairGuideArgs(['fix-stop', '--run', id, '--apply'])).toThrow(/are for fix-unmark/);
+    expect(() => parseRepairGuideArgs(['fix-unmark', '--run', id, '--file', '0'])).toThrow(/--file needs/);
   });
 
   it('starts, shows and stops a one-press Fix, and turns its engine on or off (DESIGN-055 D-16)', () => {
@@ -537,7 +570,7 @@ describe('repair-guide.ts arguments', () => {
 });
 
 describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
-  const settings = { recycleBinSet: false, mediaInfoOn: true, unmonitorsDeleted: false, hardlinksOn: true, searchesAfterFailure: false };
+  const settings = { propers: 'doNotPrefer', recycleBinSet: false, mediaInfoOn: true, unmonitorsDeleted: false, hardlinksOn: true, searchesAfterFailure: false };
   const SPARE = { episodeId: 620, seasonNumber: 6, label: 'S06E20', monitored: true, aired: true };
   const plan: EpisodeFixPlan = {
     seriesId: 700,

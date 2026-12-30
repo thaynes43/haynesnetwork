@@ -244,6 +244,8 @@ interface MarkWanted {
 interface MarkNote {
   reason: string;
   lines: string[];
+  /** The file keeps its mark. */
+  kept: boolean;
 }
 
 const RUNNING = new Set(['queued', 'started']);
@@ -388,6 +390,18 @@ function waitsAfterRefusal({ run, attempts }: Pick<EpisodeFixRunRecord, 'run' | 
 export function episodeFixIsMarked({ keepMark }: Pick<EpisodeFixRunRow, 'keepMark'>): boolean {
   const last = keepMark?.calls.at(-1);
   return last !== undefined && !(last.kind === 'unmark' ? last.result?.off === true : last.result?.on === false);
+}
+/** Downloads, by id, with the name of a release that one of these attempts sent for. Not one that Sonarr has imported before. */
+export function downloadsOfGrabs(attempts: readonly EpisodeFixAttemptRow[], queue: readonly ArrQueueRecordBase[], jobs: readonly FixJob[], history: readonly ArrReleaseHistoryRecord[]): string[] {
+  const names = new Set(attempts.filter((a) => lastCall(a, 'grab')).map((a) => a.normalizedTitle));
+  const imported = new Set(history.flatMap((h) => (h.downloadId && h.eventType.toLowerCase() === 'downloadfolderimported' ? [h.downloadId] : [])));
+  const found = [...queue.map((q) => ({ id: q.downloadId ?? null, name: q.title ?? '' })), ...jobs].filter((j) => names.has(normalizeReleaseName(j.name)) && !(j.id && imported.has(j.id)));
+  return [...new Set(found.map((j) => j.id ?? j.name))];
+}
+/** The name of a mark's quality in a file's name, as a rename writes it there. */
+export function keepMarkInName({ marks }: Pick<EpisodeFixKeepMark, 'marks'>, path: string): string | undefined {
+  const name = path.slice(path.lastIndexOf('/'));
+  return marks.map((m) => (m as ManualImportQuality).quality.name ?? '').find((n) => n !== '' && name.includes(n));
 }
 /** A quality as staff read it, with the version and real count when they are not the usual ones. */
 export function qualityText(q: Record<string, unknown> | ManualImportQuality): string {
@@ -1902,35 +1916,43 @@ class Pass {
    * retry has a new id. Sonarr can import any of them over an episode without the mark. Not one that it has imported before.
    */
   private async stillThere(run: EpisodeFixRunRow, attempts: readonly EpisodeFixAttemptRow[]): Promise<string[]> {
-    const names = new Set(attempts.filter((a) => lastCall(a, 'grab')).map((a) => a.normalizedTitle));
-    if (names.size === 0) return [];
+    if (!attempts.some((a) => lastCall(a, 'grab'))) return [];
     const [[queue, jobs], history] = await Promise.all([this.bothLists(), this.sonarr.getSeriesReleaseHistory(run.seriesId)]);
-    const imported = new Set(history.flatMap((h) => (h.downloadId && h.eventType.toLowerCase() === 'downloadfolderimported' ? [h.downloadId] : [])));
-    const found = [...queue.map((q) => ({ id: q.downloadId ?? null, name: q.title ?? '' })), ...jobs].filter((j) => names.has(normalizeReleaseName(j.name)) && !(j.id && imported.has(j.id)));
-    return [...new Set(found.map((j) => j.id ?? j.name))];
+    return downloadsOfGrabs(attempts, queue, jobs, history);
   }
 
   /** What staff have to know about the mark when the run ends: that it stays, or what a rename or a lost record made of it. */
   private async markNote(run: EpisodeFixRunRow, attempts: readonly EpisodeFixAttemptRow[], sides: Sides): Promise<MarkNote | null> {
-    const was = run.keepMark;
+    // Read again: the mark may have come off in this very step.
+    const was = run.keepMark && (await readEpisodeFixRun({ db: this.deps.db, runId: run.id })).run.keepMark;
     if (!was) return null;
     const old = this.old(run);
     const own = qualityText(was.original);
     const file = await this.oldFile(run);
+    // Another size: found by its mark, now or when that came off a moment ago.
+    const off = was.calls.filter((c) => c.kind === 'unmark').at(-1)?.intent.fileId;
+    const other = file ? (file.size === old.size ? null : file) : (sides.files.find((f) => f.id === off && f.size !== old.size) ?? null);
+    const changed = other && {
+      reason: 'Somebody changed the old file during the run, so it is not the file the Fix started with.',
+      line: `Changed by somebody during the run: ${other.path} (file ${other.id}, ${other.size ?? 'unknown'} bytes now, ${old.size} before). Its quality in Sonarr, ${own}, is that of the old file. Nobody has read it from this one, so do not trust it.`,
+    };
     if (file && this.isMine(run, file)) {
       const left = await this.stillThere(run, attempts);
       return {
-        reason: `The old file keeps its mark in Sonarr, so that nothing is imported over it${left.length > 0 ? `: the release is still in the download client or in Sonarr's queue (${left.join(', ')})` : ''}.`,
-        lines: [`Marked in Sonarr as ${qualityText(file.quality)}: ${file.path} (file ${file.id}). Its own quality is ${own}.`, `When no download for this episode is left, take the mark off: ${UNMARK(run.id)}`],
+        kept: true,
+        reason: `${changed ? `${changed.reason} ` : ''}The old file keeps its mark in Sonarr, so that nothing is imported over it${left.length > 0 ? `: the release is still in the download client or in Sonarr's queue (${left.join(', ')})` : ''}.`,
+        lines: [...(changed ? [changed.line] : []), `Marked in Sonarr as ${qualityText(file.quality)}: ${file.path} (file ${file.id}). Its own quality is ${own}.`, `When no download for this episode is left, take the mark off: ${UNMARK(run.id)}`],
       };
     }
+    if (changed) return { kept: false, reason: changed.reason, lines: [changed.line] };
     // Renaming writes the quality into the name. A record that is made again after that reads it from there.
-    const says = (path: string) => was.marks.map((m) => (m as ManualImportQuality).quality.name ?? '').find((n) => n !== '' && path.slice(path.lastIndexOf('/')).includes(n));
+    const says = (path: string) => keepMarkInName(was, path);
     const named = file && file.path !== old.path ? file : (sides.files.find((f) => f.size === old.size && f.path !== old.path && says(f.path)) ?? null);
     const what = named && !says(old.path) ? says(named.path) : undefined;
     if (!named || !what) return null;
     const right = file !== null && sameFileQuality(file.quality, was.original as ManualImportQuality);
     return {
+      kept: false,
       reason: `The old file was renamed while it was marked, so its name now says "${what}", which is false.`,
       lines: [
         `The false name: ${named.path} (file ${named.id}). It was: ${old.path}. Its own quality is ${own}.`,
@@ -2270,6 +2292,7 @@ class Pass {
       ...this.own(),
       state,
       reason,
+      markKept: mark?.kept,
       report: tell
         ? {
             title: `Fix needs a person: ${sides?.title ?? 'a show'} ${rec.fix.targetLabel ?? ''}`.trim(),

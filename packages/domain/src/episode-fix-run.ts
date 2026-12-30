@@ -479,6 +479,25 @@ export async function settleEpisodeFixCall(input: Owned & { callId: string; resu
   });
 }
 
+async function appendMarkCall(tx: Transaction, run: EpisodeFixRunRow, kind: 'mark' | 'unmark', intent: Record<string, unknown>, now: Date, set?: Omit<EpisodeFixKeepMark, 'calls'>): Promise<string> {
+  const mark = set ?? run.keepMark;
+  if (!mark) throw new InvalidFixTransitionError(`Fix run ${run.id} has no mark to take off`);
+  const calls = run.keepMark?.calls ?? [];
+  const id = `${kind}-${calls.length + 1}`;
+  const keepMark: EpisodeFixKeepMark = { ...mark, calls: [...calls, { id, kind, at: now.toISOString(), intent }] };
+  await tx.update(episodeFixRuns).set({ keepMark, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+  await audit(tx, run, 'call', now, { call: id, intent });
+  return id;
+}
+/** A call keeps its first result. */
+async function settleMarkCall(tx: Transaction, run: EpisodeFixRunRow, callId: string, result: Record<string, unknown>, now: Date): Promise<void> {
+  const mark = run.keepMark;
+  if (!mark?.calls.some((c) => c.id === callId && c.result === undefined)) return;
+  const calls = mark.calls.map((c) => (c.id === callId ? { ...c, result, resultAt: now.toISOString() } : c));
+  await tx.update(episodeFixRuns).set({ keepMark: { ...mark, calls }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+  await audit(tx, run, 'result', now, { call: callId, result });
+}
+
 /**
  * Save a write of the Keep Mark that is about to be sent (decision 14). `set`: what the mark is from now on, saved with it, so the
  * file's own quality is on record before anything is written over it. Setting it goes `forward`; taking it off never waits.
@@ -486,32 +505,56 @@ export async function settleEpisodeFixCall(input: Owned & { callId: string; resu
 export async function beginEpisodeFixMarkCall(
   input: Owned & { intent: Record<string, unknown> } & ({ kind: 'mark'; set: Omit<EpisodeFixKeepMark, 'calls'> } | { kind: 'unmark'; set?: never }),
 ): Promise<string> {
-  const now = input.now ?? new Date();
   return inTransaction(input.db, async (tx) => {
     const run = await owned(tx, input);
     if (input.kind === 'mark') await assertGoesForward(tx, run, false);
-    const mark = input.set ?? run.keepMark;
-    if (!mark) throw new InvalidFixTransitionError(`Fix run ${run.id} has no mark to take off`);
-    const calls = run.keepMark?.calls ?? [];
-    const id = `${input.kind}-${calls.length + 1}`;
-    const keepMark: EpisodeFixKeepMark = { ...mark, calls: [...calls, { id, kind: input.kind, at: now.toISOString(), intent: input.intent }] };
-    await tx.update(episodeFixRuns).set({ keepMark, leaseUntil: newLease(), updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
-    await audit(tx, run, 'call', now, { call: id, intent: input.intent });
-    return id;
+    await tx.update(episodeFixRuns).set({ leaseUntil: newLease() }).where(eq(episodeFixRuns.id, run.id));
+    return appendMarkCall(tx, run, input.kind, input.intent, input.now ?? new Date(), input.set);
   });
 }
 
-/** Save what the read-back of that write found. A call keeps its first result. */
+/** Save what the read-back of that write found. */
 export async function settleEpisodeFixMarkCall(input: Owned & { callId: string; result: Record<string, unknown> }): Promise<void> {
-  const now = input.now ?? new Date();
-  await inTransaction(input.db, async (tx) => {
-    const run = await owned(tx, input);
-    const mark = run.keepMark;
-    if (!mark?.calls.some((c) => c.id === input.callId && c.result === undefined)) return;
-    const calls = mark.calls.map((c) => (c.id === input.callId ? { ...c, result: input.result, resultAt: now.toISOString() } : c));
-    await tx.update(episodeFixRuns).set({ keepMark: { ...mark, calls }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
-    await audit(tx, run, 'result', now, { call: input.callId, result: input.result });
+  await inTransaction(input.db, async (tx) => settleMarkCall(tx, await owned(tx, input), input.callId, input.result, input.now ?? new Date()));
+}
+
+interface StaffUnmark {
+  db?: DbClient;
+  runId: string;
+  now?: Date;
+}
+/** An ended run, locked. While one is open on the show, the marks there are the worker's alone. */
+async function endedRun(tx: Transaction, runId: string): Promise<EpisodeFixRunRow> {
+  const [run] = await tx.select().from(episodeFixRuns).where(eq(episodeFixRuns.id, runId)).for('update');
+  if (!run) throw new NotFoundError(`Fix run ${runId} not found`);
+  if (run.finishedAt === null) throw new InvalidFixTransitionError(`Fix run ${run.id} is still open`);
+  return run;
+}
+/** Staff take off a mark that an ended run left (`repair-guide.ts fix-unmark`): the same record and audit trail as the run's own calls. */
+export async function beginStaffUnmark(input: StaffUnmark & { intent: Record<string, unknown> }): Promise<string> {
+  return inTransaction(input.db, async (tx) => {
+    const run = await endedRun(tx, input.runId);
+    const [open] = await tx.select({ id: episodeFixRuns.id }).from(episodeFixRuns).where(and(eq(episodeFixRuns.seriesId, run.seriesId), isNull(episodeFixRuns.finishedAt))).limit(1);
+    if (open) throw new InvalidFixTransitionError(`Fix run ${open.id} of the same show is open`);
+    return appendMarkCall(tx, run, 'unmark', { ...input.intent, by: 'staff' }, input.now ?? new Date());
   });
+}
+export async function settleStaffUnmark(input: StaffUnmark & { callId: string; result: Record<string, unknown> }): Promise<void> {
+  await inTransaction(input.db, async (tx) => {
+    const run = await endedRun(tx, input.runId);
+    const kept = input.result.off !== true;
+    await settleMarkCall(tx, run.keepMark ? { ...run, keepMark: { ...run.keepMark, kept } } : run, input.callId, input.result, input.now ?? new Date());
+  });
+}
+/** Ended runs whose old file still has the mark, as far as this app has written down. `fix-marks` reads what Sonarr has. */
+export function runsThatKeptTheirMark(runs: readonly EpisodeFixRunRow[]): EpisodeFixRunRow[] {
+  // An image from before the mark ends a run without a word about it. A completed run has deleted the file.
+  return runs.filter((r) => r.finishedAt !== null && r.keepMark !== null && (r.keepMark.kept ?? r.state !== 'completed'));
+}
+
+/** Every run that has marked a file, the newest first. */
+export async function listMarkedEpisodeFixRuns(db?: DbClient): Promise<EpisodeFixRunRow[]> {
+  return resolveDb(db).select().from(episodeFixRuns).where(isNotNull(episodeFixRuns.keepMark)).orderBy(desc(episodeFixRuns.createdAt));
 }
 
 /**
@@ -642,6 +685,8 @@ export async function finishEpisodeFixRun(
     reason: string;
     /** What staff should read about this run, when they should read about it. */
     report: EpisodeFixReport | null;
+    /** The old file keeps its Keep Mark (decision 14). */
+    markKept?: boolean;
     adminEmail?: string;
   },
 ): Promise<{ ticketId: string | null }> {
@@ -662,7 +707,7 @@ export async function finishEpisodeFixRun(
       .where(and(eq(episodeFixAttempts.runId, run.id), isNull(episodeFixAttempts.outcome)));
     await tx
       .update(episodeFixRuns)
-      .set({ state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseUntil: null })
+      .set({ ...(run.keepMark ? { keepMark: { ...run.keepMark, kept: input.markKept === true } } : {}), state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseUntil: null })
       .where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'ended', now, { from: run.state, to: input.state, reason: input.reason, ticketId });
     if ((OPEN_FIX_STATUSES as readonly string[]).includes(fix.status)) {

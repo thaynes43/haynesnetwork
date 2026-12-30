@@ -30,6 +30,10 @@ import {
   upsertMediaItemsBatch,
   type EpisodeFixEngineDeps,
   type FixDownloadClient,
+  listEpisodeFixRuns,
+  listKeepMarks,
+  runsThatKeptTheirMark,
+  takeKeepMarkOff,
 } from '../src/index';
 import { bootMigratedDb, createUser, type TestDb } from './helpers';
 import { nzo, Q, StubSonarr, type Content, type Release } from './stub-sonarr';
@@ -511,6 +515,7 @@ describe('found on the disposable Sonarr', () => {
     const { run } = await read(runId);
     expect(run.state).toBe('needs_staff');
     expect(run.report).toContain(`Marked in Sonarr as Bluray-2160p Remux, version 99, real 99: ${OLD_PATH}`);
+    expect(run.keepMark!.kept).toBe(true);
     expect(s.onDisk('BY HAND')).toEqual([OLD_PATH]);
     expect(sent('DELETE')).toEqual([]);
   });
@@ -4905,7 +4910,11 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     s.disk.set(OLD_PATH, content('BY HAND', 4_321, '20:00'));
     s.rescan();
     await stop(runId);
-    expect((await toEnd(runId)).run.state).toBe('superseded');
+    const { run } = await toEnd(runId);
+    expect(run.state).toBe('superseded');
+    expect(run.outcomeReason).toContain('Somebody changed the old file during the run');
+    expect(run.report).toMatch(/Changed by somebody during the run: .*\(file \d+, 4321 bytes now, 1300000 before\)\. Its quality in Sonarr, WEBDL-1080p, is that of the old file\. Nobody has read it from this one, so do not trust it\./);
+    expect(run.keepMark!.kept).toBe(false);
     expect(s.records.find((r) => r.path === OLD_PATH)).toMatchObject({ size: 4_321, quality: Q('WEBDL-1080p') });
     expect(writes()).toHaveLength(2);
   });
@@ -4949,6 +4958,14 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     nobody(20);
     expect(s.qualityOf(E)).toBe(MARK);
     untouched();
+    expect(run.keepMark!.kept).toBe(true);
+    // Staff see it, and cannot take it off while that download is there.
+    expect(runsThatKeptTheirMark(await listEpisodeFixRuns({ db: t.db })).map((r) => r.id)).toEqual([runId]);
+    const { marks, failed } = await listKeepMarks({ db: t.db, arr: deps().arr });
+    expect(failed).toEqual([]);
+    expect(marks).toEqual([{ series: 'Some Show', seriesId: 77, fileId: run.oldFileId, path: OLD_PATH, size: 1_300_000, quality: 'Bluray-2160p Remux, version 99, real 99', run: { id: runId, open: false, state: 'not_fixed', ownQuality: 'WEBDL-1080p' } }]);
+    await expect(unmark(runId)).rejects.toThrow(`still there (${nzo('retry')})`);
+    expect(s.qualityOf(E)).toBe(MARK);
     // The next Fix finds a mark that is not its own, and knows what was there before it.
     s.jobs = [];
     s.releases = [release(7, { group: 'GRP' }), release(8)];
@@ -4958,6 +4975,81 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     expect(await mark(next)).toMatchObject({ original: Q('WEBDL-1080p') });
     await stop(next);
     await toEnd(next);
+    expect(s.qualityOf(E)).toBe(OWN);
+  });
+
+  const unmark = (runId: string, o: Partial<Parameters<typeof takeKeepMarkOff>[0]> = {}) =>
+    takeKeepMarkOff({ db: t.db, arr: deps().arr, downloadClient: s.client, runId, apply: true, now: () => new Date(clock), sleep: deps().sleep!, ...o });
+
+  it('is taken off by staff once that download is gone, and only with --apply', async () => {
+    const runId = await held();
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: nzo('retry') });
+    await toEnd(runId);
+    s.jobs = [];
+    const plan = await unmark(runId, { apply: false });
+    expect(plan).toMatchObject({ done: false, lines: expect.arrayContaining(['In Sonarr now: Bluray-2160p Remux, version 99, real 99. Its own quality: WEBDL-1080p.', 'Nothing was written. Add --apply to write its own quality.']) as string[] });
+    expect(s.qualityOf(E)).toBe(MARK);
+    s.keepsQuality = true; // Sonarr answers, and nothing changes.
+    expect((await unmark(runId)).done).toBe(false);
+    expect((await mark(runId)).kept).toBe(true);
+    s.keepsQuality = false;
+    // A scan that read the record before the write puts the mark back.
+    let end: (() => void) | null = null;
+    during('PUT /api/v3/episodefile/bulk', () => (end = s.slowScan()));
+    let naps = 0;
+    const sleep = async (ms: number) => {
+      clock += ms;
+      if (end && (naps += 1) > 3) {
+        end();
+        end = null;
+      }
+    };
+    expect(await unmark(runId, { sleep })).toMatchObject({ done: false });
+    expect(s.qualityOf(E)).toBe(MARK);
+    expect(await unmark(runId)).toMatchObject({ done: true });
+    expect(s.qualityOf(E)).toBe(OWN);
+    expect((await mark(runId)).kept).toBe(false);
+    expect(runsThatKeptTheirMark(await listEpisodeFixRuns({ db: t.db }))).toEqual([]);
+    expect((await unmark(runId)).lines).toContain('It has its own quality. There is nothing to take off.');
+    expect((await listKeepMarks({ db: t.db, arr: deps().arr })).marks).toEqual([]);
+    const { actionsTaken } = (await t.db.select().from(fixRequests))[0]!;
+    expect((actionsTaken as Array<{ intent?: { by?: string } }>).filter((x) => x.intent?.by === 'staff')).toHaveLength(3);
+    untouched();
+  });
+
+  it('stays with its run: staff cannot take it off while that run or another of the show is open', async () => {
+    const runId = await held();
+    await expect(unmark(runId)).rejects.toThrow('still open');
+    await stop(runId);
+    await toEnd(runId);
+    const next = await held();
+    await expect(unmark(runId)).rejects.toThrow(`Another Fix of this show is open (${next})`);
+    expect(s.qualityOf(E)).toBe(MARK);
+    await stop(next);
+    await toEnd(next);
+  });
+
+  it('is found when an image from before the mark has ended the run', async () => {
+    const runId = await held();
+    await stop(runId);
+    s.jobs = [];
+    // What that image writes. It does not know the column.
+    await t.db.update(episodeFixRuns).set({ state: 'stopped', finishedAt: new Date(clock), outcomeReason: 'Stopped by a person.' });
+    expect(runsThatKeptTheirMark(await listEpisodeFixRuns({ db: t.db })).map((r) => r.id)).toEqual([runId]);
+    expect((await listKeepMarks({ db: t.db, arr: deps().arr })).marks).toHaveLength(1);
+    expect((await unmark(runId)).done).toBe(true);
+    expect(s.qualityOf(E)).toBe(OWN);
+  });
+
+  it('leaves a quality alone that somebody has set since, unless staff name the file', async () => {
+    const runId = await held();
+    await stop(runId);
+    await toEnd(runId);
+    s.records.find((r) => r.path === OLD_PATH)!.quality = Q('Bluray-1080p');
+    await expect(unmark(runId)).rejects.toThrow('which somebody else has set');
+    expect(s.qualityOf(E)).toBe('Bluray-1080p v1 r0');
+    await expect(unmark(runId, { fileId: 9_999 })).rejects.toThrow('no file 9999');
+    expect((await unmark(runId, { fileId: s.records.find((r) => r.path === OLD_PATH)!.id })).done).toBe(true);
     expect(s.qualityOf(E)).toBe(OWN);
   });
 
@@ -5014,6 +5106,9 @@ describe('the Keep Mark (D-16, decision 14)', () => {
       const { run } = await toEnd(runId);
       expect(run.report).toContain(`Sonarr has read the false quality back from the name. First set its own quality: repair-guide.ts fix-unmark --run ${runId} --apply. Then rename the file in Sonarr.`);
       expect(s.holds(E)).toBe('OLD');
+      expect(await unmark(runId)).toMatchObject({ done: true, lines: expect.arrayContaining(['Its name says "Bluray-2160p Remux", which is false. Rename the file in Sonarr, and it gets its old name back.']) as string[] });
+      s.rename(s.records.map((r) => r.id));
+      expect([s.disk.has(NAME), s.qualityOf(E)]).toEqual([true, OWN]);
     });
   });
 
