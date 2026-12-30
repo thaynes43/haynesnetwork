@@ -39,7 +39,8 @@
   no `fix-open` any more; before a rollback it is `fix-open --to <tag>`. Next: install both, then the owner's ruling
   on running without a safe copy (OPS-020 section 7, condition 7), then the engine on for staff's runs, one on each file server, each with the
   owner's yes for the source. The button (OP1615) is built for an episode that has a file and is off (`one_press_fix`); it and ADR-130 wait
-  for the owner's yes. After an update of Sonarr the cases of the exchange run on the rig again before
+  for the owner's yes. It needs the engine, the schedule and the keys of both SABnzbds at once, the second key in the web pod too; the
+  Repair Guide card on `/admin/fixes` shows each. After an update of Sonarr the cases of the exchange run on the rig again before
   the engine is used; Sonarr offers 5.0.0 today.
 - `CLAUDE.md`'s copy of the e2e path list still needs `redact` added (PR 1144 is merged; the script has it). The owner's file.
 - **Shows tagged `mediarequests` (502 of 1,014 with files), OP1623:** the engine also reads SABnzbd-Fast, where Sonarr sends those (the owner:
