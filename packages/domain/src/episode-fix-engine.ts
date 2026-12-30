@@ -649,6 +649,8 @@ export interface EpisodeFixWorkerResult {
   passes: EpisodeFixPassResult[];
   /** Runs whose pass broke off on an error of our own. The next pass takes them up again. */
   failed: Array<{ runId: string; error: string }>;
+  /** Why the runs that need a person could not be read. The passes went on, but the job has to fail, or nobody would know. */
+  tellError: string | null;
 }
 
 /** So many runs are worked on side by side. Each is of another series, with a lease of its own. */
@@ -675,13 +677,18 @@ export async function advanceEpisodeFixRuns(deps: EpisodeFixEngineDeps): Promise
   /** A run that had no pass here yet may still get one for as long again. Then nothing new begins, so that the job has an end. */
   const mayBegin = () => deps.maxSteps !== undefined || Date.now() - started < 2 * passMs;
   const told = new Map<string, string>();
-  /** The runs that need a person, each once here for each reason. */
+  let tellError: string | null = null;
+  /** The runs that need a person, each once here for each reason. Never rejects: an alert that cannot be read must not stop a repair. */
   const tell = async (which: (r: EpisodeFixRunForAPerson) => boolean = () => true) => {
     if (!deps.onNeedsPerson) return;
-    for (const r of await listEpisodeFixRunsForAPerson(deps.db, deps.now?.())) {
-      if (!which(r) || told.get(r.runId) === r.why.join()) continue;
-      told.set(r.runId, r.why.join());
-      deps.onNeedsPerson(r);
+    try {
+      for (const r of await listEpisodeFixRunsForAPerson(deps.db, deps.now?.())) {
+        if (!which(r) || told.get(r.runId) === r.why.join()) continue;
+        told.set(r.runId, r.why.join());
+        deps.onNeedsPerson(r);
+      }
+    } catch (err) {
+      tellError = episodeFixErrorText(err);
     }
   };
   /** When each run had its last pass here, by this machine's own clock. */
@@ -692,7 +699,7 @@ export async function advanceEpisodeFixRuns(deps: EpisodeFixEngineDeps): Promise
     await advanceEpisodeFixRun(deps, runId).then((pass) => passes.set(runId, pass), broke);
     rested.set(runId, Date.now());
     await (async () => releaseEpisodeFixLease({ db: deps.db, runId, owner: deps.owner }))().catch(broke);
-    await tell((r) => r.runId === runId).catch(broke);
+    await tell((r) => r.runId === runId);
     active.delete(runId);
   };
   try {
@@ -717,7 +724,7 @@ export async function advanceEpisodeFixRuns(deps: EpisodeFixEngineDeps): Promise
   }
   // Also a run that no pass took up: another worker has it, or an older run of its show is in the way.
   await tell();
-  return { off, passes: [...passes.values()], failed: [...failed.values()], paused: await listPausedEpisodeFixRuns(deps.db, deps.now?.()) };
+  return { off, passes: [...passes.values()], failed: [...failed.values()], tellError, paused: await listPausedEpisodeFixRuns(deps.db, deps.now?.()) };
 }
 
 class Pass {

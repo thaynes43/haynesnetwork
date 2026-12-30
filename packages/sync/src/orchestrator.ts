@@ -1482,6 +1482,7 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
       onNeedsPerson: (r) => logger.error('[episode-fix] needs_person', { ...r, why: r.why.join(',') }),
     });
     for (const f of result.failed) logger.error('episode-fix run broke off', f);
+    if (result.tellError !== null) logger.error('episode-fix could not read which runs need a person', { error: result.tellError });
     for (const p of result.paused) logger.warn('episode-fix run is paused: the engine is off, and its download stays hidden', { ...p });
     for (const p of result.passes) if (p.overdue) logger.warn('episode-fix run is past its end and still open: fix-show has its report', { runId: p.runId, state: p.state, waiting: p.waiting });
     logger.info('episode-fix complete', { off: result.off, passes: result.passes });
@@ -1493,7 +1494,7 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
       backfill: null,
       fixesCompleted: null,
       episodeFix: result,
-      totalFailure: result.failed.length > 0,
+      totalFailure: result.failed.length > 0 || result.tellError !== null,
     };
   }
 

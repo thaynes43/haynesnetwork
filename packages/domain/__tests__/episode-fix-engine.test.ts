@@ -3393,6 +3393,27 @@ describe('a run that needs a person is told on every start, until staff close it
     expect(await start()).toEqual([]);
   });
 
+  it('goes on with every repair when the alert itself cannot be read, and says so', async () => {
+    const runId = await press();
+    const broken = { onNeedsPerson: () => {}, db: new Proxy(t.db, { get: (target, key) => {
+      const value = Reflect.get(target, key) as unknown;
+      if (key === 'select' && new Error().stack?.includes('listEpisodeFixRunsLeftForAPerson')) throw new Error('a bad row');
+      return typeof value === 'function' ? (value.bind(target) as unknown) : value;
+    } }) };
+    let result = await advanceEpisodeFixRuns(deps(broken));
+    expect(result).toMatchObject({ failed: [], tellError: 'a bad row', passes: [{ runId }] });
+    for (let i = 0; i < 40 && !(await read(runId)).run.finishedAt; i += 1) {
+      s.finish();
+      result = await advanceEpisodeFixRuns(deps(broken));
+      clock += 2 * MIN;
+      s.work();
+      s.round();
+    }
+    expect((await read(runId)).run.state).toBe('completed');
+    expect(result.failed).toEqual([]);
+    expect((await advanceEpisodeFixRuns(deps({ onNeedsPerson: () => {} }))).tellError).toBeNull();
+  });
+
   it('cannot be closed while it is open', async () => {
     await expect(close(await press())).rejects.toThrow('is still open');
   });

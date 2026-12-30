@@ -2787,7 +2787,7 @@ one. Neither command needs an edit of the database.
 **A worker that does not run writes no line.** Two rules on kube-state-metrics need nothing of it (haynes-ops
 `prometheusrule.yaml`): `EpisodeFixScheduleDead`, when no job has succeeded for an hour or the CronJob is gone, unless one job's pod has
 really been at work for that long; and `EpisodeFixJobStuck`, after 4 hours and a quarter whatever the pod says. A job fails when a pass breaks
-off on an error of the app, so a run that fails every time pages this way within about an hour and a quarter, a day before it is overdue. The rules cannot know
+off on an error of the app, or when the runs that need a person cannot be read (the repairs go on then), so a run that fails every time pages this way within about an hour and a quarter, a day before it is overdue. The rules cannot know
 whether a run is open, because only the database does. So they page while none is, too.
 
 **Which image may take over.** `fix-open` used to forbid every change of the image while a run is open or the engine is on. With a

@@ -501,7 +501,7 @@ the old file meanwhile, so there is time to look.
 | --- | --- |
 | The CronJob is suspended | Somebody did that. Ask, and take it back in git. To stop the feature, turn the engine off instead |
 | The CronJob is missing | haynes-ops and Flux: was it removed, or did the HelmRelease fail? |
-| Pods in `Error`, a new one every 2 minutes | `kubectl logs` of the newest. `episode-fix run broke off` with a `runId`: an error of the app with that run. Report it. An error of the database: that first |
+| Pods in `Error`, a new one every 2 minutes | `kubectl logs` of the newest. `episode-fix run broke off` with a `runId`: an error of the app with that run. Report it. `could not read which runs need a person`: the repairs go on, but no other alert can come. Report it too. An error of the database: that first |
 | `ImagePullBackOff` or `CreateContainerConfigError` | The image or the secret. Nothing of the engine is wrong |
 | One pod `Terminating` for long, on a node that is not ready | The node is lost, and Kubernetes starts no other job until the pod is gone. Bring the node back. Only when that machine is certainly off, remove the pod by force. The lease keeps two workers off one run even then |
 | One pod `Running` for over 4 hours | It hangs. Its time limit should have ended it. Read its log, then delete that one pod. The next job goes on 5 minutes later |
