@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.134.0](https://github.com/thaynes43/haynesnetwork/compare/v0.133.9...v0.134.0) (2026-12-30)
+
+
+### Features
+
+* Sonarr itself keeps the old file while a one-press Fix downloads ([#1152](https://github.com/thaynes43/haynesnetwork/issues/1152)) ([0107aa9](https://github.com/thaynes43/haynesnetwork/commit/0107aa972c882d1bea74172d73739e22a08b3d1a))
+
+
+### Bug Fixes
+
+* keep a protected file on the episode at every step of a one-press Fix ([#1155](https://github.com/thaynes43/haynesnetwork/issues/1155)) ([948c80a](https://github.com/thaynes43/haynesnetwork/commit/948c80ada2a16493fd93099335228772aa834f42))
+
 ## [0.133.9](https://github.com/thaynes43/haynesnetwork/compare/v0.133.8...v0.133.9) (2026-12-30)
 
 
