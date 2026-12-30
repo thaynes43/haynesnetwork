@@ -4224,4 +4224,13 @@ describe('migration journal integrity (_journal.json — the incremental-apply i
       'DROP CONSTRAINT "sync_runs_run_kind_enum"',
     ]);
   });
+
+  it('lists 0120_episode_fix_keep_mark at idx 113, strictly after 0119_episode_fix_runs, and only adds a column that may be empty', () => {
+    const entry = journal.entries.find((e) => e.tag === '0120_episode_fix_keep_mark');
+    const prev = journal.entries.find((e) => e.tag === '0119_episode_fix_runs');
+    expect(entry?.idx).toBe(113);
+    expect(entry!.when).toBeGreaterThan(prev!.when);
+    const statements = readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, '0120_episode_fix_keep_mark.sql'), 'utf8').split('\n').filter((l) => l !== '' && !l.startsWith('--'));
+    expect(statements).toEqual(['ALTER TABLE "episode_fix_runs" ADD COLUMN "keep_mark" jsonb;']);
+  });
 });

@@ -3,7 +3,7 @@
 // release list is an interactive search (it costs every indexer a hit), so it runs only when the caller asks for it.
 import { and, desc, eq, gte, inArray, ne, or, sql } from 'drizzle-orm';
 import { fixRequests, mediaItems, notifications, repairRequests, titleChecks, type DbClient } from '@hnet/db';
-import type { ArrCommandStatus, ArrReleaseHistoryRecord, SonarrConnection, SonarrEpisode, SonarrEpisodeFileRelease, SonarrMediaManagement } from '@hnet/arr';
+import { isKeepMark, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrConnection, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrMediaManagement } from '@hnet/arr';
 import type { SeerrClient } from '@hnet/arr/read';
 import type { ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
@@ -30,6 +30,7 @@ import {
   type SpareExclusion,
   type SpareRules,
 } from './episode-fix-plan';
+import { qualityBeforeMark } from './episode-fix-run';
 import { FixTargetRequiredError, LedgerItemTombstonedError, NotFoundError } from './errors';
 import { languageCodeFromArrName, parseAudioLanguages } from './fix-guards';
 import { fileIdentity } from './fix-plan';
@@ -134,6 +135,8 @@ export interface PlanEpisodeFixInput {
   episodeId: number;
   /** The download client this app reads. */
   clientAddress: FixClientAddress;
+  /** The best quality of the show's profile, for a run that marks the current file with it (decision 14). */
+  bestQualityId?: number;
   /** Run the live release search (every indexer is asked). Off: the plan says it did not. */
   search?: boolean;
   /** Releases earlier Fix Runs tried: their grabs name the spare episode, so this episode's history does not show them. */
@@ -271,6 +274,10 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
   );
   // A record linked to no episode is left over from something else: it is not a file of the show.
   const linked = new Set(episodes.map((e) => e.episodeFileId));
+  // A file with a Keep Mark is judged by its own quality, which only the run that marked it knows.
+  const marked = rawFiles.find((f) => f.id === slot[0]!.episodeFileId && isKeepMark(f.quality));
+  const own = marked && (await qualityBeforeMark({ db, seriesId, file: { id: marked.id, path: `${series.path.replace(/[/\\]+$/, '')}/${marked.relativePath ?? ''}`, size: marked.size ?? 0 } }));
+  if (own) marked.quality = own.original;
   const files = rawFiles.filter((f) => linked.has(f.id)).map((f) => planFileFacts(f, history, judged.get(f.id) ?? null));
   const file = files.find((f) => f.id === slot[0]!.episodeFileId) ?? null;
   const since = new Date(now.getTime() - FIX_TRIED_WINDOW_MS);
@@ -387,6 +394,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
           // What is removed from the queue first counts as tried too.
           tried: [...triedNames(history, slotIds, since), ...stuckHere.flatMap((q) => (q.title === null ? [] : [q.title])), ...(input.tried?.titles ?? [])],
           triedGuids: input.tried?.guids,
+          bestQualityId: input.bestQualityId,
           wrongContent: diagnosis.wrongContent,
           needsLanguages: diagnosis.needsLanguages,
         }),

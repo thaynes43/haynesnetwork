@@ -18,6 +18,7 @@ import {
   FixAlreadyOpenError,
   assertFixAllowed,
   beginEpisodeFixCall,
+  beginEpisodeFixMarkCall,
   claimEpisodeFixRun,
   closeEpisodeFixAttempt,
   closeFixManually,
@@ -30,14 +31,17 @@ import {
   openEpisodeFixAttempt,
   openFixWaitsFor,
   openWorkWaitsFor,
+  qualityBeforeMark,
   patchEpisodeFixAttempt,
   readEpisodeFixRun,
   recentEpisodeFixAttempts,
   releaseEpisodeFixLease,
   renewEpisodeFixLease,
   requestEpisodeFixStop,
+  setEpisodeFixEngine,
   setEpisodeFixEnding,
   settleEpisodeFixCall,
+  settleEpisodeFixMarkCall,
   startEpisodeFixRun,
   tellStaffOfOpenEpisodeFixRun,
   type StartEpisodeFixRunInput,
@@ -453,6 +457,40 @@ describe('moving on', () => {
     ]);
     const { current } = await readEpisodeFixRun({ db: t.db, runId });
     expect(current!.calls).toEqual([{ id: 'grab-1', kind: 'grab', at: NOW.toISOString(), intent: { guid: 'g1' }, result: { ok: true }, resultAt: NOW.toISOString() }]);
+  });
+
+  it('saves the own quality of a file with the first mark, before that is sent, and writes an audit entry for each', async () => {
+    const own1 = { quality: { id: 3, name: 'WEBDL-1080p' }, revision: { version: 1, real: 0 } };
+    const top = { quality: { id: 21, name: 'Bluray-2160p Remux' }, revision: { version: 99, real: 99 } };
+    const { runId, fixRequestId } = await start();
+    await claim();
+    const mark = { ...own(runId), kind: 'mark' as const, intent: { fileId: 30 }, set: { original: own1, marks: [top], propers: null } };
+    // Only while the engine is on and nobody asked for a stop. Taking it off never waits for that.
+    await expect(beginEpisodeFixMarkCall(mark)).rejects.toThrow('the engine is off');
+    await expect(beginEpisodeFixMarkCall({ ...own(runId), kind: 'unmark', intent: {} })).rejects.toThrow('no mark');
+    await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
+    const id = await beginEpisodeFixMarkCall(mark);
+    await settleEpisodeFixMarkCall({ ...own(runId), callId: id, result: { on: true } });
+    await settleEpisodeFixMarkCall({ ...own(runId), callId: id, result: { on: false } });
+    await requestEpisodeFixStop({ db: t.db, runId, actorId: null, now: NOW });
+    await expect(beginEpisodeFixMarkCall(mark)).rejects.toThrow('asked the run to stop');
+    await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+    await beginEpisodeFixMarkCall({ ...own(runId), kind: 'unmark', intent: { fileId: 30 } });
+    const at = NOW.toISOString();
+    expect((await readEpisodeFixRun({ db: t.db, runId })).run.keepMark).toEqual({
+      original: own1,
+      marks: [top],
+      propers: null,
+      calls: [{ id: 'mark-1', kind: 'mark', at, intent: { fileId: 30 }, result: { on: true }, resultAt: at }, { id: 'unmark-2', kind: 'unmark', at, intent: { fileId: 30 } }],
+    });
+    expect((await audit(fixRequestId)).actionsTaken.flatMap((a) => (a.call ? [[a.step, a.call]] : []))).toEqual([['fix_run_call', 'mark-1'], ['fix_run_result', 'mark-1'], ['fix_run_call', 'unmark-2']]);
+    await expect(beginEpisodeFixMarkCall({ ...own(runId), owner: 'worker-b', kind: 'unmark', intent: {} })).rejects.toThrow(EpisodeFixLeaseLostError);
+    // The own quality of a marked file, for whoever finds one: by its id or its path, and only with its size.
+    const find = (file: { id: number; path: string; size: number }) => qualityBeforeMark({ db: t.db, seriesId: SERIES, file });
+    expect(await find({ id: 30, path: '/tv/renamed.mkv', size: 1000 })).toEqual({ runId, original: own1 });
+    expect(await find({ id: 31, path: '/tv/Some Show/S01E03.mkv', size: 1000 })).toEqual({ runId, original: own1 });
+    expect(await find({ id: 30, path: '/tv/Some Show/S01E03.mkv', size: 1001 })).toBeNull();
+    expect(await find({ id: 31, path: '/tv/other.mkv', size: 1000 })).toBeNull();
   });
 
   it('leaves neither the change nor the audit entry when one of them fails', async () => {

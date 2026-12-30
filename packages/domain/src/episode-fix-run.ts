@@ -22,13 +22,14 @@ import {
   type EpisodeFixCall,
   type EpisodeFixEnding,
   type EpisodeFixFinalState,
+  type EpisodeFixKeepMark,
   type EpisodeFixOpenState,
   type EpisodeFixRunRow,
   type EpisodeFixState,
   type FixStatus,
   type Transaction,
 } from '@hnet/db';
-import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { getAppSetting } from './app-settings';
 import { inTransaction, resolveDb } from './db-client';
 import { InvalidFixTransitionError, NotFoundError } from './errors';
@@ -432,6 +433,11 @@ export class EpisodeFixHeldBackError extends Error {
   readonly code = 'EPISODE_FIX_HELD_BACK' as const;
 }
 
+async function assertGoesForward(tx: Transaction, run: EpisodeFixRunRow, exchanged: boolean): Promise<void> {
+  if ((await getAppSetting(tx, 'episode_fix_engine')) !== true) throw new EpisodeFixHeldBackError('the engine is off');
+  if (run.stopRequestedAt !== null && !exchanged) throw new EpisodeFixHeldBackError('a person asked the run to stop');
+}
+
 /**
  * Save what is about to be sent. The returned id names the call in `settleEpisodeFixCall`. `forward`: a call that starts
  * something (a grab, a staging import, the first exchange, the delete of the old file). It is not saved, and so not sent,
@@ -442,10 +448,7 @@ export async function beginEpisodeFixCall(input: Owned & { kind: string; intent:
   return inTransaction(input.db, async (tx) => {
     const run = await owned(tx, input);
     const attempt = await currentAttempt(tx, run.id);
-    if (input.forward) {
-      if ((await getAppSetting(tx, 'episode_fix_engine')) !== true) throw new EpisodeFixHeldBackError('the engine is off');
-      if (run.stopRequestedAt !== null && !attempt.calls.some((c) => c.kind === 'exchange')) throw new EpisodeFixHeldBackError('a person asked the run to stop');
-    }
+    if (input.forward) await assertGoesForward(tx, run, attempt.calls.some((c) => c.kind === 'exchange'));
     const id = `${input.kind}-${attempt.calls.length + 1}`;
     const call: EpisodeFixCall = { id, kind: input.kind, at: now.toISOString(), intent: input.intent };
     await tx
@@ -474,6 +477,55 @@ export async function settleEpisodeFixCall(input: Owned & { callId: string; resu
       .where(eq(episodeFixAttempts.id, attempt.id));
     await audit(tx, run, 'result', now, { attemptNo: attempt.attemptNo, call: input.callId, result: input.result });
   });
+}
+
+/**
+ * Save a write of the Keep Mark that is about to be sent (decision 14). `set`: what the mark is from now on, saved with it, so the
+ * file's own quality is on record before anything is written over it. Setting it goes `forward`; taking it off never waits.
+ */
+export async function beginEpisodeFixMarkCall(
+  input: Owned & { intent: Record<string, unknown> } & ({ kind: 'mark'; set: Omit<EpisodeFixKeepMark, 'calls'> } | { kind: 'unmark'; set?: never }),
+): Promise<string> {
+  const now = input.now ?? new Date();
+  return inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    if (input.kind === 'mark') await assertGoesForward(tx, run, false);
+    const mark = input.set ?? run.keepMark;
+    if (!mark) throw new InvalidFixTransitionError(`Fix run ${run.id} has no mark to take off`);
+    const calls = run.keepMark?.calls ?? [];
+    const id = `${input.kind}-${calls.length + 1}`;
+    const keepMark: EpisodeFixKeepMark = { ...mark, calls: [...calls, { id, kind: input.kind, at: now.toISOString(), intent: input.intent }] };
+    await tx.update(episodeFixRuns).set({ keepMark, leaseUntil: newLease(), updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'call', now, { call: id, intent: input.intent });
+    return id;
+  });
+}
+
+/** Save what the read-back of that write found. A call keeps its first result. */
+export async function settleEpisodeFixMarkCall(input: Owned & { callId: string; result: Record<string, unknown> }): Promise<void> {
+  const now = input.now ?? new Date();
+  await inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    const mark = run.keepMark;
+    if (!mark?.calls.some((c) => c.id === input.callId && c.result === undefined)) return;
+    const calls = mark.calls.map((c) => (c.id === input.callId ? { ...c, result: input.result, resultAt: now.toISOString() } : c));
+    await tx.update(episodeFixRuns).set({ keepMark: { ...mark, calls }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'result', now, { call: input.callId, result: input.result });
+  });
+}
+
+/**
+ * The quality this file had before a run marked it, from the newest run that did. For a mark that was left behind: an older image
+ * ends a run without taking it off, and a run can end while it has to stay.
+ */
+export async function qualityBeforeMark(input: { db?: DbClient; seriesId: number; file: { id: number; path: string; size: number } }): Promise<{ runId: string; original: Record<string, unknown> } | null> {
+  const rows = await resolveDb(input.db)
+    .select()
+    .from(episodeFixRuns)
+    .where(and(eq(episodeFixRuns.seriesId, input.seriesId), isNotNull(episodeFixRuns.keepMark), eq(episodeFixRuns.oldSize, input.file.size)))
+    .orderBy(desc(episodeFixRuns.createdAt));
+  const run = rows.find((r) => r.oldFileId === input.file.id || r.oldPath === input.file.path);
+  return run ? { runId: run.id, original: run.keepMark!.original } : null;
 }
 
 /** This release is done with; the run chooses again. Only the final `used` leaves the run where it is (see finish). */
