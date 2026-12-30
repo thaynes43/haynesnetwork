@@ -489,6 +489,18 @@ async function appendMarkCall(tx: Transaction, run: EpisodeFixRunRow, kind: 'mar
   await audit(tx, run, 'call', now, { call: id, intent });
   return id;
 }
+/** Is it the same file: by its size, and its id or its path? */
+const sameOldFile = (r: Pick<EpisodeFixRunRow, 'oldFileId' | 'oldPath' | 'oldSize'>, f: { id: number | null; path: string | null; size: number | null }) =>
+  r.oldSize !== null && r.oldSize === f.size && (r.oldFileId === f.id || r.oldPath === f.path);
+/** Ended runs that left their mark on this file have nothing left there: another run has taken it over, or it is off. */
+async function closeKeptMarks(tx: Transaction, run: EpisodeFixRunRow, by: 'taken_over' | 'off', now: Date): Promise<void> {
+  const rows = await tx.select().from(episodeFixRuns).where(and(eq(episodeFixRuns.seriesId, run.seriesId), isNotNull(episodeFixRuns.keepMark), isNotNull(episodeFixRuns.finishedAt)));
+  const file = { id: run.oldFileId, path: run.oldPath, size: run.oldSize };
+  for (const r of runsThatKeptTheirMark(rows).filter((x) => x.id !== run.id && sameOldFile(x, file))) {
+    await tx.update(episodeFixRuns).set({ keepMark: { ...r.keepMark!, kept: false }, updatedAt: now }).where(eq(episodeFixRuns.id, r.id));
+    await audit(tx, r, 'mark_closed', now, { by, otherRunId: run.id });
+  }
+}
 /** A call keeps its first result. */
 async function settleMarkCall(tx: Transaction, run: EpisodeFixRunRow, callId: string, result: Record<string, unknown>, now: Date): Promise<void> {
   const mark = run.keepMark;
@@ -509,6 +521,8 @@ export async function beginEpisodeFixMarkCall(
     const run = await owned(tx, input);
     if (input.kind === 'mark') await assertGoesForward(tx, run, false);
     await tx.update(episodeFixRuns).set({ leaseUntil: newLease() }).where(eq(episodeFixRuns.id, run.id));
+    // From here on this run answers for the mark, also for one that an earlier run left there.
+    if (input.kind === 'mark') await closeKeptMarks(tx, run, 'taken_over', input.now ?? new Date());
     return appendMarkCall(tx, run, input.kind, input.intent, input.now ?? new Date(), input.set);
   });
 }
@@ -544,6 +558,7 @@ export async function settleStaffUnmark(input: StaffUnmark & { callId: string; r
     const run = await endedRun(tx, input.runId);
     const kept = input.result.off !== true;
     await settleMarkCall(tx, run.keepMark ? { ...run, keepMark: { ...run.keepMark, kept } } : run, input.callId, input.result, input.now ?? new Date());
+    if (!kept) await closeKeptMarks(tx, run, 'off', input.now ?? new Date());
   });
 }
 /** Ended runs whose old file still has the mark, as far as this app has written down. `fix-marks` reads what Sonarr has. */
@@ -569,6 +584,18 @@ export async function qualityBeforeMark(input: { db?: DbClient; seriesId: number
     .orderBy(desc(episodeFixRuns.createdAt));
   const run = rows.find((r) => r.oldFileId === input.file.id || r.oldPath === input.file.path);
   return run ? { runId: run.id, original: run.keepMark!.original } : null;
+}
+
+/**
+ * What every run about this file or these episodes sent for, the older ones and the newer ones. A copy that another one left behind
+ * is imported over the file just like one of this run.
+ */
+export async function attemptsOnSameFile(input: { db?: DbClient; run: EpisodeFixRunRow }): Promise<EpisodeFixAttemptRow[]> {
+  const { run } = input;
+  const db = resolveDb(input.db);
+  const runs = await db.select().from(episodeFixRuns).where(eq(episodeFixRuns.seriesId, run.seriesId));
+  const about = runs.filter((r) => r.id === run.id || r.episodeIds.some((id) => run.episodeIds.includes(id)) || (run.oldFileId !== null && r.oldFileId === run.oldFileId) || (run.oldPath !== null && r.oldPath === run.oldPath));
+  return db.select().from(episodeFixAttempts).where(inArray(episodeFixAttempts.runId, about.map((r) => r.id)));
 }
 
 /** This release is done with; the run chooses again. Only the final `used` leaves the run where it is (see finish). */

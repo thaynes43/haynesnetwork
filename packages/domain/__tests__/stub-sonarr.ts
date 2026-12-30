@@ -338,6 +338,8 @@ export class StubSonarr {
         if (this.removesFailed) this.jobs = this.jobs.filter((x) => x !== j);
       }
       if (j.state !== 'done' || !this.lists(j)) continue;
+      // It knows from its history what it has imported, and does not take that twice.
+      if (this.history.some((h) => h.eventType === 'downloadFolderImported' && h.downloadId === j.downloadId)) continue;
       const named = this.namedBy(j.file.path) ?? this.namedBy(j.title);
       const grabbed = grabs.map((h) => h.episodeId);
       const onto = named ?? (grabbed.length > 0 ? grabbed : null);

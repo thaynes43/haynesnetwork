@@ -23,6 +23,7 @@
 // Hard rule 4: every Sonarr write goes through `@hnet/arr/write`, and only from here. The one write to the download client,
 // the removal of the run's own job (decision 11), goes through `@hnet/downloads/write` in episode-fix-worker.ts.
 import { ArrHttpError, ArrTimeoutError, isKeepMark, keepMarkFor, sameFileQuality, type ManualImportQuality, type SonarrEpisodeFileRecord, type ArrQueueRecordBase, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrManualImportFile, type SonarrQueueRecord } from '@hnet/arr';
+import { DownloadsHttpError } from '@hnet/downloads';
 import { mediaItems, type DbClient, type EpisodeFixAttemptRow, type EpisodeFixCall, type EpisodeFixFinalState, type EpisodeFixKeepMark, type EpisodeFixRunRow, type EpisodeFixState } from '@hnet/db';
 import { eq } from 'drizzle-orm';
 import { getAppSetting, setAppSetting } from './app-settings';
@@ -33,6 +34,7 @@ import { readFixClient, type FixClientAddress } from './episode-fix-client';
 import { planFileFacts, planEpisodeFix, searchReaches, type EpisodeFixPlan, type SeerrRequestReader } from './episode-fix-plan-read';
 import type { FixDiagnosis } from './episode-fix-plan';
 import {
+  attemptsOnSameFile,
   beginEpisodeFixCall,
   beginEpisodeFixMarkCall,
   EpisodeFixHeldBackError,
@@ -265,6 +267,65 @@ export function seriesIsBusy(commands: readonly ArrCommandStatus[], seriesId: nu
     const ids = [...(c.body?.seriesIds ?? []), ...(c.body?.seriesId ? [c.body.seriesId] : [])];
     return ids.length === 0 || ids.includes(seriesId);
   });
+}
+
+/**
+ * Called when a download of ours is gone. A round of Sonarr's that read the client before it still imports the job. So wait for
+ * the refresh that is running now, for the imports that are queued or running now, and, once that refresh has ended, for the
+ * import it queued. It does that before it ends, or leaves it to one that is still queued or running, so there is no moment
+ * between the two. A later round does not find the job, so a Sonarr that is always busy holds nobody up. What the episode
+ * holds is read after this. `poll` asks again until it is true, or gives up with false.
+ */
+export function sonarrRoundOver(list: () => Promise<ArrCommandStatus[]>, poll: (ready: () => Promise<boolean>) => Promise<boolean>): Promise<boolean> {
+  let first: { refresh: boolean } | null = null;
+  let ids = new Set<number>();
+  return poll(async () => {
+    const now = (await list()).filter(running);
+    if (first === null) {
+      const refreshes = now.filter((c) => c.name === REFRESH && c.status.toLowerCase() === 'started');
+      first = { refresh: refreshes.length > 0 };
+      ids = new Set([...refreshes, ...now.filter((c) => IMPORTS.has(c.name))].map((c) => c.id));
+    }
+    if (now.some((c) => ids.has(c.id))) return false;
+    if (!first.refresh) return true;
+    first.refresh = false;
+    ids = new Set(now.filter((c) => c.name === IMPORT_FINISHED).map((c) => c.id));
+    return ids.size === 0;
+  });
+}
+const ROUND_BUSY = 'a round of Sonarr that is still running';
+
+/** What the rule about taking a mark off reads, and how it waits. */
+export interface UnmarkReads {
+  db?: DbClient;
+  sonarr: Pick<ArrClientBundle['read']['sonarr'], 'getQueueAll' | 'listCommands' | 'getSeriesReleaseHistory'>;
+  /** The jobs of the download client. */
+  jobs: () => Promise<FixJob[]>;
+  poll: (ready: () => Promise<boolean>) => Promise<boolean>;
+}
+/**
+ * Downloads that Sonarr can import over the old file of this run once it has no mark: any with the name of a release that this run or
+ * another one about the same file or episode sent for. A run takes out only what it can prove to be its own, and a retry has a new id.
+ */
+export async function downloadsUnderMark({ db, sonarr, jobs }: UnmarkReads, run: EpisodeFixRunRow): Promise<string[]> {
+  const attempts = await attemptsOnSameFile({ db, run });
+  if (!attempts.some((a) => lastCall(a, 'grab'))) return [];
+  const [queue, list, history] = await Promise.all([sonarr.getQueueAll(), jobs(), sonarr.getSeriesReleaseHistory(run.seriesId)]);
+  return downloadsOfGrabs(attempts, queue, list, history);
+}
+/**
+ * THE RULE FOR TAKING A MARK OFF, for the engine and for staff alike. No download is there; the round of Sonarr's that may have seen one is
+ * over; nothing works on the show's files, because a scan writes back what it read before; and, read last of all, there is still no
+ * download. `file` is read in between, so that the caller writes to what is there now. An error of a read goes through: then nobody
+ * knows, and the mark stays.
+ */
+export async function beforeUnmark<T>(reads: UnmarkReads, run: EpisodeFixRunRow, file: () => Promise<T>): Promise<{ wait: string } | { left: string[]; file: T }> {
+  const list = () => reads.sonarr.listCommands();
+  const before = await downloadsUnderMark(reads, run);
+  if (before.length === 0 && !(await sonarrRoundOver(list, reads.poll))) return { wait: ROUND_BUSY };
+  if (!(await reads.poll(async () => !seriesIsBusy(await list(), run.seriesId)))) return { wait: FILES_BUSY };
+  const now = await file();
+  return { file: now, left: before.length > 0 ? before : await downloadsUnderMark(reads, run) };
 }
 
 /** What the two sides hold, for a call's result. */
@@ -506,8 +567,9 @@ async function within<T>(ms: number, path: string, read: (signal: AbortSignal) =
 function isUpstream(err: unknown): boolean {
   // fetch reports a refused or dropped connection as a TypeError, which the *arr client passes on as it is.
   if (err instanceof TypeError && err.message === 'fetch failed') return true;
+  if (err instanceof DownloadsHttpError) return true;
   const code = (err as { code?: unknown } | null)?.code;
-  return typeof code === 'string' && (code.startsWith('ARR_') || code === 'DOWNLOADS_HTTP_ERROR' || code === 'FIX_DOWNLOAD_CLIENT');
+  return typeof code === 'string' && (code.startsWith('ARR_') || code === 'FIX_DOWNLOAD_CLIENT');
 }
 
 export interface EpisodeFixWorkerResult {
@@ -677,29 +739,9 @@ class Pass {
   private filesQuiet(run: EpisodeFixRunRow): Promise<boolean> {
     return this.poll(async () => !seriesIsBusy(await this.sonarr.listCommands(), run.seriesId));
   }
-  /**
-   * Called right after a removal of ours. A round of Sonarr's that read the client before it still imports the job. So wait for
-   * the refresh that is running now, for the imports that are queued or running now, and, once that refresh has ended, for the
-   * import it queued. It does that before it ends, or leaves it to one that is still queued or running, so there is no moment
-   * between the two. A later round does not find the job, so a Sonarr that is always busy holds nobody up. What the episode
-   * holds is read after this.
-   */
+  /** Called right after a removal of ours (sonarrRoundOver). */
   private roundOver(): Promise<boolean> {
-    let first: { refresh: boolean } | null = null;
-    let ids = new Set<number>();
-    return this.poll(async () => {
-      const now = (await this.sonarr.listCommands()).filter(running);
-      if (first === null) {
-        const refreshes = now.filter((c) => c.name === REFRESH && c.status.toLowerCase() === 'started');
-        first = { refresh: refreshes.length > 0 };
-        ids = new Set([...refreshes, ...now.filter((c) => IMPORTS.has(c.name))].map((c) => c.id));
-      }
-      if (now.some((c) => ids.has(c.id))) return false;
-      if (!first.refresh) return true;
-      first.refresh = false;
-      ids = new Set(now.filter((c) => c.name === IMPORT_FINISHED).map((c) => c.id));
-      return ids.size === 0;
-    });
+    return sonarrRoundOver(() => this.sonarr.listCommands(), (ready) => this.poll(ready));
   }
   /** Wait until no search is queued or running that can take a release for E or for P. What it took is read after this. */
   private searchesQuiet(run: EpisodeFixRunRow): Promise<boolean> {
@@ -1129,7 +1171,7 @@ class Pass {
     if (this.elsewhere(lastCall(now, 'grab')!)) return this.decide('not_fixed', `Sonarr sent the download to another download client (${String(result.client)}) than it was told, where this app cannot watch it.`);
     const why = result.listed === false ? 'The download client did not list the download that Sonarr had sent to it.' : result.unanswered === true ? 'Sonarr did not answer after the grab, so its download was taken out again.' : NOT_ON_SPARE;
     if (!(await this.gone(now.downloadId!))) return wait('our download to leave the queue');
-    return (await this.roundOver()) ? this.nextRelease('failed', why) : wait('a round of Sonarr that is still running');
+    return (await this.roundOver()) ? this.nextRelease('failed', why) : wait(ROUND_BUSY);
   }
 
   /** Write down what is known of the grab's download. `ok`: it is held, and this app can watch it. */
@@ -1855,7 +1897,8 @@ class Pass {
     if (!file) return changed();
     const original = await this.ownQuality(run, file);
     if (!original) return this.decide('not_fixed', `Nothing was downloaded: Sonarr has the current file down as ${qualityText(file.quality)}, which is the mark of a Fix, and no record says what its own quality is. A person has to set that in Sonarr.`);
-    const marks = [...(was?.marks ?? []).filter((m) => !sameFileQuality(m, want.mark)), want.mark];
+    // One that an earlier run left counts as this run's from now on: the profile can have changed since, and the write below can fail.
+    const marks = [...(was?.marks ?? (isKeepMark(file.quality) ? [file.quality] : [])).filter((m) => !sameFileQuality(m, want.mark)), want.mark];
     const call = await this.beginMark('mark', file, want.mark, { original, marks, propers: want.propers });
     const sent = await this.sendQuality(file.id, want.mark);
     if (!(await this.filesQuiet(run))) return wait(FILES_BUSY);
@@ -1894,17 +1937,16 @@ class Pass {
    * Put the file's own quality back, at the end of a run whose download is gone. Null: it has no mark of ours, or has to keep it
    * (`markNote` says so). Another quality than ours was set by somebody else, and stays.
    */
-  private async takeMarkOff(run: EpisodeFixRunRow, attempts: readonly EpisodeFixAttemptRow[]): Promise<Step | null> {
+  private async takeMarkOff(run: EpisodeFixRunRow): Promise<Step | null> {
     const was = run.keepMark;
     if (!was) return null;
-    // A round of Sonarr's that listed our download before it was gone still imports it.
-    if (attempts.some((a) => lastCall(a, 'grab')) && !(await this.roundOver())) return wait('a round of Sonarr that is still running');
-    if (!(await this.filesQuiet(run))) return wait(FILES_BUSY);
-    const file = await this.oldFile(run);
+    const now = await beforeUnmark(this.unmarkReads(), run, () => this.oldFile(run));
+    if ('wait' in now) return wait(now.wait);
+    const { file, left } = now;
     const mine = file !== null && this.isMine(run, file);
     const last = was.calls.at(-1);
     if (last && last.result === undefined) await this.settleMark(last.id, last.kind === 'mark' ? { on: mine } : { off: !mine });
-    if (!mine || (await this.stillThere(run, attempts)).length > 0) return null;
+    if (!mine || left.length > 0) return null;
     const own = was.original as ManualImportQuality;
     const call = await this.beginMark('unmark', file, own);
     const sent = await this.sendQuality(file.id, own);
@@ -1914,18 +1956,12 @@ class Pass {
     await this.settleMark(call, { off, ...(after && sameFileQuality(after.quality, own) ? {} : { quality: after?.quality ?? null }), ...sent });
     return off ? null : wait("Sonarr to keep the old file's own quality");
   }
-  /**
-   * Downloads with the name of a release this run sent for, which it did not take out because nothing said that they are its own: a
-   * retry has a new id. Sonarr can import any of them over an episode without the mark. Not one that it has imported before.
-   */
-  private async stillThere(run: EpisodeFixRunRow, attempts: readonly EpisodeFixAttemptRow[]): Promise<string[]> {
-    if (!attempts.some((a) => lastCall(a, 'grab'))) return [];
-    const [[queue, jobs], history] = await Promise.all([this.bothLists(), this.sonarr.getSeriesReleaseHistory(run.seriesId)]);
-    return downloadsOfGrabs(attempts, queue, jobs, history);
+  private unmarkReads(): UnmarkReads {
+    return { db: this.deps.db, sonarr: this.sonarr, jobs: () => this.clientJobs(), poll: (ready) => this.poll(ready) };
   }
 
   /** What staff have to know about the mark when the run ends: that it stays, or what a rename or a lost record made of it. */
-  private async markNote(run: EpisodeFixRunRow, attempts: readonly EpisodeFixAttemptRow[], sides: Sides): Promise<MarkNote | null> {
+  private async markNote(run: EpisodeFixRunRow, sides: Sides): Promise<MarkNote | null> {
     // Read again: the mark may have come off in this very step.
     const was = run.keepMark && (await readEpisodeFixRun({ db: this.deps.db, runId: run.id })).run.keepMark;
     if (!was) return null;
@@ -1940,7 +1976,7 @@ class Pass {
       line: `Changed by somebody during the run: ${other.path} (file ${other.id}, ${other.size ?? 'unknown'} bytes now, ${old.size} before). Its quality in Sonarr, ${own}, is that of the old file. Nobody has read it from this one, so do not trust it.`,
     };
     if (file && this.isMine(run, file)) {
-      const left = await this.stillThere(run, attempts);
+      const left = await downloadsUnderMark(this.unmarkReads(), run);
       return {
         kept: true,
         reason: `${changed ? `${changed.reason} ` : ''}The old file keeps its mark in Sonarr, so that nothing is imported over it${left.length > 0 ? `: the release is still in the download client or in Sonarr's queue (${left.join(', ')})` : ''}.`,
@@ -2196,11 +2232,11 @@ class Pass {
   private async end({ run, current, attempts }: EpisodeFixRunRecord): Promise<Step> {
     const ending = run.ending!;
     if (ending.state !== 'needs_staff') {
-      const left = (current && (await this.cleanUp(run, current))) ?? (await this.takeMarkOff(run, attempts));
+      const left = (current && (await this.cleanUp(run, current))) ?? (await this.takeMarkOff(run));
       if (left) return left;
     }
     const sides = await this.sides(run);
-    const mark = await this.markNote(run, attempts, sides);
+    const mark = await this.markNote(run, sides);
     const changed = (ending.state === 'stopped' || ending.state === 'not_fixed') && !(sides.e.kind === 'file' && same(sides.e.file, this.old(run)));
     if (changed || ending.state === 'superseded') {
       const own = await this.ownOnEpisode(run, attempts);
@@ -2246,7 +2282,7 @@ class Pass {
     const loose = grab.result !== undefined && grab.result.ok !== true && grab.result.imported !== true;
     if (loose && a.downloadId !== null) {
       if (!(await this.gone(a.downloadId))) return wait('our download to leave the queue');
-      if (!(await this.roundOver())) return wait('a round of Sonarr that is still running');
+      if (!(await this.roundOver())) return wait(ROUND_BUSY);
     }
     if (!(await this.importsQuiet())) return wait('an import that is still running');
     const ourCopy = async (): Promise<FileOnDisk | 'unseen' | null> => {

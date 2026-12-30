@@ -2754,13 +2754,24 @@ without the mark is a half done exchange, where the old file has no record. Our 
   written, and the intent and result of each write. A write counts only when the show is quiet afterwards and the read shows it.
 - **A download with the name of a release the run sent for, which nothing proves to be its own** (a retry has a new id), is left alone, as
   before. If it is there when the run ends, the mark stays. The report names the ids and the command.
+- **One rule for taking a mark off, for the engine and for `fix-unmark`** (`beforeUnmark`, after the review of 2026-12-30). It asks for the
+  downloads of every run about this file or episode, not only of its own: a second run that takes the mark over and ends before its grab
+  used to take it off while the first one's copy was there. The order: the downloads; when none is left, the end of the round of Sonarr's
+  that is running; a quiet show; the file; and the downloads once more, right before the write. When Sonarr or the download client does
+  not answer, the mark stays: the run stays open and says so in its report an hour after its deadline, and the staff command writes nothing.
+- **At a takeover the later run answers for the mark.** The earlier run is closed for it (`kept: false`, with an audit entry), so
+  `fix-open` names one run. The later one also knows the mark it found, in case the profile has changed since. When staff take a mark off,
+  it is closed for every ended run about that file.
 - **A mark that an earlier run left** is recognised by the next run, which takes the file's own quality from that run's record. Without such
   a record it downloads nothing. `fix-plan` compares group and quality with that own quality too.
 - **When somebody has changed the old file during the run** (another size), the mark still comes off. The report says that the quality in
   Sonarr is the old file's and that nobody has read it from this one.
 - **Staff:** `fix-open` and `fix-show` print the mark, also of ended runs that left one. `fix-marks` reads every show once and lists each
   marked file with its run. `fix-unmark --run <id>` says what it would write, and writes it with `--apply`. It refuses while the run or
-  another Fix of the show is open, and while a download of that run is left. It is saved and audited like the run's own writes.
+  another Fix of the show is open, and while a download of any run about that file is left. With `--file` it takes only a file that has the
+  mark, or the size of the run's old file. It is saved and audited like the run's own writes.
+- **A failed delete at SABnzbd** (an error answer, or no connection) is asked again within the same pass, like one that SABnzbd ignored. It
+  used to end the pass as an error of the app.
 - **The nightly metadata refresh leaves a marked file out** of a show's resolution.
 - **Off, with no open run, nothing is read or written that was not before.**
 
@@ -2780,7 +2791,11 @@ round, about a minute. They help when a pass is at work, and not when nobody loo
 - a file that reads as the last entry of the profile though its release name does not say so (the exception above);
 - E is removed or renumbered at TVDB while marked, or its file or folder is away during a scan;
 - the moments between a read and a write around the exchange, and a scan inside it, as in the table above;
-- a job that somebody retries after the run has ended;
+- a job that somebody retries after the mark is off;
+- **a change of the show's quality profile while a download is out** (by hand, or by recyclarr's daily sync). When an entry comes to stand
+  above the mark's, Sonarr takes a file of that entry over the marked one. The run sees a new profile only before its next grab;
+- **a write that Sonarr carries out after the app has given up on it.** The run read the file before that and may have ended, so the
+  mark is there and no run says so. Nothing is lost by it. `fix-marks` finds it, and `fix-unmark` takes it off;
 - a copy that passes every check and is wrong. Only the recycle bin helps there.
 
 **A stronger form, for later, and the owner's choice:** put a quality that nobody gets, such as Raw-HD, in the last place of the profile,

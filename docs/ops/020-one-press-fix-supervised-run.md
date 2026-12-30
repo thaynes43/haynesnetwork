@@ -40,6 +40,8 @@ a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5
    30 seconds after its start. Nothing in the app can prevent that. If one of them restarts by itself in the middle of a run,
    take the next step at once and read `fix-show`: `superseded` with "this Fix's own download" means that it happened. The old
    file is gone then, and **the safe copy is the way back** (section 4, after the delete).
+   **No change of a quality profile while a run is open**, by hand in Sonarr or through recyclarr. Its sync writes the profiles
+   every day; look when it runs, and keep clear of it. The mark on the old file holds only as long as it is the last entry of the profile.
 3. **Nothing else at work.** No other repair on this show, and nobody downloads for it. **Until the run has ended, nobody uses
    Force Search, Search Missing or Fix on the site for this show, nobody requests it in Seerr, and nobody searches it in
    Sonarr.** Pick a show and an hour when that is unlikely, and tell whoever could do it. A copy found by such a search can
@@ -296,13 +298,22 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | `Sonarr did not answer after the grab, so its download was taken out again` | As designed. The engine waits for Sonarr only while the download certainly has some way to go, for 10 minutes at most. It takes the same release again or the next one. |
 | Someone has to roll out or roll back | Stop the run and let it end first (section 1, step 2). |
 | Sonarr shows the episode's file as `Bluray-2160p Remux`, with `Proper` and `REAL` | The Keep Mark: the engine sets it before the grab, so that Sonarr imports nothing over the file. **Do not change it and do not rename the show meanwhile.** `fix-show` prints the file's own quality, which goes back at the end. |
-| `The old file keeps its mark in Sonarr` | A download of the run's release is still there, or the old file is on the spare episode. Remove that download first. Then take the mark off (below). |
+| `The old file keeps its mark in Sonarr` | A download of the run's release is still there, or the old file is on the spare episode. Follow "Marks that were left" below, in that order. |
 | `The old file was renamed while it was marked` | Its name has a false quality. Do what the report says: when it asks for `fix-unmark`, do that first. Then rename that file in Sonarr. |
 | `Somebody changed the old file during the run` | It is another file now, and Sonarr shows the old one's quality for it. Do not trust that. Find out who changed it. |
 | `needs_staff` | Nothing more happens by itself. Read the report: it says what is on the episode and on the spare episode. |
 
-**Marks that were left.** The first command lists every marked file in Sonarr; it reads each show once and changes nothing. The second says
-what it would write for one ended run, and with `--apply` at the end it writes it. It refuses while a download of that run is left.
+**Marks that were left.** In this order:
+
+1. List them with the first command. It reads each show in Sonarr once and changes nothing. This list is the answer to "is a file still
+   marked?", also for a mark that no run reports: Sonarr can carry out a write after the app has given up on it.
+2. Remove the downloads that the run's report names, with their files. Do this in Sonarr's queue, or in SABnzbd when Sonarr does not list them.
+   Press Retry on none of them.
+3. Run the second command. It says what it would write. Run it again with `--apply` at the end to write it.
+
+The second command asks for the downloads of **every** Fix about that file, whichever of its runs is named, and refuses while one is left. With
+`--apply` it waits up to 10 minutes for Sonarr's current round and for scans of the show, looks for downloads once more, and only then
+writes. When it says that it wrote nothing, run it again later. Never set the quality by hand in Sonarr instead: that skips all of this.
 
 ```sh
 kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-marks
@@ -330,8 +341,10 @@ Decision 14 there, the Keep Mark, closes it but for a file that reads as a Remux
    2026-12-29 and held.
 2. The staff listing of marks left behind (`fix-marks`) is empty before the schedule starts.
 3. A supervised run was completed with the mark. In it, no pass runs for an hour while the finished download is held. Afterwards `fix-show` shows the original quality again, or the old file deleted.
-4. Somebody is told when a run is still open an hour after its deadline, or ends with the mark still on. Today that is only in the
-   job's log and in `fix-show`.
+4. **Somebody is alerted** when a run is still open an hour after its deadline, or ends with the mark still on. An alert is a message that
+   reaches a person who is not looking. For a run that staff started there is none today: it is only in the job's log, in `fix-show` and in
+   `fix-open`. Those runs file no ticket by design, so there is no notice to add it to. A viewer's run that keeps the mark does file one,
+   with the command in it.
 5. A rollout is still asked for by hand: `fix-open` (section 1, step 2, and OPS-004 section 2). haynes-ops does not run it, and Flux
    does not wait for it. When R10 and R16 have passed, one that was forgotten costs no
    old file, but it can leave a mark behind. Look at the listing after every rollout.

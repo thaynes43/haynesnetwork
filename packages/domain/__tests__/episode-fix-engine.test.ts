@@ -4797,6 +4797,42 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     expect(s.holds(E)).toBe('NEW1');
   });
 
+  it.each(['500', 'no connection'])('asks the client again when a delete fails there, in the same pass: %s', async (how) => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    const dead = s.kill('POST /release', true);
+    await Promise.race([pass(), dead]);
+    await lapse();
+    s.restart();
+    s.finish();
+    let failed = 0;
+    let asked = 0;
+    // The app's real client, with its own error class.
+    const real = (s as never as { sab: typeof fetch }).sab;
+    const fetchImpl = (async (input: unknown, init: RequestInit = {}) => {
+      if (new URL(String(input)).searchParams.get('name') === 'delete') {
+        asked += 1;
+        if (failed < 1) {
+          failed += 1;
+          if (how === '500') return new Response('busy', { status: 500 });
+          throw new TypeError('fetch failed');
+        }
+      }
+      return real(input as never, init);
+    }) as typeof fetch;
+    const url = `http://${s.client.address.host}:${s.client.address.port}`;
+    const downloadClient = sabnzbdFixClient(new SabnzbdWriteClient({ baseUrl: url, apiKey: 'test', fetchImpl }), url);
+    const { failed: broken } = await advanceEpisodeFixRuns(deps({ downloadClient }));
+    expect(broken).toEqual([]);
+    expect([failed, asked > 1]).toEqual([1, true]);
+    expect(s.removed).toHaveLength(1);
+    s.round();
+    untouched();
+    await stop(runId);
+    await toEnd(runId);
+  });
+
   it('is on for as long as the client is away and the job may still be there', async () => {
     const runId = await press();
     await before(runId, 'grabbing');
@@ -5177,6 +5213,277 @@ describe('the Keep Mark (D-16, decision 14)', () => {
       s.rename(s.records.map((r) => r.id));
       expect([s.disk.has(NAME), s.qualityOf(E)]).toEqual([true, OWN]);
     });
+  });
+
+  describe('two runs on one file', () => {
+    /** A run that ended and left its mark, because a retry of its release is there. Its next one can take the same releases again. */
+    const leaves = async () => {
+      const first = await held();
+      s.jobs.push({ ...s.jobs[0]!, queueId: 5_000, downloadId: nzo('retry') });
+      expect((await toEnd(first)).run.keepMark!.kept).toBe(true);
+      s.releases = [release(7), release(8)];
+      return first;
+    };
+    const listed = async () => runsThatKeptTheirMark(await listEpisodeFixRuns({ db: t.db })).map((r) => r.id);
+
+    // The second run has no download of its own, so what it looks for has to be the first one's.
+    it.each(['nobody asks: its removal is refused', 'stopped before its grab', 'stopped at once', 'switched off, then stopped'])('the second leaves the mark on while a copy of the first one is there: %s', async (how) => {
+      const first = await leaves();
+      if (how.startsWith('nobody')) s.refuse.add('remove');
+      const next = await press();
+      if (how === 'stopped at once') await stop(next);
+      if (how.includes('before') || how.includes('switched')) {
+        await before(next, 'grabbing');
+        if (how.includes('switched')) await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+        await stop(next);
+      }
+      const { run } = await toEnd(next);
+      expect(sent('POST /release')).toHaveLength(1);
+      expect(s.qualityOf(E)).toBe(MARK);
+      nobody(20);
+      untouched();
+      expect(run.keepMark === null).toBe(how === 'stopped at once');
+      if (run.keepMark) {
+        expect(run).toMatchObject({ keepMark: { kept: true }, outcomeReason: expect.stringContaining(`the release is still in the download client or in Sonarr's queue (${nzo('retry')})`) as string });
+        expect(run.report).toContain(`fix-unmark --run ${next}`);
+      }
+      expect(await listed()).toEqual([run.keepMark ? next : first]);
+      // Staff cannot take it off either, whichever run they name.
+      for (const id of [first, next]) await expect(unmark(id)).rejects.toThrow(run.keepMark || id === first ? `still there (${nzo('retry')})` : 'has marked no file');
+      s.jobs = [];
+      expect((await unmark(run.keepMark ? next : first)).done).toBe(true);
+      expect(s.qualityOf(E)).toBe(OWN);
+      expect(await listed()).toEqual([]);
+    });
+
+    it('the second does not end, and the mark stays, while nobody can say whether a copy of the first one is there', async () => {
+      await leaves();
+      s.jobs = [];
+      const next = await press();
+      await before(next, 'grabbing');
+      await stop(next);
+      const away: FixDownloadClient = { ...s.client, jobs: () => Promise.reject(new TypeError('fetch failed')) };
+      for (let i = 0; i < 5; i += 1) await pass({ downloadClient: away, passMs: 10_000 });
+      expect((await read(next)).run.finishedAt).toBeNull();
+      expect(s.qualityOf(E)).toBe(MARK);
+      clock += 25 * 60 * MIN;
+      await pass({ downloadClient: away, passMs: 10_000 });
+      expect((await read(next)).run.report).toContain('Its old file is marked in Sonarr');
+      expect((await toEnd(next)).run.state).toBe('stopped');
+      expect(s.qualityOf(E)).toBe(OWN);
+    });
+
+    it('staff cannot take it off for the first while a copy of the second is there, and both are done with once it is off', async () => {
+      const first = await leaves();
+      s.jobs = [];
+      const next = await press();
+      await until(next, 'downloading');
+      expect(await listed()).toEqual([]);
+      s.finish();
+      s.round();
+      s.jobs.push({ ...s.jobs[0]!, queueId: 7_777, downloadId: nzo('second') });
+      await toEnd(next);
+      expect(await listed()).toEqual([next]);
+      for (const id of [first, next]) await expect(unmark(id)).rejects.toThrow(`still there (${nzo('second')})`);
+      nobody(3);
+      untouched();
+      s.jobs = [];
+      expect((await unmark(first)).done).toBe(true);
+      expect(await listed()).toEqual([]);
+      expect(s.qualityOf(E)).toBe(OWN);
+    });
+
+    it('the first is no longer listed when the second has taken the mark over, and off', async () => {
+      await leaves();
+      s.jobs = [];
+      const next = await press();
+      await until(next, 'downloading');
+      await stop(next);
+      await toEnd(next);
+      expect(s.qualityOf(E)).toBe(OWN);
+      expect(await listed()).toEqual([]);
+    });
+
+    it.each([false, true])('the mark of the first is not forgotten when the profile has changed and the second dies at its own mark (after it: %s)', async (after) => {
+      await leaves();
+      s.jobs = [];
+      s.profile.push('Raw-HD');
+      const next = await press();
+      await before(next, 'choosing');
+      const dead = s.kill('PUT /episodefile/bulk', after);
+      await Promise.race([pass(), dead]);
+      await lapse();
+      await stop(next);
+      await toEnd(next);
+      expect(s.qualityOf(E)).toBe(OWN);
+      expect(await listed()).toEqual([]);
+    });
+
+    it('takes no quality from the first for a file that somebody has put in its place', async () => {
+      await leaves();
+      s.jobs = [];
+      s.disk.set(OLD_PATH, content('OLD', 1_400_000, '23:03'));
+      s.rescan();
+      const next = await press();
+      expect((await toEnd(next)).run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('no record says what its own quality is') as string });
+      expect(s.qualityOf(E)).toBe(MARK);
+    });
+  });
+
+  it('does not wait for a job that Sonarr has imported before', async () => {
+    const runId = await held();
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: nzo('retry') });
+    s.event('downloadFolderImported', s.jobs[0]!.title, nzo('retry'), 101);
+    const { run } = await toEnd(runId);
+    expect(s.jobs.map((j) => j.downloadId)).toEqual([nzo('retry')]);
+    expect(run.keepMark!.kept ?? false).toBe(false);
+    expect(s.qualityOf(E)).toBe(OWN);
+  });
+
+  it('waits for a scan from before the mark when the worker died right behind that write', async () => {
+    const runId = await press();
+    await before(runId, 'choosing');
+    let end: (() => void) | null = null;
+    during('PUT /api/v3/episodefile/bulk', () => (end = s.slowScan()));
+    const dead = s.kill('PUT /episodefile/bulk', true);
+    await Promise.race([pass(), dead]);
+    await lapse();
+    for (let i = 0; i < 3; i += 1) await pass({ passMs: 20_000, maxSteps: 3 });
+    expect(sent('POST /release')).toEqual([]);
+    end!();
+    expect(s.qualityOf(E)).toBe(OWN);
+    await until(runId, 'downloading');
+    expect(s.qualityOf(E)).toBe(MARK);
+    await stop(runId);
+    await toEnd(runId);
+  });
+
+  describe('a round of Sonarr that has read the client before the job went', () => {
+    /** It imports the job when it ends, unless the file is marked. */
+    const round = (job: (typeof s.jobs)[number]) => {
+      const c = { id: 9_001, name: 'RefreshMonitoredDownloads', status: 'started', body: {} } as never as (typeof s.commands)[number];
+      s.commands.push(c);
+      return () => {
+        const now = s.jobs;
+        s.jobs = [job];
+        s.round();
+        s.jobs = now;
+        Object.assign(c, { status: 'completed' });
+      };
+    };
+
+    it('is over before the run takes the mark off', async () => {
+      await held();
+      s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: nzo('retry') });
+      const copy = s.jobs[1]!;
+      await toEnd((await listEpisodeFixRuns({ db: t.db }))[0]!.id);
+      s.jobs = [];
+      s.releases = [release(8)];
+      const next = await press();
+      await before(next, 'grabbing');
+      await stop(next);
+      const end = round(copy);
+      for (let i = 0; i < 3; i += 1) await advanceEpisodeFixRuns(deps({ passMs: 20_000 }));
+      expect((await read(next)).run.finishedAt).toBeNull();
+      expect(s.qualityOf(E)).toBe(MARK);
+      end();
+      untouched();
+      await toEnd(next);
+      expect(s.qualityOf(E)).toBe(OWN);
+    });
+
+    it('is over before staff take it off', async () => {
+      const runId = await held();
+      s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: nzo('retry') });
+      const copy = s.jobs[1]!;
+      await toEnd(runId);
+      s.jobs = [];
+      const end = round(copy);
+      expect(await unmark(runId)).toMatchObject({ done: false, lines: expect.arrayContaining(['Nothing was written: a round of Sonarr that is still running. Try again later.']) as string[] });
+      let naps = 0;
+      const sleep = async (ms: number) => {
+        clock += ms;
+        if ((naps += 1) === 5) end();
+      };
+      expect((await unmark(runId, { sleep })).done).toBe(true);
+      untouched();
+      expect(s.qualityOf(E)).toBe(OWN);
+    });
+  });
+
+  it.each([3, 9])('staff do not take it off when a retry appears while the command waits for a scan (at look %i)', async (at) => {
+    const runId = await held();
+    const job = { ...s.jobs[0]!, queueId: 5, downloadId: nzo('retry') };
+    s.jobs.push(job);
+    await toEnd(runId);
+    s.jobs = [];
+    const from = s.qualityWrites.length;
+    let end: (() => void) | null = s.slowScan();
+    let naps = 0;
+    const sleep = async (ms: number) => {
+      clock += ms;
+      naps += 1;
+      if (naps === at) s.jobs.push({ ...job, downloadId: nzo('retry2') });
+      if (naps === 10) {
+        // Nothing is written while the scan runs: it would put the mark back when it ends.
+        expect(s.qualityWrites).toHaveLength(from);
+        end!();
+        end = null;
+      }
+    };
+    await expect(unmark(runId, { sleep })).rejects.toThrow(`still there (${nzo('retry2')})`);
+    expect(end).toBeNull();
+    expect(s.qualityWrites).toHaveLength(from);
+    nobody(3);
+    untouched();
+    expect(s.qualityOf(E)).toBe(MARK);
+  });
+
+  it('staff write only when the scan that runs has ended', async () => {
+    const runId = await held();
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: nzo('retry') });
+    await toEnd(runId);
+    s.jobs = [];
+    const from = s.qualityWrites.length;
+    const end = s.slowScan();
+    let naps = 0;
+    const sleep = async (ms: number) => {
+      clock += ms;
+      if ((naps += 1) === 5) {
+        expect(s.qualityWrites).toHaveLength(from);
+        end();
+      }
+    };
+    expect((await unmark(runId, { sleep })).done).toBe(true);
+    expect(naps).toBeGreaterThanOrEqual(5);
+    expect(s.qualityOf(E)).toBe(OWN);
+  });
+
+  it('gives its quality to no other file of the show, also when staff name one', async () => {
+    const runId = await held();
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: nzo('retry') });
+    await toEnd(runId);
+    s.jobs = [];
+    const other = s.records.find((r) => r.path !== OLD_PATH)!;
+    const had = s.qualityOf(s.episodes.find((e) => e.episodeFileId === other.id)!.id);
+    await expect(unmark(runId, { fileId: other.id })).rejects.toThrow('is not the file this run had marked');
+    expect(s.qualityOf(s.episodes.find((e) => e.episodeFileId === other.id)!.id)).toBe(had);
+    // Somebody wrote over the marked one: it still has the mark, and that tells it.
+    const old = s.records.find((r) => r.path === OLD_PATH)!;
+    s.disk.set(OLD_PATH, content('OLD', 1_400_000, '23:03'));
+    s.rescan();
+    expect((await unmark(runId, { fileId: old.id })).done).toBe(true);
+  });
+
+  it('stays, and the ticket of a viewer says so and what to do', async () => {
+    const runId = await press({ requesterId: viewer });
+    await until(runId, 'downloading');
+    s.finish();
+    s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: nzo('retry') });
+    const { run } = await toEnd(runId);
+    const [ticket] = await t.db.select().from(tickets);
+    expect(ticket!.id).toBe(run.ticketId);
+    expect(`${JSON.stringify(ticket)}${JSON.stringify(await t.db.select().from(ticketReplies))}`).toContain(`fix-unmark --run ${runId} --apply`);
   });
 
   it('is one mark for a file of two episodes', async () => {
