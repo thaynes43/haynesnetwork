@@ -1,0 +1,73 @@
+// DESIGN-055 D-16 (OpenProject #1615) — the words of a Fix Run's ticket. Everyone with the Helpdesk reads tickets, so a ticket says what
+// happened to the episode and what staff can do, and nothing else: no path, no release, no spare episode, no id and no name of a program behind
+// this app. All of that is in the run's report, which only /admin/fixes and staff's tool show (`EpisodeFixReport.body`).
+import type { EpisodeFixFinalState } from '@hnet/db';
+
+const DETAILS = 'The details are on the Fixes page for admins.';
+const COPY_IS_THERE = 'The current copy is still there.';
+const HANDS_OFF = 'Please change nothing about this episode until then.';
+const text = (...parts: Array<string | false>) => parts.filter(Boolean).join(' ');
+
+/**
+ * A run that has ended and that staff should read about. `settled`: they only hear the end of one they were told about while it was open.
+ * `held`: the file still has its Keep Mark. `copies`: how many were tried. `hasFile` undefined: nobody could look.
+ */
+export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean; copies: number; downloaded: boolean; hasFile?: boolean; unchecked: boolean; oldInDoubt: boolean; held: boolean }): string {
+  const over = o.settled ? '. Nothing is left to do.' : ', and something about it still needs a person.';
+  const what: Record<EpisodeFixFinalState, string> = {
+    completed: `Fix put a new copy of this episode in place${over}`,
+    stopped: `This Fix was stopped${over}`,
+    not_fixed: text(
+      o.copies > 1
+        ? `Fix tried ${o.copies} other copies of this episode, and none of them could be used.`
+        : o.copies === 1
+          ? 'Fix tried another copy of this episode, and it could not be used.'
+          : o.downloaded
+            ? 'Fix could not get another copy of this episode.'
+            : 'Fix could not repair this episode, and nothing was downloaded.',
+      o.hasFile === true ? COPY_IS_THERE : o.hasFile === false && 'The episode has no copy right now.',
+      'Someone has to look for a better copy, or clear what was in the way.',
+    ),
+    superseded: o.unchecked
+      ? 'A new copy came onto this episode before Fix could check it, and the old one is no longer in use. Someone should play it to see whether it is right.'
+      : o.hasFile === false
+        ? 'The file of this episode went away while Fix was working, so Fix stopped. Someone should find out where it went.'
+        : 'The file of this episode was changed by something else while Fix was working, so Fix stopped. Someone should check that it is right.',
+    needs_staff: `Fix stopped half way, and a person has to finish it. ${HANDS_OFF}`,
+  };
+  return text(what[o.state], o.oldInDoubt && o.state !== 'needs_staff' && 'It is not certain where the old copy is.', o.held && o.state !== 'needs_staff' && 'No new copy can come onto this episode by itself until an admin lets it go.', DETAILS);
+}
+
+/** A run that is past its end and still open. */
+export const fixOverdueTicket = (o: { swapping: boolean }): string =>
+  text('This Fix should have ended by now, and it is still open. It goes on by itself once it can. Someone should look at what holds it up.', o.swapping && HANDS_OFF, DETAILS);
+
+/** A run that waited for its turn until its time was up. */
+export const fixNeverBeganTicket = (o: { hasFile?: boolean }): string =>
+  text('This Fix never began, because another Fix of the same show was not done for a whole day.', o.hasFile === true && COPY_IS_THERE, 'Someone should look at that other one. After it, Fix can be pressed again.', DETAILS);
+
+/** What keeps Fix from an episode or its show, each for the Helpdesk. */
+export const FIX_HURDLES = {
+  downloads: "The app cannot follow this show's downloads, so it could not check a new copy before it replaces the old one.",
+  no_place: 'Fix checks a new copy before it replaces the old one, and this show has no room for that.',
+  no_place_here: 'Fix checks a new copy before it replaces the old one, and there is no room for that with this episode.',
+  show_setting: 'A setting of this show would not keep the current copy safe while Fix works.',
+  file: "The app does not know enough about this episode's file to replace it safely.",
+} as const;
+export type FixHurdle = keyof typeof FIX_HURDLES;
+
+/** A press that was refused, with nothing downloaded. */
+export const fixRefusedTicket = (o: { about: 'show' | 'episode'; hurdle: FixHurdle }): string =>
+  [
+    text(`Someone pressed Fix on this episode, and Fix cannot repair ${o.about === 'show' ? 'this show' : 'it'} by itself.`, FIX_HURDLES[o.hurdle], 'Nothing was downloaded or changed.'),
+    text('Someone has to look for a better copy, or clear what is in the way.', DETAILS),
+    `While this ticket is open, Fix is not offered on ${o.about === 'show' ? 'this show' : 'this episode'}. Close it once the cause is gone.`,
+  ].join('\n\n');
+
+/** One notice for everybody: a setting keeps Fix from working. */
+export const FIX_NOTICE_TITLE = 'Fix cannot work because of a setting';
+export const fixNoticeTicket = (): string =>
+  [
+    'Someone pressed Fix on an episode, and a setting outside this app keeps Fix from working safely. Nothing was downloaded or changed. Until the setting is changed, people read that Fix is not available right now.',
+    'The Fixes page for admins names the setting. Fix works again by itself once it is changed, and then this ticket can be closed.',
+  ].join('\n\n');

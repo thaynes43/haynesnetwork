@@ -4234,12 +4234,14 @@ describe('migration journal integrity (_journal.json — the incremental-apply i
     expect(statements).toEqual(['ALTER TABLE "episode_fix_runs" ADD COLUMN "keep_mark" jsonb;']);
   });
 
-  it('lists 0121_one_press_fix at idx 114, strictly after 0120_episode_fix_keep_mark, and only adds the switch', () => {
+  it('lists 0121_one_press_fix at idx 114, strictly after 0120_episode_fix_keep_mark, and only adds the switch and a column that may be empty', () => {
     const entry = journal.entries.find((e) => e.tag === '0121_one_press_fix');
     const prev = journal.entries.find((e) => e.tag === '0120_episode_fix_keep_mark');
     expect(entry?.idx).toBe(114);
     expect(entry!.when).toBeGreaterThan(prev!.when);
     const keys = (file: string) => readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, file), 'utf8').match(/"app_settings_key_enum" CHECK[^;]*ARRAY\[([^\]]*)\]/)![1]!.split(',');
     expect(keys('0121_one_press_fix.sql')).toEqual([...keys('0119_episode_fix_runs.sql'), "'one_press_fix'"]);
+    const rest = readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, '0121_one_press_fix.sql'), 'utf8').split('\n').filter((l) => l !== '' && !l.startsWith('--') && !l.includes('app_settings_key_enum'));
+    expect(rest).toEqual(['ALTER TABLE "episode_fix_runs" ADD COLUMN "seen_at" timestamp with time zone;']);
   });
 });

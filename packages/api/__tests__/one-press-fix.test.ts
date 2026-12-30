@@ -183,6 +183,68 @@ describe('fix.onePress*', () => {
     expect(await press()).toMatchObject({ outcome: 'started' });
   });
 
+  it('a member with the Helpdesk reads what happened and nothing technical, wherever they look; an admin reads it on the Fixes page', async () => {
+    const technical = {
+      reason: 'REASON-WHY: /data/tv/Some Show/S01E03.mkv scored 12.',
+      report: { title: 'Not fixed', body: 'REPORT-BODY: Some.Show.S01E03-GRP on SABnzbd, checked on S01E05.', ticket: 'Fix tried another copy of this episode, and it could not be used.', season: 1, episode: 3 },
+    };
+    const { runId } = await press();
+    expect(await claimEpisodeFixRun({ db: t.db, owner: 'test' })).toBe(runId);
+    await finishEpisodeFixRun({ db: t.db, runId: runId!, owner: 'test', state: 'not_fixed', ...technical });
+    const [ticket] = await t.db.select().from(schema.tickets);
+    const api = client(other);
+    await expect(api.fix.adminList({})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(api.fix.onePressNeeds()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const mine = client(viewer);
+    const read = JSON.stringify([
+      await api.communication.tickets.list({}),
+      await api.communication.tickets.detail({ ticketId: ticket!.id }),
+      await api.communication.feed({}),
+      await api.fix.onePressStatus({ mediaItemId: show }),
+      await api.ledger.detail({ id: show }),
+      await api.ledger.events({ mediaItemId: show }),
+      await mine.communication.tickets.detail({ ticketId: ticket!.id }),
+      await mine.fix.myFixes(),
+      await mine.fix.onePressStatus({ mediaItemId: show }),
+      await mine.ledger.detail({ id: show }),
+    ]);
+    expect(read).toContain('it could not be used');
+    expect(read).not.toMatch(/REASON-WHY|REPORT-BODY|\/data\/tv|SABnzbd|S01E05/);
+    if (runId) expect(JSON.stringify(await api.communication.tickets.detail({ ticketId: ticket!.id }))).not.toContain(runId);
+    const seen = JSON.stringify((await as(admin).adminList({})).items);
+    expect(seen).toContain('REASON-WHY');
+    expect(seen).toContain('REPORT-BODY');
+  });
+
+  it("the cause of a refused press is on the Fixes page, and not in its ticket", async () => {
+    s.showTags = [5];
+    expect(await press()).toMatchObject({ outcome: 'refused', why: 'cannot' });
+    const [ticket] = await t.db.select().from(schema.tickets);
+    expect(JSON.stringify(await client(other).communication.tickets.detail({ ticketId: ticket!.id }))).not.toMatch(/SABnzbd|\/data|download client/i);
+    expect(JSON.stringify((await as(admin).adminList({})).items)).toMatch(/SABnzbd|download client/i);
+  });
+
+  it('an admin reads what has to be on together, and the setting that a notice does not name', async () => {
+    const needs = () => as(admin).onePressNeeds();
+    process.env.SABNZBD_API_KEY = 'test';
+    expect(await needs()).toEqual({ engineOn: true, workerSeenAt: null, keys: { sabnzbd: true, sabnzbdFast: false }, settings: [] });
+    process.env.SABNZBD_FAST_API_KEY = 'test';
+    s.redownloadFailed = true;
+    await press();
+    await claimEpisodeFixRun({ db: t.db, owner: 'test' });
+    expect(await needs()).toMatchObject({ keys: { sabnzbd: true, sabnzbdFast: true }, settings: [{ everywhere: true, why: expect.stringMatching(/Redownload Failed/i) }] });
+    const [notice] = await t.db.select().from(schema.tickets);
+    expect(notice).toMatchObject({ title: 'Fix cannot work because of a setting', mediaItemId: null });
+    expect(`${notice!.title} ${notice!.body}`).not.toMatch(/Redownload|Sonarr/);
+    s.redownloadFailed = false;
+    await press();
+    await claimEpisodeFixRun({ db: t.db, owner: 'test' });
+    expect((await needs()).workerSeenAt).not.toBeNull();
+    s.down = true;
+    expect((await needs()).settings).toBeNull();
+    s.down = false;
+  });
+
   it('with the switch off nothing of it is there, and nothing in Sonarr is read', async () => {
     await setOnePressFix({ db: t.db, on: false, actorId: null });
     s.down = true;

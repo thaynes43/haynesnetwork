@@ -24,6 +24,8 @@ import {
   closeFixManually,
   createFixRequest,
   createRepairRequest,
+  endUntouchedEpisodeFixRun,
+  episodeFixWorkerSeenAt,
   expireStaleFixRequests,
   finishEpisodeFixRun,
   fixesFreedByRemoval,
@@ -530,7 +532,7 @@ describe('moving on', () => {
 });
 
 describe('ending', () => {
-  const report = { title: 'Fix failed: Some Show S01E03', body: 'What was tried.', season: 1, episode: 3 };
+  const report = { title: 'Fix failed: Some Show S01E03', body: 'What was tried.', ticket: 'In plain words.', season: 1, episode: 3 };
 
   it("saves a viewer's ticket with the end of the run, and adds a second failure to the open one", async () => {
     const one = await start({ requesterId: viewer });
@@ -539,14 +541,14 @@ describe('ending', () => {
     const { run, fix } = await readEpisodeFixRun({ db: t.db, runId: one.runId });
     const [row] = await t.db.select().from(tickets);
     expect(run).toMatchObject({ state: 'not_fixed', ticketId: row!.id, outcomeReason: 'No copy passed.', report: 'What was tried.', finishedAt: NOW, leaseOwner: null });
-    expect(row).toMatchObject({ authorUserId: viewer, targetChildId: 3, targetLabel: 'S01E03 · Three', status: 'open' });
+    expect(row).toMatchObject({ authorUserId: viewer, targetChildId: 3, targetLabel: 'S01E03 · Three', status: 'open', body: 'In plain words.' });
     expect(fix.status).toBe('failed');
 
     const two = await start({ requesterId: viewer, now: later(1000) });
     await claim();
-    await finishEpisodeFixRun({ ...own(two.runId, later(1000)), state: 'needs_staff', reason: 'Again.', report: { ...report, body: 'Second.' } });
+    await finishEpisodeFixRun({ ...own(two.runId, later(1000)), state: 'needs_staff', reason: 'Again.', report: { ...report, body: 'Second.', ticket: 'Plain again.' } });
     expect(await t.db.select().from(tickets)).toHaveLength(1);
-    expect((await t.db.select().from(ticketReplies)).map((r) => [r.body, r.authorUserId])).toEqual([['Second.', viewer]]);
+    expect((await t.db.select().from(ticketReplies)).map((r) => [r.body, r.authorUserId])).toEqual([['Plain again.', viewer]]);
   });
 
   it('names an open run to staff once, and its end lands in the same ticket', async () => {
@@ -557,9 +559,41 @@ describe('ending', () => {
     const [row] = await t.db.select().from(tickets);
     expect((await readEpisodeFixRun({ db: t.db, runId })).run).toMatchObject({ finishedAt: null, state: 'diagnosing', report: 'What was tried.', ticketId: row!.id });
     expect(await t.db.select().from(ticketReplies)).toHaveLength(0);
-    await finishEpisodeFixRun({ ...own(runId), state: 'not_fixed', reason: 'x', report: { ...report, body: 'The end.' } });
+    await finishEpisodeFixRun({ ...own(runId), state: 'not_fixed', reason: 'x', report: { ...report, body: 'The end.', ticket: 'Plain end.' } });
     expect(await t.db.select().from(tickets)).toHaveLength(1);
-    expect((await t.db.select().from(ticketReplies)).map((r) => r.body)).toEqual(['The end.']);
+    expect((await t.db.select().from(ticketReplies)).map((r) => r.body)).toEqual(['Plain end.']);
+  });
+
+  it('ends a run that no worker has begun, and no other one', async () => {
+    const end = (runId: string) => endUntouchedEpisodeFixRun({ db: t.db, runId, now: NOW, state: 'not_fixed', reason: 'Never began.', report, hasFile: true });
+    const one = await start({ requesterId: viewer });
+    await claim();
+    // A worker has it.
+    expect(await end(one.runId)).toBe(false);
+    expect(await requestEpisodeFixStop({ db: t.db, runId: one.runId, actorId: null, now: NOW })).toEqual({ state: 'diagnosing', alreadyAsked: false });
+    expect((await readEpisodeFixRun({ db: t.db, runId: one.runId })).run.finishedAt).toBeNull();
+    // It has let go of it, and nothing was tried or marked.
+    await releaseEpisodeFixLease(own(one.runId));
+    expect(await end(one.runId)).toBe(true);
+    expect((await readEpisodeFixRun({ db: t.db, runId: one.runId })).run).toMatchObject({ state: 'not_fixed', finishedAt: NOW, leaseOwner: null, ending: { state: 'not_fixed', hasFile: true } });
+    expect(await end(one.runId)).toBe(false);
+
+    const two = await start({ now: later(1000) });
+    expect(await requestEpisodeFixStop({ db: t.db, runId: two.runId, actorId: null, now: later(1000) })).toEqual({ state: 'stopped', alreadyAsked: false });
+    const { run, fix } = await readEpisodeFixRun({ db: t.db, runId: two.runId });
+    expect(run).toMatchObject({ state: 'stopped', report: null, ticketId: null });
+    expect(fix.status).toBe('closed_manually');
+  });
+
+  it('says when a worker last held any run: by its own note, and by the lease of an older image that writes none', async () => {
+    expect(await episodeFixWorkerSeenAt(t.db)).toBeNull();
+    const { runId } = await start();
+    expect(await episodeFixWorkerSeenAt(t.db)).toBeNull();
+    const at = later(3_600_000 * 24 * 365);
+    await claimEpisodeFixRun({ db: t.db, owner: 'w', now: at });
+    expect(await episodeFixWorkerSeenAt(t.db)).toEqual(at);
+    await t.db.update(episodeFixRuns).set({ seenAt: null }).where(eq(episodeFixRuns.id, runId));
+    expect(Math.abs((await episodeFixWorkerSeenAt(t.db))!.getTime() - Date.now())).toBeLessThan(60_000);
   });
 
   it('files no ticket for a run staff started, and keeps the report on the run', async () => {

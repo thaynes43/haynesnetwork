@@ -8,15 +8,17 @@
 // - an open run belongs to everyone who can see the episode, so its progress has no name in it.
 import type { SonarrQueueRecord } from '@hnet/arr';
 import { episodeFixRuns, fixRequests, mediaItems, ticketReplies, tickets, users, type DbClient, type EpisodeFixAttemptRow } from '@hnet/db';
-import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNotNull, isNull, or } from 'drizzle-orm';
+import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { getAppSetting, setAppSetting } from './app-settings';
 import type { ActionPhase, ActionProgress } from './action-progress';
 import type { ArrClientBundle } from './arr-clients';
 import { inTransaction, resolveDb } from './db-client';
 import { fixClientRefusalPasses, type FixClientAddress } from './episode-fix-client';
+import { consoleDomainLogger } from './domain-logger';
 import { EpisodeFixRefusedError, episodeFixEngineOn, episodeFixWaitsForSwitch, FIX_DOWNLOADS_PER_EPISODE, startEpisodeFix } from './episode-fix-engine';
 import { planEpisodeFix, type EpisodeFixPlan, type SeerrRequestReader } from './episode-fix-plan-read';
-import { EPISODE_FIX_BOUND_WINDOW_MS, readEpisodeFixRun, recentEpisodeFixAttempts, recordRefusedEpisodeFixRun, requestEpisodeFixStop, type EpisodeFixRunRecord } from './episode-fix-run';
+import { EPISODE_FIX_BOUND_WINDOW_MS, episodeFixWorkerSeenAt, readEpisodeFixRun, recentEpisodeFixAttempts, recordRefusedEpisodeFixRun, requestEpisodeFixStop, type EpisodeFixRunRecord } from './episode-fix-run';
+import { FIX_NOTICE_TITLE, fixNoticeTicket, fixRefusedTicket, type FixHurdle } from './episode-fix-ticket';
 import { FixAlreadyOpenError, FixRateLimitError, InvalidFixTransitionError, NotFoundError } from './errors';
 import { lockForNewRequest, mediaActionBudgetSpent } from './fix-requests';
 import { listMediaChildren } from './media-children';
@@ -28,6 +30,13 @@ import { addTicketReply, createTicket } from './tickets';
 export const ONE_PRESS_QUIET_MS = 10 * 60_000;
 /** Before that, a copy that is on its way by itself is named: the run waits for it and saves nothing meanwhile. */
 const ON_ITS_WAY_MS = 2 * 60_000;
+/**
+ * So long without any worker, and an open run says that it is not moving. A healthy job is never silent for that long, however long it
+ * works: every wait renews the lease of its run, which lasts 5 minutes (`EPISODE_FIX_LEASE_MS`), and the next job starts within 2 minutes of
+ * the last one's end, or within 5 more when the cluster is slow. That is 12 minutes at most, and the rest is for a node that is being moved.
+ * It is the job that is looked for and not this run: with four slow runs before it, a new one can rightly wait 3.5 hours for its first pass.
+ */
+export const ONE_PRESS_NO_WORKER_MS = 30 * 60_000;
 /** How long an ended run's answer stays with its episode. */
 export const ONE_PRESS_ENDED_SHOWN_MS = 24 * 60 * 60_000;
 
@@ -45,8 +54,8 @@ export function setOnePressFix(input: { db?: DbClient; on: boolean; actorId: str
 
 export const ONE_PRESS_PHASES = [
   'finding', 'on_its_way', 'their_turn', 'sound', 'subtitles', 'adding', 'looking', 'downloading', 'checking', 'another', 'swapping',
-  'stopping', 'finishing', 'slow', 'not_answering', 'paused',
-  'completed', 'not_fixed', 'cannot_fix', 'stopped', 'superseded', 'needs_staff',
+  'stopping', 'finishing', 'slow', 'not_answering', 'paused', 'no_worker',
+  'completed', 'not_fixed', 'cannot_fix', 'stopped', 'superseded', 'changed', 'needs_staff',
 ] as const;
 export type OnePressPhase = (typeof ONE_PRESS_PHASES)[number];
 
@@ -69,17 +78,19 @@ const WORDS: Record<OnePressPhase, { chip: string; text: string; as: ActionPhase
   slow: { chip: 'Still working', text: "This takes longer than usual. We're still on it.", as: 'queued' },
   not_answering: { chip: 'Waiting', text: "The library isn't answering right now. We'll finish this when it's back.", as: 'queued' },
   paused: { chip: 'On hold', text: 'This is on hold right now. It goes on by itself later.', as: 'queued' },
-  completed: { chip: 'Replaced', text: `Replaced. Play it to make sure. ${PRESS_AGAIN}`, as: 'completed' },
+  no_worker: { chip: 'Not moving', text: 'This is not moving right now. It goes on by itself once repairs run again.', as: 'queued' },
+  completed: { chip: 'Replaced', text: 'Replaced. Play it to make sure.', as: 'completed' },
   not_fixed: { chip: 'Not fixed', text: "We couldn't fix this one.", as: 'failed' },
   cannot_fix: { chip: 'Not fixed', text: "We can't fix episodes of this show by ourselves yet.", as: 'failed' },
   stopped: { chip: 'Stopped', text: 'Stopped. Nothing was changed.', as: 'nothing_found' },
   superseded: { chip: 'Newer copy', text: 'A newer copy arrived while we were working. Play it to make sure.', as: 'completed' },
+  changed: { chip: 'File changed', text: 'The file changed while we were working.', as: 'nothing_found' },
   needs_staff: { chip: 'Needs staff', text: 'This one needs a person to finish it.', as: 'failed' },
 };
 const COPY_IS_THERE = 'Your current copy is still there.';
 const TOLD_STAFF = "We've told the staff.";
 /** The phases whose sentence says that the current copy is there, for as long as that is certain. */
-const REASSURE: ReadonlySet<OnePressPhase> = new Set(['their_turn', 'on_its_way', 'slow', 'not_answering', 'paused', 'not_fixed', 'cannot_fix']);
+const REASSURE: ReadonlySet<OnePressPhase> = new Set(['their_turn', 'on_its_way', 'slow', 'not_answering', 'paused', 'no_worker', 'not_fixed', 'cannot_fix']);
 
 function sentence(phase: OnePressPhase, o: { copyIsThere: boolean; told: boolean }): string {
   const [first, ...rest] = WORDS[phase].text.split(/(?<=\.) /);
@@ -103,6 +114,8 @@ export interface OnePressRun {
   look: ActionPhase;
   chip: string;
   text: string;
+  /** Said after `text`, where Fix is there to be pressed again. */
+  again: string | null;
   /** Of the download, by what is still to come. Null: not downloading, or not known just now. */
   percent: number | null;
   open: boolean;
@@ -134,12 +147,15 @@ const STATE = { choosing: 'looking', grabbing: 'looking', downloading: 'download
 /** The states that end within minutes when all is well. The other two can rightly take hours. */
 const SOON_OVER: ReadonlySet<OnePressPhase> = new Set(['finding', 'sound', 'subtitles', 'adding', 'checking', 'another', 'swapping', 'stopping', 'finishing']);
 
-async function openPhase(rec: EpisodeFixRunRecord, o: { engineOn: boolean; behindAnother: boolean; queue: () => Promise<SonarrQueueRecord[] | null>; now: Date }): Promise<{ phase: OnePressPhase; percent: number | null }> {
+async function openPhase(rec: EpisodeFixRunRecord, o: { engineOn: boolean; behindAnother: boolean; workerSeenAt: Date | null; queue: () => Promise<SonarrQueueRecord[] | null>; now: Date }): Promise<{ phase: OnePressPhase; percent: number | null }> {
   const { run, current } = rec;
   const says = (phase: OnePressPhase) => ({ phase, percent: null });
   const quiet = o.now.getTime() - Math.max(run.updatedAt.getTime(), current?.updatedAt.getTime() ?? 0);
-  if (o.behindAnother) return says('their_turn');
-  if (!o.engineOn && episodeFixWaitsForSwitch(rec, o.now)) return says('paused');
+  const held = !o.engineOn && episodeFixWaitsForSwitch(rec, o.now);
+  if (!held && o.now.getTime() - Math.max(run.createdAt.getTime(), o.workerSeenAt?.getTime() ?? 0) >= ONE_PRESS_NO_WORKER_MS) return says('no_worker');
+  // A Stop that was asked for comes before whose turn it is.
+  if (o.behindAnother && run.stopRequestedAt === null && run.ending === null) return says('their_turn');
+  if (held) return says('paused');
 
   const remedy = run.state === 'remedy' ? REMEDY[String((run.diagnosis as { remedy?: unknown }).remedy)] : undefined;
   const at: OnePressPhase = run.ending
@@ -166,9 +182,13 @@ function percentOf(queue: readonly SonarrQueueRecord[] | null, downloadId: strin
   return Math.max(0, Math.min(99, Math.floor(((q.size - q.sizeleft) / q.size) * 100)));
 }
 
-/** An ended run's phase is its state, but for the show that could not be repaired at all. */
-const endPhase = (run: { state: string; diagnosis: unknown }): OnePressPhase =>
-  (run.diagnosis as { refused?: unknown }).refused === 'show' ? 'cannot_fix' : (run.state as OnePressPhase);
+/** An ended run's phase is its state, but for the show that could not be repaired at all, and a file that went away with no newer copy. */
+const endPhase = (run: Pick<EpisodeFixRunRecord['run'], 'state' | 'diagnosis' | 'ending'>): OnePressPhase =>
+  (run.diagnosis as { refused?: unknown }).refused === 'show'
+    ? 'cannot_fix'
+    : run.state === 'superseded' && run.ending?.hasFile !== true
+      ? 'changed'
+      : (run.state as OnePressPhase);
 
 async function describeRun(o: OnePressReader, rec: EpisodeFixRunRecord, engineOn: boolean, queue: () => Promise<SonarrQueueRecord[] | null>): Promise<OnePressRun> {
   const { run, fix, current } = rec;
@@ -183,7 +203,7 @@ async function describeRun(o: OnePressReader, rec: EpisodeFixRunRecord, engineOn
       .where(and(eq(episodeFixRuns.seriesId, run.seriesId), isNull(episodeFixRuns.finishedAt)))
       .orderBy(asc(episodeFixRuns.createdAt), asc(episodeFixRuns.id))
       .limit(1);
-    at = await openPhase(rec, { engineOn, behindAnother: before !== undefined && before.id !== run.id, queue, now });
+    at = await openPhase(rec, { engineOn, behindAnother: before !== undefined && before.id !== run.id, workerSeenAt: await episodeFixWorkerSeenAt(o.db), queue, now });
   } else {
     at = { phase: endPhase(run), percent: null };
   }
@@ -197,7 +217,8 @@ async function describeRun(o: OnePressReader, rec: EpisodeFixRunRecord, engineOn
     phase: at.phase,
     look: words.as,
     chip: words.chip,
-    text: sentence(at.phase, { copyIsThere: !open || !exchangeSent(current), told: !open && run.ticketId !== null }),
+    text: sentence(at.phase, { copyIsThere: open ? !exchangeSent(current) : run.ending?.hasFile === true, told: !open && run.ticketId !== null }),
+    again: at.phase === 'completed' ? PRESS_AGAIN : null,
     percent: at.percent,
     open,
     canStop: open && run.ending === null && run.stopRequestedAt === null && !exchangeSent(current) && isPerson(o, fix.requesterId),
@@ -209,14 +230,19 @@ async function describeRun(o: OnePressReader, rec: EpisodeFixRunRecord, engineOn
 /** The same answer in the words of ADR-028's live phase, for My Fixes and every other place that shows a Fix by its id. */
 export async function onePressFixProgress(o: OnePressReader & { fixRequestId: string }): Promise<ActionProgress | null> {
   const [row] = await resolveDb(o.db)
-    .select({ id: episodeFixRuns.id, seriesId: episodeFixRuns.seriesId, requesterId: fixRequests.requesterId })
+    .select({ id: episodeFixRuns.id, seriesId: episodeFixRuns.seriesId, mediaItemId: episodeFixRuns.mediaItemId, episodeIds: episodeFixRuns.episodeIds, requesterId: fixRequests.requesterId })
     .from(episodeFixRuns)
     .innerJoin(fixRequests, eq(fixRequests.id, episodeFixRuns.fixRequestId))
     .where(eq(episodeFixRuns.fixRequestId, o.fixRequestId));
   // A person's own Fix keeps its words when the switch goes off meanwhile. Staff's have them only with the switch on.
   if (!row || (row.requesterId === null && !(await onePressFixOn(o.db)))) return null;
-  const run = await describeRun(o, await readEpisodeFixRun({ db: o.db, runId: row.id }), await episodeFixEngineOn(o.db), queueOf(o.arr, row.seriesId));
-  return { phase: run.look, label: run.chip, message: run.text, retryAllowed: false, ...(run.percent !== null ? { progressPct: run.percent } : {}) };
+  const engineOn = await episodeFixEngineOn(o.db);
+  const run = await describeRun(o, await readEpisodeFixRun({ db: o.db, runId: row.id }), engineOn, queueOf(o.arr, row.seriesId));
+  const again =
+    run.again !== null && (await onePressFixOn(o.db)) && (await whyNotOffered(o, row.mediaItemId, engineOn)) === null && !(await onlyStaffCanHelp(resolveDb(o.db), row.seriesId, row.episodeIds, o.now ?? new Date()))
+      ? ` ${run.again}`
+      : '';
+  return { phase: run.look, label: run.chip, message: `${run.text}${again}`, retryAllowed: false, ...(run.percent !== null ? { progressPct: run.percent } : {}) };
 }
 
 /**
@@ -226,7 +252,7 @@ export async function onePressFixProgress(o: OnePressReader & { fixRequestId: st
 export async function onePressFixLabels(input: { db?: DbClient; fixRequestIds: readonly string[] }): Promise<Map<string, string>> {
   if (input.fixRequestIds.length === 0) return new Map();
   const rows = await resolveDb(input.db)
-    .select({ id: fixRequests.id, state: episodeFixRuns.state, diagnosis: episodeFixRuns.diagnosis, finishedAt: episodeFixRuns.finishedAt })
+    .select({ id: fixRequests.id, state: episodeFixRuns.state, diagnosis: episodeFixRuns.diagnosis, ending: episodeFixRuns.ending, finishedAt: episodeFixRuns.finishedAt })
     .from(episodeFixRuns)
     .innerJoin(fixRequests, eq(fixRequests.id, episodeFixRuns.fixRequestId))
     .where(and(inArray(fixRequests.id, [...input.fixRequestIds]), isNotNull(fixRequests.requesterId)));
@@ -269,6 +295,16 @@ async function showIsRefused(db: DbClient, mediaItemId: string): Promise<{ runId
   return last && isWithStaff(last.ticket) && (last.diagnosis as { refused?: unknown }).refused === 'show' ? { runId: last.runId } : null;
 }
 
+/** Why nobody, or not this person, is offered Fix on this show now. */
+async function whyNotOffered(o: OnePressReader, mediaItemId: string, engineOn: boolean): Promise<OnePressBlock | null> {
+  const db = resolveDb(o.db);
+  if (!engineOn) return 'off';
+  // Looked at only while staff have the notice, and then for as long as the setting is wrong: nobody has to close anything first.
+  if ((await openNotice(db)) !== null && (await fixSettings(o.arr).then((s) => s.some((x) => x.everywhere), () => true))) return 'off';
+  if ((await showIsRefused(db, mediaItemId)) !== null) return 'cannot';
+  return !o.userIsAdmin && (await mediaActionBudgetSpent({ db, requesterId: o.userId })) ? 'budget' : null;
+}
+
 export async function readOnePressStatus(o: OnePressReader & { mediaItemId: string }): Promise<OnePressStatus> {
   if (!(await onePressFixOn(o.db))) return OFF;
   const db = resolveDb(o.db);
@@ -304,29 +340,23 @@ export async function readOnePressStatus(o: OnePressReader & { mediaItemId: stri
     if (r.finishedAt === null || r.finishedAt >= since) runs.push(await describeRun({ ...o, now }, await readEpisodeFixRun({ db, runId: r.id }), engineOn, queue));
     if (r.finishedAt !== null && (await onlyStaffCanHelp(db, item.arrItemId, r.episodeIds, now))) for (const id of r.episodeIds) forStaff.add(id);
   }
-  const why: OnePressBlock | null = !engineOn
-    ? 'off'
-    : (await showIsRefused(db, o.mediaItemId)) !== null
-      ? 'cannot'
-      : !o.userIsAdmin && (await mediaActionBudgetSpent({ db, requesterId: o.userId }))
-        ? 'budget'
-        : null;
+  const why = await whyNotOffered(o, o.mediaItemId, engineOn);
   // Nobody is told to press what is not there.
-  const said = runs.map((r) => (why === null && !r.episodeIds.some((id) => forStaff.has(id)) ? r : { ...r, text: r.text.replace(` ${PRESS_AGAIN}`, '') }));
+  const said = runs.map((r) => (why === null && !r.episodeIds.some((id) => forStaff.has(id)) ? r : { ...r, again: null }));
   return { on: true, blocked: why === null ? null : { why, text: BLOCKED[why] }, forStaff: [...forStaff], runs: said };
 }
 
-/** The episode's last run needs a person who still has its ticket, or its downloads of 30 days are used up. */
+/** The episode's last run needs a person, or was refused for this episode alone, and staff still have its ticket; or its downloads of 30 days are used up. */
 async function onlyStaffCanHelp(db: DbClient, seriesId: number, episodeIds: readonly number[], now: Date): Promise<boolean> {
   const [last] = await db
-    .select({ state: episodeFixRuns.state, ticket: tickets.status })
+    .select({ state: episodeFixRuns.state, diagnosis: episodeFixRuns.diagnosis, ticket: tickets.status })
     .from(episodeFixRuns)
     .leftJoin(tickets, eq(tickets.id, episodeFixRuns.ticketId))
     .where(and(eq(episodeFixRuns.seriesId, seriesId), arrayOverlaps(episodeFixRuns.episodeIds, [...episodeIds])))
     .orderBy(desc(episodeFixRuns.createdAt), desc(episodeFixRuns.id))
     .limit(1);
   if (!last) return false;
-  if (last.state === 'needs_staff' && isWithStaff(last.ticket)) return true;
+  if ((last.state === 'needs_staff' || (last.diagnosis as { refused?: unknown }).refused === 'episode') && isWithStaff(last.ticket)) return true;
   return (await recentEpisodeFixAttempts({ db, seriesId, episodeIds, now })).downloads >= FIX_DOWNLOADS_PER_EPISODE;
 }
 
@@ -334,10 +364,12 @@ async function onlyStaffCanHelp(db: DbClient, seriesId: number, episodeIds: read
 // The press
 // ---------------------------------------------------------------------------------------------------------------------
 
-export type OnePressRefusal = OnePressBlock | 'busy' | 'no_file' | 'not_answering' | 'for_staff' | 'told_staff';
+export type OnePressRefusal = OnePressBlock | 'later' | 'busy' | 'no_file' | 'not_answering' | 'for_staff' | 'told_staff';
 const REFUSED: Record<OnePressRefusal, string> = {
   ...BLOCKED,
-  cannot: `${WORDS.cannot_fix.text} ${COPY_IS_THERE} The staff know.`,
+  // Also said without a look at the episode, so not a word about its copy.
+  cannot: BLOCKED.cannot,
+  later: `We can't fix this one right now. ${COPY_IS_THERE} Try again later.`,
   busy: 'Something else is working on this episode right now. Try again when it is done.',
   no_file: 'This episode has no copy yet, so there is nothing to fix. Force Search looks for one.',
   not_answering: "The library isn't answering right now. Nothing was started. Try again in a few minutes.",
@@ -363,22 +395,64 @@ export interface PressOnePressFixInput {
   now?: Date;
 }
 
-interface Hurdle {
+/** What stands in the way, and what a press does about it. Only `staff` is saved: a ticket, and Fix is not offered there meanwhile. */
+type InTheWay = { then: 'not_answering' | 'later' } | { then: 'setting'; why: string } | { then: 'staff'; about: 'show' | 'episode'; why: string; hurdle: FixHurdle };
+
+/** A setting of Sonarr's that Fix cannot work with. `everywhere`: for no show at all, and not only for some. */
+export interface FixSettingInTheWay {
   why: string;
-  staff: boolean;
-  about: 'show' | 'episode';
+  everywhere: boolean;
+}
+const SETTINGS = {
+  redownload: { why: 'Sonarr\'s own "Redownload Failed" is on. With it, a copy that is turned away would make Sonarr search for the spare episode.', everywhere: true },
+  mediaInfo: { why: 'Sonarr does not read media info, so a new copy could not be checked.', everywhere: true },
+  unmonitors: { why: 'Sonarr stops monitoring an episode whose file is deleted ("Unmonitor Deleted Episodes" is on), so a show whose spare episodes are all monitored cannot be fixed.', everywhere: false },
+} satisfies Record<string, FixSettingInTheWay>;
+
+/** The same settings, read by themselves. It throws when Sonarr does not answer. */
+export async function fixSettings(arr: Pick<ArrClientBundle, 'read'>): Promise<FixSettingInTheWay[]> {
+  const [management, downloads] = await Promise.all([arr.read.sonarr.getMediaManagement(), arr.read.sonarr.getDownloadClientConfig()]);
+  return [...(downloads.autoRedownloadFailed ? [SETTINGS.redownload] : []), ...(management.mediaInfoOn === false ? [SETTINGS.mediaInfo] : []), ...(management.unmonitorsDeleted === true ? [SETTINGS.unmonitors] : [])];
 }
 
 /**
- * What stands in the way of every episode of this show. `staff`: only a person can change it, so a ticket is due; otherwise
- * it passes by itself (an unread Seerr makes the rules for the spare episode stricter). The worker looks again before each download, so this only has to be right at the press.
+ * Null: nothing. The worker looks again before each download, so this only has to be right at the press. `seerrFailed`: the rules for the
+ * spare episode are stricter while Seerr is not read. `otherOpen`: another Fix of the show is at work, so what it uses is free again after it.
  */
-function inTheWayOf(plan: EpisodeFixPlan, seerrFailed: boolean): Hurdle | null {
-  if ('why' in plan.downloadClient) return { why: plan.downloadClient.why, staff: !fixClientRefusalPasses(plan.downloadClient), about: 'show' };
-  if (plan.settings.searchesAfterFailure) return { why: 'Sonarr\'s own "Redownload Failed" is on. With it, a copy that is turned away would make Sonarr search for the spare episode.', staff: true, about: 'show' };
-  if (plan.settings.mediaInfoOn === false) return { why: 'Sonarr does not read media info, so a new copy could not be checked.', staff: true, about: 'show' };
-  if (plan.place.kind === 'none') return { why: `This show has no spare episode where a new copy could be checked first. ${plan.place.why}`, staff: !seerrFailed, about: 'show' };
-  return null;
+function inTheWayOf(plan: EpisodeFixPlan, o: { seerrFailed: boolean; otherOpen: boolean }): InTheWay | null {
+  if (plan.settings.searchesAfterFailure) return { then: 'setting', why: SETTINGS.redownload.why };
+  if (plan.settings.mediaInfoOn === false) return { then: 'setting', why: SETTINGS.mediaInfo.why };
+  if ('why' in plan.downloadClient) return fixClientRefusalPasses(plan.downloadClient) ? { then: 'not_answering' } : { then: 'staff', about: 'show', why: plan.downloadClient.why, hurdle: 'downloads' };
+  if (plan.place.kind !== 'none') return null;
+  const { because, why } = plan.place;
+  // `show` too: the other one may have taken the spare episode between two of these reads. The worker decides when its turn comes.
+  if (o.otherOpen && (because === 'soon' || because === 'show')) return null;
+  if (because === 'soon' || because === 'later') return { then: 'later' };
+  if (because === 'setting') return { then: 'setting', why: SETTINGS.unmonitors.why };
+  if (o.seerrFailed && plan.sparesLeftOut.would_complete_season) return { then: 'not_answering' };
+  return because === 'file'
+    ? { then: 'staff', about: 'episode', why: `There is no place where a new copy of this file could be checked first: ${why}.`, hurdle: 'no_place_here' }
+    : { then: 'staff', about: 'show', why: `This show has no spare episode where a new copy could be checked first. ${why}`, hurdle: 'no_place' };
+}
+
+/** The ticket about a setting that staff still have. It is found by its title: it is about no show and no run. */
+async function openNotice(db: DbClient): Promise<string | null> {
+  const [row] = await db
+    .select({ id: tickets.id })
+    .from(tickets)
+    .where(and(eq(tickets.title, FIX_NOTICE_TITLE), isNull(tickets.mediaItemId), inArray(tickets.status, ['open', 'in_progress'])))
+    .limit(1);
+  return row?.id ?? null;
+}
+/** One notice for everybody, however many people press on however many shows. */
+async function tellOfASetting(input: PressOnePressFixInput, why: string): Promise<void> {
+  const told = await inTransaction(input.db, async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('one_press_fix'), hashtext('notice'))`);
+    if ((await openNotice(tx)) !== null) return false;
+    await createTicket({ db: tx, authorId: input.requesterId, title: FIX_NOTICE_TITLE, body: fixNoticeTicket(), category: 'other', now: input.now });
+    return true;
+  });
+  if (told) consoleDomainLogger.warn('[one-press-fix] a setting keeps Fix from working', { why });
 }
 
 /** Sonarr or its connection failed, and not something this app decided. */
@@ -423,7 +497,8 @@ export async function pressOnePressFix(input: PressOnePressFixInput): Promise<On
         }),
     };
     const plan = await planEpisodeFix({ db, arr: input.arr, seerr, mediaItemId: input.mediaItemId, episodeId: input.episodeId, clientAddresses: input.clientAddresses, search: false, now: input.now });
-    let stop = inTheWayOf(plan, seerrFailed);
+    const otherOpen = (await db.$count(episodeFixRuns, and(eq(episodeFixRuns.mediaItemId, input.mediaItemId), isNull(episodeFixRuns.finishedAt)))) > 0;
+    let stop = inTheWayOf(plan, { seerrFailed, otherOpen });
     if (stop === null) {
       try {
         const started = await startEpisodeFix({ db, arr: input.arr, mediaItemId: input.mediaItemId, episodeId: input.episodeId, clientAddresses: input.clientAddresses, requesterId: input.requesterId, requesterIsAdmin: input.requesterIsAdmin, seerrIssueId: input.seerrIssueId, now: input.now });
@@ -432,11 +507,15 @@ export async function pressOnePressFix(input: PressOnePressFixInput): Promise<On
         if (!(err instanceof EpisodeFixRefusedError)) throw err;
         // The switch can go off, and the file away, between the two looks.
         if (!(await episodeFixEngineOn(db))) return refuse('off');
-        stop = { why: err.message, staff: true, about: err.about };
+        stop = err.about === 'setting' ? { then: 'setting', why: err.message } : { then: 'staff', about: err.about, why: err.message, hurdle: err.about === 'show' ? 'show_setting' : 'file' };
       }
     }
-    if (!stop.staff) return refuse('not_answering');
-    const { why, about } = stop;
+    if (stop.then === 'setting') {
+      await tellOfASetting(input, stop.why);
+      return refuse('off');
+    }
+    if (stop.then !== 'staff') return refuse(stop.then);
+    const { why, about, hurdle } = stop;
     return await inTransaction(db, async (tx) => {
       await lockForNewRequest(tx, input);
       // Two people at once: the second one reads the first one's answer.
@@ -457,6 +536,7 @@ export async function pressOnePressFix(input: PressOnePressFixInput): Promise<On
         now: input.now,
         about,
         reason: `Nothing was downloaded. ${why}`,
+        hasFile: true,
         report: {
           title: `Fix needs a person: ${item.title} ${target.label}`,
           body: [
@@ -465,8 +545,10 @@ export async function pressOnePressFix(input: PressOnePressFixInput): Promise<On
             '',
             'What was read:',
             ...plan.diagnosis.evidence.map((e) => `- ${e.finding} (${e.proves})`),
-            ...(about === 'show' ? ['', 'While this ticket is open, Fix is not offered on this show. Close it once the cause is gone.'] : []),
+            '',
+            `While its ticket is open, Fix is not offered on ${about === 'show' ? 'this show' : 'this episode'}. Close the ticket once the cause is gone.`,
           ].join('\n'),
+          ticket: fixRefusedTicket({ about, hurdle }),
           season: target.seasonNumber!,
           episode: target.episodeNumber ?? 0,
         },

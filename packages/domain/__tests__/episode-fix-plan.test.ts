@@ -20,6 +20,7 @@ import {
   spareEpisodes,
   chooseStagingEpisodes,
   upsertMediaItemsBatch,
+  whyNoPlace,
   type ArrClientBundle,
   type CurrentFileIdentity,
   type FixDiagnosisInput,
@@ -450,6 +451,29 @@ describe('spare episodes', () => {
     // Read in part: what is known stays out, and so does any episode that would complete its season.
     const part = spareEpisodes([...show, episode(5, 2, 3), episode(6, 4, 1), episode(7, 4, 2)], { ...rules, awaitedSeasons: new Set([4]), seerrUnsure: true });
     expect(part.usable.map((e) => e.id)).toEqual([2, 5]);
+  });
+
+  it('knows a show without any from one whose spare is only taken, waits for something or does not fit the file', () => {
+    const because = (episodes: FixPlanEpisode[], over: Partial<Parameters<typeof spareEpisodes>[1]> = {}, count = 1) => {
+      const { usable, excluded } = spareEpisodes([full, ...episodes], { ...rules, awaitedSeasons: new Set(), ...over });
+      return whyNoPlace(usable, excluded, count);
+    };
+    const spare = episode(8, 2, 8);
+    // Another open Fix has its copy there. The other files of the show say nothing.
+    const taken = episode(8, 2, 8, { episodeFileId: 88 });
+    expect(because([taken], { heldEpisodeIds: new Set([8]) })).toBe('soon');
+    expect(because([taken])).toBe('show');
+    expect(because([spare], { queuedEpisodeIds: new Set([8]) })).toBe('soon');
+    expect(because([spare], { requestedEpisodeIds: new Set([8]) })).toBe('soon');
+    expect(because([episode(8, 2, 8, { airDateUtc: '2026-12-29T02:00:00Z' })])).toBe('later');
+    expect(because([spare], { awaitedSeasons: new Set([2]) })).toBe('later');
+    expect(because([spare], { unmonitoredOnly: true })).toBe('setting');
+    // Two in the way: free only when both are over, so it says the later of the two.
+    expect(because([spare, episode(9, 2, 9, { airDateUtc: '2026-12-29T02:00:00Z' })], { queuedEpisodeIds: new Set([8]) }, 2)).toBe('later');
+    // It is this file: two episodes and one spare, or a spare that has this file's name.
+    expect(because([spare], {}, 2)).toBe('file');
+    expect(because([spare], { namedEpisodeIds: new Set([8]) })).toBe('file');
+    expect(because([])).toBe('show');
   });
 
   it('needs one for each episode of the file, all in one season', () => {

@@ -341,6 +341,7 @@ export * from './episode-fix-marks';
 export * from './episode-fix-worker';
 export * from './episode-fix-plan';
 export * from './episode-fix-plan-read';
+export * from './episode-fix-ticket';
 export * from './one-press-fix';
 // ADR-114 / DESIGN-055 P4 decisions 26-34 (issue #928, owner ruling 2026-10-13) — the Watch Carry: every account's Plex
 // watch state carried onto the content it watched across a staff move, and the Plex ordering switch inside one.

@@ -229,7 +229,7 @@ export async function startEpisodeFixRun(input: StartEpisodeFixRunInput): Promis
  * one transaction, so the person reads the answer at once and the worker never sees it. `about` stays in `diagnosis.refused`.
  */
 export async function recordRefusedEpisodeFixRun(
-  input: StartEpisodeFixRunInput & { about: 'show' | 'episode'; reason: string; report: EpisodeFixReport; adminEmail?: string },
+  input: StartEpisodeFixRunInput & { about: 'show' | 'episode'; reason: string; report: EpisodeFixReport; hasFile: boolean; adminEmail?: string },
 ): Promise<{ runId: string; fixRequestId: string; joined: boolean }> {
   const now = input.now ?? new Date();
   return inTransaction(input.db, async (tx) => {
@@ -240,7 +240,7 @@ export async function recordRefusedEpisodeFixRun(
       .update(episodeFixRuns)
       .set({ leaseOwner: owner, leaseUntil: newLease(), diagnosis: { refused: input.about } })
       .where(eq(episodeFixRuns.id, started.runId));
-    await finishEpisodeFixRun({ db: tx, runId: started.runId, owner, now, state: 'not_fixed', reason: input.reason, report: input.report, adminEmail: input.adminEmail });
+    await finishEpisodeFixRun({ db: tx, runId: started.runId, owner, now, state: 'not_fixed', reason: input.reason, report: input.report, hasFile: input.hasFile, adminEmail: input.adminEmail });
     return started;
   });
 }
@@ -274,7 +274,28 @@ export async function listEpisodeFixRuns(input: { db?: DbClient; openOnly?: bool
     .limit(input.limit ?? 20);
 }
 
-/** Ask an open run to stop. The worker does it; once the exchange has started it finishes instead. */
+/**
+ * End a run that no worker has begun: no release, no mark, nobody holds it, so nothing of it can be anywhere. False: it is not one of those.
+ * The row is locked from the look to the end, and a worker that wants it waits for that lock and then finds the run ended.
+ */
+export async function endUntouchedEpisodeFixRun(input: Omit<Owned, 'owner'> & { state: 'stopped' | 'not_fixed' | 'superseded'; reason: string; report: EpisodeFixReport | null; hasFile?: boolean; adminEmail?: string }): Promise<boolean> {
+  return inTransaction(input.db, async (tx) => {
+    const [run] = await tx.select().from(episodeFixRuns).where(eq(episodeFixRuns.id, input.runId)).for('update');
+    if (!run) throw new NotFoundError(`Fix run ${input.runId} not found`);
+    const held = run.leaseUntil !== null && run.leaseUntil > (await databaseTime(tx));
+    if (run.finishedAt !== null || run.ending !== null || run.keepMark !== null || held) return false;
+    if ((await tx.$count(episodeFixAttempts, eq(episodeFixAttempts.runId, run.id))) > 0) return false;
+    const owner = `end:${run.id}`;
+    await tx.update(episodeFixRuns).set({ leaseOwner: owner, leaseUntil: newLease() }).where(eq(episodeFixRuns.id, run.id));
+    await finishEpisodeFixRun({ ...input, db: tx, owner });
+    return true;
+  });
+}
+
+/**
+ * Ask an open run to stop. One that no worker has begun ends here and now: it may wait for hours behind another Fix of its show. Any other is
+ * the worker's to stop; once the exchange has started it finishes instead.
+ */
 export async function requestEpisodeFixStop(input: { db?: DbClient; runId: string; actorId: string | null; now?: Date }): Promise<{ state: EpisodeFixState; alreadyAsked: boolean }> {
   const now = input.now ?? new Date();
   return inTransaction(input.db, async (tx) => {
@@ -284,7 +305,8 @@ export async function requestEpisodeFixStop(input: { db?: DbClient; runId: strin
     if (run.stopRequestedAt !== null) return { state: run.state, alreadyAsked: true };
     await tx.update(episodeFixRuns).set({ stopRequestedAt: now, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'stop_requested', now, { actorId: input.actorId, state: run.state });
-    return { state: run.state, alreadyAsked: false };
+    const ended = await endUntouchedEpisodeFixRun({ db: tx, runId: run.id, now, state: 'stopped', reason: 'Stopped by a person before it had begun.', report: null });
+    return { state: ended ? 'stopped' : run.state, alreadyAsked: false };
   });
 }
 
@@ -296,7 +318,7 @@ export async function requestEpisodeFixStop(input: { db?: DbClient; runId: strin
  * Take the next run to advance. Only the oldest open run of a series is ever active, so two runs never use one show's
  * spare episodes or commands at the same time. A run another worker owns is left alone, and so are the series behind it.
  */
-export async function claimEpisodeFixRun(input: { db?: DbClient; owner: string; except?: ReadonlySet<string> }): Promise<string | null> {
+export async function claimEpisodeFixRun(input: { db?: DbClient; owner: string; except?: ReadonlySet<string>; now?: Date }): Promise<string | null> {
   return inTransaction(input.db, async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('episode_fix_runs'), hashtext('claim'))`);
     const open = await tx
@@ -312,7 +334,7 @@ export async function claimEpisodeFixRun(input: { db?: DbClient; owner: string; 
       if (input.except?.has(run.id) || (run.leaseUntil !== null && run.leaseUntil > now)) continue;
       await tx
         .update(episodeFixRuns)
-        .set({ leaseOwner: input.owner, leaseUntil: newLease() })
+        .set({ leaseOwner: input.owner, leaseUntil: newLease(), seenAt: input.now ?? new Date() })
         .where(eq(episodeFixRuns.id, run.id));
       return run.id;
     }
@@ -323,7 +345,7 @@ export async function claimEpisodeFixRun(input: { db?: DbClient; owner: string; 
 export async function renewEpisodeFixLease(input: Owned): Promise<void> {
   await inTransaction(input.db, async (tx) => {
     const run = await owned(tx, input);
-    await tx.update(episodeFixRuns).set({ leaseUntil: newLease() }).where(eq(episodeFixRuns.id, run.id));
+    await tx.update(episodeFixRuns).set({ leaseUntil: newLease(), seenAt: input.now ?? new Date() }).where(eq(episodeFixRuns.id, run.id));
   });
 }
 
@@ -333,6 +355,17 @@ export async function releaseEpisodeFixLease(input: Owned): Promise<void> {
     .update(episodeFixRuns)
     .set({ leaseOwner: null, leaseUntil: null })
     .where(and(eq(episodeFixRuns.id, input.runId), eq(episodeFixRuns.leaseOwner, input.owner)));
+}
+
+/**
+ * When a worker last held any run, or null. A worker that is alive holds at least one of the open runs and renews it within
+ * `EPISODE_FIX_LEASE_MS`. The lease counts as well: the job of an older image writes no `seen_at`.
+ */
+export async function episodeFixWorkerSeenAt(db?: DbClient): Promise<Date | null> {
+  const [row] = await resolveDb(db)
+    .select({ at: sql<string | null>`(extract(epoch FROM max(greatest(${episodeFixRuns.seenAt}, ${episodeFixRuns.leaseUntil} - ${EPISODE_FIX_LEASE_MS / 1000} * interval '1 second'))) * 1000)::text` })
+    .from(episodeFixRuns);
+  return row?.at ? new Date(Number(row.at)) : null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -792,7 +825,10 @@ const FIX_STATUS: Record<EpisodeFixFinalState, FixStatus> = {
 /** What staff should read about a run. */
 export interface EpisodeFixReport {
   title: string;
+  /** For admins, with every name and path. It stays on the run and is shown on /admin/fixes. */
   body: string;
+  /** For the Helpdesk, which other members read too: what happened and what staff can do, and nothing of the above (episode-fix-ticket.ts). */
+  ticket: string;
   season: number;
   episode: number;
 }
@@ -819,14 +855,14 @@ async function fileTicket(tx: Transaction, run: EpisodeFixRunRow, fix: typeof fi
     .orderBy(asc(tickets.createdAt))
     .limit(1);
   if (open) {
-    await addTicketReply({ db: tx, ticketId: open.id, authorId, body: report.body, now });
+    await addTicketReply({ db: tx, ticketId: open.id, authorId, body: report.ticket, now });
     return open.id;
   }
   const ticket = await createTicket({
     db: tx,
     authorId,
     title: report.title,
-    body: report.body,
+    body: report.ticket,
     category: 'other',
     mediaItemId: run.mediaItemId,
     target: { kind: 'episode', childId: fix.targetArrChildId ?? run.leadEpisodeId, season: report.season, episode: report.episode, label: fix.targetLabel ?? '' },
@@ -864,6 +900,8 @@ export async function finishEpisodeFixRun(
     markKept?: { old: boolean; fresh: boolean };
     /** The run had begun to act and does not know where the old file is. */
     oldFileInDoubt?: boolean;
+    /** Did the episode have a file when a run without a new copy ended? Undefined: nobody could look. */
+    hasFile?: boolean;
     adminEmail?: string;
   },
 ): Promise<{ ticketId: string | null }> {
@@ -877,6 +915,11 @@ export async function finishEpisodeFixRun(
     if (!fix) throw new NotFoundError(`Fix request ${run.fixRequestId} not found`);
 
     const ticketId = input.report ? await fileTicket(tx, run, fix, input.report, now, input.adminEmail) : null;
+    const ending: EpisodeFixEnding = {
+      ...(run.ending ?? { state: input.state, reason: input.reason, tellStaff: input.report !== null, at: now.toISOString() }),
+      ...(input.oldFileInDoubt ? { oldFileInDoubt: true as const } : {}),
+      ...(input.hasFile === undefined ? {} : { hasFile: input.hasFile }),
+    };
 
     await tx
       .update(episodeFixAttempts)
@@ -884,7 +927,7 @@ export async function finishEpisodeFixRun(
       .where(and(eq(episodeFixAttempts.runId, run.id), isNull(episodeFixAttempts.outcome)));
     await tx
       .update(episodeFixRuns)
-      .set({ ...(run.keepMark ? { keepMark: withKept(withKept(run.keepMark, 'old', input.markKept?.old === true), 'fresh', input.markKept?.fresh === true) } : {}), ...(input.oldFileInDoubt ? { ending: { ...(run.ending ?? { state: input.state, reason: input.reason, tellStaff: true, at: now.toISOString() }), oldFileInDoubt: true as const } } : {}), state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseUntil: null })
+      .set({ ...(run.keepMark ? { keepMark: withKept(withKept(run.keepMark, 'old', input.markKept?.old === true), 'fresh', input.markKept?.fresh === true) } : {}), ...(input.oldFileInDoubt || input.hasFile !== undefined ? { ending } : {}), state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseUntil: null })
       .where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'ended', now, { from: run.state, to: input.state, reason: input.reason, ticketId, ...(input.oldFileInDoubt ? { oldFileInDoubt: true } : {}) });
     if ((OPEN_FIX_STATUSES as readonly string[]).includes(fix.status)) {

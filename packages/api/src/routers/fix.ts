@@ -24,6 +24,8 @@ import {
   computeRepairProgress,
   computeSearchProgress,
   episodeFixEngineOn,
+  episodeFixWorkerSeenAt,
+  fixSettings,
   fixClientAddressesFromEnv,
   grabFromReleaseList,
   openReleaseList,
@@ -167,6 +169,21 @@ export const fixRouter = router({
       onePressFix: await onePressFixOn(ctx.db),
       episodeFixEngineOn: await episodeFixEngineOn(ctx.db),
       servers,
+    };
+  }),
+
+  /**
+   * DESIGN-055 D-16 step 3 — everything one-press Fix needs beside its switch, as it is now, and a setting of Sonarr's that is in its way by
+   * name (what the Helpdesk's notice leaves out). The keys are this pod's: a press reads the download clients here, the schedule in its own.
+   */
+  onePressNeeds: adminProcedure.query(async ({ ctx }) => {
+    const seen = await episodeFixWorkerSeenAt(ctx.db);
+    return {
+      engineOn: await episodeFixEngineOn(ctx.db),
+      workerSeenAt: seen === null ? null : iso(seen),
+      keys: { sabnzbd: Boolean(process.env.SABNZBD_API_KEY?.trim()), sabnzbdFast: Boolean(process.env.SABNZBD_FAST_API_KEY?.trim()) },
+      /** Null: Sonarr did not answer. */
+      settings: await fixSettings(resolveArrBundle(ctx)).catch(() => null),
     };
   }),
 

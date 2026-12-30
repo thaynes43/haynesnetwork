@@ -9,6 +9,7 @@ import {
   buildArrClientBundle,
   computeFixProgress,
   createFixRequest,
+  fixSettings,
   ingestWebhookNotification,
   listEpisodeFixRunsLeftForAPerson,
   ONE_PRESS_PHASES,
@@ -32,6 +33,7 @@ import {
   type SeerrRequestReader,
 } from '../src/index';
 import { bootMigratedDb, createUser, type TestDb } from './helpers';
+import { FIX_NOTICE_TITLE } from '../src/episode-fix-ticket';
 import { StubSonarr, type Content, type Release } from './stub-sonarr';
 
 const E = 103;
@@ -110,6 +112,7 @@ const deps = (o: Partial<EpisodeFixEngineDeps> = {}): EpisodeFixEngineDeps => ({
   db: t.db,
   arr: arr(),
   downloadClients: clients,
+  seerr,
   owner: 'worker',
   lookAgainMs: 2 ** 31 - 1,
   now: () => new Date(clock),
@@ -158,6 +161,9 @@ async function toEnd(runId: string) {
 }
 const allRuns = () => t.db.select().from(episodeFixRuns);
 const allTickets = () => t.db.select().from(tickets);
+/** What nobody may read in a ticket: the Helpdesk is open to other members. */
+const NOT_IN_A_TICKET = /sonarr|sabnzbd|spare|staging|release|queue|indexer|download client|quality profile|\/tv|\.mkv|bytes|Some\.Show|WEB-DL|S01E05|[0-9a-f]{8}-[0-9a-f]{4}/i;
+const ticketWords = async () => [...(await allTickets()).flatMap((x) => [x.title, x.body]), ...(await t.db.select().from(ticketReplies)).map((x) => x.body)];
 /** What no viewer may read. */
 const FORBIDDEN = /sonarr|sabnzbd|spare|staging|release|queue|import|Some\.Show|WEB-DL|S01E05|indexer/i;
 
@@ -273,7 +279,11 @@ describe('refused at once, with nothing downloaded', () => {
     expect(s.sent).toEqual([]);
     const [ticket] = await allTickets();
     expect(ticket).toMatchObject({ authorUserId: viewer, status: 'open', targetKind: 'episode', targetChildId: E, title: 'Fix needs a person: Some Show S01E03 · The Third Story' });
-    expect(ticket!.body).toContain('no spare episode');
+    expect(ticket!.body).toBe(
+      'Someone pressed Fix on this episode, and Fix cannot repair this show by itself. Fix checks a new copy before it replaces the old one, and this show has no room for that. Nothing was downloaded or changed.\n\nSomeone has to look for a better copy, or clear what is in the way. The details are on the Fixes page for admins.\n\nWhile this ticket is open, Fix is not offered on this show. Close it once the cause is gone.',
+    );
+    // The technical reason and what was read are the run's, for /admin/fixes.
+    expect((await read(r.runId!)).run).toMatchObject({ report: expect.stringContaining('no spare episode') as string, outcomeReason: expect.stringContaining('no spare episode') as string });
     expect((await read(r.runId!)).fix.status).toBe('failed');
     // The ticket is all there is to do: no alert asks for a person as well (D-16 decision 15).
     expect(await listEpisodeFixRunsLeftForAPerson(t.db)).toEqual([]);
@@ -297,8 +307,10 @@ describe('refused at once, with nothing downloaded', () => {
     clients = [s.first];
     const refused = await press();
     expect(refused).toMatchObject({ outcome: 'refused', why: 'cannot' });
-    expect(await allTickets()).toMatchObject([{ status: 'open', body: expect.stringContaining('"SABnzbd-Fast"') as string }]);
     const [ticket] = await allTickets();
+    expect((await read(refused.runId!)).run.report).toContain('"SABnzbd-Fast"');
+    expect(ticket!.body).toContain("The app cannot follow this show's downloads");
+    expect(ticket!.body).not.toMatch(NOT_IN_A_TICKET);
     expect(ticket!.body).toContain('While this ticket is open, Fix is not offered on this show. Close it once the cause is gone.');
 
     // The key is there. Nobody has looked at the ticket yet, so the show stays as it is.
@@ -338,14 +350,127 @@ describe('refused at once, with nothing downloaded', () => {
     expect(await t.db.select().from(ticketReplies)).toEqual([]);
   });
 
-  it('a show whose downloads this app cannot look into, and Redownload Failed, are the same for the viewer', async () => {
+  it('a show whose downloads this app cannot look into', async () => {
     s.clients[0]!.implementation = 'NZBGet';
     expect(await press()).toMatchObject({ outcome: 'refused', why: 'cannot' });
-    await t.db.delete(episodeFixRuns);
-    await t.db.delete(tickets);
-    s.clients[0]!.implementation = 'Sabnzbd';
+  });
+});
+
+describe('a spare episode that is there, and not just now', () => {
+  for (const state of ['diagnosing', 'downloading', 'checking', 'exchanging', 'cleaning']) {
+    it(`another Fix of the show has the only one, ${state}: the second Fix starts, waits its turn, and is done after it`, async () => {
+      show([5]);
+      s.releases = [release(1), release(2), { ...release(3), guid: 'g101', title: 'Some.Show.S01E01.The.First.Story.1080p.WEB-DL-NEW', content: content('NEWONE', 2_500_000, '24:30') }];
+      const first = await started();
+      await until(first, state);
+      clock += 1_000;
+      const second = await started({ episodeId: 101, requesterId: other });
+      expect(await shown(other, 101)).toMatchObject({ runId: second, phase: 'their_turn' });
+      expect((await status()).blocked).toBeNull();
+      expect((await toEnd(first)).run.state).toBe('completed');
+      const { run } = await toEnd(second);
+      expect(run.outcomeReason).not.toContain('spare');
+      expect(run.state).toBe('completed');
+      expect(s.holds(101)).toBe('NEWONE');
+      expect(await allTickets()).toEqual([]);
+    });
+  }
+
+  it('the last Fix has just ended and its download is still listed for it: the next one waits for that, and not for ever', async () => {
+    show([5]);
+    const first = await started();
+    clock += 1_000;
+    const second = await started({ episodeId: 101, requesterId: other });
+    await stopOnePressFix({ db: t.db, runId: first, userId: viewer, now: new Date(clock) });
+    s.grab('Some.Show.S01E05.1080p.WEB-DL-LEFT', content('LEFT', 5_000_000, '25:00'), [P], 'left');
+    await pass({ maxSteps: 3 });
+    expect((await read(second)).run).toMatchObject({ state: 'diagnosing', finishedAt: null, ending: null });
+    clock += 31 * MIN;
+    await pass({ maxSteps: 3 });
+    expect((await read(second)).run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('no spare episode') as string });
+  });
+
+  it('someone else downloads the only one, or it airs about now: try again later, nothing saved and no ticket', async () => {
+    const later = async () => {
+      const r = await press();
+      expect(r).toEqual({ outcome: 'refused', why: 'later', runId: null, text: "We can't fix this one right now. Your current copy is still there. Try again later." });
+      expect(await allRuns()).toEqual([]);
+      expect(await t.db.select().from(fixRequests)).toEqual([]);
+      expect(await allTickets()).toEqual([]);
+      expect((await status()).blocked).toBeNull();
+    };
+    show([5]);
+    s.grab('Some.Show.S01E05.1080p.WEB-DL-X', content('X', 5_000_000, '25:00'), [P], 'x1');
+    await later();
+    show([5]);
+    (s.ep(P) as { airDateUtc?: string }).airDateUtc = new Date(clock + 60 * MIN).toISOString();
+    await later();
+    // Someone waits for its season in Seerr.
+    show([5]);
+    const waiting = { getRequests: async () => ({ pageInfo: { pages: 1, pageSize: 100, results: 1, page: 1 }, results: [{ id: 1, type: 'tv', status: 2, media: { tvdbId: 1, mediaType: 'tv', status: 3 }, seasons: [{ seasonNumber: 1 }] }] }) as never };
+    const r = await press({ seerr: waiting });
+    expect(r).toMatchObject({ outcome: 'refused', why: 'later' });
+    // A repair of the only one.
+    show([5]);
+    await createFixRequest({ db: t.db, mediaItemId, requesterId: other, scope: 'episode', targetArrChildId: P, episodeSeasons: new Map([[P, 1]]), reason: 'other', reasonText: 'x' });
+    expect(await press()).toMatchObject({ outcome: 'refused', why: 'later' });
+    expect(await allTickets()).toEqual([]);
+  });
+
+  it('a file of two episodes that the spare ones do not fit: about that file, and the rest of the show is not touched', async () => {
+    s = new StubSonarr({ 1: [1, 3, 4, 5, 7].map((n) => ({ n, title: `Story ${n}`, ...(n === 1 ? { content: content('ONE', 1_100_000, '21:01') } : {}) })) });
+    s.now = () => new Date(clock);
+    s.releases = [release(1)];
+    clients = [s.client];
+    s.put([103, 104], content('OLD', 1_300_000, '46:00'));
+    const r = await press();
+    expect(r).toMatchObject({ outcome: 'refused', why: 'told_staff' });
+    expect(await status()).toMatchObject({ blocked: null, forStaff: [103, 104], runs: [{ phase: 'not_fixed', text: "We couldn't fix this one. Your current copy is still there. We've told the staff." }] });
+    const [ticket] = await allTickets();
+    expect(ticket!.body).toContain('there is no room for that with this episode');
+    expect(ticket!.body).toContain('Fix is not offered on this episode');
+    // Pressed again it is with staff, and that is one ticket.
+    expect(await press({ episodeId: 104 })).toMatchObject({ outcome: 'refused', why: 'for_staff' });
+    expect(await allRuns()).toHaveLength(1);
+    clock += MIN;
+    expect(await press({ episodeId: 101, requesterId: other })).toMatchObject({ outcome: 'started' });
+    await transitionTicket({ db: t.db, ticketId: ticket!.id, actorId: other, toStatus: 'complete', now: new Date(clock) });
+    expect((await status()).forStaff).toEqual([]);
+  });
+});
+
+describe("a setting of Sonarr's that keeps Fix from working", () => {
+  it('is "not available right now" for everybody on every show, with one notice to staff, and ends by itself', async () => {
     s.redownloadFailed = true;
-    expect(await press()).toMatchObject({ outcome: 'refused', why: 'cannot' });
+    const off = { outcome: 'refused', why: 'off', runId: null, text: "Fix isn't available right now. Try again later." };
+    const answers = await Promise.all([press(), press({ episodeId: 101, requesterId: other }), press({ episodeId: 102 })]);
+    expect(answers).toEqual([off, off, off]);
+    expect(await press({ requesterId: other })).toEqual(off);
+    expect(await allRuns()).toEqual([]);
+    expect(await t.db.select().from(fixRequests)).toEqual([]);
+    const [notice, ...more] = await allTickets();
+    expect(more).toEqual([]);
+    expect(notice).toMatchObject({ title: FIX_NOTICE_TITLE, mediaItemId: null, status: 'open' });
+    expect((await ticketWords()).join(' ')).not.toMatch(NOT_IN_A_TICKET);
+    expect(await fixSettings(arr())).toMatchObject([{ why: expect.stringContaining('Redownload Failed') as string, everywhere: true }]);
+    expect((await status(other)).blocked).toMatchObject({ why: 'off' });
+
+    // Changed back: Fix is there again, whether anybody closed the notice or not.
+    s.redownloadFailed = false;
+    expect((await status(other)).blocked).toBeNull();
+    expect(await fixSettings(arr())).toEqual([]);
+    expect(await press()).toMatchObject({ outcome: 'started' });
+    expect(await allTickets()).toHaveLength(1);
+  });
+
+  it('media info that is off, and a notice that staff closed too early', async () => {
+    s.mediaInfoOn = false;
+    expect(await press()).toMatchObject({ why: 'off' });
+    await transitionTicket({ db: t.db, ticketId: (await allTickets())[0]!.id, actorId: other, toStatus: 'complete', now: new Date(clock) });
+    // Nobody looks at the setting on every page, so Fix is there until the next press says it again.
+    expect((await status()).blocked).toBeNull();
+    expect(await press()).toMatchObject({ why: 'off' });
+    expect((await allTickets()).map((x) => x.status).sort()).toEqual(['complete', 'open']);
   });
 });
 
@@ -374,10 +499,10 @@ describe('while it works', () => {
       await listen();
     }
     expect(heard).toEqual(['finding', 'downloading', 'checking', 'swapping', 'completed']);
-    expect(await shown()).toMatchObject({ open: false, text: "Replaced. Play it to make sure. If it still isn't right, press Fix again and we'll try a different copy." });
+    expect(await shown()).toMatchObject({ open: false, text: 'Replaced. Play it to make sure.', again: "If it still isn't right, press Fix again and we'll try a different copy." });
     // Where Fix is not offered, nobody is told to press it.
     await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
-    expect(await shown()).toMatchObject({ open: false, text: 'Replaced. Play it to make sure.' });
+    expect(await shown()).toMatchObject({ open: false, text: 'Replaced. Play it to make sure.', again: null });
     await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
   });
 
@@ -412,7 +537,7 @@ describe('while it works', () => {
     await started({ requesterId: other });
     expect(await shown()).toMatchObject({ phase: 'their_turn', text: 'Another episode of this show is being fixed first. Your current copy is still there. This one comes after it.' });
     await stopOnePressFix({ db: t.db, runId: first, userId: viewer });
-    await toEnd(first);
+    expect((await read(first)).run.state).toBe('stopped');
     expect((await shown()).phase).not.toBe('their_turn');
   });
 
@@ -438,7 +563,9 @@ describe('while it works', () => {
     const progress = () => computeFixProgress({ db: t.db, arr: arr(), fixRequestId: fix.id, requesterId: viewer, requesterIsAdmin: false, asOf: new Date(clock) });
     expect(await progress()).toMatchObject({ phase: 'downloading', label: 'Downloading', message: 'Downloading a new copy.', retryAllowed: false });
     await toEnd(runId);
-    expect(await progress()).toMatchObject({ phase: 'completed', label: 'Replaced' });
+    expect(await progress()).toMatchObject({ phase: 'completed', label: 'Replaced', message: "Replaced. Play it to make sure. If it still isn't right, press Fix again and we'll try a different copy." });
+    await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+    expect(await progress()).toMatchObject({ message: 'Replaced. Play it to make sure.' });
   });
 });
 
@@ -449,10 +576,17 @@ describe('Stop', () => {
       await until(runId, state);
       expect((await shown()).canStop).toBe(true);
       await stopOnePressFix({ db: t.db, runId, userId: viewer, now: new Date(clock) });
-      expect(await shown()).toMatchObject({ phase: 'stopping', canStop: false });
-      // Pressed twice, it is still one Stop.
-      await stopOnePressFix({ db: t.db, runId, userId: viewer, now: new Date(clock) });
-      expect((await toEnd(runId)).run).toMatchObject({ state: 'stopped', ticketId: null });
+      if (state === 'diagnosing' || state === 'choosing') {
+        // Nothing had begun, so it is over at once.
+        expect((await read(runId)).run.finishedAt).not.toBeNull();
+        expect(s.sent).toEqual([]);
+      } else {
+        expect(await shown()).toMatchObject({ phase: 'stopping', canStop: false });
+        // Pressed twice, it is still one Stop.
+        await stopOnePressFix({ db: t.db, runId, userId: viewer, now: new Date(clock) });
+        await toEnd(runId);
+      }
+      expect((await read(runId)).run).toMatchObject({ state: 'stopped', ticketId: null });
       expect(s.holds(E)).toBe('OLD');
       expect(s.holds(P)).toBeNull();
       expect(await shown()).toMatchObject({ phase: 'stopped', text: 'Stopped. Nothing was changed.' });
@@ -479,12 +613,156 @@ describe('Stop', () => {
     await setOnePressFix({ db: t.db, on: false, actorId: null });
     expect(await openOnePressRunOf({ db: t.db, fixRequestId: fix.id })).toBe(runId);
     await stopOnePressFix({ db: t.db, runId, userId: viewer, now: new Date(clock) });
-    expect((await toEnd(runId)).run.state).toBe('stopped');
+    expect((await read(runId)).run.state).toBe('stopped');
     expect(await openOnePressRunOf({ db: t.db, fixRequestId: fix.id })).toBeNull();
   });
 });
 
+describe('a run that waits behind another one of its show', () => {
+  /** The first one has exchanged its files, so with the engine off it stands still for as long as nobody turns it on. */
+  const two = async () => {
+    const first = await started();
+    clock += 1_000;
+    const second = await started({ episodeId: 101, requesterId: other });
+    await until(first, 'cleaning');
+    return { first, second };
+  };
+
+  for (const on of [true, false]) {
+    it(`is over with its Stop, with the engine ${on ? 'on' : 'off'}`, async () => {
+      const { first, second } = await two();
+      await setEpisodeFixEngine({ db: t.db, on, actorId: null });
+      await stopOnePressFix({ db: t.db, runId: second, userId: other, now: new Date(clock) });
+      const { run, fix } = await read(second);
+      expect(run).toMatchObject({ state: 'stopped', finishedAt: new Date(clock), ticketId: null });
+      expect(fix.status).toBe('closed_manually');
+      expect(await shown(other, 101)).toMatchObject({ phase: 'stopped', open: false });
+      expect((await read(first)).run.finishedAt).toBeNull();
+    });
+
+    it(`ends after its 24 hours, with the engine ${on ? 'on' : 'off'}, and says what is known of the file`, async () => {
+      const { first, second } = await two();
+      // The first one cannot go on: Sonarr has an import that never ends, or nobody turns the engine on.
+      if (on) await t.db.update(episodeFixRuns).set({ leaseOwner: 'elsewhere', leaseUntil: new Date(Date.now() + 48 * 60 * MIN) }).where(eq(episodeFixRuns.id, first));
+      else await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+      clock += 23 * 60 * MIN;
+      await advanceEpisodeFixRuns(deps());
+      expect((await read(second)).run.finishedAt).toBeNull();
+      clock += 2 * 60 * MIN;
+      await advanceEpisodeFixRuns(deps());
+      expect((await read(second)).run).toMatchObject({ state: 'not_fixed', ending: { hasFile: true }, outcomeReason: expect.stringContaining('never began') as string });
+      expect((await read(first)).run.finishedAt).toBeNull();
+      expect(await shown(other, 101)).toMatchObject({ phase: 'not_fixed', text: "We couldn't fix this one. Your current copy is still there. We've told the staff." });
+      expect((await allTickets()).filter((x) => x.targetChildId === 101)).toMatchObject([{ body: expect.stringContaining('This Fix never began') as string }]);
+      expect((await ticketWords()).join(' ')).not.toMatch(NOT_IN_A_TICKET);
+    });
+  }
+
+  it('says that it stops, and not whose turn it is, when a worker has it', async () => {
+    const first = await started();
+    clock += 1_000;
+    const second = await started({ episodeId: 101, requesterId: other });
+    await t.db.update(episodeFixRuns).set({ leaseOwner: 'worker', leaseUntil: new Date(Date.now() + 5 * MIN) }).where(eq(episodeFixRuns.id, second));
+    await stopOnePressFix({ db: t.db, runId: second, userId: other, now: new Date(clock) });
+    expect(await shown(other, 101)).toMatchObject({ phase: 'stopping', canStop: false });
+    // The worker is gone: the next start of the job ends it, whatever the first one does.
+    await t.db.update(episodeFixRuns).set({ leaseOwner: null, leaseUntil: null }).where(eq(episodeFixRuns.id, second));
+    await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
+    expect((await read(second)).run.state).toBe('stopped');
+    expect((await read(first)).run.finishedAt).toBeNull();
+  });
+});
+
+describe('nobody works on it', () => {
+  it('says so after half an hour without any worker, and not while one is at work on another show', async () => {
+    const runId = await started();
+    clock += 29 * MIN;
+    expect((await shown()).phase).toBe('slow');
+    clock += MIN;
+    expect(await shown()).toMatchObject({ runId, phase: 'no_worker', canStop: true, text: 'This is not moving right now. Your current copy is still there. It goes on by itself once repairs run again.' });
+    // A worker that has held any run just now is alive, however long this one waits for its first pass.
+    await t.db.update(episodeFixRuns).set({ seenAt: new Date(clock - 4 * MIN) });
+    expect((await shown()).phase).toBe('slow');
+    await pass({ maxSteps: 1 });
+    clock += 27 * MIN;
+    expect((await shown()).phase).not.toBe('no_worker');
+    clock += 3 * MIN;
+    expect((await shown()).phase).toBe('no_worker');
+  });
+
+  it('says nothing about the copy once the exchange was sent, and a Stop that nobody carries out is not "Stopping" for ever', async () => {
+    const runId = await started();
+    await until(runId, 'exchanging');
+    await stopOnePressFix({ db: t.db, runId, userId: viewer, now: new Date(clock) });
+    expect((await shown()).phase).toBe('stopping');
+    clock += 40 * MIN;
+    expect((await shown()).phase).toBe('no_worker');
+    show([5, 6]);
+    for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests]) await t.db.delete(table);
+    const next = await started();
+    await until(next, 'exchanging');
+    await pass({ maxSteps: 1 });
+    clock += 40 * MIN;
+    expect(await shown()).toMatchObject({ phase: 'no_worker', text: 'This is not moving right now. It goes on by itself once repairs run again.' });
+  });
+
+  it('is on hold, and nothing else, while the engine is off', async () => {
+    const runId = await started();
+    await until(runId, 'downloading');
+    await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+    clock += 5 * 60 * MIN;
+    expect((await shown()).phase).toBe('paused');
+  });
+});
+
 describe('the end', () => {
+  it('a file that went away meanwhile: no newer copy is claimed, and none that is still there', async () => {
+    const runId = await started();
+    await until(runId, 'downloading');
+    s.disk.delete(s.onDisk('OLD')[0]!);
+    s.ep(E).episodeFileId = 0;
+    const { run } = await toEnd(runId);
+    expect(run).toMatchObject({ state: 'superseded', ending: { hasFile: false } });
+    const r = await shown();
+    expect(r).toMatchObject({ phase: 'changed', chip: 'File changed', look: 'nothing_found' });
+    expect(r.text).toMatch(/^The file changed while we were working\.( We've told the staff\.)?$/);
+    expect((await ticketWords()).join(' ')).not.toMatch(NOT_IN_A_TICKET);
+  });
+
+  it('a newer file: that one is named, and a run that an older image ended claims neither', async () => {
+    const runId = await started();
+    s.put([E], content('THEIRS', 3_000_000, '25:00'));
+    expect((await toEnd(runId)).run).toMatchObject({ state: 'superseded', ending: { hasFile: true } });
+    expect(await shown()).toMatchObject({ phase: 'superseded', text: 'A newer copy arrived while we were working. Play it to make sure.' });
+    const ending = (await read(runId)).run.ending!;
+    await t.db.update(episodeFixRuns).set({ ending: { state: ending.state, reason: ending.reason, tellStaff: ending.tellStaff, at: ending.at } });
+    expect((await shown()).phase).toBe('changed');
+    await t.db.update(episodeFixRuns).set({ state: 'not_fixed' });
+    expect((await shown()).text).toBe("We couldn't fix this one.");
+  });
+
+  it('the ticket of three wrong copies has plain words, and the names are in the report', async () => {
+    s.releases = [wrong(1), wrong(2), wrong(3)];
+    const { run } = await toEnd(await started());
+    const [ticket] = await allTickets();
+    expect(ticket).toMatchObject({ title: 'Fix needs a person: Some Show S01E03 · The Third Story' });
+    expect(ticket!.body).toBe('Fix tried 3 other copies of this episode, and none of them could be used. The current copy is still there. Someone has to look for a better copy, or clear what was in the way. The details are on the Fixes page for admins.');
+    expect(run.report).toContain('Some.Show.S01E03');
+    expect(run.report).toContain(run.id);
+  });
+
+  it('the ticket of a run that is past its end has plain words too', async () => {
+    const runId = await started();
+    await until(runId, 'cleaning');
+    await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+    clock += 27 * 60 * MIN;
+    await pass();
+    expect((await read(runId)).run).toMatchObject({ finishedAt: null, report: expect.stringContaining('/tv') as string });
+    const words = (await ticketWords()).join(' ');
+    expect(words).toContain('Please change nothing about this episode until then.');
+    expect(words).not.toMatch(NOT_IN_A_TICKET);
+  });
+
   it('not fixed: the old copy is there, one ticket, and a second failure adds to it', async () => {
     s.releases = [];
     const { run } = await toEnd(await started());
