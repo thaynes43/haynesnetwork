@@ -2,9 +2,8 @@
 // Sonarr being down is a run that waits, and an error of our own fails the job. The engine's rules are tested in
 // @hnet/domain (episode-fix-engine.test.ts).
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { eq } from 'drizzle-orm';
-import { episodeFixRuns, syncRuns } from '@hnet/db';
-import { buildArrClientBundle, readEpisodeFixRun, closeEpisodeFixRun, requestEpisodeFixStop, setEpisodeFixEngine, startEpisodeFixRun, upsertMediaItemsBatch } from '@hnet/domain';
+import { syncRuns } from '@hnet/db';
+import { buildArrClientBundle, claimEpisodeFixRun, finishEpisodeFixRun, readEpisodeFixRun, closeEpisodeFixRun, requestEpisodeFixStop, setEpisodeFixEngine, startEpisodeFixRun, upsertMediaItemsBatch } from '@hnet/domain';
 import { createConsoleLogger } from '../src/logger';
 import { runSync } from '../src/orchestrator';
 import { formatFixRun } from '../src/scripts/repair-guide';
@@ -130,9 +129,13 @@ it('warns about a run that is still open an hour after its end, on every pass, a
 
 it('writes a line that an alert can match, one JSON object with plain fields, and none once staff have closed the run', async () => {
   const mediaItemId = (await t.db.query.mediaItems.findMany()).find((m) => m.arrItemId === 78)!.id;
-  await t.db.update(episodeFixRuns).set({ finishedAt: new Date(), state: 'stopped' });
+  // Every run that is still open here ends as if nothing was wrong; the new one ends half way.
+  const end = async (state: 'stopped' | 'needs_staff') => {
+    for (let id = await claimEpisodeFixRun({ db: t.db, owner: 'test' }); id; id = await claimEpisodeFixRun({ db: t.db, owner: 'test' })) await finishEpisodeFixRun({ db: t.db, runId: id, owner: 'test', state, reason: 'as the test says', report: null });
+  };
+  await end('stopped');
   const { runId: half } = await startEpisodeFixRun({ db: t.db, mediaItemId, requesterId: null, seriesId: 79, seasonNumber: 1, episodeId: 5, episodeIds: [5], oldFile: { id: 50, path: '/tv/c.mkv', size: 1000 }, label: 'S01E05 · Five' });
-  await t.db.update(episodeFixRuns).set({ finishedAt: new Date(), state: 'needs_staff', outcomeReason: 'half way' }).where(eq(episodeFixRuns.id, half));
+  await end('needs_staff');
   await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
   const text = async () => {
     const lines: string[] = [];
