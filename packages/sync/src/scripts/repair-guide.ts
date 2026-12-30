@@ -1083,7 +1083,7 @@ export function openFixRunsCheck(
       `DO NOT CHANGE THE IMAGE: ${runs.length} Fix ${runs.length === 1 ? 'run is' : 'runs are'} open.`,
       'An older image does not know that a run holds a download, and can import it over the current file. It does not take a mark off either.',
       ...runs.flatMap((r) => [`${r.id}  ${r.createdAt.toISOString()}  ${r.state}`, ...(keepMarkLine(r) ? [`  ${keepMarkLine(r)}`] : [])]),
-      'End each one first (fix-stop, then the episode-fix mode until fix-show says that it has ended), and run this check again.',
+      'End each one first, with the engine on (fix-stop, then the episode-fix mode until fix-show says that it has ended), and run this check again.',
       ...kept,
     ],
   };
@@ -1105,7 +1105,7 @@ export function runningRelease(): string | null {
 /** What `fix-close` would end, before it writes (exported for the test). */
 export function formatFixClose(run: Pick<EpisodeFixRunRow, 'oldPath' | 'keepMark'>, closes: readonly EpisodeFixLeftover[], apply: boolean): string[] {
   if (closes.length === 0) return ['Nothing of this run needs a person. Nothing was changed.'];
-  const what = { old_file: 'a file of this run was not where it belongs, or nobody could look', needs_staff: 'the run stopped half way', mark_left: 'a file still has its mark' };
+  const what = { old_file: 'a file of this run may be lost', needs_staff: 'the run stopped half way', mark_left: 'a file still has its mark' };
   return [
     `This ends the alert for: ${closes.map((c) => `${c} (${what[c]})`).join(', ')}.`,
     `The old file: ${run.oldPath ?? 'not known'}`,
@@ -1208,7 +1208,7 @@ export function formatFixRun({ run, attempts, fix, current }: EpisodeFixRunRecor
   const marked = keepMarkLine(run);
   if (marked) lines.push(marked);
   const toLookAt = leftForAPerson(run).filter((l) => l !== 'mark_left');
-  if (toLookAt.length > 0) lines.push(`NEEDS A PERSON: ${toLookAt.includes('old_file') ? 'a file of this run was not where it belongs, or nobody could look' : 'the run stopped half way'}. Look at both files, put right what is wrong, then: fix-close --run ${run.id}`);
+  if (toLookAt.length > 0) lines.push(`NEEDS A PERSON: ${toLookAt.includes('old_file') ? 'a file of this run may be lost' : 'the run stopped half way'}. Look at both files, put right what is wrong, then: fix-close --run ${run.id}`);
   if (run.ending?.closedAt) lines.push(`Staff closed it at ${run.ending.closedAt}.`);
   for (const c of run.keepMark?.calls ?? []) lines.push(`   ${c.at}  ${c.kind}: ${!c.result ? 'sent, no answer yet' : c.result.on === false || c.result.off === false ? 'did not stay' : 'done'}`);
   if (run.stagingEpisodeIds.length > 0) lines.push(`Spare episode(s): ${run.stagingEpisodeIds.join(', ')}`);

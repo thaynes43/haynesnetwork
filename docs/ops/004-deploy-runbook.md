@@ -148,9 +148,11 @@ engine stays on. Any other change that restarts these pods needs none either.
 **The exception is a release whose notes say "one-press Fix: switch off first".** An image that exists can be installed by Renovate or by
 anyone. So the engine goes off **before the release PR of that version is merged**, that is, before its image exists:
 
-1. `settings --fix-engine off`, then `fix-open` without `--to` until it ends with 0. A run that is open has to end first (OPS-020 section 1, step 2).
-2. Merge the release PR, and roll out as below.
-3. Turn the engine on again when no job and no pod of the older image is left.
+1. Start no new run, and **leave the engine on** until `fix-open` (without `--to`) ends with 3: no run is open. With the engine off a run that has exchanged
+   its files never ends, so the wait would have no end.
+2. `settings --fix-engine off`, then `fix-open` once more. It has to end with 0. With 2 a run was started in between: turn the engine on again and go back to step 1.
+3. Merge the release PR, and roll out as below.
+4. Turn the engine on again when no job and no pod of the older image is left.
 
 Whoever writes such a change puts that line into the PR and into the release PR. A release PR that carries it is not merged with the engine on.
 
