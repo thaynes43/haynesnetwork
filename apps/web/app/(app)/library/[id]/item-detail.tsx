@@ -1201,7 +1201,8 @@ export function ItemDetail({
                   {fix.searchOutcome?.label ?? FIX_STATUS_LABELS[fix.status] ?? fix.status}
                 </span>
                 <span className="fix-list__what">
-                  {fix.targetLabel ?? 'Whole item'} — {FIX_REASON_LABELS[fix.reason] ?? fix.reason}
+                  {fix.targetLabel ?? 'Whole item'}
+                  {fix.reason === 'auto' ? '' : ` — ${FIX_REASON_LABELS[fix.reason] ?? fix.reason}`}
                   {fix.reasonText ? `: ${fix.reasonText}` : ''}
                 </span>
                 <span className="muted fix-list__when">

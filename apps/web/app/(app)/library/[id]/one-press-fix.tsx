@@ -15,6 +15,8 @@ import { actionPhaseTone } from '@/lib/media';
 import { ONE_PRESS_POLL_MS, rowNotes, type OnePressResult, type OnePressRun, type OnePressStatus } from '@/lib/one-press-fix';
 import { Modal } from '@/components/modal';
 
+const DOUBLE_PRESS_MS = 500;
+
 /** The episode whose Fix is on show. `lead`: said above the progress when it is not the row that was pressed. */
 export interface OnePressTarget {
   episodeId: number;
@@ -79,6 +81,7 @@ export function useOnePressFix(o: { mediaItemId: string; enabled: boolean; onCha
 
   /** One per opening: an answer to an earlier press does not land in the dialog of the next one. */
   const visit = useRef(0);
+  const pressedAt = useRef(0);
   const start = trpc.fix.onePressStart.useMutation({
     onMutate: () => visit.current,
     onSuccess: async (result, _sent, sentIn) => {
@@ -88,6 +91,18 @@ export function useOnePressFix(o: { mediaItemId: string; enabled: boolean; onCha
     },
   });
   const run = answer?.runId ? (status?.runs.find((r) => r.runId === answer.runId) ?? null) : null;
+
+  // The browser takes a double press for a double click on the dialog's text, and marks it.
+  useEffect(() => {
+    if (open === null) return;
+    const unmark = () => window.getSelection()?.removeAllRanges();
+    window.addEventListener('dblclick', unmark);
+    const over = setTimeout(() => window.removeEventListener('dblclick', unmark), DOUBLE_PRESS_MS);
+    return () => {
+      clearTimeout(over);
+      window.removeEventListener('dblclick', unmark);
+    };
+  }, [open]);
 
   return {
     status,
@@ -101,6 +116,7 @@ export function useOnePressFix(o: { mediaItemId: string; enabled: boolean; onCha
     failed: start.error,
     press: (target) => {
       visit.current += 1;
+      pressedAt.current = performance.now();
       setAnswer(null);
       setOpen(target);
       start.mutate({ mediaItemId, episodeId: target.episodeId, ...(target.seerrIssueId !== null ? { seerrIssueId: target.seerrIssueId } : {}) });
@@ -112,23 +128,13 @@ export function useOnePressFix(o: { mediaItemId: string; enabled: boolean; onCha
       setOpen(target);
     },
     close: () => {
+      // The second click of a double press lands beside the dialog that the first one brought.
+      if (performance.now() - pressedAt.current < DOUBLE_PRESS_MS) return;
       setOpen(null);
       // Read to the end: the row has its buttons back.
       if (run && !run.open) setQuiet((q) => new Set([...q, run.runId]));
     },
   };
-}
-
-function Chip({ run }: { run: OnePressRun }) {
-  return (
-    <PhaseChip
-      phase={run.phase}
-      label={run.chip}
-      tone={actionPhaseTone(run.look)}
-      progressPct={run.percent ?? undefined}
-      pulse={run.open}
-    />
-  );
 }
 
 /** The row's slot while an episode's Fix is at work, or has just ended: how it stands, and the way back to its dialog. */
@@ -138,7 +144,7 @@ export function OnePressChip({ run, label, onOpen }: { run: OnePressRun; label: 
       className="action-slot--episode"
       live={
         <button type="button" className="fix-chip" data-testid="fix-chip" aria-label={`Fix on ${label}: ${run.chip}. Show how it goes.`} onClick={onOpen}>
-          <Chip run={run} />
+          <PhaseChip phase={run.phase} label={run.chip} tone={actionPhaseTone(run.look)} progressPct={run.percent ?? undefined} pulse={run.open} />
           <span className="fix-chip__more">Show</span>
         </button>
       }
@@ -191,12 +197,9 @@ export function OnePressFixDialog({
           <strong>{target.label}</strong>
         </p>
         {target.lead ? <p className="one-press__lead">{target.lead}</p> : null}
-        {fix.answer?.outcome === 'joined' && run?.open ? (
-          <p className="one-press__lead">This episode is already being fixed. Here is how it goes.</p>
-        ) : null}
         <div className="action-progress one-press__progress">
           <div className="action-progress__head">
-            {run ? <Chip run={run} /> : <PhaseChip phase="starting" label={refused || failed ? 'Not started' : 'Starting'} tone={tone} pulse={!refused && !failed} />}
+            {run ? <PhaseChip phase={run.phase} label={run.chip} tone={tone} pulse={run.open} /> : <PhaseChip phase="starting" label={refused || failed ? 'Not started' : 'Starting'} tone={tone} pulse={!refused && !failed} />}
           </div>
           <ProgressMeter
             pct={run?.open ? (run.percent ?? undefined) : run ? (run.phase === 'completed' || run.phase === 'superseded' ? 100 : 0) : refused || failed ? 0 : undefined}
@@ -223,7 +226,8 @@ export function OnePressFixDialog({
           </div>
         </div>
         <p className={`muted one-press__close${run?.open ? '' : ' one-press__close--over'}`} aria-hidden={run?.open ? undefined : true}>
-          You can close this. It goes on by itself, and the episode in the list shows how it stands.
+          {fix.answer?.outcome === 'joined' ? 'This episode was already being fixed, so nothing was started twice. ' : ''}
+          You can close this. It goes on by itself, and the list shows how it stands.
         </p>
         <div className="form-actions">
           <button type="button" className="btn primary" onClick={close}>

@@ -26,7 +26,9 @@ export function MediaActionMenu({ items, about, testId }: MediaActionMenuProps) 
 
   useEffect(() => {
     if (!open) return;
-    listRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    listRef.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+    // The menu of a row at the bottom of the screen is brought into view.
+    listRef.current?.scrollIntoView?.({ block: 'nearest' });
     const onPointerDown = (e: PointerEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     };

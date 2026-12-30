@@ -93,7 +93,8 @@ export function MyFixesPanel() {
             </td>
             <td data-label="Target">{fix.targetLabel ?? '—'}</td>
             <td data-label="Reason">
-              {FIX_REASON_LABELS[fix.reason] ?? fix.reason}
+              {/* A one-press Fix (ADR-130) asks for none. */}
+              {fix.reason === 'auto' ? '—' : (FIX_REASON_LABELS[fix.reason] ?? fix.reason)}
               {fix.reasonText ? <span className="muted"> — {fix.reasonText}</span> : null}
             </td>
             <td data-label="Status" className="status-col">

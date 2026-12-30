@@ -654,6 +654,8 @@ describe('the settings and the kill switch (DESIGN-055 D-01)', () => {
         language_search: false,
       },
       knownIssueServers: ['haynesops'],
+      // ADR-130 (DESIGN-055 D-16 step 3): the one-press Fix, untouched by this write, ships off.
+      onePressFix: false,
     });
     const audit = await tdb.db
       .select({ detail: schema.permissionAudit.detail })

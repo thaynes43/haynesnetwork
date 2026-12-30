@@ -207,7 +207,21 @@ describe('action-anatomy ESLint guard — sanctioned + non-action forms pass', (
 describe('action-anatomy guard mirrors the @hnet/ui registry (parity lock)', () => {
   it('the guard label MIRROR equals the ACTIVE-fire registry labels (every verb but consume and notOnDisk)', () => {
     const activeLabels = (
-      ['fix', 'forceSearch', 'retryImport', 'importDownload', 'checkImportDownload', 'moveFile', 'pickRelease', 'grabRelease'] as const
+      [
+        'fix',
+        'forceSearch',
+        'retryImport',
+        'importDownload',
+        'checkImportDownload',
+        'moveFile',
+        'pickRelease',
+        'grabRelease',
+        'playbackHelp',
+        'audioLanguage',
+        'findSubtitles',
+        'moveEpisode',
+        'reportProblem',
+      ] as const
     ).map(
       (t) => MEDIA_ACTIONS[t].label,
     );

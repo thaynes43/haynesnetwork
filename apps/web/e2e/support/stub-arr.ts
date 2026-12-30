@@ -106,7 +106,7 @@ function isOnePressShows(url: URL): boolean {
   if (path === '/series/77') return true;
   const episode = Number(url.searchParams.get('episodeId'));
   if (episode > 100 && episode < 200) return true;
-  return /^\/(downloadclient|health|config\/(downloadclient|mediamanagement)|system\/task)$/.test(path);
+  return /^\/(downloadclient|health|config\/(downloadclient|mediamanagement)|system\/task|qualityprofile\/1|indexer\/\d+)$/.test(path);
 }
 
 /**
@@ -1483,6 +1483,10 @@ export async function startStubArr(): Promise<StubArrServer> {
         seerrIssuesOverride = Array.isArray(parsed.issues) ? parsed.issues : null;
         res.writeHead(204);
         return res.end();
+      }
+      // Seerr's list of requests: none. A one-press Fix looks there for who is waiting for the episode it checks a copy on.
+      if (method === 'GET' && path === '/request') {
+        return json(res, 200, { pageInfo: { pages: 1, pageSize: Number(query.take ?? 100), results: 0, page: 1 }, results: [] });
       }
       // ADR-111 / DESIGN-055 D-10 — Seerr's issue reads (the mirror's sync, the webhook's and the link's fresh read).
       if (method === 'GET' && (path === '/issue' || path === '/issue/count' || /^\/issue\/\d+$/.test(path))) {

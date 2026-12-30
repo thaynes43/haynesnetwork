@@ -1249,6 +1249,7 @@ export function RepairGuide({
             fromEpisodeId={remapKind === 'single' ? effectiveTarget.childId : undefined}
             targetLabel={effectiveTarget.label}
             initialToEpisodeId={remapStart && remapBack === firstStep ? (initialRemap?.toEpisodeId ?? null) : null}
+            alone={named !== null}
             onBack={named ? close : () => go(remapStart && remapBack === 'remap' ? 'reason' : remapBack)}
             onClose={close}
             onChanged={onSubmitted}

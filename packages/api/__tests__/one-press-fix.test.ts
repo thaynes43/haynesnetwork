@@ -1,10 +1,9 @@
 // ADR-130 / DESIGN-055 D-16 step 3 (OpenProject #1615) — the one-press Fix over tRPC: who may see, press, stop and report,
 // the audited switch, what "Close" means on an open run, and that all of it is absent while the switch is off. The rules of
 // the run itself are proven in packages/domain/__tests__/one-press-fix.test.ts.
-import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as schema from '@hnet/db/schema';
-import { buildArrClientBundle, setEpisodeFixEngine, setOnePressFix, syncPlexMatches, upsertPlexLibraries } from '@hnet/domain';
+import { buildArrClientBundle, setEpisodeFixEngine, setOnePressFix, setRoleLibraries, syncPlexMatches, upsertPlexLibraries } from '@hnet/domain';
 import { StubSonarr } from '../../domain/__tests__/stub-sonarr';
 import { bootMigratedDb, caller, createUser, makeCtx, seedMediaItem, sessionUser, type TestDb } from './helpers';
 
@@ -23,14 +22,32 @@ beforeAll(async () => {
   t = await bootMigratedDb();
   show = (await seedMediaItem(t.db, 'sonarr', { title: 'Some Show', arrItemId: 77, tvdbId: 1 })).id;
   movie = (await seedMediaItem(t.db, 'radarr', { title: 'Some Movie' })).id;
-  // A show that is only in a Plex library these people have no share of.
   secret = (await seedMediaItem(t.db, 'sonarr', { title: 'Hidden Show', arrItemId: 78, tvdbId: 2 })).id;
   viewer = await createUser(t.db);
   other = await createUser(t.db);
   admin = await createUser(t.db, { admin: true });
-  await upsertPlexLibraries({ db: t.db, slug: 'haynesops', libraries: [{ sectionKey: 'hidden', name: 'Hidden', mediaType: 'show' }] });
-  const [library] = await t.db.select().from(schema.plexLibraries).where(eq(schema.plexLibraries.sectionKey, 'hidden'));
-  await syncPlexMatches({ db: t.db, scopedLibraryIds: [library!.id], matches: [{ mediaItemId: secret, plexLibraryId: library!.id, ratingKey: '1', matchedVia: 'tvdb' }] });
+  // Their role has the two libraries of the first show and the movie, and not the one of the hidden show.
+  await upsertPlexLibraries({
+    db: t.db,
+    slug: 'haynesops',
+    libraries: [
+      { sectionKey: 'shows', name: 'Shows', mediaType: 'show' },
+      { sectionKey: 'hidden', name: 'Hidden', mediaType: 'show' },
+      { sectionKey: 'movies', name: 'Movies', mediaType: 'movie' },
+    ],
+  });
+  const libraries = await t.db.select().from(schema.plexLibraries);
+  const library = (key: string) => libraries.find((l) => l.sectionKey === key)!.id;
+  await syncPlexMatches({
+    db: t.db,
+    scopedLibraryIds: libraries.map((l) => l.id),
+    matches: [
+      { mediaItemId: show, plexLibraryId: library('shows'), ratingKey: '1', matchedVia: 'tvdb' },
+      { mediaItemId: secret, plexLibraryId: library('hidden'), ratingKey: '2', matchedVia: 'tvdb' },
+      { mediaItemId: movie, plexLibraryId: library('movies'), ratingKey: '3', matchedVia: 'tmdb' },
+    ],
+  });
+  await setRoleLibraries({ db: t.db, roleId: viewer.roleId, libraryIds: [library('shows'), library('movies')], actorId: null });
 }, 240_000);
 afterAll(async () => {
   process.env = env;

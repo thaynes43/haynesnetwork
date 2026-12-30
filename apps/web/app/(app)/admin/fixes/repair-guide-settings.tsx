@@ -3,7 +3,7 @@
 // ADR-109 / DESIGN-055 D-01, D-04, D-06, D-07, D-08, D-09 (PLAN-077 P1, P2, P4, P5, P6) — the Repair Guide's settings on /admin/fixes: the per-remedy kill
 // switch (`repair_guide_remedies`) and the Known-Issue Servers (T-314). One form, one Save, audited
 // (`update_app_setting`). Every remedy ships off; staff turn each on after its live check. With every remedy off, Fix
-// opens today's dialog. Reflow-safe (hard rule 9): the save-status slot is reserved, toggles only change their own box.
+// opens today's dialog. `one_press_fix` (ADR-130) is saved here too. Reflow-safe (hard rule 9): the save-status slot is reserved, toggles only change their own box.
 import { useState } from 'react';
 import { trpc } from '@/lib/trpc-client';
 import { describeMutationError } from '@/lib/app-error';
@@ -78,15 +78,18 @@ export function RepairGuideSettings() {
   const settings = trpc.fix.guideSettings.useQuery();
   // Unsaved edits; null means "show what is stored".
   const [draftRemedies, setRemedies] = useState<Record<Remedy, boolean> | null>(null);
+  const [draftOnePress, setOnePress] = useState<boolean | null>(null);
   const [draftServers, setServers] = useState<ReadonlySet<string> | null>(null);
   const [status, setStatus] = useState<string>('');
   const remedies = draftRemedies ?? settings.data?.remedies ?? null;
+  const onePress = draftOnePress ?? settings.data?.onePressFix ?? false;
   const servers = draftServers ?? new Set(settings.data?.knownIssueServers ?? []);
 
   const save = trpc.fix.setGuideSettings.useMutation({
     onSuccess: () => {
       setRemedies(null);
       setServers(null);
+      setOnePress(null);
       setStatus('Saved.');
       void utils.fix.guideConfig.invalidate();
       void utils.fix.guideSettings.invalidate();
@@ -116,7 +119,7 @@ export function RepairGuideSettings() {
         onSubmit={(e) => {
           e.preventDefault();
           setStatus('');
-          save.mutate({ remedies, knownIssueServers: [...servers] });
+          save.mutate({ remedies, knownIssueServers: [...servers], onePressFix: onePress });
         }}
       >
         <ul className="check-list">
@@ -136,6 +139,26 @@ export function RepairGuideSettings() {
             </li>
           ))}
         </ul>
+        {/* ADR-130 / DESIGN-055 D-16 step 3. */}
+        <fieldset className="field">
+          <legend>Fix on an episode</legend>
+          <label className="check-row repair-guide-settings__row">
+            <input type="checkbox" checked={onePress} onChange={(e) => setOnePress(e.target.checked)} />
+            <span>
+              <strong>Fix an episode with one press</strong>
+              <span className="muted repair-guide-settings__hint">
+                Fix on an episode that has a file asks nothing. The app finds out what is wrong, gets another copy, checks
+                it and swaps it in, and saves a ticket when it can&rsquo;t. What Fix used to ask is in the row&rsquo;s
+                &ldquo;More&rdquo; menu. Movies, seasons and missing episodes keep the Fix they have.
+              </span>
+              <span className="muted repair-guide-settings__hint">
+                {settings.data?.episodeFixEngineOn
+                  ? 'The repair engine itself is on.'
+                  : 'The repair engine itself is off, so for now Fix only says that it is not available.'}
+              </span>
+            </span>
+          </label>
+        </fieldset>
         <fieldset className="field">
           <legend>Servers with a known playback problem</legend>
           <p className="muted repair-guide-settings__hint">

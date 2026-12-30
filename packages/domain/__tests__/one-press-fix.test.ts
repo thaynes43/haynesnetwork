@@ -328,6 +328,10 @@ describe('while it works', () => {
     }
     expect(heard).toEqual(['finding', 'downloading', 'checking', 'swapping', 'completed']);
     expect(await shown()).toMatchObject({ open: false, text: "Replaced. Play it to make sure. If it still isn't right, press Fix again and we'll try a different copy." });
+    // Where Fix is not offered, nobody is told to press it.
+    await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+    expect(await shown()).toMatchObject({ open: false, text: 'Replaced. Play it to make sure.' });
+    await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
   });
 
   it('gives no percentage it does not know, and says so only after ten minutes when the library is silent', async () => {

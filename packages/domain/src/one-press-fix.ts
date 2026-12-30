@@ -49,6 +49,7 @@ export const ONE_PRESS_PHASES = [
 ] as const;
 export type OnePressPhase = (typeof ONE_PRESS_PHASES)[number];
 
+const PRESS_AGAIN = "If it still isn't right, press Fix again and we'll try a different copy.";
 /** `chip`: a few words for the episode's row. `as`: the chip's look, one of ADR-028's phases. */
 const WORDS: Record<OnePressPhase, { chip: string; text: string; as: ActionPhase }> = {
   finding: { chip: 'Checking', text: "Finding out what's wrong.", as: 'checking' },
@@ -67,7 +68,7 @@ const WORDS: Record<OnePressPhase, { chip: string; text: string; as: ActionPhase
   slow: { chip: 'Still working', text: "This takes longer than usual. We're still on it.", as: 'queued' },
   not_answering: { chip: 'Waiting', text: "The library isn't answering right now. We'll finish this when it's back.", as: 'queued' },
   paused: { chip: 'On hold', text: 'This is on hold right now. It goes on by itself later.', as: 'queued' },
-  completed: { chip: 'Replaced', text: "Replaced. Play it to make sure. If it still isn't right, press Fix again and we'll try a different copy.", as: 'completed' },
+  completed: { chip: 'Replaced', text: `Replaced. Play it to make sure. ${PRESS_AGAIN}`, as: 'completed' },
   not_fixed: { chip: 'Not fixed', text: "We couldn't fix this one.", as: 'failed' },
   cannot_fix: { chip: 'Not fixed', text: "We can't fix episodes of this show by ourselves yet.", as: 'failed' },
   stopped: { chip: 'Stopped', text: 'Stopped. Nothing was changed.', as: 'nothing_found' },
@@ -281,7 +282,9 @@ export async function readOnePressStatus(o: OnePressReader & { mediaItemId: stri
       : !o.userIsAdmin && (await mediaActionBudgetSpent({ db, requesterId: o.userId }))
         ? 'budget'
         : null;
-  return { on: true, blocked: why === null ? null : { why, text: BLOCKED[why] }, forStaff: [...forStaff], runs };
+  // Nobody is told to press what is not there.
+  const said = runs.map((r) => (why === null && !r.episodeIds.some((id) => forStaff.has(id)) ? r : { ...r, text: r.text.replace(` ${PRESS_AGAIN}`, '') }));
+  return { on: true, blocked: why === null ? null : { why, text: BLOCKED[why] }, forStaff: [...forStaff], runs: said };
 }
 
 /** The episode's last run needs a person who still has its ticket, or its downloads of 30 days are used up. */
