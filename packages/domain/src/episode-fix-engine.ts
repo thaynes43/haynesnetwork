@@ -925,7 +925,8 @@ class Pass {
       // Zero releases can mean that Sonarr has just taken one and waits for its downloader.
       const late = (await this.sonarr.getQueue(run.seriesId)).some((q) => this.isFor(run, q) && queueRecordState(q) === 'on_its_way');
       if (late) return wait('Sonarr has a copy on its way');
-      const found = `${plan.releases?.searched ?? 0} were found`;
+      const tooGood = plan.releases?.dropped.filter((d) => d.why === 'passes_the_mark').length ?? 0;
+      const found = `${plan.releases?.searched ?? 0} were found${tooGood > 0 ? `, of which ${tooGood} ${tooGood === 1 ? 'says' : 'say'} remux or ${tooGood === 1 ? 'has' : 'have'} the best quality of the show's profile, and a Fix never takes those` : ''}`;
       // After a grab that an indexer refused, Sonarr leaves that indexer out of its searches for a while. So an empty one says little.
       const [refused] = refusedInARow(rec.attempts);
       if (!refused) return this.decide('not_fixed', `No other release can be used (${found}).${everyCopy}`);
@@ -1080,6 +1081,8 @@ class Pass {
         // Sonarr passes on what its download client said, and its description names the kind of the error.
         const client = /DownloadClient\w*Exception|SABnzbd|[Dd]ownload client/.test(err.bodySnippet ?? '');
         await this.patch({ checks: { grabError: { status: err.status, client } satisfies FixGrabError } });
+      } else {
+        await this.patch({ checks: { noAnswer: true } });
       }
     }
     this.grabBack = this.now().getTime();

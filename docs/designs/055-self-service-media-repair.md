@@ -2067,9 +2067,9 @@ needs a second key. The choice is made apart from the address it is compared wit
 
 *The grab itself* gets 30 seconds. Sonarr fetches the release from the indexer before it answers, and goes on with that when
 nobody waits any more. Then the download is looked for, in the same pass until 2 minutes after the grab was sent, so one that
-Sonarr passes on late is still found and held. It is never sent twice. With the 2 minutes that Sonarr's client gives a grab
+Sonarr passes on late is still found and held. It is not sent again meanwhile. With the 2 minutes that Sonarr's client gives a grab
 elsewhere, a small download could be fetched and unpacked before anybody looked for it. A refusal that comes after the 30
-seconds is not heard: the next release then follows after the 10 minutes in which nothing showed the grab.
+seconds is not heard: the run goes on after the 10 minutes in which nothing showed the grab (**A refused grab** below).
 
 *After the grab* Sonarr's record has to name that client, and that client has to list the job within 20 seconds. Otherwise
 nothing we can watch holds the download, and it is taken back.
@@ -2184,7 +2184,12 @@ What a run does then:
   It keeps what a search found in memory for 30 minutes, and not beyond a restart (`ReleaseController`). The indexer was not
   asked then. The run searches again at once and may take the same release. That is one of the 8, and neither counts as a refusal
   nor ends a row of them. Its other 404s are refusals;
-- a grab without an answer keeps its rule: looked for, and never taken after 10 minutes. It ends a row of refusals.
+- a grab without an answer keeps its rule: looked for, and never taken after 10 minutes. It ends a row of refusals;
+- **the worker died with the grab**: it had written down that it would send it, and nothing after that, and nothing shows it for 10
+  minutes. Then nothing is known against the release, so the run asks for it once more, and leaves it out after the second time. A
+  later press may take it at once (2026-12-30, from rig case R8; before, it was out for 30 days). Each time is one of the 8. When the
+  first download shows up after all beside the second, the run takes the second back, leaves the first to staff, and ends `not_fixed`.
+  The old file stays, with its mark on.
 
 When Sonarr imports our own download onto the episode before it could be removed, the run ends as `superseded`, and its reason
 and report say that it was this Fix's own download, with its id. They never call it a change by someone else.
@@ -2743,6 +2748,7 @@ without the mark is a half done exchange, where the old file has no record. Our 
 - **When the last entry of the profile changes, the new mark is written over the old one.** It does not come off in between. When it
   becomes a group, the run ends and downloads nothing.
 - **Also refused: a release that Sonarr itself reads as the last entry**, whatever its name says. Only while there is a file to protect.
+  When a run finds nothing else, its reason says how many it left out for this. `fix-plan --search` names them.
 - **The writes belong to the run, not to a release:** `episode_fix_runs.keep_mark` (migration 0120) has the file's own quality, every mark
   written, and the intent and result of each write. A write counts only when the show is quiet afterwards and the read shows it.
 - **A download with the name of a release the run sent for, which nothing proves to be its own** (a retry has a new id), is left alone, as
@@ -3091,7 +3097,7 @@ Sonarr or storage setting. It does not cover a new series or root folder in Sona
 | 5. Wrong-content extras | Watch Carry, and keeping the old file on the episode it belongs to | One live case |
 | 6. Season and movie Fixes read the queue first | Today both still mark the newest grab as failed, which blocks it, without reading the queue. So they can block a good copy that is on its way. They get the same first look as an episode (D-07, D-15), and wait for what is coming | One season and one movie with a download on its way: nothing is blocked |
 | 7. The staging show | Only if the owner says yes to Q-16 | The rig's proof listed there |
-| 8. The Keep Mark (decision 14) | The quality write, steps 2 and 7, the refusal of "remux", the 20 seconds after a 409, the mark in `fix-open` and `fix-show`, the staff listing and command, the metadata refresh. Staff only, behind the same switch | Cases R1 to R11 and R13 to R19, then one supervised live run with the mark. Before any schedule, so before step 3 |
+| 8. The Keep Mark (decision 14) | The quality write, steps 2 and 7, the refusal of "remux", the 20 seconds after a 409, the mark in `fix-open` and `fix-show`, the staff listing and command, the metadata refresh. Staff only, behind the same switch. **Built 2026-12-30** | Cases R1 to R11 and R13 to R19, then one supervised live run with the mark. Before any schedule, so before step 3 |
 
 Step 6 does not depend on the others and can go first. What a schedule needs first is in OPS-020 section 7. Step 3 is one release so that no choice disappears before its new place exists. Until step 4, a missing episode keeps
 Force Search as its only action, and rows 7 and 8 go to replacement or to staff.

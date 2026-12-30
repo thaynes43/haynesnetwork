@@ -4393,6 +4393,73 @@ describe('grabs that Sonarr refuses (D-16, bounds)', () => {
     ]);
   });
 
+  /** So many workers in a row die right before the grab is sent. */
+  const diesAtTheGrab = async (times: number) => {
+    for (let n = 0; n < times; n += 1) {
+      let gone = false;
+      const dead = s.kill('POST /release', false).then(() => (gone = true));
+      for (let i = 0; i < 60 && !gone; i += 1) await Promise.race([pass(), dead]);
+      expect(gone).toBe(true);
+      await lapse();
+    }
+  };
+
+  it('takes the same release again when the worker died right before the grab', async () => {
+    s.releases = [release(1)];
+    const runId = await press();
+    await diesAtTheGrab(1);
+    const from = clock;
+    const { run, attempts } = await toEnd(runId);
+    // It costs the 10 minutes in which the grab is looked for, and not the repair.
+    expect(run.state).toBe('completed');
+    expect(clock - from).toBeLessThan(HOUR);
+    expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome, a.outcomeReason])).toEqual([
+      ['NEW1', 'failed', 'Sonarr never took the release.'],
+      ['NEW1', 'used', expect.any(String)],
+    ]);
+  });
+
+  it.each([true, false])('loses no file when the download of the first grab shows up beside that of the second (written down by Sonarr: %s)', async (written) => {
+    s.releases = [release(1)];
+    const runId = await press();
+    await diesAtTheGrab(1);
+    await until(runId, 'downloading');
+    // The first one after all, more than 10 minutes late, and done at once.
+    s.grab(s.releases[0]!.title, s.releases[0]!.content, written ? [P] : [], 'LATE1');
+    if (!written) s.archived.clear();
+    let ended = null;
+    for (let i = 0; i < 200 && !ended; i += 1) {
+      s.finish();
+      await pass();
+      const { run } = await read(runId);
+      ended = run.finishedAt ? run : null;
+    }
+    // The run takes its own back, and leaves the other to a person. The file and its mark stay.
+    expect(ended).toMatchObject({ state: 'not_fixed', keepMark: { kept: true }, outcomeReason: expect.stringContaining('a second time (LATE1). It was left alone') as string });
+    expect(ended!.report).toContain('repair-guide.ts fix-unmark');
+    expect(s.jobs.map((j) => j.downloadId)).toEqual(['LATE1']);
+    expect([s.holds(E), s.qualityOf(E), s.holds(P)]).toEqual(['OLD', 'Bluray-2160p Remux v99 r99', null]);
+  });
+
+  it('goes to the next release when the same one was not seen anywhere twice', async () => {
+    const runId = await press();
+    await diesAtTheGrab(2);
+    const { run, attempts } = await toEnd(runId);
+    expect(run.state).toBe('completed');
+    expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([['NEW1', 'failed'], ['NEW1', 'failed'], ['NEW2', 'used']]);
+  });
+
+  it('does not hold a grab that nobody saw against the release at the next press', async () => {
+    s.releases = [release(1)];
+    const runId = await press();
+    await diesAtTheGrab(2);
+    expect((await toEnd(runId)).run).toMatchObject({ state: 'not_fixed' });
+    untouched();
+    const next = await toEnd(await press());
+    expect(next.run.state).toBe('completed');
+    expect(next.attempts.map((a) => a.releaseTitle.slice(-4))).toEqual(['NEW1']);
+  });
+
   it('does not take a forgotten release for a sign that the indexer works again', async () => {
     many();
     const seen = recorded((n, go) => {
@@ -4860,7 +4927,7 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     expect((await read(runId)).attempts.map((a) => a.releaseTitle)).toEqual([s.releases[3]!.title]);
     s.jobs = [];
     const { run } = await toEnd(runId);
-    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('No other release can be used') as string });
+    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining("No other release can be used (4 were found, of which 2 say remux or have the best quality of the show's profile, and a Fix never takes those).") as string });
   });
 
   it('stays while the run waits for the switch, and comes off when a person stops it then', async () => {

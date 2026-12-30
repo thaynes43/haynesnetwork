@@ -750,6 +750,13 @@ export const fixGrabError = (a: Pick<Tried, 'checks'>) => (a.checks.grabError as
  */
 export const fixReleaseRefused = (a: Tried) =>
   !a.grabbed && a.outcome === 'failed' && !fixReleaseForgotten(a) && (grabSays(a, (r) => r.ok === false && typeof r.error === 'string') || fixGrabError(a)?.client === false);
+/**
+ * The worker died with the grab: it wrote down that it would send it, and nothing after that. Then nothing showed a download, so
+ * nobody knows of anything against the release. Not so when the worker was there and Sonarr gave it no answer (`noAnswer`).
+ */
+export const fixGrabUnseen = (a: Tried) => !a.grabbed && a.outcome === 'failed' && fixGrabError(a) === null && a.checks.noAnswer !== true && grabSays(a, (r) => r.found === false);
+/** So often one run asks for the same release when its worker dies with the grab. Each time costs 10 minutes of looking. */
+export const FIX_UNSEEN_GRABS = 2;
 /** Its download was taken out only because Sonarr did not answer. Nothing is known against it, and nobody has it in full. */
 const unanswered = (a: Tried) => grabSays(a, (r) => r.unanswered === true);
 /** Does it count as a copy that was downloaded? Not when the client refused it as a duplicate. */
@@ -758,7 +765,8 @@ export const fixCopyTried = (a: Tried) => a.grabbed && !unanswered(a) && a.check
 /**
  * Every release tried for these episodes in the last 30 days, by any run, the asking one (`runId`) included. Not one that may
  * be tried again: its download was taken out only because Sonarr did not answer, or Sonarr had forgotten it. One that was
- * refused stays out for the run that asked for it, and no longer: the next press may find the indexer working.
+ * refused stays out for the run that asked for it, and no longer: the next press may find the indexer working. One whose grab died
+ * with the worker stays out for that run from the second time on.
  */
 export async function recentEpisodeFixAttempts(input: { db?: DbClient; seriesId: number; episodeIds: readonly number[]; runId?: string; now?: Date }): Promise<{ titles: string[]; guids: string[]; downloads: number }> {
   const since = new Date((input.now ?? new Date()).getTime() - EPISODE_FIX_BOUND_WINDOW_MS);
@@ -781,7 +789,10 @@ export async function recentEpisodeFixAttempts(input: { db?: DbClient; seriesId:
         gte(episodeFixAttempts.createdAt, since),
       ),
     );
-  const rows = found.filter((r) => !unanswered(r) && !fixReleaseForgotten(r) && (r.runId === input.runId || !fixReleaseRefused(r)));
+  const mine = (r: (typeof found)[number]) => r.runId === input.runId;
+  const unseen = found.filter((r) => mine(r) && fixGrabUnseen(r));
+  const maySendAgain = (r: (typeof found)[number]) => fixGrabUnseen(r) && (!mine(r) || unseen.filter((u) => u.title === r.title).length < FIX_UNSEEN_GRABS);
+  const rows = found.filter((r) => !unanswered(r) && !fixReleaseForgotten(r) && !maySendAgain(r) && (mine(r) || !fixReleaseRefused(r)));
   // A stuck download that was cleared out of the way counts as tried too.
   const cleared = found.flatMap((r) => r.calls.filter((c) => c.kind === 'clear_queue' && typeof c.intent.title === 'string').map((c) => c.intent.title as string));
   return { titles: [...rows.map((r) => r.title), ...cleared], guids: rows.map((r) => r.guid), downloads: rows.filter(fixCopyTried).length };
