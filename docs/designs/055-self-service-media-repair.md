@@ -4,7 +4,7 @@
   approved in PLAN-077's order, one phase per release, each verified live before the next)
 - **Implementation amendment, 2026-10-14:** driving-agent design review authorized P4 decision 40 implementation
   at 09:36Z. This is not a new owner ADR ruling or approval for live execution. Accepted ADRs stay unchanged.
-- **Last updated:** 2026-12-30 (OP1614, D-16: decision 15, the schedule, who is told of a run that needs a person, and which image may take over an open run; ADR-130 is Accepted). Before that: 2026-12-30 (OP1562, D-16: decision 6, the exchange in two commands, both files with the mark, what the last look waits for, what stays open, and its results on the rig; decision 14, which file is whose). Before that: 2026-12-30 (OP1562, D-16: decision 14, the Keep Mark, built; what differs from the proposal, and its proof on the rig). Before that 2026-12-29 (OP1562, D-16: decision 14, the Keep Mark, proposed to close the gap while no pass runs, and its core tried by hand on the disposable Sonarr; Q-15 and Q-16 as one question each). Before that 2026-12-29 (OP1562, D-16: the proof with a real SABnzbd 5.2.0; a download that Sonarr recorded as failed is over at once; the app's own removal leaves no job in SABnzbd's archive). Before that 2026-12-29 (OP1562, D-16: the job ids of SABnzbd 5, and what the proof's stand-in for SABnzbd did not show). Before that 2026-12-29 (OP1562, D-09 and D-16: a season Fix and a search of a season, show or collection leave out the episodes an open Fix Run holds). Before that 2026-12-29 (OP1572, D-07: a download goes to staff while any open Fix waits for another episode that a removal or an import would touch, and an import counts only its own file, and a Fix is not waited for on a download it marked failed itself; D-08 and D-09: a Fix leaves a download alone while another episode's copy in it is still coming, searches for the missing episodes too when their copy in it is stuck, and gives the queued download as the reason when it is the reason). Before that 2026-12-29 (OP1571, D-02: a Repair Request and a Fix take the same title lock, and a season Fix does not hold up a repair of an episode it left out; D-07: a download that also holds an episode such a Fix still acts on goes to staff). Before that 2026-12-29 (OP1563, D-09 and D-15: a pack held for a copy says whether that copy is on its way or stopped, and Force Search on a season or a show leaves out the episodes with a copy, but searches the ones an open season Fix is for). Before that 2026-12-29 (OP1563, D-09 and D-15: a season Fix leaves out an episode whose new copy was already found, and file Fixes that overlap are refused). Before that 2026-12-29 (D-16 proposed: one-press Fix for one episode, ADR-130, OP1562). Before that 2026-12-29 (OP1559, the small dead ends: D-02, D-06, D-07, D-09 and D-15). Before that 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
+- **Last updated:** 2026-12-30 (OP1614, D-16: decision 15, the schedule, who is told of a run that needs a person, and which image may take over an open run). Before that: 2026-12-30 (OP1562, D-16: decision 6, the exchange in two commands, both files with the mark, what the last look waits for, what stays open, and its results on the rig; decision 14, which file is whose). Before that: 2026-12-30 (OP1562, D-16: decision 14, the Keep Mark, built; what differs from the proposal, and its proof on the rig). Before that 2026-12-29 (OP1562, D-16: decision 14, the Keep Mark, proposed to close the gap while no pass runs, and its core tried by hand on the disposable Sonarr; Q-15 and Q-16 as one question each). Before that 2026-12-29 (OP1562, D-16: the proof with a real SABnzbd 5.2.0; a download that Sonarr recorded as failed is over at once; the app's own removal leaves no job in SABnzbd's archive). Before that 2026-12-29 (OP1562, D-16: the job ids of SABnzbd 5, and what the proof's stand-in for SABnzbd did not show). Before that 2026-12-29 (OP1562, D-09 and D-16: a season Fix and a search of a season, show or collection leave out the episodes an open Fix Run holds). Before that 2026-12-29 (OP1572, D-07: a download goes to staff while any open Fix waits for another episode that a removal or an import would touch, and an import counts only its own file, and a Fix is not waited for on a download it marked failed itself; D-08 and D-09: a Fix leaves a download alone while another episode's copy in it is still coming, searches for the missing episodes too when their copy in it is stuck, and gives the queued download as the reason when it is the reason). Before that 2026-12-29 (OP1571, D-02: a Repair Request and a Fix take the same title lock, and a season Fix does not hold up a repair of an episode it left out; D-07: a download that also holds an episode such a Fix still acts on goes to staff). Before that 2026-12-29 (OP1563, D-09 and D-15: a pack held for a copy says whether that copy is on its way or stopped, and Force Search on a season or a show leaves out the episodes with a copy, but searches the ones an open season Fix is for). Before that 2026-12-29 (OP1563, D-09 and D-15: a season Fix leaves out an episode whose new copy was already found, and file Fixes that overlap are refused). Before that 2026-12-29 (D-16 proposed: one-press Fix for one episode, ADR-130, OP1562). Before that 2026-12-29 (OP1559, the small dead ends: D-02, D-06, D-07, D-09 and D-15). Before that 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
   missing, is a pick for all of them). Before that 2026-10-13 (P4 decision 25, issue #928: the staff Second-Copy Fix). Before that 2026-10-13 (P5 decision 15: another movie's release is refused; P5 decisions 1-14 after D-06: the Release Pick as built, the season list narrowed to the episode, Q-07's override half resolved, the Release List, the open check per episode, the follow-through). Before that 2026-10-13 (P4 decisions 18 to 24, the owner's ruling on Q-11: staff's Season Re-map puts every file of a season where its own name says, passing cycles through a parking episode, after a Plex check, a watch-state check and an evidence spot-check). Before that 2026-10-13 (Q-10 ruled A, ADR-113: the Mislabel Block's mislabelled-name terms, D-05 "Q-10 ruling decisions"). Before that 2026-10-13 (P4 decisions after D-05: the Episode Re-map as built, no discard, the Title Check and the Mislabel Block as built; decisions 15 to 17: a flag the person cannot act on goes to staff, a library's own names are no evidence, staff run the re-map from the cluster). Before that 2026-10-12 (P3 decisions after D-11: the Seerr Issue mirror, the title page reports, the `/r/seerr/<id>` link, the admin list and Activity's Import Check row; P2 decisions in D-02, D-05 and D-07; P1 decisions in D-08 and D-09; D-12 and Q-04 and Q-09 amended: the readiness gate is the owner's judgment, ADR-112)
 - **Satisfies:** PRD-001 R-262..R-271, US-18, US-19, AC-40..AC-45; governed by ADR-109 (repair in place), ADR-110
   (episode-title evidence; amended by ADR-113, mislabelled-name terms), ADR-111 (Seerr issue bridge and readiness gate). Extends DESIGN-005 (Fix D-15, Force Search
@@ -1708,7 +1708,7 @@ Shipped as DESIGN-046 D-26 (2026-10-12): the message classifies `unknown` with t
 
 ### D-15 Replacing a file on one episode (OpenProject #993)
 
-> **Replacement: D-16** (ADR-130, Accepted 2026-12-30). D-15 is the behavior until D-16's button is built and its switch is on.
+> **Proposed replacement: D-16.** D-15 is the behavior until ADR-130 is Accepted and D-16's switch is on.
 
 The target is the episode the viewer meant to watch. A Title Check flag can show a different episode that the
 file's name points to. That episode supplies evidence and stays outside the replacement scope. The existing
@@ -1806,12 +1806,12 @@ unchanged. Nothing new is searched, downloaded or deleted, and Q-13 stays open.
 reason (subtitles aside), stops when a copy of that episode is in the download queue: nothing is written and the guide
 says a new copy is on its way (DESIGN-005 D-15). A season Fix leaves such an episode out and fixes the rest (OP1563).
 
-### D-16 One-press Fix for one episode: the Checked Swap (OpenProject #1562)
+### D-16 One-press Fix for one episode: the Checked Swap (OpenProject #1562, Proposed)
 
-**Status: Accepted** with ADR-130 (2026-12-30, after the owner accepted the first supervised run; OP1562 note 16305). Steps 1 (read-only), 2 (the
-engine) and 8 (the Keep Mark) of the split are built, and decision 15 (the schedule and its alerts). The engine is staff only and off:
-the audited `episode_fix_engine` setting is off by default, and while it is off no run starts. **The owner is asked again before a viewer's
-press starts it.** Until then D-15 is what viewers have.
+**Status: Proposed.** Steps 1 (read-only), 2 (the engine) and 8 (the Keep Mark) of the split are built, and decision 15 (the schedule and
+its alerts). The engine is staff only and off: the audited `episode_fix_engine` setting is off by default, and while it is off no run starts. No
+write described here may run for a viewer until ADR-130 is Accepted, which waits for the owner's yes to the button. Until then
+D-15 is the behavior. On 2026-12-30 the owner accepted the first supervised run and allowed a few staff-started repairs on the schedule (OP1562 note 16305).
 
 **Off sends nothing forward:** no grab, no staging import, no exchange and no delete of an old file. An open run stays where it
 is, both files stay, and it goes on when the switch is on again. Off does not stop what takes back or finishes a started step:
@@ -1822,7 +1822,7 @@ is, both files stay, and it goes on when the switch is on again. Off does not st
 
 A paused run's download stays hidden from Activity and the janitor. So nobody may forget it: turning the switch off prints the
 paused runs with their download ids, `fix-show` marks them `PAUSED`, and the worker logs a warning for each on every pass. A
-paused run does not end at its deadline; it does so once the switch is on again. It pages nobody (decision 15).
+paused run does not end at its deadline; it does so once the switch is on again. A day after its deadline staff hear of it (`held`, decision 15).
 
 **How staff run it.** `repair-guide.ts settings --fix-engine on`, then `fix-start --tvdb <id> --episode S06E03`. The sync mode
 `episode-fix` does the work, one pass per call; `--max-steps=<n>` makes it a planned stop. `fix-show` prints a run, each call
@@ -2541,7 +2541,7 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | The client ignores a delete because it verifies, repairs or unpacks the job | Asked again every 15 seconds (6 when nothing holds it) while the client lists it, to the end of the pass. Tests: describe `a delete that the download client ignores while it unpacks (M4)` |
 | Sonarr imports our own download onto E before it is removed | Ends as `superseded` for staff, named as this Fix's own download. Test: `says that it was the Fix's own download when Sonarr imported it after all` |
 | Every pass breaks off on an error of this app | The next pass starts again. An hour after the deadline staff are told once, with the error. Test: `tells staff, once, of a run whose passes break off on an error of our own (M3)` |
-| Another image runs while a run is open (rollout, rollback) | From v0.134.0 on in either direction: covered, nothing has to stop (decision 15, "Which image may take over"). **An older image is not:** it does not take over an exchange or a mark as they are now. So no rollback below v0.134.0 with a run open or the engine on. `repair-guide.ts fix-open --to <tag>` says which it is (OPS-004 section 2). Nothing calls it by itself |
+| Another image runs while a run is open (rollout, rollback) | From v0.134.0 on in either direction: the run is taken over (decision 15, "Which image may take over"). With the engine on only from v0.135.0 on. **An older image is not:** it does not take over an exchange or a mark as they are now. So no rollback below v0.134.0 with a run open or the engine on. `repair-guide.ts fix-open --to <tag>` says which it is (OPS-004 section 2). Nothing calls it by itself |
 | The deadline passes while the switch is off | Before the exchange the run ends. After it, it waits for the switch, and is named to staff once. Tests: describe `a run past its end (N4)` |
 | The show's folder is missing | No scan (decision 13). Tests: describe `the low points of the second review` |
 | A person puts the old file back after the exchange and stops the run | The run ends `stopped`, also while the switch is off, and removes its own copy. Test: `ends as stopped when a person put the old file back after the exchange and asked for a stop` |
@@ -2761,34 +2761,37 @@ the database and ends or takes back what was started.
 | The slots a long job ran over | Skipped. `startingDeadlineSeconds` 300 lets the newest one start as soon as the job ends |
 | A job that fails | `backoffLimit: 0`. A retry would find the lease taken; the next slot is the retry |
 | The worker is killed: a node is drained, memory runs out, the time limit | It ends at once, without a clean-up, and none is needed: every write has its intent saved first. The next pass comes when the lease has run out: 5 minutes, plus up to 2, plus the pod's start. Meanwhile the Keep Mark holds the old file, but for what decision 6 lists under "What is left open" |
-| The worker's node is lost | The old pod stays `Terminating` and Kubernetes starts no other job until it is gone. No bound. `EpisodeFixScheduleDead` pages after about an hour and a quarter |
+| The worker's node is lost | The old pod stays `Terminating` and Kubernetes starts no other job until it is gone. No bound. `EpisodeFixScheduleDead` fires after about an hour and a quarter |
 
 **Who is told.** A viewer's failed run files a ticket (ADR-130 C-05). A run that staff started files none. For both, the worker writes one log line,
-`[episode-fix] needs_person`, at level `error`, with `runId`, `show`, `episode`, `state`, `why` and `since`. Loki's ruler
-matches it (`EpisodeFixNeedsPerson`, critical, the only severity that reaches a person). `why` has one or more of:
+`[episode-fix] needs_person`, at level `error`, with `runId`, `show`, `episode`, `state`, `why` and `since`. Two rules in Loki
+match it: `EpisodeFixNeedsPerson` reaches the phone at any hour, and `EpisodeFixToLookAt` from 9 to 21 o'clock New York time, for a run that only has
+reasons that can wait. A reason that the rules do not know is not one of those. `why` has one or more of:
 
-| `why` | When | What ends it |
-|---|---|---|
-| `overdue` | The run is still open an hour after its 24 hours. Also when every pass breaks off, or no pass takes it up | The run ends |
-| `mark_left` | The run ended and one of its files still has the Keep Mark | `fix-unmark` |
-| `needs_staff` | It ended as `needs_staff` | `fix-close` |
-| `old_file` | It ended, and the old file was not at its place, or nobody could look (`ending.oldFileInDoubt`). It has to have asked for something first: before that, a file that is replaced is an ordinary upgrade. A run whose show left Sonarr meanwhile counts too | `fix-close` |
+| `why` | When | What ends it | Hour |
+|---|---|---|---|
+| `overdue` | The run is still open an hour after its 24 hours. Also when every pass breaks off, or no pass takes it up | The run ends | any |
+| `mark_left` | The run ended and one of its files still has the Keep Mark | `fix-unmark`. When the marked file is gone from the show, that closes the mark and the run becomes an `old_file` | day |
+| `held` | The switch holds it, and its deadline was a day ago. That is always a run that has exchanged its files: any other one ends at its deadline and takes its mark off, also while the switch is off | The switch goes on and the run ends | day |
+| `needs_staff` | It ended as `needs_staff` | `fix-close` | any |
+| `old_file` | It ended, and the old file was not at its place, or nobody could look (`ending.oldFileInDoubt`), or `fix-unmark` found that a marked file is gone from the show. It has to have asked for something first: before that, a file that is replaced is an ordinary upgrade. A run whose show left Sonarr meanwhile counts too | `fix-close` | any |
 
-None of these is written for a healthy run, one that waits within its time, or an open one that the switch holds. **An ended run is told
+None of these is written for a healthy run, one that waits within its time, or an open one that the switch holds for less than that. **An ended run is told
 with the switch off as well:** the switch stops the engine, and it does not make a lost file less lost.
 
 **Why no window can miss it, and how it stops.** The lines come from the database and not from what this pass did. Ended runs are told at
-the start of every job, an open one after its pass, each once per job for the same reasons. So a run is told every 2 minutes until
-its record is closed. The alert looks back an hour, which is longer than two jobs are apart unless a pass is slow, and it ends within
-about an hour of the closing. `fix-close --run <id>` says that a person has looked. It writes `ending.closedAt` and an entry in the
-Fix Request's trail, and nothing in Sonarr. It is refused while the run is open and while a mark is on, so that nobody closes over
+the start of every job, and an open one after its pass. So a run is told every 2 minutes until
+its record is closed. The alert looks back an hour. A job can take 3.5, so inside a long job all of them are told again every 30 minutes, and the alert
+does not end and page anew. It ends within about an hour of the closing. `fix-close --run <id>` prints what it would close, where the old file was, and that
+it has looked at neither Sonarr nor the disk. With `--apply` it writes `ending.closedAt` and an entry in the Fix Request's trail, and nothing in Sonarr. It is refused while the run is open and while a mark is on, so that nobody closes over
 one. Neither command needs an edit of the database.
 
 **A worker that does not run writes no line.** Two rules on kube-state-metrics need nothing of it (haynes-ops
 `prometheusrule.yaml`): `EpisodeFixScheduleDead`, when no job has succeeded for an hour or the CronJob is gone, unless one job's pod has
-really been at work for that long; and `EpisodeFixJobStuck`, after 4 hours and a quarter whatever the pod says. A job fails when a pass breaks
-off on an error of the app, or when the runs that need a person cannot be read (the repairs go on then), so a run that fails every time pages this way within about an hour and a quarter, a day before it is overdue. The rules cannot know
-whether a run is open, because only the database does. So they page while none is, too.
+really been at work for that long; and `EpisodeFixJobStuck`, after 4 hours and a quarter whatever the pod says. Both reach the phone by day only, because the Keep Mark holds the old file
+meanwhile. A job fails when a pass breaks
+off on an error of the app, or when the runs that need a person cannot be read (the repairs go on then), so a run that fails every time is told this way within about an hour and a quarter, a day before it is overdue. The rules cannot know
+whether a run is open, because only the database does. So they fire while none is, too.
 
 **Which image may take over.** `fix-open` used to forbid every change of the image while a run is open or the engine is on. With a
 schedule the engine is on all the time, so that would forbid every rollout. What is true:
@@ -2798,14 +2801,21 @@ schedule the engine is on all the time, so that would forbid every rollout. What
 - The older janitor beside a marked run imported nothing (R10), and an older image finished a marked run (R16).
 - So the change is safe in both directions between images that save the same things on a run. The oldest one is `EPISODE_FIX_OLDEST_IMAGE`
   in `episode-fix-worker.ts`: **v0.134.0**, the first with the exchange in two commands and the mark on both files.
+- Taking a run over is not enough to run with the engine on. v0.134.0 has no end to its jobs, so its time limit can kill it in the exchange, and it
+  says of no run that it needs a person. The oldest image that may is `EPISODE_FIX_OLDEST_IMAGE_ENGINE_ON`: **v0.135.0**, the release OP1614 is in.
 
-**The rule: a rollout to a newer image needs nothing. Before a rollback, `fix-open --to <tag>`; 0 means go.** An image below the oldest one still needs
-the engine off and no run open. Whoever changes what is saved on a run so that v0.134.0 could not go on with it raises that constant in the same
-change, and writes in the release notes that this one rollout needs the switch off and no open run, because older janitor jobs and web pods run
-beside the new worker for some minutes.
+**The rule: a rollout to a newer image needs nothing. Before a rollback, `fix-open --to <tag>`; 0 means go.** From v0.135.0 on it always does. From
+v0.134.0 on it does with the engine off, and says 3 with it on. An older image needs the engine off and no run open. For a tag newer than the running
+image it says 4: this image cannot know, and the release notes decide. The image knows its own release from `/sync/release.json`, which the
+Dockerfile puts there.
+
+**A release that an older image cannot share a run with.** Whoever changes what is saved on a run so that v0.135.0 could not go on with it raises both constants
+in the same change, because older janitor jobs and web pods run beside the new worker for some minutes. Its notes say "one-press Fix: switch
+off first". An image that exists can be installed by Renovate or by anyone, so **the engine is switched off, and no run is open, before the release PR of that version
+is merged**, that is, before its image exists (OPS-004 section 2).
 
 Tests: describe `a run that needs a person is told on every start, until staff close it (decision 15)`; `begins no first pass after
-the time of two`; `writes a line that an alert can match` (`@hnet/sync`). After every test of the engine, the ended runs that are told are exactly
+the time of two`; `tells again of each run that needs a person while one pass goes on for long`; `writes a line that an alert can match` (`@hnet/sync`). After every test of the engine, the ended runs that are told are exactly
 those that need a person. The alert rules have their own in haynes-ops.
 
 #### The gap while nobody looks: comparison and proposal
@@ -3391,7 +3401,7 @@ R-274. With the switch off, all of them apply as written.
 
 #### Q-13: what the ruling covers
 
-The coordinator's reading of the owner's words is recorded in Q-13. ADR-130 was Accepted without a separate word of his on it. It covers a temporary
+The coordinator's reading of the owner's words is recorded in Q-13, so the owner can correct it. It covers a temporary
 place on a spare episode, and removing the old file at the end without a separate confirmation. It does not cover any
 Sonarr or storage setting. It does not cover a new series or root folder in Sonarr; Q-16 asks for that.
 

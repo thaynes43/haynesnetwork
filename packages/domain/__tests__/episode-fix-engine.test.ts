@@ -34,7 +34,7 @@ import {
   type FixDownloadClient,
   listEpisodeFixRuns,
   listEpisodeFixRunsForAPerson,
-  takesOverEpisodeFixRuns,
+  compareReleases,
   listKeepMarks,
   fileOfRun,
   runsThatKeptTheirMark,
@@ -3269,7 +3269,8 @@ describe('a run that needs a person is told on every start, until staff close it
     return said;
   };
   const off = () => setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
-  const close = (runId: string) => closeEpisodeFixRun({ db: t.db, runId, now: new Date(clock) });
+  const close = (runId: string, apply = true) => closeEpisodeFixRun({ db: t.db, runId, apply, now: new Date(clock) }).then((r) => r.closes);
+  const unmark = (runId: string, apply = true) => takeKeepMarkOff({ db: t.db, arr: deps().arr, downloadClient: s.client, runId, apply, now: () => new Date(clock), sleep: deps().sleep! });
   const DAY = 24 * 60 * MIN;
 
   it('says nothing about a healthy run, from its start to its end', async () => {
@@ -3281,7 +3282,7 @@ describe('a run that needs a person is told on every start, until staff close it
     }
     expect((await read(runId)).run.state).toBe('completed');
     expect([...said, ...(await start())]).toEqual([]);
-    expect(await close(runId)).toEqual({ closed: [] });
+    expect(await close(runId)).toEqual([]);
     expect((await read(runId)).run.ending).toBeNull();
   });
 
@@ -3297,17 +3298,32 @@ describe('a run that needs a person is told on every start, until staff close it
     expect(await start()).toEqual([]);
   });
 
-  it('nor about one that the switch holds, however long, and says it an hour after its deadline once the switch is on', async () => {
+  it('says that the switch holds one after its exchange, but only a day after its deadline, and that it is overdue once the switch is on', async () => {
     const runId = await press();
     await before(runId, 'cleaning');
     await off();
-    clock += 5 * DAY;
+    const { deadlineAt } = (await read(runId)).run;
+    clock = deadlineAt.getTime() + DAY - 1;
     expect(await start()).toEqual([]);
+    expect(await start()).toEqual([{ runId, state: 'cleaning', why: ['held'] }]);
     await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
     // The first pass after that has the run go on, and only what is still open after it is told.
-    s.refuse.add('delete');
     s.fetch = ((real) => (async (input: unknown, init: RequestInit = {}) => (init.method === 'DELETE' && String(input).includes('/episodefile/') ? new Response('no', { status: 500 }) : real(input as never, init))) as typeof fetch)(s.fetch);
     expect(await start({ maxSteps: 1 })).toEqual([{ runId, state: 'cleaning', why: ['overdue'] }]);
+  });
+
+  it.each(['choosing', 'downloading', 'staging'])('says nothing about one that the switch holds at %s: it ends by itself at its deadline and takes back what it did', async (state) => {
+    const runId = await press();
+    await before(runId, state);
+    await off();
+    const said = [];
+    for (let i = 0; i < 60; i += 1) {
+      said.push(...(await start()));
+      clock += 60 * MIN;
+    }
+    expect((await read(runId)).run.finishedAt).not.toBeNull();
+    expect(said).toEqual([]);
+    untouched();
   });
 
   it('says that a run is past its end from the hour after its deadline, once on each start, also when every pass breaks off', async () => {
@@ -3351,16 +3367,50 @@ describe('a run that needs a person is told on every start, until staff close it
     // The person deletes the loose old file, as fix-unmark asks.
     promise = false;
     s.disk.delete(OLD_PATH);
-    expect((await takeKeepMarkOff({ db: t.db, arr: deps().arr, downloadClient: s.client, runId, apply: true, now: () => new Date(clock), sleep: deps().sleep! })).done).toBe(true);
-    expect(await start()).toEqual([{ runId, state: 'needs_staff', why: ['needs_staff'] }]);
-    expect(await close(runId)).toEqual({ closed: ['needs_staff'] });
+    expect((await unmark(runId)).done).toBe(true);
+    const stopped = [{ runId, state: 'needs_staff', why: ['needs_staff'] }];
+    expect(await start()).toEqual(stopped);
+    // Without apply it only says what it would close.
+    expect(await close(runId, false)).toEqual(['needs_staff']);
+    expect(await start()).toEqual(stopped);
+    expect(await close(runId)).toEqual(['needs_staff']);
     expect(await start()).toEqual([]);
-    expect(await close(runId)).toEqual({ closed: [] });
+    expect(await close(runId)).toEqual([]);
     const [fix] = await t.db.select().from(fixRequests);
     expect((fix!.actionsTaken as Array<{ step: string }>).filter((x) => x.step === 'fix_run_closed_by_staff')).toHaveLength(1);
     // What the run decided stays as it was.
     expect((await read(runId)).run).toMatchObject({ state: 'needs_staff', ending: { state: 'needs_staff', reason: expect.stringContaining('Nothing was deleted') as string, closedAt: new Date(clock - 2 * MIN).toISOString() } });
   });
+
+  it.each(['gone from Sonarr and the disk', 'gone from Sonarr, still on the disk', 'with every other file of the show, because the share was away'])(
+    'still asks for a person after fix-unmark has closed the mark of a file that is %s',
+    async (how) => {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      // A copy of the release that nobody can take out keeps the mark on past the end of the run.
+      s.jobs.push({ queueId: 77, downloadId: nzo('retry9'), title: s.releases[0]!.title, file: { path: '/dl/x/x.mkv', content: content('COPY', 2_345_678, '23:03') }, sizeLeft: 0, state: 'done' });
+      const said = [];
+      for (let i = 0; i < 200 && said.length === 0; i += 1) {
+        said.push(...(await start({ maxSteps: 1 })));
+        clock += 20 * MIN;
+      }
+      expect(said).toEqual([{ runId, state: expect.any(String) as string, why: ['mark_left'] }]);
+      s.jobs = [];
+      promise = false;
+      const old = s.records.find((r) => r.what.what === 'OLD')!;
+      const lost = how.startsWith('with every') ? s.records : [old];
+      for (const e of s.episodes) if (lost.some((r) => r.id === e.episodeFileId)) e.episodeFileId = 0;
+      s.records = s.records.filter((r) => !lost.includes(r));
+      if (how.endsWith('and the disk')) s.disk.delete(old.path);
+      await unmark(runId, false);
+      expect(await start()).toMatchObject([{ why: ['mark_left'] }]);
+      const { done, lines } = await unmark(runId);
+      expect([done, lines.at(-1)]).toEqual([true, expect.stringContaining(`fix-close --run ${runId}`)]);
+      expect(await start()).toMatchObject([{ runId, why: ['old_file'] }]);
+      expect(await close(runId)).toEqual(['old_file']);
+      expect(await start()).toEqual([]);
+    },
+  );
 
   it('says that the old file is not certain when another way took it while a download was held', async () => {
     const runId = await held();
@@ -3370,7 +3420,7 @@ describe('a run that needs a person is told on every start, until staff close it
     expect(await start()).toEqual([{ runId, state: 'superseded', why: ['old_file'] }]);
     expect(await start()).toHaveLength(1);
     expect((await read(runId)).run.ending).toMatchObject({ state: 'superseded', oldFileInDoubt: true });
-    expect(await close(runId)).toEqual({ closed: ['old_file'] });
+    expect(await close(runId)).toEqual(['old_file']);
     expect(await start()).toEqual([]);
   });
 
@@ -3988,6 +4038,28 @@ describe('one slow run beside the others', () => {
     go();
     expect(await worker).toBe('the database is away');
     expect((await read(mine)).run.leaseUntil).toBeNull();
+  });
+
+  it('tells again of each run that needs a person while one pass goes on for long, so that the alert does not end in between', async () => {
+    const mine = await press();
+    const ended = (await other(78)).runId;
+    await t.db.update(episodeFixRuns).set({ state: 'needs_staff', finishedAt: new Date(clock) }).where(eq(episodeFixRuns.id, ended));
+    clock += 26 * 60 * MIN;
+    const go = slow();
+    const said: string[] = [];
+    const worker = advanceEpisodeFixRuns(deps({ tellAgainMs: 30, onNeedsPerson: (r) => said.push(`${r.runId} ${r.why.join()}`) }));
+    await askedFor('77');
+    // At its start only the one that has ended: this pass may be the one that ends the other.
+    expect(said.slice(0, 1)).toEqual([`${ended} needs_staff`]);
+    const times = (line: string) => said.filter((x) => x === line).length;
+    for (let i = 0; i < 300 && times(`${mine} overdue`) < 2; i += 1) await new Promise((r) => setTimeout(r, 10));
+    expect([times(`${mine} overdue`) >= 2, times(`${ended} needs_staff`) >= 3]).toEqual([true, true]);
+    go();
+    await worker;
+    // And nothing goes on after the job.
+    const n = said.length;
+    await new Promise((r) => setTimeout(r, 100));
+    expect(said).toHaveLength(n);
   });
 
   it('begins no first pass after the time of two, so that the job has an end, and the next start takes that run', async () => {
@@ -7007,6 +7079,8 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     };
     const open_ = async () => runsThatKeptTheirMark(await listEpisodeFixRuns({ db: t.db })).map((r) => r.id);
     const old = () => s.records.find((r) => r.path === OLD_PATH)!;
+    /** The run asks for a person because of its old file, until staff have looked. */
+    const oldFile = async (runId: string) => expect(await closeEpisodeFixRun({ db: t.db, runId, now: new Date(clock), apply: true })).toEqual({ closes: ['old_file'] });
 
     it.each<[string, () => void]>([
       ['its own quality is back', () => (old().quality = Q('WEBDL-1080p'))],
@@ -7026,14 +7100,19 @@ describe('the Keep Mark (D-16, decision 14)', () => {
           s.put([E], content('PERSON', 5_000_000, '25:00'));
         },
       ],
-    ])('is closed by staff, and nothing is written to Sonarr: %s', async (_, change) => {
+    ])('is closed by staff, and nothing is written to Sonarr: %s', async (how, change) => {
       const runId = await left();
       change();
       const from = s.sent.length;
       expect((await unmark(runId, { apply: false })).lines.at(-1)).toBe('Nothing was written. Add --apply to close the record of this mark, so that fix-open does not name it any more.');
       expect(await open_()).toEqual([runId]);
       const { done, lines } = await unmark(runId);
-      expect([done, lines.at(-1)]).toEqual([true, 'The record of this mark is closed.']);
+      expect(done).toBe(true);
+      expect(lines).toContain('The record of this mark is closed.');
+      // Decision 15: a marked file that is gone still needs a person.
+      const gone = how.startsWith('the file');
+      expect(lines.at(-1)!.endsWith(`fix-close --run ${runId}`)).toBe(gone);
+      if (gone) await oldFile(runId);
       expect(await open_()).toEqual([]);
       expect((await mark(runId)).kept).toBe(false);
       expect(s.sent).toHaveLength(from);
@@ -7085,6 +7164,7 @@ describe('the Keep Mark (D-16, decision 14)', () => {
       expect((await unmark(first, { apply: false })).lines).toContain('The file this run had marked is not in the show any more, and the marked files there are those of other runs.');
       await expect(unmark(first, { fileId: four.id })).rejects.toThrow(`is the file another Fix started with (run ${second})`);
       expect((await unmark(first)).done).toBe(true);
+      await oldFile(first);
       expect(s.sent).toHaveLength(from);
       expect(s.qualityOf(104)).toBe(MARK);
       expect(await open_()).toEqual([second]);
@@ -7286,8 +7366,7 @@ describe('the Keep Mark (D-16, decision 14)', () => {
   });
 });
 
-it('knows which image can take over an open run (OPS-004)', () => {
-  expect(['v0.134.0', 'v0.134.10', 'v0.135.0', 'v1.0.0'].map(takesOverEpisodeFixRuns)).toEqual([true, true, true, true]);
-  expect(['v0.133.9', 'v0.99.200', 'v0.0.1'].map(takesOverEpisodeFixRuns)).toEqual([false, false, false]);
-  expect(['0.134.0', 'v0.134', 'latest', ''].map(takesOverEpisodeFixRuns)).toEqual([null, null, null, null]);
+it('compares releases by number (OPS-004)', () => {
+  expect(['v0.134.0', 'v0.134.10', 'v0.135.0', 'v1.0.0', 'v0.133.9', 'v0.99.200'].map((v) => Math.sign(compareReleases(v, 'v0.134.0')!))).toEqual([0, 1, 1, 1, -1, -1]);
+  expect(['0.134.0', 'v0.134', 'latest', ''].map((v) => compareReleases(v, 'v0.134.0'))).toEqual([null, null, null, null]);
 });

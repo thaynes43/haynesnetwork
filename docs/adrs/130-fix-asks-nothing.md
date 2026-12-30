@@ -1,9 +1,9 @@
 # ADR-130: Fix asks nothing: one press, the server diagnoses and repairs, and the current file is kept until its replacement is proven
 
-- **Status:** Accepted, 2026-12-30. It waited for the first supervised run, and the owner accepted that one: "Accept, build the rest" (OpenProject #1562 note 16305)
-- **Date:** 2026-12-29, accepted 2026-12-30
+- **Status:** Proposed
+- **Date:** 2026-12-29
 - **Deciders:** Tom Haynes. Drafted by Opus 5.6 from the owner's ruling below (OpenProject #1562).
-- **Supersedes in part, for one Sonarr episode only, and in force when viewers get the button** (see "What runs"): [ADR-109](109-self-service-media-repair.md) C-01
+- **Supersedes in part, once Accepted, for one Sonarr episode only:** [ADR-109](109-self-service-media-repair.md) C-01
   (Fix opens a guide that asks) and the preview and tick parts of C-03; [ADR-071](071-unified-media-action-system.md)'s
   "missing item: Force Search only"; [ADR-028](028-arr-action-feedback.md)'s "Force Search stays lock-free";
   [ADR-115](115-household-audio-default-for-staff.md) C-03 (staff only); [ADR-007](007-fix-semantics.md)'s required reason and its
@@ -53,16 +53,17 @@ reads the file's own facts there, and only then exchanges the two files by re-li
 records and moves no bytes. The old file is deleted last, once Sonarr shows the new one in place and the old one on the
 Staging Episode.
 
-### What runs on the day of acceptance
+### How far it is built, 2026-12-30
 
-This ADR is the decision. How far it is built is in DESIGN-055 D-16. On 2026-12-30:
+This ADR is the decision. The details are in DESIGN-055 D-16.
 
-- The engine (C-03 for a replacement, C-04, C-09 to C-15) is built, has completed one supervised repair, and is switched off. Only staff can start a run, from
-  the in-cluster tool.
-- **Not built yet: everything a viewer sees or presses** (C-01, C-06, C-07, the ticket's place in C-05). The missing episode in C-01 to C-03 and
-  the audio remedy in C-08 come after that. Until then a run that finds one of them ends for staff, and the superseded parts of the other
-  ADRs apply as written.
-- **The owner is asked again before viewers get the button.** His acceptance covers staff's runs, on a schedule too, each real one with his yes.
+- The engine (C-03 for a replacement, C-04, C-09 to C-15 without the Feed rule of C-11) is built, has completed one supervised repair, and is switched off.
+  Only staff can start a run, from the in-cluster tool. The schedule and its alerts are built and not installed.
+- C-07 is half built: a search of a season, a show or a collection leaves a held episode out. The progress on the episode itself is missing.
+- **Not built:** what a viewer sees or presses (C-01, C-06, the ticket's place in C-05), the Feed rule of C-11, the missing episode in C-01 to C-03
+  and the audio remedy in C-08. Until then a run that finds one of the last two ends for staff.
+- **What the owner allowed** (2026-12-30, OpenProject #1562 note 16305): he accepted the supervised run and allowed a few staff-started repairs on the
+  schedule, and is asked again before viewers get the button. A schedule makes no safe copy, and he has not ruled on that.
 
 ### Consequences
 
@@ -72,7 +73,7 @@ This ADR is the decision. How far it is built is in DESIGN-055 D-16. On 2026-12-
 | C-02 | **The server diagnoses** from evidence it can already read, in a fixed order, and picks the remedy (DESIGN-055 D-16). When it finds nothing wrong it replaces the file with a different release, never the same one again. |
 | C-03 | **The server chooses the release** by one published rule. The download policy is unchanged: on an occupied episode only releases Sonarr would take if the episode were empty; the override of ADR-109 C-06 stays for missing episodes only, now picked by the server. Attempts are bounded. |
 | C-04 | **The current file's bytes are kept until the new one is in the library, linked and checked.** A failure of the run at any earlier step leaves or restores the current file. C-13 names what can still get past the run. |
-| C-05 | **An honest end.** "Replaced" never claims the picture is right, because no check here can see it. "Not fixed" says the current file is still there and that staff have been told. A failed run that a viewer started opens one staff ticket with its evidence. One that staff started files none and keeps the same report on the run. A run of either kind that is stuck past its end, or that ends with a mark still on, half way, or with the old file not certain, alerts a person until staff close it (D-16 decision 15). |
+| C-05 | **An honest end.** "Replaced" never claims the picture is right, because no check here can see it. "Not fixed" says the current file is still there and that staff have been told. A failed run that a viewer started opens one staff ticket with its evidence. One that staff started files none and keeps the same report on the run. A run of either kind that is stuck past its end alerts a person until it ends. One that ends with a mark still on, half way, or with the old file not certain alerts a person until staff close it (D-16 decision 15). |
 | C-06 | **Choices leave Fix** and become separately named actions beside it (D-16's table). None is dropped. |
 | C-07 | **Force Search leaves out an episode that is being fixed.** On a season or show it searches the other episodes and says which one it left out. On that one episode it shows the Fix's progress instead. This narrows ADR-028's lock-free rule and nothing else in ADR-028. |
 | C-08 | **The household audio default (ADR-115) may run from a Fix.** When the diagnosis finds that a file starts in neither English nor the original language and carries one of them, Fix applies the household rule. A person's own "Audio language" action keeps ADR-109 C-07. |
@@ -121,8 +122,9 @@ For hard rule 8, after its last sentence. Not in force until viewers get the but
 
 - Sonarr 4.0.20.3012 source evidence and line references: DESIGN-055 D-16.
 - Q-13 (may an app-owned mechanism preserve the current file through import) holds the coordinator's reading of the owner's
-  ruling, 2026-12-29. His answer of 2026-12-30 says nothing separate about it.
+  ruling, 2026-12-29, for the owner to correct. His answer of 2026-12-30 (note 16305) does not speak of it.
 - Proof on a disposable Sonarr 4.0.20.3012, 2026-12-29: DESIGN-055 D-16, "Failures found on the disposable Sonarr".
 - Q-16 (an app-owned staging show) is open. Nothing in this ADR allows it.
+- This ADR stays Proposed until the owner has said yes to the button. The coordinator moves it.
 - The supervised run of 2026-12-30: OPS-020 section 8. A finished download waited for an hour in which no pass ran, and the old file stayed.
 - Q-15 (a Sonarr recycle bin) is a separate second layer. This ADR does not depend on it.

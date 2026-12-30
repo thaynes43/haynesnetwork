@@ -1,4 +1,4 @@
-// ADR-130 / DESIGN-055 D-16 step 1 — the one-press Fix's read-only plan. Pure: the recorded Ghosts S06E01 and
+// ADR-130 (Proposed) / DESIGN-055 D-16 step 1 — the one-press Fix's read-only plan. Pure: the recorded Ghosts S06E01 and
 // S06E03 facts, the diagnosis rows in order, the release drops and their order, the spare-episode rules. Then the reads
 // over the embedded Postgres harness and a stub Sonarr that refuses everything but a GET: the plan, the opt-in search, the
 // show with no spare episode, Seerr's open requests and the census.

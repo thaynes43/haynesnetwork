@@ -40,13 +40,18 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
  * release that raises it has older janitor jobs and web pods beside it for a while, so its notes must ask for the switch off and no open run.
  */
 export const EPISODE_FIX_OLDEST_IMAGE = 'v0.134.0';
-/** Is this release at least that one? Null: not a release tag. */
-export function takesOverEpisodeFixRuns(tag: string): boolean | null {
+/**
+ * The oldest image that may run with the engine on (decision 15): its worker starts nothing new after an hour, so that its time limit
+ * does not kill it in the middle of an exchange, and it says which runs need a person. An older one can take a run over, but the
+ * switch has to be off. This is the release that OP1614 is in.
+ */
+export const EPISODE_FIX_OLDEST_IMAGE_ENGINE_ON = 'v0.135.0';
+/** Is release `a` older than (< 0), the same as (0) or newer than (> 0) `b`? Null: one of them is not a release tag. */
+export function compareReleases(a: string, b: string): number | null {
   const parts = (v: string) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(v)?.slice(1).map(Number);
-  const [to, oldest] = [parts(tag), parts(EPISODE_FIX_OLDEST_IMAGE)!];
-  if (!to) return null;
-  const i = to.findIndex((n, at) => n !== oldest[at]);
-  return i < 0 || to[i]! > oldest[i]!;
+  const [x, y] = [parts(a), parts(b)];
+  if (!x || !y) return null;
+  return x.map((n, i) => n - y[i]!).find((d) => d !== 0) ?? 0;
 }
 
 /**

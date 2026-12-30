@@ -1,6 +1,6 @@
 # OPS-020: One-press Fix, one episode under supervision
 
-- **Status:** In use. Sections 7 and 9 changed on 2026-12-30 (OP1614): the schedule, its alerts and the rule for a rollout. Before that (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added; the copy commands and the needed image corrected after the first live run; `fix-open` and what other downloads do to a run added after that; the conditions for a schedule and for the button in section 7 after that). Written with ADR-130 (Accepted 2026-12-30) / DESIGN-055 D-16 (OpenProject #1562). The first live run, on v0.133.1, was stopped before another grab; the old file was not touched. **The first live run was completed on 2026-12-30** with v0.134.0 (Powerless S01E05, section 8).
+- **Status:** In use. Sections 7 and 9 changed on 2026-12-30 (OP1614): the schedule, its alerts and the rule for a rollout. Before that (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added; the copy commands and the needed image corrected after the first live run; `fix-open` and what other downloads do to a run added after that; the conditions for a schedule and for the button in section 7 after that). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). The first live run, on v0.133.1, was stopped before another grab; the old file was not touched. **The first live run was completed on 2026-12-30** with v0.134.0 (Powerless S01E05, section 8).
 - **Scope:** the first live replacements, one episode at a time, with a person watching each step; and since OP1614 what to do when an alert of the schedule comes (section 9). No button uses this yet.
 - **Normative basis:** ADR-130, DESIGN-055 D-16.
 - **Repos:** this app. The Sonarr and SABnzbd settings live in those apps.
@@ -356,7 +356,7 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 The second command asks for the downloads of **every** Fix about that file, whichever of its runs is named, and refuses while one is left. With
 `--apply` it waits up to 10 minutes for Sonarr's current round and for scans of the show, looks for downloads once more, and only then
 writes. When it says that it wrote nothing, run it again later. When the mark is not on the file any more, or the file is gone or was
-replaced, `--apply` writes nothing to Sonarr and only closes the record, so that `fix-open` stops naming the run. **When it then says `CAREFUL`, a download is still there and no mark protects the episode's file: remove that download at once**, as in step 2. Never set the quality by hand in Sonarr instead: that skips all of this. (The one exception is "a marked file of unknown origin" in the table above.)
+replaced, `--apply` writes nothing to Sonarr and only closes the record, so that `fix-open` stops naming the run. When the marked file is gone from the show, the run still needs a person after that: find the file, then `fix-close` (section 9). **When it then says `CAREFUL`, a download is still there and no mark protects the episode's file: remove that download at once**, as in step 2. Never set the quality by hand in Sonarr instead: that skips all of this. (The one exception is "a marked file of unknown origin" in the table above.)
 
 ```sh
 kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-marks
@@ -389,20 +389,22 @@ and held in the live run of 2026-12-30 (section 8).
    2026-12-29 and held.
 2. The staff listing of marks left behind (`fix-marks`) is empty before the schedule starts.
 3. A supervised run was completed with the mark. In it, no pass runs for an hour while the finished download is held. Afterwards `fix-show` shows the original quality again, or the old file deleted. **Met on 2026-12-30** (section 8).
-4. **Somebody is alerted** when a run is still open an hour after its deadline, ends with the mark still on, or ends so that a person has
+4. **Somebody is alerted** when a run is still open an hour after its deadline (a day, when the switch holds it), ends with the mark still on, or ends so that a person has
    to look; and when the schedule itself does not run. **Built** (section 9). It counts as met when the rules are live in Loki and Prometheus.
-5. A rollout does not have to stop it. **Met:** a newer image takes an open run over. Only a rollback is asked about by hand, with
-   `fix-open --to` (OPS-004 section 2); haynes-ops does not run it, and Flux does not wait for it. A run that an image from before v0.134.0
+5. A rollout does not have to stop it. **Met:** a newer image takes an open run over, unless its release notes say "switch off first". A rollback is asked about by hand, with
+   `fix-open --to` (OPS-004 section 2); haynes-ops does not run it, and Flux does not wait for it. The engine may be on only with v0.135.0 or later. A run that an image from before v0.134.0
    completes can leave a mark behind, so look at `fix-marks` after such a rollback.
-6. The freeze and the hold on downloads are lifted. The owner lifted the freeze for these parts on 2026-12-30 (OP1562 note 16305). Every
-   real download still needs his yes.
+6. The freeze and the hold on downloads are lifted. The owner lifted the freeze for these parts on 2026-12-30 (OP1562 note 16305) and
+   allowed a few staff-started repairs on the schedule. His ruling on where a replacement may come from (note 16205) covered the download of one episode only,
+   so **each real repair on the schedule needs its own yes for the source.**
+7. **Open: the owner's ruling on running without a safe copy.** The supervised run had one, and a schedule makes none. He has not ruled on that.
 
-Then a schedule takes only runs that staff started. The recycle bin (Q-15) is recommended here and not a condition: there is no safe
-copy on a schedule, so without the bin a wrong copy that passes every check costs the old file.
+Then a schedule takes only runs that staff started. The recycle bin (Q-15) is recommended here and not a condition by itself: without it and
+without a safe copy, a wrong copy that passes every check costs the old file. That is what condition 7 asks the owner about.
 
 **The button for viewers needs these as well:**
 
-1. ADR-130 is Accepted, and with it Q-13's reading of the owner's words. **Met on 2026-12-30.** The owner is asked again before viewers get the button.
+1. ADR-130 is Accepted, and with it Q-13's reading of the owner's words. **Not met:** the owner accepted the supervised run only, and is asked again before viewers get the button. No note says that he accepted Q-13's reading.
 2. Q-15 is answered, whichever way.
 3. The schedule has completed staff's runs by itself, without a step taken by hand, one of them on each file server.
 4. Step 3 of D-16 is built: the press, its progress, the ticket, the renamed actions and the Feed rule for the spare episode.
@@ -417,7 +419,7 @@ Q-16 is not a condition. Shows without a spare episode, and shows tagged `mediar
   four. The review saw 112 minutes in one pass, with a Sonarr that was silent for 28 minutes after each command. **A shorter time
   limit of the job kills the worker just while the exchange is half done.** The CronJob has 4 hours.
 - **To stop it, turn the engine off. Do not suspend the CronJob:** an open run would keep its download, and `EpisodeFixScheduleDead`
-  pages after an hour and a quarter.
+  tells you after an hour and a quarter.
 - **A run that a person steps through (section 3) and the schedule exclude each other.** With the engine on, the CronJob takes the run
   within 2 minutes and does not stop between the steps. For such a run the CronJob has to be suspended first, in haynes-ops in git, and
   the alert is expected then: declare the activity.
@@ -453,35 +455,38 @@ it can only stand in for a person when the old file is known to be the right epi
 
 ## 9. Alerts
 
-Three alerts can reach your phone. In each case: **delete nothing, rename nothing, and do not scan the show, before you have read
+Four alerts can reach your phone. `EpisodeFixNeedsPerson` comes at any hour. `EpisodeFixToLookAt`, `EpisodeFixScheduleDead` and `EpisodeFixJobStuck`
+come from 9 to 21 o'clock New York time, and one from the night comes at 9 if it is still true. In each case: **delete nothing, rename nothing, and do not scan the show, before you have read
 the report.** The current file and the new one can both be there under names that look wrong.
 
-`show`, `episode`, `state`, `why` and `runId` are in the alert. Read the run first. This changes nothing:
+`show`, `episode`, `why` and `runId` are in the alert. Read the run first. This changes nothing:
 
 ```sh
 RUN=the-runId-from-the-alert
 kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-show --run "$RUN"
 ```
 
-### `EpisodeFixNeedsPerson`
+### `EpisodeFixNeedsPerson` and `EpisodeFixToLookAt`
 
-`why` can name more than one. Work from the top of this table down.
+The second one is for a run that has only `mark_left` or `held`: both files are where they belong, and it can wait for the day. `why` can name more than one. Work from the top of this table down.
 
 | `why` | What it means | What to do |
 | --- | --- | --- |
-| `old_file` | The run ended, and the old file was not at its place, or nobody could look. It may be lost, moved or renamed | Read the first lines of the report. Look at the disk (`stat`, section 4). When the show itself has left Sonarr, find out who removed it. When the file is gone: is what the episode has now the right one? Play it. A schedule makes no safe copy, so there may be no way back |
+| `old_file` | The run ended, and the old file was not at its place, or nobody could look. Or `fix-unmark` found that a file with the mark is gone from the show. It may be lost, moved or renamed | Read the first lines of the report. Look at the disk (`stat`, section 4). When the show itself has left Sonarr, find out who removed it. When the file is gone: is what the episode has now the right one? Play it. A schedule makes no safe copy, so there may be no way back |
 | `needs_staff` | The run stopped half way. Both files are kept, one of them perhaps without a place in Sonarr | "An exchange that ended half done" in section 5, in its order |
-| `mark_left` | One of its files still reads as the best quality in Sonarr, so Sonarr takes no upgrade for it | "Marks that were left" in section 5. `fix-unmark --apply` ends this one by itself |
+| `mark_left` | One of its files still reads as the best quality in Sonarr, so Sonarr takes no upgrade for it | "Marks that were left" in section 5. `fix-unmark --apply` ends this one by itself, but not when the marked file is gone from the show: then it becomes an `old_file` |
+| `held` | The engine is off, the run has exchanged its two files, and its 24 hours were over a day ago. Both files are kept, the new one on the episode and the old one on the spare episode, and nothing goes on until the engine is on | Find out why the engine is off. Turn it on, and the run ends by itself. `fix-stop` does not put the old file back (section 5) |
 | `overdue` | The run is still open an hour after its 24 hours. It goes on by itself once it can | `fix-show` says what it waits for; section 5 has a row for each. When every pass breaks off, look at the newest jobs' logs for `episode-fix run broke off` and report the error. `fix-stop` ends a run that has not exchanged yet |
 
-When it is put right, close the run. Without this the alert goes on for ever:
+When it is put right, close the run. Without this the alert goes on for ever. The command looks at nothing itself: it prints what it would close and where the old
+file was, and closes only with `--apply`:
 
 ```sh
-kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-close --run "$RUN"
+kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-close --run "$RUN" --apply
 ```
 
 It is for `old_file` and `needs_staff`. It is refused while a mark is on (`fix-unmark` first), and it writes nothing to Sonarr. An
-`overdue` run needs no command: it is over when the run ends. **The alert ends within about an hour**, because it looks back that far.
+`overdue` or `held` run needs no command: it is over when the run ends. **The alert ends within about an hour**, because it looks back that far.
 Turning the engine off does not end it for a run that has ended.
 
 ### `EpisodeFixScheduleDead` and `EpisodeFixJobStuck`

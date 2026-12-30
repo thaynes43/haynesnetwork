@@ -151,7 +151,7 @@ it('writes a line that an alert can match, one JSON object with plain fields, an
   expect(JSON.parse(line!)).toEqual({ level: 'error', time: expect.any(String) as string, msg: '[episode-fix] needs_person', runId: half, show: 'Old Show', episode: 'S01E05 · Five', state: 'needs_staff', why: 'needs_staff', since: expect.any(String) as string });
   const rec = await readEpisodeFixRun({ db: t.db, runId: half });
   expect(formatFixRun(rec, false)).toContain(`NEEDS A PERSON: the run stopped half way. Look at both files, put right what is wrong, then: fix-close --run ${half}`);
-  expect(await closeEpisodeFixRun({ db: t.db, runId: half })).toEqual({ closed: ['needs_staff'] });
+  expect(await closeEpisodeFixRun({ db: t.db, runId: half, apply: true })).toEqual({ closes: ['needs_staff'] });
   expect(await text()).toEqual([]);
   expect(formatFixRun(await readEpisodeFixRun({ db: t.db, runId: half }), false)).toContain('Staff closed it at ');
 });

@@ -1,7 +1,8 @@
 // ADR-109 / DESIGN-055 (PLAN-077 P1) — the Repair Guide's in-cluster tool parses its commands strictly: a read can never
 // be mistaken for a write, and `settings` writes only with --set / --known-issue.
 import { describe, expect, it } from 'vitest';
-import { formatAudioScan, formatCarryResult, formatFixCensus, formatFixPlan, formatKeepMarks, formatReleaseList, formatSeasonPlan, formatTitleCheckBackfill, openFixRunsCheck, parseRepairGuideArgs } from '../src/scripts/repair-guide';
+import rootPackage from '../../../package.json';
+import { formatAudioScan, formatCarryResult, formatFixCensus, formatFixClose, formatFixPlan, formatKeepMarks, formatReleaseList, formatSeasonPlan, formatTitleCheckBackfill, openFixRunsCheck, parseRepairGuideArgs, runningRelease } from '../src/scripts/repair-guide';
 import type { EpisodeFixPlan, FixCensus, SeasonRemapView, WatchCarryResult } from '@hnet/domain';
 
 describe('repair-guide.ts arguments', () => {
@@ -136,11 +137,31 @@ describe('repair-guide.ts arguments', () => {
 
   it('lets an image roll out beside open runs when it can take them over, and only then (D-16 decision 15)', () => {
     const open = { id: 'run-1', state: 'downloading' as const, createdAt: new Date('2026-12-29T12:00:00Z'), finishedAt: null, keepMark: null, oldPath: '/tv/a.mkv' };
-    for (const on of [true, false]) for (const runs of [[], [open]]) expect(openFixRunsCheck(runs, { on }, [], 'v0.134.0').code).toBe(0);
-    expect(openFixRunsCheck([open], { on: true }, [], 'v0.134.2').lines[0]).toContain('v0.134.2 can take over an open Fix run');
+    const at = (to: string, on: boolean, running: string | null = 'v0.136.0') => [[], [open]].map((runs) => openFixRunsCheck(runs, { on }, [], to, running));
+    const codes = (to: string, running?: string | null) => [true, false].map((on) => at(to, on, running).map((x) => x.code));
+    // The same release and any since the one that may run with the engine on.
+    for (const to of ['v0.135.0', 'v0.135.4', 'v0.136.0']) expect(codes(to)).toEqual([[0, 0], [0, 0]]);
+    // An older one can take a run over, but not with the engine on.
+    for (const to of ['v0.134.0', 'v0.134.9']) expect(codes(to)).toEqual([[3, 3], [0, 0]]);
+    expect(at('v0.134.0', true)[1]!.lines[0]).toContain('switch the engine off first (settings --fix-engine off)');
+    // This image cannot know what a newer one needs.
+    for (const to of ['v0.136.1', 'v1.0.0']) expect(codes(to)).toEqual([[4, 4], [4, 4]]);
+    expect(at('v0.136.1', true)[1]!.lines[0]).toContain('CANNOT KNOW: v0.136.1 is newer than v0.136.0. Its release notes decide.');
+    // One that does not know its own release speaks only for what it names.
+    expect([codes('v0.135.0', null)[0], codes('v0.135.1', null)[0], codes('v0.134.0', null)[0]]).toEqual([[0, 0], [4, 4], [3, 3]]);
+    expect(runningRelease()).toBe(`v${rootPackage.version}`);
     const old = (runs: (typeof open)[], on: boolean) => openFixRunsCheck(runs, { on }, [], 'v0.133.1');
     expect([old([open], true).code, old([], true).code, old([], false).code]).toEqual([2, 3, 0]);
     expect(old([open], true).lines[0]).toContain('v0.133.1 is older than');
+  });
+
+  it('says what fix-close ends, where the old file was and that it has not looked, before it writes (D-16 decision 15)', () => {
+    const fresh = { original: {}, path: '/tv/new.mkv', size: 7 };
+    const run = { oldPath: '/tv/a.mkv', keepMark: { original: {}, marks: [], propers: null, calls: [], fresh } };
+    const dry = formatFixClose(run, ['needs_staff', 'old_file'], false).join('\n');
+    for (const text of ['needs_staff (the run stopped half way), old_file (', 'The old file: /tv/a.mkv', '/tv/new.mkv', 'has not looked at Sonarr or at the disk', 'Nothing was written. Look first, then add --apply.']) expect(dry).toContain(text);
+    expect(formatFixClose(run, ['old_file'], true).join('\n')).not.toContain('Nothing was written');
+    expect(formatFixClose(run, [], true)).toEqual(['Nothing of this run needs a person. Nothing was changed.']);
   });
 
   it('names every file that is marked in Sonarr, and a mark that was left holds no rollout up (D-16 decision 14)', () => {
@@ -178,7 +199,7 @@ describe('repair-guide.ts arguments', () => {
     expect((plan as { apply?: boolean }).apply).toBeUndefined();
     expect(parseRepairGuideArgs(['fix-unmark', '--run', id, '--file', '30', '--apply'])).toMatchObject({ run: id, file: 30, apply: true });
     for (const bad of [['fix-unmark'], ['fix-unmark', '--apply'], ['fix-marks', '--run', id], ['fix-unmark', '--run', id, '--json']]) expect(() => parseRepairGuideArgs(bad)).toThrow(/fix-unmark needs --run/);
-    expect(() => parseRepairGuideArgs(['fix-stop', '--run', id, '--apply'])).toThrow(/are for fix-unmark/);
+    expect(() => parseRepairGuideArgs(['fix-stop', '--run', id, '--apply'])).toThrow(/is for fix-unmark/);
     expect(() => parseRepairGuideArgs(['fix-unmark', '--run', id, '--file', '0'])).toThrow(/--file needs/);
   });
 
@@ -200,7 +221,9 @@ describe('repair-guide.ts arguments', () => {
     expect(() => parseRepairGuideArgs(['fix-open', '--to', 'latest'])).toThrow(/--to needs a release/);
     expect(() => parseRepairGuideArgs(['fix-show', '--to', 'v0.134.0'])).toThrow(/--to is for fix-open/);
     expect(parseRepairGuideArgs(['fix-close', '--run', id])).toMatchObject({ command: 'fix-close', run: id });
-    for (const bad of [['fix-close'], ['fix-close', '--run', id, '--json']]) expect(() => parseRepairGuideArgs(bad)).toThrow(/fix-close need only --run/);
+    for (const bad of [['fix-close'], ['fix-close', '--run', id, '--json']]) expect(() => parseRepairGuideArgs(bad)).toThrow(/fix-close only --run and --apply/);
+    expect(parseRepairGuideArgs(['fix-close', '--run', id, '--apply'])).toMatchObject({ run: id, apply: true });
+    expect(() => parseRepairGuideArgs(['fix-stop', '--run', id, '--apply'])).toThrow(/--apply for fix-unmark and fix-close/);
     expect(() => parseRepairGuideArgs(['queue-check', '--run', id])).toThrow(/--run is for/);
     expect(() => parseRepairGuideArgs(['queue-check', '--fix-engine', 'on'])).toThrow(/is for settings/);
     expect(() => parseRepairGuideArgs(['settings', '--fix-engine', 'yes'])).toThrow(/needs on or off/);

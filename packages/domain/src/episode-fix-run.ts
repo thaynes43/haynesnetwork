@@ -1,4 +1,4 @@
-// ADR-130 / DESIGN-055 D-16 (OpenProject #1562) — THE FIX RUN'S SINGLE WRITER: every write to
+// ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562) — THE FIX RUN'S SINGLE WRITER: every write to
 // episode_fix_runs and episode_fix_attempts, each with its entry in the Fix Request's `actions_taken` in the same
 // transaction (hard rule 6). Two kinds of write have no entry, because they decide nothing: the lease (claim, renew,
 // release) and the ticks of a download (its progress, and since when a list does not show it). It calls no *arr; the state
@@ -611,13 +611,21 @@ export async function settleStaffUnmark(input: StaffUnmark & { callId: string; w
     if (!kept) await closeKeptMarks(tx, run, 'off', input.now ?? new Date(), input.which === 'fresh' && fresh ? { id: null, ...fresh } : undefined);
   });
 }
-/** The mark an ended run left is not on these of its files any more, or they are gone: nothing is written to Sonarr, and its record is closed. */
-export async function closeStaffMark(input: StaffUnmark & { which: readonly MarkedFile[]; found: Record<string, unknown> }): Promise<void> {
+/** What an ended run says about its end. One that an older image ended has said nothing. */
+const endingOf = (run: EpisodeFixRunRow): EpisodeFixEnding => run.ending ?? { state: run.state as EpisodeFixFinalState, reason: run.outcomeReason ?? '', tellStaff: true, at: run.finishedAt!.toISOString() };
+/**
+ * The mark an ended run left is not on these of its files any more, or they are gone: nothing is written to Sonarr, and its record is
+ * closed. `gone`: the ones that the show does not have any more. A person still has to look for a marked file that is gone, so the
+ * run asks for one until `fix-close`.
+ */
+export async function closeStaffMark(input: StaffUnmark & { which: readonly MarkedFile[]; gone: readonly MarkedFile[]; found: Record<string, unknown> }): Promise<void> {
   await inTransaction(input.db, async (tx) => {
     const run = await endedRun(tx, input.runId);
     const now = input.now ?? new Date();
-    await tx.update(episodeFixRuns).set({ keepMark: input.which.reduce((m, which) => withKept(m, which, false), run.keepMark!), updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
-    await audit(tx, run, 'mark_closed', now, { by: 'staff', files: input.which, found: input.found });
+    const gone = keptMarks(run).filter((w) => input.which.includes(w) && input.gone.includes(w));
+    const { closedAt: _, ...ending } = endingOf(run);
+    await tx.update(episodeFixRuns).set({ keepMark: input.which.reduce((m, which) => withKept(m, which, false), run.keepMark!), ...(gone.length > 0 ? { ending: { ...ending, oldFileInDoubt: true } } : {}), updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'mark_closed', now, { by: 'staff', files: input.which, found: input.found, ...(gone.length > 0 ? { gone } : {}) });
     if (input.which.includes('old')) await closeKeptMarks(tx, run, 'off', now);
   });
 }
@@ -658,19 +666,18 @@ export async function listEpisodeFixRunsLeftForAPerson(db?: DbClient): Promise<E
 }
 /**
  * Staff have looked at what an ended run left (`repair-guide.ts fix-close`), so nothing asks for a person about it any more. It is not
- * for a mark: that has to come off first, and `fix-unmark` closes it.
+ * for a mark: that has to come off first, and `fix-unmark` closes it. Without `apply` it only says what it would close.
  */
-export async function closeEpisodeFixRun(input: StaffUnmark): Promise<{ closed: EpisodeFixLeftover[] }> {
+export async function closeEpisodeFixRun(input: StaffUnmark & { apply: boolean }): Promise<{ closes: EpisodeFixLeftover[] }> {
   return inTransaction(input.db, async (tx) => {
     const run = await endedRun(tx, input.runId);
     const left = leftForAPerson(run);
     if (left.includes('mark_left')) throw new InvalidFixTransitionError(`Fix run ${run.id} left a file marked. Take the mark off first: fix-unmark --run ${run.id} --apply`);
-    if (left.length === 0) return { closed: [] };
+    if (left.length === 0 || !input.apply) return { closes: left };
     const now = input.now ?? new Date();
-    const ending = run.ending ?? { state: run.state as EpisodeFixFinalState, reason: run.outcomeReason ?? '', tellStaff: true, at: run.finishedAt!.toISOString() };
-    await tx.update(episodeFixRuns).set({ ending: { ...ending, closedAt: now.toISOString() }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await tx.update(episodeFixRuns).set({ ending: { ...endingOf(run), closedAt: now.toISOString() }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'closed_by_staff', now, { closed: left });
-    return { closed: left };
+    return { closes: left };
   });
 }
 
