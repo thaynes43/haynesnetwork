@@ -44,7 +44,11 @@
 - First natural run (2026-12-30 02:41Z, 5 waiting books): 1 found and delivered in both formats, the right work; 1 found
   but LazyLibrarian did not add it (`ll_add_not_listed`, no warning in its log); 3 still without an edition the check
   accepts. No duplicates. The 4 others retry on their own at 2027-01-02 02:41Z; do not force them.
-- If that add fails again, give it its own story: a failed add shows as "Not found yet" and waits as long as a real miss.
+- That failed add is OP1593, live since v0.133.9 (2026-12-30, PR 1149, DESIGN-056 D-05, D-06): LazyLibrarian got no usable
+  Google reply and answered `false`, which the pass ignored. A person now reads "Found, trying again" and the job log has
+  `ll_add_refused`, `ll_add_not_listed` or `ll_add_unacknowledged_snapshot` with LazyLibrarian's answer.
+- Read that answer after the 2027-01-02 02:41Z run. Only then decide whether to retry a failed add sooner (D-11, not
+  built). Five other callers of `addBook` still ignore the answer (listed in D-11). OP1594 is a duplicate of OP1593.
 - Part B (accept a subtitled edition its ISBN proves) is parked: draft PR 1111, ADR-129. Its evidence does not show it is
   safe. New Google Books measurements need the coordinator's word: the key is shared with LazyLibrarian.
 - Evidence and limits: OP1567.
