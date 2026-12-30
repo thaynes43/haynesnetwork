@@ -1,6 +1,6 @@
 # OPS-020: One-press Fix, one episode under supervision
 
-- **Status:** Draft (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added; the copy commands and the needed image corrected after the first live run; `fix-open` and what other downloads do to a run added after that; the conditions for a schedule and for the button in section 7 after that). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). The first live run, on v0.133.1, was stopped before another grab; the old file was not touched. No live run has been completed yet.
+- **Status:** Draft (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added; the copy commands and the needed image corrected after the first live run; `fix-open` and what other downloads do to a run added after that; the conditions for a schedule and for the button in section 7 after that). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). The first live run, on v0.133.1, was stopped before another grab; the old file was not touched. **The first live run was completed on 2026-12-30** with v0.134.0 (Powerless S01E05, section 8).
 - **Scope:** the first live replacements, one episode at a time, with a person watching each step. No schedule and no button uses this.
 - **Normative basis:** ADR-130, DESIGN-055 D-16.
 - **Repos:** this app. The Sonarr and SABnzbd settings live in those apps.
@@ -200,7 +200,8 @@ minutes a new one then does nothing.
    The first step puts the new file on the episode. It can say that it waits for one of Sonarr's own tasks: take it again later. **Take the next step at once.** It puts the old file on the spare
    episode. The first step does not end before the episode has a file again, so it can take longer when Sonarr is slow or away, up to about 2.5 hours at the worst. Do not break it off. **Stay until `fix-show` says `THE DELETE`.** If a step breaks off here, or the pod dies, start the next one at once: a
    step that was cut off holds the run for up to 5 minutes, so repeat it until it does something. Then Sonarr shows the new file on the episode and the old one on the spare episode, both with the mark's quality, and both are on the disk.
-6. **`NEXT STEP: THE DELETE`. Stop and play the episode itself**, in Plex. If anything is wrong, go to section 4 and do not take another step.
+6. **`NEXT STEP: THE DELETE`. Stop and look once more.** In Sonarr the episode has the new file and the spare episode the old one, both with the mark. The new file still has the spare episode's name, and Plex goes by names:
+   until the rename after the delete, **the new file plays in Plex as the spare episode, and the episode itself still plays the old file**. If anything is wrong, go to section 4 and do not take another step.
 7. **One step: the delete.** Then step until `fix-show` says `completed`. Look at the episode in Sonarr and in Plex once more, and check that the spare episode is empty and the job is gone from SABnzbd.
 8. **At the end of every run, however it ended:** switch off, then list the marks (`fix-marks`, section 5, first command). It has to list no file of this show. If it does, go to "Marks that were left". Keep the
    safe copy for a week (section 4).
@@ -379,14 +380,14 @@ kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scrip
 **Today neither is allowed.** When Sonarr stops in the moment it takes a download, and no pass runs when it comes back, it imports
 that download over the episode, and the old file is gone. No schedule closes that (DESIGN-055 D-16, "How long nobody looks").
 Decision 14 there, the Keep Mark, closes it but for a file that reads as a Remux inside while its release name does not say so. It is built
-(2026-12-30) and has not run live.
+and held in the live run of 2026-12-30 (section 8).
 
 **A schedule needs all of these:**
 
 1. The Keep Mark is built and in the running image, and cases R1 to R11 and R13 to R19 of D-16 have passed. Its core was tried by hand on
    2026-12-29 and held.
 2. The staff listing of marks left behind (`fix-marks`) is empty before the schedule starts.
-3. A supervised run was completed with the mark. In it, no pass runs for an hour while the finished download is held. Afterwards `fix-show` shows the original quality again, or the old file deleted.
+3. A supervised run was completed with the mark. In it, no pass runs for an hour while the finished download is held. Afterwards `fix-show` shows the original quality again, or the old file deleted. **Met on 2026-12-30** (section 8).
 4. **Somebody is alerted** when a run is still open an hour after its deadline, or ends with the mark still on. An alert is a message that
    reaches a person who is not looking. For a run that staff started there is none today: it is only in the job's log, in `fix-show` and in
    `fix-open`. Those runs file no ticket by design, so there is no notice to add it to. A viewer's run that keeps the mark does file one,
@@ -419,3 +420,25 @@ Q-16 is not a condition. Shows without a spare episode, and shows tagged `mediar
   Both depend on how that version works inside, and were shown on 4.0.20.3012. A supervised run needs this too.
 - **Up to four runs are worked on side by side**, each of another show. With four slow ones a fifth waits for up to 30 minutes.
   Every run also waits while Sonarr carries out an import, whoever asked for it.
+
+## 8. Live runs
+
+**2026-12-30, Powerless S01E05, v0.134.0, Sonarr 4.0.20.3012: completed.** The episode was chosen as a test (no `mediarequests` tag, small files, a free
+spare episode), not because anybody had reported it. The owner had authorized this one episode and the source.
+
+| UTC | What |
+| --- | --- |
+| 16:48 | Started. Safe copy made and proven before the first step (13 seconds for 384 MB). |
+| 16:49:36 | The old file marked. One grab at 16:49:43. |
+| 16:54 | The download is finished. Sonarr refuses it for the episode: `Not an upgrade for existing episode file(s). Existing quality: Bluray-2160p Remux`. |
+| 16:54 to 17:55 | **No step for an hour.** The old file stayed. The hourly clean-up at 17:25 left the download alone (`Belongs to a one-press Fix`). |
+| 17:55:31 | The new file on the spare episode. |
+| 17:56:18, 17:56:27 | The exchange, then the old file to the spare episode. |
+| 17:57:10 | The old file deleted. Own quality back at 17:57:15, renamed at 17:57:20, completed at 17:57:29. |
+
+Without the hour of waiting the run took about 8 minutes, most of it the download. Nothing was left: no mark, no download, no job in SABnzbd, the spare
+episode empty, the other 11 episodes unchanged.
+
+**How the copy was checked without a person playing it.** The finished file was copied out read-only and compared with the old one: the pictures were equal at
+21 of 21 points at the same times, and at none of 21 wrong ones, and it was decoded from start to end with no fault. This shows the same content as the old file, so
+it can only stand in for a person when the old file is known to be the right episode. Playback on a device was not tested.

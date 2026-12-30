@@ -194,7 +194,8 @@ Agent working state lives in `.agents/` (`HANDOFF.md` is the resume point; dated
    for a viewer until ADR-130 is Accepted. For one Sonarr episode file, started with `repair-guide.ts fix-start` and advanced
    by the sync mode `episode-fix`, one worker per run by a lease, the app may: grab one release at a time (`POST /release`,
    override body, naming the download client Sonarr itself would choose for the show, and only when that is certain and is the SABnzbd this app reads; so no Fix for a `mediarequests` show for now) for a Staging Episode (an episode of the same series with no file), Usenet releases only; import it there with one `ManualImport`;
-   exchange it with the current file through one two-entry `ManualImport` that re-links both and never carries a download id;
+   exchange it with the current file through two `ManualImport`s of one entry each, the new file onto the episode first and, once
+   that is read back, the current file onto the Staging Episode, both with the Keep Mark as their quality and never with a download id;
    send `RescanSeries` (also before a staging import, and before an empty Staging Episode is believed); rename the new file; and ask Bazarr for subtitles once. A series with no such episode goes to staff
    before anything is downloaded. The staged file must be exactly as large as the download and pass the Copy Check. The
    current file is deleted (`DELETE /episodefile`) only after that `RescanSeries` has finished and one read shows the new file
@@ -208,6 +209,14 @@ Agent working state lives in `.agents/` (`HANDOFF.md` is the resume point; dated
    writer of `episode_fix_runs`, `episode_fix_attempts` and that Fix Request's status and trail is `episode-fix-run.ts`; the
    engine is `episode-fix-engine.ts`. No scan is sent while Sonarr does not see the show's folder. Supervised runs: `docs/ops/020`.
    Through `@hnet/arr/write` and `@hnet/downloads/write` from `packages/domain` only.
+   **The Keep Mark** (ADR-130 C-15, DESIGN-055 D-16 decision 14): before each such grab the current file's quality in
+   Sonarr (`PUT /episodefile/bulk`, that one file id and only its quality) is set to the last entry of the show's
+   quality profile with version 99 and real 99, so that Sonarr imports nothing over it by itself. The new file carries
+   it too from the exchange until the current file is deleted. The own quality of each is saved first and goes back once
+   no download of any run that marked the file is left (the current file) or right after the delete (the new file); a
+   mark that has to stay is reported to staff, who take it off with `repair-guide.ts fix-unmark`. It changes no file and
+   no profile. Sent only by `episode-fix-engine.ts` and `episode-fix-marks.ts`, its intent and result recorded by
+   `episode-fix-run.ts`, through `@hnet/arr/write` from `packages/domain` only.
 5. **Auth is Authentik OIDC only.** No email/password, no invite tokens. Admin role is
    bootstrapped by matching the OIDC email against the `BOOTSTRAP_ADMIN_EMAILS` allowlist.
 6. Role/permission mutations must write audit rows in the same transaction (see
