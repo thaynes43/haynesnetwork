@@ -3,12 +3,21 @@
 import { describe, expect, it } from 'vitest';
 import { arrFileMediaInfoSchema } from '../src/schemas/release-block';
 import { arrDownloadClientSchema, arrFolderSchema, arrIndexerClientSchema } from '../src/schemas/common';
+import { sonarrEpisodeSchema } from '../src/schemas/sonarr';
 import { seerrRequestSchema } from '../src/schemas/seerr';
 
 describe('fields the one-press Fix added to shared shapes', () => {
   it('reads odd media info as absent, and keeps the languages', () => {
     expect(arrFileMediaInfoSchema.parse({ audioLanguages: 'eng', runTime: 1272, audioStreamCount: '2', resolution: { w: 1 } })).toEqual({ audioLanguages: 'eng' });
     expect(arrFileMediaInfoSchema.parse({ runTime: '21:12', audioStreamCount: 2, resolution: '0x0' })).toEqual({ runTime: '21:12', audioStreamCount: 2, resolution: '0x0' });
+    expect(arrFileMediaInfoSchema.parse({ videoDynamicRange: 'HDR', videoDynamicRangeType: 'DV' })).toEqual({ videoDynamicRangeType: 'DV' });
+    expect(arrFileMediaInfoSchema.parse({ videoDynamicRangeType: 5 })).toEqual({});
+  });
+
+  it('reads odd minutes and finales of an episode as absent, and keeps the episode', () => {
+    const episode = { id: 1, seriesId: 2, seasonNumber: 1, episodeNumber: 3, title: 'T', hasFile: false, monitored: true };
+    expect(sonarrEpisodeSchema.parse({ ...episode, runtime: 61, finaleType: 'season' })).toEqual({ ...episode, runtime: 61, finaleType: 'season' });
+    expect(sonarrEpisodeSchema.parse({ ...episode, runtime: '61', finaleType: 1 })).toEqual(episode);
   });
 
   it('reads odd seasons of a Seerr request as absent, and keeps the request', () => {

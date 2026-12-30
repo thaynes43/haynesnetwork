@@ -122,6 +122,8 @@ export const arrFileMediaInfoSchema = z
     runTime: z.string().nullish().catch(undefined),
     audioStreamCount: z.number().int().nullish().catch(undefined),
     resolution: z.string().nullish().catch(undefined),
+    /** DESIGN-055 D-16: Sonarr's word for the picture's range: `''` (SDR), `HDR10`, `DV HDR10`, and `DV` alone when nothing but Dolby Vision is in it. */
+    videoDynamicRangeType: z.string().nullish().catch(undefined),
   })
   .nullish();
 export type ArrFileMediaInfo = z.infer<typeof arrFileMediaInfoSchema>;

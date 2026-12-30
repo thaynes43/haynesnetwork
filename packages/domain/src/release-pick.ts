@@ -159,6 +159,8 @@ export interface DescribeContext {
    * with it.
    */
   replacing?: boolean;
+  /** What the queue holds for the target is removed before the grab (D-16): it speaks against no release. */
+  clearsQueue?: boolean;
 }
 
 const noun = (ctx: DescribeContext) => (ctx.kind === 'radarr' ? 'movie' : 'episode');
@@ -211,6 +213,7 @@ export function describeRejection(text: string, ctx: DescribeContext): ReleaseRe
     return reason('too_big', 'hard', 'Bigger than the library allows for this quality', t);
   }
   if (/^(Quality for )?release in queue/i.test(t)) {
+    if (ctx.clearsQueue) return null;
     return reason('in_queue', 'hard', `Something for this ${noun(ctx)} is already downloading`, t);
   }
 
@@ -489,9 +492,9 @@ function appReasons(release: ArrRelease, target: ReleasePickTarget, ctx: Describ
 export function classifyReleases(
   releases: readonly ArrRelease[],
   target: ReleasePickTarget,
-  opts: { replacing?: boolean } = {},
+  opts: { replacing?: boolean; clearsQueue?: boolean } = {},
 ): ClassifiedReleases {
-  const ctxBase: DescribeContext = { kind: target.kind, ...(opts.replacing ? { replacing: true } : {}) };
+  const ctxBase: DescribeContext = { kind: target.kind, ...(opts.replacing ? { replacing: true } : {}), ...(opts.clearsQueue ? { clearsQueue: true } : {}) };
   const drafts: RowDraft[] = [];
   let dropped = 0;
   for (const release of releases) {

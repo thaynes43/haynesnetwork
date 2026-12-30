@@ -3,20 +3,25 @@
 import { audioLanguageName, fileHasLanguage, hasUnlabelledTrack, parseAudioLanguages } from './fix-guards';
 import {
   episodeCodeOf,
+  isDolbyVisionOnly,
   isTwin,
+  lengthOfShow,
+  mayBeDolbyVisionOnly,
   RUNTIME_NEAR_SECONDS,
   RUNTIME_VOID_NEIGHBOURS,
   runtimeNeighbours,
+  saysDolbyVisionOnly,
   SHORT_RUNTIME_MIN_FILES,
   SHORT_RUNTIME_RATIO,
   median,
+  timesTooLong,
   twinFiles,
   type FixPlanEpisode,
   type FixPlanFile,
 } from './episode-fix-plan';
 import { episodeTitleEvidence, parseReleaseName } from './title-evidence';
 
-export type CopyCheckName = 'whole' | 'same_file' | 'twin' | 'runtime' | 'media' | 'language' | 'name';
+export type CopyCheckName = 'whole' | 'same_file' | 'twin' | 'runtime' | 'media' | 'length' | 'picture' | 'language' | 'name';
 
 export interface CopyCheckFinding {
   check: CopyCheckName;
@@ -46,6 +51,8 @@ export interface CopyCheckInput {
   releaseTitle: string;
   /** The name of the file inside the download. */
   innerName: string | null;
+  /** What the diagnosis said is wrong with the current file. */
+  cause?: unknown;
   /** The current file's own name says that it is another episode. A Twin File alone is not enough to reject a copy. */
   nameDisagrees: boolean;
   repeat: boolean;
@@ -54,8 +61,11 @@ export interface CopyCheckInput {
   twinFileIds: readonly number[];
 }
 
-/** Checks that only say how much a copy looks like a file we have. Without the current file's own name saying so too, that is a hint. */
-export const LIKENESS_CHECKS: ReadonlySet<CopyCheckName> = new Set(['same_file', 'twin', 'runtime']);
+/**
+ * Checks that turn a copy away on a hint: how much it looks like a file we have, or that it is far too long, which about one right episode
+ * in 4,000 is. Without the current file's own name saying so too, its release is not blocked in Sonarr.
+ */
+export const LIKENESS_CHECKS: ReadonlySet<CopyCheckName> = new Set(['same_file', 'twin', 'runtime', 'length']);
 
 export function checkCopy(input: CopyCheckInput): CopyCheckResult {
   const { copy, current } = input;
@@ -105,6 +115,20 @@ export function checkCopy(input: CopyCheckInput): CopyCheckResult {
   else if (copy.resolution === '0x0') fail('media', 'It has no picture.');
   else if (middle !== null && lengths.length >= SHORT_RUNTIME_MIN_FILES && copy.runtimeSeconds < middle * SHORT_RUNTIME_RATIO) {
     fail('media', `It is much shorter than the others: ${copy.runtimeSeconds} seconds, where this show's middle length is ${middle}.`);
+  }
+
+  const on = input.episodes.filter((e) => input.episodeIds.includes(e.id));
+  const show = lengthOfShow(on, input.episodes, others);
+  const times = timesTooLong(copy.runtimeSeconds, on, input.episodes, show);
+  if (times !== null) {
+    fail('length', `It is far too long: ${copy.runtimeSeconds} seconds, where the show's other files have about ${Math.round(show.middle! * on.length)} and Sonarr says ${show.expected}. Another show may be in it, or several episodes.`);
+  }
+
+  if (isDolbyVisionOnly(copy)) {
+    const text = 'Its picture is Dolby Vision with nothing to fall back on, which many screens show in green and purple or not at all';
+    // One whose name says so was only asked for because nothing else was left.
+    if (mayBeDolbyVisionOnly(input.cause, current) && saysDolbyVisionOnly(input.releaseTitle)) notes.push(`${text}. Nothing else was left, and the current file is worse.`);
+    else fail('picture', `${text}${isDolbyVisionOnly(current) ? ', the same as the current file' : ''}.`);
   }
 
   if (input.needsLanguages.length > 0) {

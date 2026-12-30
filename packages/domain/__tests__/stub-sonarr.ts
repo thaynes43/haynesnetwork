@@ -32,6 +32,8 @@ export interface Content {
   audio?: string;
   audioStreams?: number;
   resolution?: string;
+  /** Sonarr's word for the range of the picture (`DV`, `DV HDR10`); none: SDR. */
+  range?: string;
   /** The quality Sonarr reads from the finished file: its name, its title, its picture. None: that of its release. */
   reads?: string;
   /** The size it should have: a copy that was cut off keeps the length and the sound of the whole. */
@@ -141,6 +143,8 @@ export class StubSonarr {
   releases: Release[] = [];
   blocked: string[] = [];
   mediaInfoOn = true;
+  /** Sonarr's minutes for an episode of the show; undefined: it has none. */
+  minutes: number | undefined = undefined;
   /** The show's quality profile, the worst first. A list in it is a group. */
   profile: Array<string | string[]> = ['HDTV-720p', 'WEBDL-720p', 'WEBDL-1080p', 'Bluray-1080p', 'WEBDL-2160p', 'Bluray-2160p', 'Bluray-2160p Remux'];
   propers: 'preferAndUpgrade' | 'doNotUpgrade' | 'doNotPrefer' = 'doNotPrefer';
@@ -610,7 +614,7 @@ export class StubSonarr {
     const page = (records: unknown[]) => json({ page: 1, pageSize: 1000, totalRecords: records.length, records });
     if (this.showGone && /^\/(series|episode|episodefile|history\/series|rename|manualimport|release)(\/|$)/.test(path) && (method === 'GET' || path.startsWith('/episodefile'))) return json({ message: 'NotFound' }, 404);
     if (method === 'GET') {
-      const show = { id: 77, title: 'Some Show', sortTitle: 'some show', year: 2020, tvdbId: 1, monitored: true, monitorNewItems: 'all', qualityProfileId: 1, rootFolderPath: '/tv', path: ROOT, tags: this.showTags, seriesType: 'standard', seasonFolder: true, status: 'ended', ended: true, added: '2020-01-01T00:00:00Z', originalLanguage: { id: 1, name: this.originalLanguage } };
+      const show = { id: 77, title: 'Some Show', sortTitle: 'some show', year: 2020, tvdbId: 1, monitored: true, monitorNewItems: 'all', qualityProfileId: 1, rootFolderPath: '/tv', path: ROOT, tags: this.showTags, seriesType: 'standard', seasonFolder: true, status: 'ended', ended: true, added: '2020-01-01T00:00:00Z', runtime: this.minutes, originalLanguage: { id: 1, name: this.originalLanguage } };
       if (path === '/series/77') return json(show);
       if (path === '/series') return json([{ ...show, statistics: { seasonCount: 1, episodeFileCount: this.records.length, episodeCount: this.episodes.length, totalEpisodeCount: this.episodes.length, sizeOnDisk: 0 } }]);
       if (path === '/episode') return json(this.episodes.map((e) => ({ ...e, hasFile: e.episodeFileId !== 0 })));
@@ -759,7 +763,7 @@ export class StubSonarr {
       size: r.size,
       quality: r.quality,
       releaseGroup: 'GRP',
-      mediaInfo: c.runTime === null ? null : { runTime: c.runTime, audioLanguages: c.audio ?? 'eng', subtitles: '', audioStreamCount: c.audioStreams ?? 1, resolution: c.resolution ?? '1920x1080' },
+      mediaInfo: c.runTime === null ? null : { runTime: c.runTime, audioLanguages: c.audio ?? 'eng', subtitles: '', audioStreamCount: c.audioStreams ?? 1, resolution: c.resolution ?? '1920x1080', videoDynamicRangeType: c.range ?? '' },
     };
   }
   /** Listed under the episode its name says, whatever the grab named. */

@@ -41,6 +41,9 @@
   owner's yes for the source. The button is OP1615. After an update of Sonarr the cases of the exchange run on the rig again before
   the engine is used; Sonarr offers 5.0.0 today.
 - `CLAUDE.md`'s copy of the e2e path list still needs `redact` added (PR 1144 is merged; the script has it). The owner's file.
+- **Two causes the plan missed (OP1625):** a picture with only Dolby Vision (30 files), and a file far too long for its show, such as another
+  show of the same name (127 files, about 18 of them right). The choice and the Copy Check follow (DESIGN-055 D-16, "Two causes that were
+  missed"). Franklin S01 cannot be repaired while its profile takes no 480p, 576p or 720p.
 - **Shows tagged `mediarequests` (502 of 1,014 with files), OP1623:** the engine also reads SABnzbd-Fast, where Sonarr sends those (the owner:
   "Yes, add the key"). It needs `SABNZBD_FAST_API_KEY`, which goes into haynes-ops only after an image with OP1623 is live everywhere. Without
   the key such a show is refused, as before. The tags are the owner's routing and stay as they are.

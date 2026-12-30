@@ -847,6 +847,37 @@ describe('the general failure table', () => {
     expect(run.state).toBe('completed');
   });
 
+  it('replaces a file with a Dolby Vision picture only by one with a fallback, and asks for none that says it has none', async () => {
+    s = new StubSonarr({ 1: [1, 2, 3, 4, 5, 6].map((n) => ({ n, title: `The Story ${n}`, ...(n < 5 ? { content: content(n === 3 ? 'OLD' : `F${n}`, 1_000_000 + n * 100_000, `2${n}:01`, n === 3 ? { range: 'DV' } : {}) } : {}) })) });
+    s.now = () => new Date(clock);
+    const named = (n: number, tags: string, range: string) => release(n, { title: `Some.Show.S01E03.1080p.WEB-DL.${tags}.H.265-NEW${n}`, content: content(`NEW${n}`, 2_000_000 + n, '25:00', { range }) });
+    s.releases = [named(1, 'DV', 'DV'), named(2, 'DV.HDR', 'DV'), named(3, 'DV.HDR', 'DV HDR10')];
+    const { run, attempts } = await toEnd(await press());
+    expect(run).toMatchObject({ state: 'completed', diagnosis: { cause: 'dolby_vision_only' } });
+    expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([['NEW2', 'rejected'], ['NEW3', 'used']]);
+    expect(attempts[0]!.checks).toMatchObject({ failed: [{ check: 'picture' }] });
+    expect(s.blocked).toEqual([s.releases[1]!.title]);
+  });
+
+  it('keeps the old file and says why when every release has a Dolby Vision picture only', async () => {
+    s.releases = [1, 2].map((n) => release(n, { title: `Some.Show.S01E03.1080p.WEB-DL.DV.H.265-NEW${n}` }));
+    const { run, attempts } = await toEnd(await press());
+    expect(attempts).toEqual([]);
+    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: 'No other release can be used (2 were found, of which 2 say Dolby Vision and no HDR, which many screens cannot show).' });
+    untouched();
+  });
+
+  it('turns a copy away that is far too long for the show, keeps the old file, and does not block the release for it', async () => {
+    s.minutes = 23;
+    s.releases = [release(1, { content: content('NEW1', 9_000_000, '59:26') })];
+    const { run, attempts } = await toEnd(await press());
+    expect(attempts.map((a) => a.outcome)).toEqual(['rejected']);
+    expect(attempts[0]!.checks).toMatchObject({ failed: [{ check: 'length', text: expect.stringContaining('Another show may be in it') as string }] });
+    expect(run).toMatchObject({ state: 'not_fixed', report: expect.stringContaining('It is far too long: 3566 seconds') as string });
+    expect(s.blocked).toEqual([]);
+    untouched();
+  });
+
   it('says that the episode may be right already when every copy is the current file again', async () => {
     s.releases = [1, 2, 3, 4].map((n) => release(n, { content: content('OLD', 1_300_000, '23:03') }));
     const { run, attempts } = await toEnd(await press());
