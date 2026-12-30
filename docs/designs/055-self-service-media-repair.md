@@ -1843,7 +1843,7 @@ covers one Sonarr episode, on disk or missing. Movies, seasons, music and books 
 6. It exchanges the two files in Sonarr's records, has Sonarr look at the disk again, checks that the new one is in place,
    and only then deletes the old one.
 7. If a check fails it deletes that copy, blocks it, and tries the next release, within the bound.
-8. If nothing works, the current file is still there. The viewer is told, and staff get a ticket with the evidence.
+8. If nothing works, the current file is still there. The viewer is told, and staff get a ticket. The evidence is in the run's report.
 
 #### Decisions
 
@@ -3349,8 +3349,9 @@ still resolve the issue.
   the Feed or complete a request on P. The pattern is `deferredWrongContentFailures` (P4 decision 39). **The engine must
   not ship before these exclusions.**
 - **Staff** get one Helpdesk ticket per episode (`createTicket`), written by the app for the requester, whose role may lack the
-  `post` grant, with the evidence, each copy
-  tried and why it failed, and what is on E and P. The ticket is saved before the run ends, so "We've told the staff" is
+  `post` grant. It says in plain words what happened and what staff can do. The evidence, each copy
+  tried and why it failed, and what is on E and P are in the run's report, on `/admin/fixes` and in the tool, because members read
+  the Helpdesk too (coordinator, 2026-12-30). **Where this design says that a ticket names or says something technical, read: the report.** The ticket is saved before the run ends, so "We've told the staff" is
   never shown without one. A second failure adds to the open ticket. `/admin/fixes` shows the run.
 - **A run started from the staff tool files no ticket** (coordinator, 2026-12-29). A ticket is never written under the account
   of a person who did not ask for it. The same report is saved on the run (`episode_fix_runs.report`), and the tool and
