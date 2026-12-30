@@ -25,15 +25,17 @@
 - **No second real download until the replacement source is settled** by the owner or the coordinator (OP1562, condition 5).
   Then one supervised run with `docs/ops/020-one-press-fix-supervised-run.md`: a checked safe copy first, no restart of
   Sonarr or SABnzbd meanwhile, engine off again afterwards. Keep both files of run 676d038c in the backup folder.
-- **No schedule and no button yet.** If Sonarr restarts and imports while no pass of the app runs, the old file can be lost,
-  and no schedule closes that. Built and merged (#1152, 2026-12-30, engine off): DESIGN-055
-  D-16 decision 14, the Keep Mark, which makes Sonarr itself refuse the import (not for files that read as Remux), with the recycle bin (Q-15, the owner's setting) beside it. Conditions: OPS-020 section 7.
-  Second change, branch `agent/op1562-exchange-order`: the exchange is two commands and the episode has a file with the mark at every moment (decision 6), and
-  `fix-unmark` knows both files. **One rest is open and shown on the rig** (decision 6, "What is left open"): the owner or the coordinator judges it.
-  Every case of the exchange ran on the rig on its last two code commits, and only that rest lost a file (D-16, "The engine of decision 6 on the rig"). After an update of Sonarr they run again (OPS-020 section 7).
-  The list of what nobody may start in Sonarr during a supervised run is in OPS-020 section 3, step 5. `fix-marks` closes every run.
-- In work: PR #1144, one shared redaction of service keys for every client. `CLAUDE.md`'s copy of the e2e path list needs
-  `redact` added when it lands; the script has it.
+- **Live since v0.134.0 (2026-12-30, PRs 1152 and 1155), engine off:** the episode has a file at every step of the exchange that
+  Sonarr refuses to replace (DESIGN-055 D-16 decisions 6 and 14, the Keep Mark). Sonarr and the worker were killed around every
+  step on a disposable Sonarr 4.0.20.3012: no old file lost, except in one forced case. Rollback: v0.133.9, only with no run open.
+- **That case is an open risk, not closed** (D-16 decision 6, "What is left open"): a scan, refresh or housekeeping started by
+  hand inside the milliseconds of the first command, the worker dead just then, a finished copy, and nobody back in time.
+- **No schedule and no button yet, and no supervised run before the owner or the coordinator has judged that risk** and settled the
+  replacement source. Before the engine is ever switched on, the owner also approves the two changes to hard rule 4 in
+  `CLAUDE.md` (wording: PR 1155, comment of 2026-12-30). Conditions for a schedule: OPS-020 section 7. What nobody may start in
+  Sonarr during a run: OPS-020 section 3, step 5. `fix-marks` closes every run. After an update of Sonarr the cases of the
+  exchange run on the rig again before the engine is used.
+- `CLAUDE.md`'s copy of the e2e path list still needs `redact` added (PR 1144 is merged; the script has it). The owner's file.
 - The engine refuses shows tagged `mediarequests` (531 of 1,106): Sonarr sends those to SABnzbd-Fast, which the app
   cannot read. The tags are the owner's routing and stay as they are.
 - Open for the owner: the names in the top bar (OP1564), DESIGN-055 Q-15 (recycle bin) and Q-16 (a staging show for shows
