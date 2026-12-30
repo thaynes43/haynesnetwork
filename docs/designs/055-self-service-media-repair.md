@@ -3319,6 +3319,69 @@ were local, so the two file servers are still for step 2's live run. A real SABn
 | A13 | Decision 14: with the live propers setting, no show's own releases stand on the last entry of its profile | **Refuted live:** Bluray-2160p Remux is allowed and is the cutoff. So the run takes no release that says "remux" |
 | A14 | Bazarr takes a file's quality from Sonarr for its subtitle score | Not read |
 
+#### As built: the button (step 3)
+
+Built 2026-12-30 (OP1615), behind the audited setting `one_press_fix`, off by default. An admin switches it on `/admin/fixes`. The
+engine has its own switch, and the button needs both. **The owner is asked before a viewer gets it.** With `one_press_fix` off, text and
+behavior are what they were. Movies, seasons, music, books and episodes without a file keep their Fix or Force Search with it on too.
+
+**The press** (`fix.onePressStart`, `pressOnePressFix`). It takes the show and the episode and nothing else, reads, and then starts the run,
+joins the one that is there, or says why there is none. A second press or a second person always gets the first one's run: it is looked for
+before anything else, so also while Sonarr is silent, and again under the title's lock. The answers that start nothing:
+
+| Why | What the person reads | What is saved | Fix afterwards |
+|---|---|---|---|
+| The show cannot be repaired: no spare episode, its downloads are in a client the app cannot read, Sonarr's "Redownload Failed" is on, or Sonarr reads no media info | "We can't fix episodes of this show by ourselves yet. Your current copy is still there. We've told the staff." | A run that ends `not_fixed` at once, with its ticket, in one transaction (`recordRefusedEpisodeFixRun`) | Gone from the whole show for as long as that ticket is open and that run is the show's newest |
+| Something about this one episode | "We couldn't fix this one. Your current copy is still there. We've told the staff." | The same | Stays |
+| The episode needs a person: its last run ended `needs_staff` and that ticket is open, or its five downloads in 30 days are used | "Only a person can help with this one now. ..." with **Report a problem** | Nothing | Gone from this episode |
+| The engine is off, or the hourly budget is used | "Fix isn't available right now." / "You've used all your fixes for this hour." | Nothing | Gone until that changes |
+| Sonarr, Seerr or the download client does not answer, or Sonarr avoids the client after errors | "The library isn't answering right now. Nothing was started." | Nothing | Stays |
+| Another request works on the episode | "Something else is working on this episode right now." | Nothing | Stays |
+
+**The words** come from the server (`readOnePressStatus`), from the run's row, its last attempt and Sonarr's queue. The page adds none. They
+name no release, no other episode and no part of Sonarr. A sentence says that the current copy is there only until the first command of the
+exchange is written down, and that staff were told only with a saved ticket. Beyond the texts of the state table:
+
+- "The library isn't answering right now" shows only when our own read fails now **and** the run has not been written for 10 minutes.
+- A state that is normally over in minutes and is not after 10 says "This takes longer than usual."
+- A run that waits for an older run of the show, and one that the engine's switch holds, have a line of their own.
+- After "Replaced", "press Fix again" is left out where Fix is not offered.
+
+**Where it shows.** The row of the episode, or of each episode of the file, has a chip in place of its buttons, and the chip opens the dialog.
+Both read the run every 5 seconds while it is open. Closing the dialog or reloading changes nothing. After the end the chip stays until the
+person has read it; after a reload one line under the row says how the last Fix of the past day ended. The buttons, the chip and each text
+have their place reserved, so nothing moves (hard rule 9). The second click of a double press, which lands beside the new dialog, does not
+close it. My Fixes says how an open run stands in the same words, and `/admin/fixes` shows each run's state, its reason and its report.
+
+**Stop** is one plain press, for the person who pressed Fix and for admins. It is there until the first command of the exchange is written
+down, and the server refuses it after that. Closing the Fix Request of an open run is the same Stop: the run ends the request itself.
+
+**Force Search** on an episode that the run keeps out of searches (its spare one) opens the run with one line of explanation. On the episode
+itself the chip stands in its place.
+
+**The Feed** (`isNewsOfAFixRun`). Tautulli sends no numbers, only text. So a "recently added" for the show is dropped from the first copy put on
+the spare episode until an hour after the run has ended, whatever episode it was about. It can cost the Feed a real new episode of that show in that
+time. It works with the switch off too, for runs that staff start.
+
+**Report a problem** is a dialog of its own. The app files the ticket, so the role needs no `post` grant. An episode has one open ticket: a second report, or
+a run's end, adds to it.
+
+**What the plan had wrong, or left open:**
+
+| Planned | Built | Why |
+|---|---|---|
+| "Choose a copy" for See every release | The label stays "See every release" | It is for missing episodes only, and those keep what they have until step 4 |
+| "Shift episodes" on the season | The season's Fix still has "They're all off by one" | Seasons keep today's Fix |
+| Audio language on the movie and the season too | On the episode only | The same |
+| The names stand in the row's menu and in the title page's | In the row's only | They are all about one episode |
+| A second failure adds to the open ticket | So does Report a problem | One ticket per episode |
+| Nothing about an action whose remedy is off | It is not in the menu. A move is not there either for an episode the Title Check says cannot be moved | A name that leads to a refusal is no choice |
+| Nothing about a report on a whole show | It opens the picker of an episode, whose button is then Fix | The report names no episode, so somebody has to |
+
+**Tests.** `one-press-fix.test.ts` in domain (the press, two people, each answer above, Stop in each state, each end, the ticket, the words, the
+Feed), in api (who may see, stop, close and switch it) and in web (`lib`: what a row shows). `one-press-fix.spec.ts` (Playwright, phone and
+desktop) runs the real engine against the domain tests' stand-in for Sonarr (`e2e/support/one-press-show.ts`). OPS-003 says how to do that by hand.
+
 #### What this overrides
 
 ADR-130 lists the ADRs. In this design, for one episode, once the switch is on: D-01's question tree, preview contract
@@ -3346,7 +3409,7 @@ Sonarr or storage setting. It does not cover a new series or root folder in Sona
 | 7. The staging show | Only if the owner says yes to Q-16 | The rig's proof listed there |
 | 8. The Keep Mark (decision 14) | The quality write, steps 2 and 7, the refusal of "remux", the 20 seconds after a 409, the mark in `fix-open` and `fix-show`, the staff listing and command, the metadata refresh. Staff only, behind the same switch. **Built 2026-12-30** | Cases R1 to R11 and R13 to R19, then one supervised live run with the mark. Before any schedule, so before step 3 |
 
-Step 6 does not depend on the others and can go first. What a schedule needs first is in OPS-020 section 7. Step 3 is one release so that no choice disappears before its new place exists. Until step 4, a missing episode keeps
+**Step 3 was built 2026-12-30** ("As built: the button"). Step 6 does not depend on the others and can go first. What a schedule needs first is in OPS-020 section 7. Step 3 is one release so that no choice disappears before its new place exists. Until step 4, a missing episode keeps
 Force Search as its only action, and rows 7 and 8 go to replacement or to staff.
 
 ## Alternatives considered
@@ -3389,7 +3452,7 @@ suite on each PR.
 | D-10 | `seerr-issues-sync.test.ts`: mirror upsert, mapping, webhook triggers a read only; `seerr-issue-writes.test.ts`: one comment per issue across a crash, `X-API-User` on every call, resolve only after completion. The browser fixture waits for each earlier open Fix to close before advancing the Seerr scenario. |
 | D-12 | `seerr-issues-admin.test.ts`: the staff note and fixed-by-hand mark persist and the linked repairs come from the app's own records |
 | D-15 | `fix.test.ts` verifies repeated wrong-file requests and the flagged Other preview refuse before an *arr write, with separate adjacent files. It also covers a missing or unknown episode and failed file verification. `remap-episodes.spec.ts` selects the wrong-episode and Something else reasons from the reported row and checks both files and the absence of writes, then verifies the separate season shift. Each staged re-map fixture gets fresh file identities, so the Title Check can distinguish a new scenario from an old flag that was cleared by a successful move. `library.spec.ts` checks that the classic textarea retains focus across keystrokes after a viewer chooses to describe a different issue. |
-| D-16 (planned) | `episode-fix-plan.test.ts` (pure): each diagnosis row and their order, the Ghosts pair as a fixture, release drops and order, the Staging Episode's exclusions, no free episode. `episode-fix-checks.test.ts` (pure): each failing check, the runtime exception for shows of one length, a copy that passes but cannot be told apart. `episode-fix-run.test.ts`: the single writer, its lease and its audit entries. `episode-fix-engine.test.ts`: a stub Sonarr that keeps file ids, paths and history, with the worker killed before and after every write in every state; the invariant after each one is that the episode's original bytes exist until the new file is read back on it, and no delete names a file the run did not record. Every fixture test named in D-16's failure table. Also: grab recorded on the wrong episode, a Sonarr that imports by itself, each half of the exchange failing, a scan between read-backs, a changed file on E, a delete and a rename that fail, bounds, two presses, two workers, a two-episode file, a pack. The rules that the review of 2026-12-29 found untested are each tested, and each test fails when its rule is removed: a lapsed lease is refused, both sides are read again right before an exchange, a run waits until its download is removed, and P is read right before staging. `queue-cleanup`, Activity and ledger tests: a held download is skipped. `search-flow.test.ts`: the Force Search table. `episode-fix.spec.ts` (e2e, phone and desktop): one tap to "Replaced", failure text with the ticket, Stop, every moved action reachable, no layout shift. No test proves real Sonarr behavior; step 2's live run does |
+| D-16 (planned) | `episode-fix-plan.test.ts` (pure): each diagnosis row and their order, the Ghosts pair as a fixture, release drops and order, the Staging Episode's exclusions, no free episode. `episode-fix-checks.test.ts` (pure): each failing check, the runtime exception for shows of one length, a copy that passes but cannot be told apart. `episode-fix-run.test.ts`: the single writer, its lease and its audit entries. `episode-fix-engine.test.ts`: a stub Sonarr that keeps file ids, paths and history, with the worker killed before and after every write in every state; the invariant after each one is that the episode's original bytes exist until the new file is read back on it, and no delete names a file the run did not record. Every fixture test named in D-16's failure table. Also: grab recorded on the wrong episode, a Sonarr that imports by itself, each half of the exchange failing, a scan between read-backs, a changed file on E, a delete and a rename that fail, bounds, two presses, two workers, a two-episode file, a pack. The rules that the review of 2026-12-29 found untested are each tested, and each test fails when its rule is removed: a lapsed lease is refused, both sides are read again right before an exchange, a run waits until its download is removed, and P is read right before staging. `queue-cleanup`, Activity and ledger tests: a held download is skipped. `search-flow.test.ts`: the Force Search table. `one-press-fix.spec.ts` (e2e, phone and desktop): one tap to "Replaced", failure text with the ticket, Stop, every moved action reachable, no layout shift. No test proves real Sonarr behavior; step 2's live run does |
 | e2e | `apps/web/e2e/support/stub-arr.ts` gains manual import (GET and command), release list and grab (with override), `RenameFiles`, staged queue states with status messages, file `mediaInfo`, Seerr issues with `X-API-User`, and Plex preferences. Journeys replay Cases A, B and C (AC-40..AC-42), the Seerr link and sign-in (AC-43), and the admin Seerr issues view (AC-44), at phone and desktop widths |
 
 ## Open questions
