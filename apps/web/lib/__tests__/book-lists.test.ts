@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  LABEL_TONE,
   REQUEST_WORDS,
   bookByline,
   bookSearchInput,
@@ -74,6 +75,12 @@ describe('REQUEST_WORDS (ADR-128)', () => {
     expect(REQUEST_WORDS.onlyOther('audiobook', false)).toBe(
       'The audiobook is already requested, so Request book adds the ebook.',
     );
+  });
+  it('explains "Found, trying again" apart from "Not found yet", in a quiet tone (OP1593)', () => {
+    expect(LABEL_TONE['Found, trying again']).toBe('muted');
+    expect(LABEL_TONE['Not found yet']).toBe('muted');
+    expect(REQUEST_WORDS.checking).toContain('“Not found yet” means we’ll keep checking.');
+    expect(REQUEST_WORDS.checking).toContain('“Found, trying again” means');
   });
   it('uses no em dash and no internal names', () => {
     for (const words of every()) {

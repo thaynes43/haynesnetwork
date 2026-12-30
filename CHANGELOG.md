@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.133.9](https://github.com/thaynes43/haynesnetwork/compare/v0.133.8...v0.133.9) (2026-12-30)
+
+
+### Bug Fixes
+
+* a failed LazyLibrarian add reads as found, not as not found ([#1149](https://github.com/thaynes43/haynesnetwork/issues/1149)) ([89cfb3c](https://github.com/thaynes43/haynesnetwork/commit/89cfb3c66c0a64583c39805cbbba061d3a434caa))
+
 ## [0.133.8](https://github.com/thaynes43/haynesnetwork/compare/v0.133.7...v0.133.8) (2026-12-29)
 
 
