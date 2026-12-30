@@ -3,7 +3,8 @@
 // @hnet/domain (episode-fix-engine.test.ts).
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { syncRuns } from '@hnet/db';
-import { buildArrClientBundle, readEpisodeFixRun, requestEpisodeFixStop, setEpisodeFixEngine, startEpisodeFixRun, upsertMediaItemsBatch } from '@hnet/domain';
+import { buildArrClientBundle, claimEpisodeFixRun, finishEpisodeFixRun, readEpisodeFixRun, closeEpisodeFixRun, requestEpisodeFixStop, setEpisodeFixEngine, startEpisodeFixRun, upsertMediaItemsBatch } from '@hnet/domain';
+import { createConsoleLogger } from '../src/logger';
 import { runSync } from '../src/orchestrator';
 import { formatFixRun } from '../src/scripts/repair-guide';
 import { bootMigratedDb, type TestDb } from './helpers';
@@ -13,6 +14,7 @@ let runId: string;
 let asked: string[];
 let answer: () => Promise<Response>;
 
+const NOWHERE = { apiKey: 'test', baseUrl: 'http://nowhere' };
 const run = (logger?: { info: () => void; warn: (...a: unknown[]) => void; error: () => void }) => {
   const o = {
     apiKey: 'test',
@@ -114,9 +116,42 @@ it('warns about a run that is still open an hour after its end, on every pass, a
   const mediaItemId = (await t.db.query.mediaItems.findMany()).find((m) => m.arrItemId === 78)!.id;
   const old = await startEpisodeFixRun({ db: t.db, mediaItemId, requesterId: null, seriesId: 78, seasonNumber: 1, episodeId: 4, episodeIds: [4], oldFile: { id: 40, path: '/tv/b.mkv', size: 1000 }, label: 'S01E04 · Four', now: new Date(Date.now() - 26 * 3_600_000) });
   const warn = vi.fn();
-  await run({ info: () => {}, warn, error: () => {} });
-  await run({ info: () => {}, warn, error: () => {} });
+  const error = vi.fn();
+  await run({ info: () => {}, warn, error });
+  await run({ info: () => {}, warn, error });
+  // The text and the fields that haynes-ops lokirule.yaml reads (decision 15): one line on each start.
+  const needsPerson = ['[episode-fix] needs_person', { runId: old.runId, show: 'Old Show', episode: 'S01E04 · Four', state: 'diagnosing', why: 'overdue', since: expect.any(String) as string }];
+  expect(error.mock.calls).toEqual([needsPerson, needsPerson]);
   const line = [expect.stringContaining('past its end') as string, expect.objectContaining({ runId: old.runId })];
   expect(warn.mock.calls).toEqual([line, line]);
   expect((await readEpisodeFixRun({ db: t.db, runId: old.runId })).run.report).toContain('is still open');
+});
+
+it('writes a line that an alert can match, one JSON object with plain fields, and none once staff have closed the run', async () => {
+  const mediaItemId = (await t.db.query.mediaItems.findMany()).find((m) => m.arrItemId === 78)!.id;
+  // Every run that is still open here ends as if nothing was wrong; the new one ends half way.
+  const end = async (state: 'stopped' | 'needs_staff') => {
+    for (let id = await claimEpisodeFixRun({ db: t.db, owner: 'test' }); id; id = await claimEpisodeFixRun({ db: t.db, owner: 'test' })) await finishEpisodeFixRun({ db: t.db, runId: id, owner: 'test', state, reason: 'as the test says', report: null });
+  };
+  await end('stopped');
+  const { runId: half } = await startEpisodeFixRun({ db: t.db, mediaItemId, requesterId: null, seriesId: 79, seasonNumber: 1, episodeId: 5, episodeIds: [5], oldFile: { id: 50, path: '/tv/c.mkv', size: 1000 }, label: 'S01E05 · Five' });
+  await end('needs_staff');
+  await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+  const text = async () => {
+    const lines: string[] = [];
+    const write = vi.spyOn(console, 'error').mockImplementation((l: string) => void lines.push(l));
+    const log = vi.spyOn(console, 'log').mockImplementation((l: string) => void lines.push(l));
+    await runSync({ mode: 'episode-fix', clients: {}, db: t.db, logger: createConsoleLogger(), episodeFix: { arr: buildArrClientBundle({ sonarr: NOWHERE, radarr: NOWHERE, lidarr: NOWHERE, bazarr: NOWHERE }), seerr: null, downloadClient: { address: { host: 'sab', port: 80 }, jobs: async () => [], remove: async () => {} }, owner: 'worker' } });
+    write.mockRestore();
+    log.mockRestore();
+    return lines.filter((l) => l.includes('needs_person'));
+  };
+  const [line, ...more] = await text();
+  expect(more).toEqual([]);
+  expect(JSON.parse(line!)).toEqual({ level: 'error', time: expect.any(String) as string, msg: '[episode-fix] needs_person', runId: half, show: 'Old Show', episode: 'S01E05 · Five', state: 'needs_staff', why: 'needs_staff', since: expect.any(String) as string });
+  const rec = await readEpisodeFixRun({ db: t.db, runId: half });
+  expect(formatFixRun(rec, false)).toContain(`NEEDS A PERSON: the run stopped half way. Look at both files, put right what is wrong, then: fix-close --run ${half}`);
+  expect(await closeEpisodeFixRun({ db: t.db, runId: half, apply: true })).toEqual({ closes: ['needs_staff'] });
+  expect(await text()).toEqual([]);
+  expect(formatFixRun(await readEpisodeFixRun({ db: t.db, runId: half }), false)).toContain('Staff closed it at ');
 });

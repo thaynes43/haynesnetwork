@@ -109,6 +109,8 @@ COPY --from=migrator-deploy /migrator-deploy /migrator
 
 # Sync-runner subtree (used only by the ledger-sync CronJobs — DESIGN-005 D-14).
 COPY --from=sync-deploy /sync-deploy /sync
+# Which release this image is, for `repair-guide.ts fix-open --to` (DESIGN-055 D-16 decision 15).
+COPY package.json /sync/release.json
 
 # Non-root user.
 RUN addgroup -S app && adduser -S app -G app && chown -R app:app /app /migrator /sync

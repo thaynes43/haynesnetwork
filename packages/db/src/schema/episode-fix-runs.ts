@@ -71,6 +71,13 @@ export interface EpisodeFixEnding {
   /** Staff should read about it: a ticket when a viewer pressed Fix, the run's own report either way. */
   tellStaff: boolean;
   at: string;
+  /**
+   * Written when the run ends: it had begun to act, and the old file was not found at its place, or nobody could look. Then a person
+   * has to (`[episode-fix] needs_person`). Also written by `fix-unmark` when a file that had the Keep Mark is gone from the show.
+   */
+  oldFileInDoubt?: true;
+  /** When staff said that they had looked (`repair-guide.ts fix-close`). Nothing asks for a person about it from then on. */
+  closedAt?: string;
 }
 
 /**

@@ -25,7 +25,7 @@
 import { ArrHttpError, ArrTimeoutError, isKeepMark, keepMarkFor, sameFileQuality, type ManualImportQuality, type SonarrEpisodeFileRecord, type ArrQueueRecordBase, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrManualImportFile, type SonarrQueueRecord } from '@hnet/arr';
 import { DownloadsHttpError } from '@hnet/downloads';
 import { mediaItems, type DbClient, type EpisodeFixAttemptRow, type EpisodeFixCall, type EpisodeFixFinalState, type EpisodeFixKeepMark, type EpisodeFixRunRow, type EpisodeFixState } from '@hnet/db';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { getAppSetting, setAppSetting } from './app-settings';
 import type { ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
@@ -41,6 +41,8 @@ import {
   EpisodeFixHeldBackError,
   fileOfRun,
   keepMarkInName,
+  leftForAPerson,
+  listEpisodeFixRunsLeftForAPerson,
   listMarkedEpisodeFixRuns,
   type MarkedFile,
   rememberEpisodeFixFiles,
@@ -67,6 +69,7 @@ import {
   settleEpisodeFixMarkCall,
   tellStaffOfOpenEpisodeFixRun,
   type EpisodeFixAttemptPatch,
+  type EpisodeFixLeftover,
   type EpisodeFixRunRecord,
   type FixGrabError,
 } from './episode-fix-run';
@@ -147,6 +150,10 @@ const REMOVAL_RETRY_POLLS = 5;
 const LOOSE_RETRY_POLLS = 2;
 /** A run that is past its end and still open for this long is named to staff, once. */
 export const FIX_OVERDUE_TELL_MS = HOUR;
+/** And one that the switch holds for this long past its end, after the exchange: nobody turned the switch on again. */
+export const FIX_HELD_TELL_MS = 24 * HOUR;
+/** In a long job each run that needs a person is told again this often: well within the hour that its alert looks back. */
+export const FIX_TELL_AGAIN_MS = 30 * MINUTE;
 /** A download that only its grab in Sonarr's history shows holds the delete back this long: the queue may be empty after a restart. */
 export const FIX_RIVAL_UNSEEN_MS = 10 * MINUTE;
 /** The result of a scan that showed the spare episode empty counts for the import that follows it this soon. */
@@ -197,8 +204,12 @@ export interface EpisodeFixEngineDeps {
   passMs?: number;
   /** For the tests: `FIX_LOOK_AGAIN_MS`, by the machine's own clock. */
   lookAgainMs?: number;
+  /** For the tests: `FIX_TELL_AGAIN_MS`, by the machine's own clock. */
+  tellAgainMs?: number;
   /** Stop after this many steps: a planned stop, for the proof on a live episode. */
   maxSteps?: number;
+  /** Told of each run that needs a person (decision 15), once for each reason, and again every half hour of a long job. */
+  onNeedsPerson?: (run: EpisodeFixRunForAPerson) => void;
 }
 
 export interface EpisodeFixPassResult {
@@ -448,6 +459,47 @@ export async function listPausedEpisodeFixRuns(db?: DbClient, now = new Date()):
     .map(({ run, fix, current }) => ({ runId: run.id, state: run.state, episode: fix.targetLabel ?? `episode ${run.leadEpisodeId}`, release: current?.releaseTitle ?? null, downloadId: current?.downloadId ?? null }));
 }
 
+/** A run that a person has to look at: DESIGN-055 D-16 decision 15. */
+export interface EpisodeFixRunForAPerson {
+  runId: string;
+  show: string;
+  episode: string;
+  state: string;
+  /**
+   * `overdue`: still open an hour after its deadline, and not because of the switch. `held`: because of the switch, a day after its
+   * deadline. That is always a run that has exchanged its files: any other one ends then, also while the switch is off. The rest:
+   * `EpisodeFixLeftover`.
+   */
+  why: Array<'overdue' | 'held' | EpisodeFixLeftover>;
+  /** The deadline of an open run, the end of an ended one. */
+  since: string;
+}
+/**
+ * The runs that need a person, read from the database, so that a run whose passes all break off and one that no pass takes up are
+ * there too. An open run that the switch holds is there after a day. An ended one is there whatever the switch says, until staff close it.
+ */
+export async function listEpisodeFixRunsForAPerson(db?: DbClient, now = new Date()): Promise<EpisodeFixRunForAPerson[]> {
+  const late = (await listEpisodeFixRuns({ db, openOnly: true, limit: 1000 })).filter((r) => now.getTime() - r.deadlineAt.getTime() >= FIX_OVERDUE_TELL_MS);
+  const ended = await listEpisodeFixRunsLeftForAPerson(db);
+  if (late.length + ended.length === 0) return [];
+  const on = await episodeFixEngineOn(db);
+  const shows = new Map(
+    (await resolveDb(db).select({ id: mediaItems.id, title: mediaItems.title }).from(mediaItems).where(inArray(mediaItems.id, [...late, ...ended].map((r) => r.mediaItemId)))).map((m) => [m.id, m.title]),
+  );
+  const found: EpisodeFixRunForAPerson[] = [];
+  for (const { id } of [...late, ...ended]) {
+    const rec = await readEpisodeFixRun({ db, runId: id });
+    const { run, fix } = rec;
+    // Read again: a pass may have ended it since.
+    const held = !on && episodeFixWaitsForSwitch(rec, now);
+    const open = !held ? (['overdue'] as const) : now.getTime() - run.deadlineAt.getTime() >= FIX_HELD_TELL_MS ? (['held'] as const) : [];
+    const why = run.finishedAt === null ? open : leftForAPerson(run);
+    if (why.length === 0) continue;
+    found.push({ runId: id, show: shows.get(run.mediaItemId) ?? 'a show', episode: fix.targetLabel ?? `episode ${run.leadEpisodeId}`, state: run.state, why: [...why], since: (run.finishedAt ?? run.deadlineAt).toISOString() });
+  }
+  return found;
+}
+
 /** The attempts since the last one that was not refused, the newest first. One that Sonarr had forgotten says nothing about the indexer. */
 function refusedInARow(attempts: readonly EpisodeFixAttemptRow[]): EpisodeFixAttemptRow[] {
   const lately = attempts.filter((a) => !fixReleaseForgotten(a)).reverse();
@@ -608,6 +660,8 @@ export interface EpisodeFixWorkerResult {
   passes: EpisodeFixPassResult[];
   /** Runs whose pass broke off on an error of our own. The next pass takes them up again. */
   failed: Array<{ runId: string; error: string }>;
+  /** Why the runs that need a person could not be read. The passes went on, but the job has to fail, or nobody would know. */
+  tellError: string | null;
 }
 
 /** So many runs are worked on side by side. Each is of another series, with a lease of its own. */
@@ -618,8 +672,8 @@ export const FIX_LOOK_AGAIN_MS = MINUTE;
 /**
  * Every open run once, oldest first; of one series only the oldest. One pass can take 30 minutes, so up to four runs are
  * worked on side by side. For as long as one of them is still at work the others get their next pass here too, and new runs
- * their first: the next start of the job may be waiting for this one to end. That stops after the time of one pass, so the
- * job ends. Not so with `maxSteps`: then each run gets just what was asked for.
+ * their first: the next start of the job may be waiting for this one to end. That stops after the time of one pass, and a first
+ * pass begins only within the time of two, so the job ends. Not so with `maxSteps`: then each run gets just what was asked for.
  */
 export async function advanceEpisodeFixRuns(deps: EpisodeFixEngineDeps): Promise<EpisodeFixWorkerResult> {
   const off = !(await episodeFixEngineOn(deps.db));
@@ -629,7 +683,25 @@ export async function advanceEpisodeFixRuns(deps: EpisodeFixEngineDeps): Promise
   const active = new Map<string, Promise<void>>();
   const lookAgainMs = deps.lookAgainMs ?? FIX_LOOK_AGAIN_MS;
   const started = Date.now();
-  const mayRepeat = () => deps.maxSteps === undefined && Date.now() - started < (deps.passMs ?? FIX_PASS_MS);
+  const passMs = deps.passMs ?? FIX_PASS_MS;
+  const mayRepeat = () => deps.maxSteps === undefined && Date.now() - started < passMs;
+  /** A run that had no pass here yet may still get one for as long again. Then nothing new begins, so that the job has an end. */
+  const mayBegin = () => deps.maxSteps !== undefined || Date.now() - started < 2 * passMs;
+  const told = new Map<string, string>();
+  let tellError: string | null = null;
+  /** The runs that need a person, each once here for each reason, or `again`. Never rejects: an alert that cannot be read must not stop a repair. */
+  const tell = async (which: (r: EpisodeFixRunForAPerson) => boolean = () => true, again = false) => {
+    if (!deps.onNeedsPerson) return;
+    try {
+      for (const r of await listEpisodeFixRunsForAPerson(deps.db, deps.now?.())) {
+        if (!which(r) || (!again && told.get(r.runId) === r.why.join())) continue;
+        told.set(r.runId, r.why.join());
+        deps.onNeedsPerson(r);
+      }
+    } catch (err) {
+      tellError = episodeFixErrorText(err);
+    }
+  };
   /** When each run had its last pass here, by this machine's own clock. */
   const rested = new Map<string, number>();
   // Never rejects: an error of one run must not end the others in the middle of a write. A lease that cannot be given back runs out.
@@ -638,13 +710,19 @@ export async function advanceEpisodeFixRuns(deps: EpisodeFixEngineDeps): Promise
     await advanceEpisodeFixRun(deps, runId).then((pass) => passes.set(runId, pass), broke);
     rested.set(runId, Date.now());
     await (async () => releaseEpisodeFixLease({ db: deps.db, runId, owner: deps.owner }))().catch(broke);
+    await tell((r) => r.runId === runId);
     active.delete(runId);
   };
+  // A pass can take hours, and the alert looks back one hour. All of them, also one that is under way: it was past its end before.
+  let telling = Promise.resolve();
+  const again = setInterval(() => void (telling = telling.then(() => tell(undefined, true))), deps.tellAgainMs ?? FIX_TELL_AGAIN_MS);
   try {
+    // The ended ones first, because a pass can take long. An open one gets its pass before that, which may be the one that ends it.
+    await tell((r) => !r.why.includes('overdue'));
     for (;;) {
-      while (active.size < FIX_RUNS_AT_ONCE) {
-        const again = active.size > 0 && mayRepeat();
-        const resting = [...rested].filter(([, at]) => !again || Date.now() - at < lookAgainMs).map(([id]) => id);
+      while (active.size < FIX_RUNS_AT_ONCE && mayBegin()) {
+        const repeat = active.size > 0 && mayRepeat();
+        const resting = [...rested].filter(([, at]) => !repeat || Date.now() - at < lookAgainMs).map(([id]) => id);
         const runId = await claimEpisodeFixRun({ db: deps.db, owner: deps.owner, except: new Set([...active.keys(), ...resting]) });
         if (runId === null) break;
         active.set(runId, work(runId));
@@ -657,8 +735,12 @@ export async function advanceEpisodeFixRuns(deps: EpisodeFixEngineDeps): Promise
   } finally {
     // When a claim fails, the passes that are under way still end before the caller goes.
     await Promise.all(active.values());
+    clearInterval(again);
+    await telling;
   }
-  return { off, passes: [...passes.values()], failed: [...failed.values()], paused: await listPausedEpisodeFixRuns(deps.db, deps.now?.()) };
+  // Also a run that no pass took up: another worker has it, or an older run of its show is in the way.
+  await tell();
+  return { off, passes: [...passes.values()], failed: [...failed.values()], tellError, paused: await listPausedEpisodeFixRuns(deps.db, deps.now?.()) };
 }
 
 class Pass {
@@ -1847,28 +1929,31 @@ class Pass {
     }
   }
   /** What a report says before anything else: one of the two files is not where it was, and nobody may take the rest of the report for "all is there". */
-  private async lostFiles(run: EpisodeFixRunRow, attempts: readonly EpisodeFixAttemptRow[], state: EpisodeFixFinalState, sides: Sides): Promise<string[]> {
-    if (run.oldPath === null || (state !== 'needs_staff' && state !== 'superseded')) return [];
+  private async lostFiles(run: EpisodeFixRunRow, attempts: readonly EpisodeFixAttemptRow[], state: EpisodeFixFinalState, sides: Sides): Promise<{ lines: string[]; oldInDoubt: boolean }> {
+    if (run.oldPath === null || (state !== 'needs_staff' && state !== 'superseded')) return { lines: [], oldInDoubt: false };
+    let oldInDoubt = false;
     const deletes = attempts.flatMap((x) => calls(x, 'delete_old'));
     const show = await this.filesOfShow(run);
     const paths = { old: run.oldPath, fresh: run.keepMark?.fresh?.path };
     const say = (what: string, whose: MarkedFile, f: Known, then: string): string[] => {
       const which = `${f.path} (${f.size} bytes)`;
-      if (show === null) return [`It is not known whether ${what.toLowerCase()} is still there: ${which}. The show's folder could not be read.${then}`];
+      const doubt = (line: string) => {
+        if (whose === 'old') oldInDoubt = true;
+        return [line];
+      };
+      if (show === null) return doubt(`It is not known whether ${what.toLowerCase()} is still there: ${which}. The show's folder could not be read.${then}`);
       const { files, empty } = show;
       if (files.some((x) => same({ path: x.path, size: x.size ?? null }, f))) return [];
       const now = sides.files.find((x) => this.which(run, x) === whose);
       if (now && files.some((x) => same({ path: x.path, size: x.size ?? null }, { path: now.path, size: f.size }))) return [`${what} has another name now: ${now.path} (${f.size} bytes). It was ${f.path}.`];
-      if (empty.includes(f.path.slice(0, f.path.lastIndexOf('/')))) return [`It is not known whether ${what.toLowerCase()} is still there: ${which}. Its folder answers that it is empty, and that can also be a folder that is away.${then}`];
+      if (empty.includes(f.path.slice(0, f.path.lastIndexOf('/')))) return doubt(`It is not known whether ${what.toLowerCase()} is still there: ${which}. Its folder answers that it is empty, and that can also be a folder that is away.${then}`);
       const like = files.find((x) => x.size === f.size && x.path !== (whose === 'old' ? paths.fresh : paths.old));
-      if (like) return [`${what} is not at its place any more: ${which}. A file of exactly that size is at ${like.path}, and that may be it.${then}`];
-      return [`${what} is not there any more: ${which}. ${files.some((x) => x.path === f.path) ? 'Another file has taken its place.' : 'There is no file in its place.'} ${deletes.length > 0 && what === 'The old file' ? 'This run had asked Sonarr to delete it.' : 'This run did not delete it.'}${then}`];
+      if (like) return doubt(`${what} is not at its place any more: ${which}. A file of exactly that size is at ${like.path}, and that may be it.${then}`);
+      return doubt(`${what} is not there any more: ${which}. ${files.some((x) => x.path === f.path) ? 'Another file has taken its place.' : 'There is no file in its place.'} ${deletes.length > 0 && what === 'The old file' ? 'This run had asked Sonarr to delete it.' : 'This run did not delete it.'}${then}`);
     };
     const last = attempts.filter((x) => calls(x, 'exchange').length > 0).at(-1);
-    return [
-      ...(deletes.some((c) => c.result?.gone === true) ? [] : say('The old file', 'old', this.old(run), ' The way back is the safe copy, if one was made.')),
-      ...(last && state === 'needs_staff' ? say('The new copy', 'fresh', this.staged(last)!, '') : []),
-    ];
+    const old = deletes.some((c) => c.result?.gone === true) ? [] : say('The old file', 'old', this.old(run), ' The way back is the safe copy, if one was made.');
+    return { lines: [...old, ...(last && state === 'needs_staff' ? say('The new copy', 'fresh', this.staged(last)!, '') : [])], oldInDoubt };
   }
 
   /** Send one ManualImport and wait until none is queued or running. What it did is read by the state it returns to. */
@@ -2684,15 +2769,19 @@ class Pass {
     const tell = tellStaff || run.report !== null;
     const lead = sides?.episodes.find((x) => x.id === run.leadEpisodeId);
     const numbers = /S(\d+)E(\d+)/.exec(rec.fix.targetLabel ?? '');
+    const lost = sides ? await this.lostFiles(rec.run, rec.attempts, state, sides) : { lines: [], oldInDoubt: true };
+    // A run that had asked for nothing yet cannot have lost the file: then someone else replaced it, as on any other day.
+    const begun = rec.run.keepMark !== null || rec.attempts.some((a) => a.calls.length > 0);
     await finishEpisodeFixRun({
       ...this.own(),
       state,
       reason,
       markKept: mark?.kept,
+      oldFileInDoubt: begun && lost.oldInDoubt,
       report: tell
         ? {
             title: `Fix needs a person: ${sides?.title ?? 'a show'} ${rec.fix.targetLabel ?? ''}`.trim(),
-            body: [...(sides ? await this.lostFiles(rec.run, rec.attempts, state, sides) : []), episodeFixReport(rec, state, reason, sides, own, mark)].join('\n'),
+            body: [...lost.lines, episodeFixReport(rec, state, reason, sides, own, mark)].join('\n'),
             season: run.seasonNumber,
             episode: lead?.episodeNumber ?? Number(numbers?.[2] ?? 0),
           }

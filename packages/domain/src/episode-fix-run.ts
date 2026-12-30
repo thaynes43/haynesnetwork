@@ -30,7 +30,7 @@ import {
   type FixStatus,
   type Transaction,
 } from '@hnet/db';
-import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { getAppSetting } from './app-settings';
 import { inTransaction, resolveDb } from './db-client';
 import { InvalidFixTransitionError, NotFoundError } from './errors';
@@ -611,19 +611,74 @@ export async function settleStaffUnmark(input: StaffUnmark & { callId: string; w
     if (!kept) await closeKeptMarks(tx, run, 'off', input.now ?? new Date(), input.which === 'fresh' && fresh ? { id: null, ...fresh } : undefined);
   });
 }
-/** The mark an ended run left is not on these of its files any more, or they are gone: nothing is written to Sonarr, and its record is closed. */
-export async function closeStaffMark(input: StaffUnmark & { which: readonly MarkedFile[]; found: Record<string, unknown> }): Promise<void> {
+/** What an ended run says about its end. One that an older image ended has said nothing. */
+const endingOf = (run: EpisodeFixRunRow): EpisodeFixEnding => run.ending ?? { state: run.state as EpisodeFixFinalState, reason: run.outcomeReason ?? '', tellStaff: true, at: run.finishedAt!.toISOString() };
+/**
+ * The mark an ended run left is not on these of its files any more, or they are gone: nothing is written to Sonarr, and its record is
+ * closed. `gone`: the ones that the show does not have any more. A person still has to look for a marked file that is gone, so the
+ * run asks for one until `fix-close`.
+ */
+export async function closeStaffMark(input: StaffUnmark & { which: readonly MarkedFile[]; gone: readonly MarkedFile[]; found: Record<string, unknown> }): Promise<void> {
   await inTransaction(input.db, async (tx) => {
     const run = await endedRun(tx, input.runId);
     const now = input.now ?? new Date();
-    await tx.update(episodeFixRuns).set({ keepMark: input.which.reduce((m, which) => withKept(m, which, false), run.keepMark!), updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
-    await audit(tx, run, 'mark_closed', now, { by: 'staff', files: input.which, found: input.found });
+    const gone = keptMarks(run).filter((w) => input.which.includes(w) && input.gone.includes(w));
+    const { closedAt: _, ...ending } = endingOf(run);
+    await tx.update(episodeFixRuns).set({ keepMark: input.which.reduce((m, which) => withKept(m, which, false), run.keepMark!), ...(gone.length > 0 ? { ending: { ...ending, oldFileInDoubt: true } } : {}), updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'mark_closed', now, { by: 'staff', files: input.which, found: input.found, ...(gone.length > 0 ? { gone } : {}) });
     if (input.which.includes('old')) await closeKeptMarks(tx, run, 'off', now);
   });
 }
 /** Ended runs with a file that still has the mark, as far as this app has written down. `fix-marks` reads what Sonarr has. */
 export function runsThatKeptTheirMark(runs: readonly EpisodeFixRunRow[]): EpisodeFixRunRow[] {
   return runs.filter((r) => keptMarks(r).length > 0);
+}
+
+/** What an ended run left for a person to look at. The mark is closed by `fix-unmark`, the other two by `fix-close`. */
+export type EpisodeFixLeftover = 'mark_left' | 'needs_staff' | 'old_file';
+export function leftForAPerson(r: EpisodeFixRunRow): EpisodeFixLeftover[] {
+  if (r.finishedAt === null) return [];
+  const looked = r.ending?.closedAt !== undefined;
+  return [
+    ...(keptMarks(r).length > 0 ? (['mark_left'] as const) : []),
+    ...(r.state === 'needs_staff' && !looked ? (['needs_staff'] as const) : []),
+    ...(r.ending?.oldFileInDoubt === true && !looked ? (['old_file'] as const) : []),
+  ];
+}
+/** The ended runs that left something for a person, the oldest first. */
+export async function listEpisodeFixRunsLeftForAPerson(db?: DbClient): Promise<EpisodeFixRunRow[]> {
+  const rows = await resolveDb(db)
+    .select()
+    .from(episodeFixRuns)
+    .where(
+      and(
+        isNotNull(episodeFixRuns.finishedAt),
+        or(
+          eq(episodeFixRuns.state, 'needs_staff'),
+          sql`${episodeFixRuns.ending} ->> 'oldFileInDoubt' = 'true'`,
+          // Nearly every run has marked a file, so the ones whose marks are off stay in the database. `kept` absent: see keptMarks.
+          and(isNotNull(episodeFixRuns.keepMark), sql`(${episodeFixRuns.keepMark} ->> 'kept' = 'true' OR (${episodeFixRuns.keepMark} ->> 'kept' IS NULL AND ${episodeFixRuns.state} <> 'completed') OR ${episodeFixRuns.keepMark} -> 'fresh' ->> 'kept' = 'true')`),
+        ),
+      ),
+    )
+    .orderBy(asc(episodeFixRuns.finishedAt));
+  return rows.filter((r) => leftForAPerson(r).length > 0);
+}
+/**
+ * Staff have looked at what an ended run left (`repair-guide.ts fix-close`), so nothing asks for a person about it any more. It is not
+ * for a mark: that has to come off first, and `fix-unmark` closes it. Without `apply` it only says what it would close.
+ */
+export async function closeEpisodeFixRun(input: StaffUnmark & { apply: boolean }): Promise<{ closes: EpisodeFixLeftover[] }> {
+  return inTransaction(input.db, async (tx) => {
+    const run = await endedRun(tx, input.runId);
+    const left = leftForAPerson(run);
+    if (left.includes('mark_left')) throw new InvalidFixTransitionError(`Fix run ${run.id} left a file marked. Take the mark off first: fix-unmark --run ${run.id} --apply`);
+    if (left.length === 0 || !input.apply) return { closes: left };
+    const now = input.now ?? new Date();
+    await tx.update(episodeFixRuns).set({ ending: { ...endingOf(run), closedAt: now.toISOString() }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'closed_by_staff', now, { closed: left });
+    return { closes: left };
+  });
 }
 
 /** Every run that has marked a file, the newest first. */
@@ -783,6 +838,8 @@ export async function finishEpisodeFixRun(
     report: EpisodeFixReport | null;
     /** Which of its two files keep the Keep Mark (decision 14). */
     markKept?: { old: boolean; fresh: boolean };
+    /** The run had begun to act and does not know where the old file is. */
+    oldFileInDoubt?: boolean;
     adminEmail?: string;
   },
 ): Promise<{ ticketId: string | null }> {
@@ -803,9 +860,9 @@ export async function finishEpisodeFixRun(
       .where(and(eq(episodeFixAttempts.runId, run.id), isNull(episodeFixAttempts.outcome)));
     await tx
       .update(episodeFixRuns)
-      .set({ ...(run.keepMark ? { keepMark: withKept(withKept(run.keepMark, 'old', input.markKept?.old === true), 'fresh', input.markKept?.fresh === true) } : {}), state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseUntil: null })
+      .set({ ...(run.keepMark ? { keepMark: withKept(withKept(run.keepMark, 'old', input.markKept?.old === true), 'fresh', input.markKept?.fresh === true) } : {}), ...(input.oldFileInDoubt ? { ending: { ...(run.ending ?? { state: input.state, reason: input.reason, tellStaff: true, at: now.toISOString() }), oldFileInDoubt: true as const } } : {}), state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseUntil: null })
       .where(eq(episodeFixRuns.id, run.id));
-    await audit(tx, run, 'ended', now, { from: run.state, to: input.state, reason: input.reason, ticketId });
+    await audit(tx, run, 'ended', now, { from: run.state, to: input.state, reason: input.reason, ticketId, ...(input.oldFileInDoubt ? { oldFileInDoubt: true } : {}) });
     if ((OPEN_FIX_STATUSES as readonly string[]).includes(fix.status)) {
       await tx.update(fixRequests).set({ status: FIX_STATUS[input.state], updatedAt: now }).where(eq(fixRequests.id, fix.id));
       if (input.state !== 'stopped') {
