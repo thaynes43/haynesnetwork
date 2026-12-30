@@ -142,18 +142,37 @@ cosign verify ghcr.io/thaynes43/haynesnetwork:vX.Y.Z \
 There is no Flux image-update automation watching GHCR. Rolling a new version = editing the
 tag in the HelmRelease and committing to `haynes-ops`.
 
-**Before anything is merged there: no one-press Fix may be open** (OPS-020, DESIGN-055 D-16). This holds for a new image, an
-older one, and every other change that restarts these pods. An older image does not know that a run holds a download, and can
-import it over the current episode.
+**The one-press Fix** (DESIGN-055 D-16 decision 15). A rollout to a **newer** image needs no check: it takes an open Fix run over, and the
+engine stays on. Any other change that restarts these pods needs none either.
+
+**The exception is a release whose notes say "one-press Fix: switch off first".** An image that exists can be installed by Renovate or by
+anyone. So the engine goes off **before the release PR of that version is merged**, that is, before its image exists:
+
+1. Start no new run, and **leave the engine on** until `fix-open` (without `--to`) ends with 3: no run is open. With the engine off a run that has exchanged
+   its files never ends, so the wait would have no end.
+2. `settings --fix-engine off`, then `fix-open` once more. It has to end with 0. With 2 a run was started in between: turn the engine on again and go back to step 1.
+3. Merge the release PR, and roll out as below.
+4. Turn the engine on again when no job and no pod of the older image is left.
+
+Whoever writes such a change puts that line into the PR and into the release PR. A release PR that carries it is not merged with the engine on.
+
+**Before a rollback**, ask about the image you are going to:
 
 ```bash
-kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-open
+kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-open --to v0.135.0
 ```
 
-Go on only when it says `No Fix run is open.` and ends with exit code 0. It ends with 2 while a run is open, and lists it: end that run
-first (OPS-020 section 1, step 2). It ends with 3 when none is open but the engine is on, so that one can start at any moment: turn
-the engine off, run it again, and turn it on after the rollout. An image from before this command answers `unknown command`: use `fix-show` there, which lists the runs. An image
-without `fix-show` has no engine, so nothing can be open.
+Go on only when it ends with exit code 0.
+
+| Going back to | It says |
+| --- | --- |
+| v0.135.0 or later | 0, with the engine on and runs open |
+| A v0.134 release | 3 while the engine is on: turn it off and ask again. Then 0, also with a run open. **Leave the engine off for as long as that image runs** |
+| An older one | 2 while a run is open, and lists it: end that run first (OPS-020 section 1, step 2). 3 while the engine is on: turn it off and ask again |
+| One that is newer than the live image | 4. The live image cannot know. The release notes decide, as above |
+
+When the live image does not know `--to` (before OP1614), use `fix-open` alone;
+when it answers `unknown command`, `fix-show`, which lists the runs. An image without `fix-show` has no engine, so nothing can be open.
 
 1. In `haynes-ops`, edit
    `kubernetes/main/apps/frontend/haynesnetwork/app/helmrelease.yaml`: change the single

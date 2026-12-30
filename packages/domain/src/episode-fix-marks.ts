@@ -6,7 +6,7 @@ import { isKeepMark, sameFileQuality, type ManualImportQuality, type SonarrEpiso
 import type { DbClient, EpisodeFixRunRow } from '@hnet/db';
 import type { ArrClientBundle } from './arr-clients';
 import { beforeUnmark, downloadsUnderMark, episodeFixErrorText, EpisodeFixRefusedError, qualityText, seriesIsBusy, type FixDownloadClient, type UnmarkReads } from './episode-fix-engine';
-import { beginStaffUnmark, closeStaffMark, fileOfRun, keepMarkInName, listEpisodeFixRuns, listMarkedEpisodeFixRuns, ownQualityOf, readEpisodeFixRun, runsThatKeptTheirMark, sameOldFile, settleStaffUnmark, type MarkedFile } from './episode-fix-run';
+import { beginStaffUnmark, closeStaffMark, fileOfRun, keepMarkInName, leftForAPerson, listEpisodeFixRuns, listMarkedEpisodeFixRuns, ownQualityOf, readEpisodeFixRun, runsThatKeptTheirMark, sameOldFile, settleStaffUnmark, type MarkedFile } from './episode-fix-run';
 import { guardArrCall } from './media-children';
 
 export interface KeepMarkFound {
@@ -164,9 +164,12 @@ export async function takeKeepMarkOff(input: TakeKeepMarkOffInput): Promise<{ do
     if (!(await quiet()) || (await still()) !== before) return { done: false, lines: [...lines, 'The record was not closed: a scan, refresh or import of the show is still running, or has changed its files. Run this command again.'] };
     // One that is not found can be a marked file that nobody knows, so its record stays open for as long as there is one.
     const over = (['old', 'fresh'] as const).filter((w) => (strays.length === 0 || files.some((f) => fileOfRun(run, f) === w)) && !ours.some((f) => wrong(f) && fileOfRun(run, f) === w));
-    if (over.length > 0) await closeStaffMark({ db, runId: run.id, which: over, found, now: now() });
+    // `file` can be one of them with another size or path.
+    const gone = over.filter((w) => !files.some((f) => fileOfRun(run, f) === w) && !(file && w === which));
+    if (over.length > 0) await closeStaffMark({ db, runId: run.id, which: over, gone, found, now: now() });
+    const doubt = leftForAPerson((await readEpisodeFixRun({ db, runId: run.id })).run).includes('old_file') ? [`This run still needs a person, because a file that had its mark is not in the show any more. Find out where it is, then: fix-close --run ${run.id}`] : [];
     const open = strays.length > 0 && runsThatKeptTheirMark([(await readEpisodeFixRun({ db, runId: run.id })).run]).length > 0;
-    return open ? { done: false, lines: [...lines, 'The record of this run stays open because of that file.'] } : { done: true, lines: [...lines, 'The record of this mark is closed.'] };
+    return open ? { done: false, lines: [...lines, 'The record of this run stays open because of that file.'] } : { done: true, lines: [...lines, 'The record of this mark is closed.', ...doubt] };
   };
   const owner = file && ownerOf(file);
   if (owner) throw new EpisodeFixRefusedError(`File ${file.id} (${file.path}) is ${fileOfRun(owner, file!) === 'fresh' ? 'the new copy of another Fix' : 'the file another Fix started with'} (run ${owner.id}), so its own quality is on that run's record. Name that run instead.`);
