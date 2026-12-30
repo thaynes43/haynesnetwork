@@ -41,6 +41,7 @@ import { getAppSetting, setAppSetting, type SeerrIssueBridgeSetting } from './ap
 import { inTransaction, resolveDb } from './db-client';
 import { consoleDomainLogger, type DomainLogger } from './domain-logger';
 import { SeerrBridgeConfigInvalidError } from './errors';
+import { getRepairGuideRemedies } from './repair-guide-settings';
 import { seerrIssueTargetLabel } from './seerr-issues';
 
 /** A failed write is tried again on later runs, up to this many attempts in all. */
@@ -185,11 +186,43 @@ function onTarget(issue: { mediaType: SeerrIssueMediaType | null; problemSeason:
 
 const STAFF_LINE = "If that doesn't sort it out, reply here and staff will take a look.";
 
-/** DESIGN-055 D-10 — the fix-it-yourself comment, worded for the report. */
+/** What an episode's row has with one-press Fix on (`episodeMoreActions` in apps/web): Find subtitles is always in its More. */
+export interface OnePressRow {
+  playbackHelp: boolean;
+  audioLanguage: boolean;
+}
+const ASKS_NOTHING = 'It asks no questions: it looks for another copy, checks it, and only then replaces the one that is there.';
+/** DESIGN-055 D-16 step 3 — the steps for an episode while `one_press_fix` is on. `missing` has none: that is Force Search, as before. */
+function onePressSteps(kind: SeerrCommentKind, on: string, row: OnePressRow): [string, string] | null {
+  const goes = '3. You can close the page meanwhile. It shows how it went when you come back.';
+  switch (kind) {
+    case 'missing':
+      return null;
+    case 'wont_play':
+      return [`2. Press Fix${on}. ${ASKS_NOTHING}`, row.playbackHelp ? '3. If it only goes wrong on one TV or app, press More and then Playback help instead.' : goes];
+    case 'wrong_language':
+      return row.audioLanguage
+        ? [`2. Press More${on}, then Audio language, and choose the language you want.`, '3. If the file already has that language, it helps you switch to it. If not, it can look for a copy in that language.']
+        : [`2. Press Fix${on}. ${ASKS_NOTHING}`, goes];
+    case 'subtitles':
+      return [`2. Press More${on}, then Find subtitles.`, '3. It searches for subtitles and leaves the video file alone.'];
+    case 'other':
+      return [
+        "2. Next to the episode, press Force Search if it is missing, or Fix if it won't play or is the wrong episode. Fix asks no questions.",
+        `3. For the sound or the subtitles, press More there, then ${row.audioLanguage ? 'Audio language or Find subtitles' : 'Find subtitles'}.`,
+      ];
+  }
+}
+
+/**
+ * DESIGN-055 D-10 — the fix-it-yourself comment, worded for the report. `onePress`: null while `one_press_fix` is off, and then the text is what
+ * it always was. A movie and a whole season keep it too, because their Fix still asks.
+ */
 export function seerrIssueCommentText(input: {
   kind: SeerrCommentKind;
   link: string;
   issue: { mediaType: SeerrIssueMediaType | null; problemSeason: number; problemEpisode: number };
+  onePress?: OnePressRow | null;
 }): string {
   const noun = input.issue.mediaType === 'movie' ? 'movie' : 'show';
   const on = onTarget(input.issue);
@@ -229,6 +262,8 @@ export function seerrIssueCommentText(input: {
       ];
       break;
   }
+  const byEpisode = input.issue.mediaType === 'tv' && (input.issue.problemSeason <= 0 || input.issue.problemEpisode > 0);
+  steps = (input.onePress && byEpisode && onePressSteps(input.kind, on, input.onePress)) || steps;
   return [
     'Thanks for the report. You can try fixing this yourself on haynesnetwork.com:',
     [step1, ...steps].join('\n'),
@@ -657,12 +692,15 @@ export async function runSeerrIssueBridge(input: {
       )
       .orderBy(asc(seerrIssues.seerrIssueId));
     const cache = new Map<number, Array<{ seasonNumber: number; episodeNumber: number; hasFile: boolean }> | null>();
+    const remedies = rows.length > 0 && (await getAppSetting(input.db, 'one_press_fix')) === true ? await getRepairGuideRemedies(input.db) : null;
+    const onePress = remedies && { playbackHelp: remedies.playback_triage, audioLanguage: remedies.language_check };
     for (const r of rows) {
       const hasFile = await hasFileFor(input.clients.sonarr, r.issue, r, cache);
       const body = seerrIssueCommentText({
         kind: seerrCommentKind(r.issue, hasFile),
         link: seerrIssueLinkUrl(input.linkOrigin, r.issue.seerrIssueId),
         issue: r.issue,
+        onePress,
       });
       const outcome = await commentOne(input.db, input.clients, {
         issueId: r.issue.seerrIssueId,

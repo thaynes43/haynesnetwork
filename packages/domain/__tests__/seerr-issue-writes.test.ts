@@ -3,7 +3,7 @@
 // after the post, a failed post and its retries; `X-API-User` (the bridge user) on every write and never user 1; the
 // resolve only after the linked repair completed and nothing linked is still open, never after a failed or pending one;
 // the kill switch; the link a repair may carry; and the words.
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   appSettings,
@@ -26,6 +26,8 @@ import {
   seerrIssueLinkUrl,
   seerrResolveNoteText,
   seerrResolveOutcome,
+  setOnePressFix,
+  setRepairGuideRemedies,
   setSeerrIssueBridge,
   silentDomainLogger,
   syncSeerrIssues,
@@ -158,6 +160,50 @@ describe('the words (pure)', () => {
   });
 });
 
+describe('the words while one_press_fix is on', () => {
+  const KINDS = ['missing', 'wont_play', 'wrong_language', 'subtitles', 'other'] as const;
+  const ep = { mediaType: 'tv' as const, problemSeason: 2, problemEpisode: 6 };
+  const frame = (steps: string, extra = '') =>
+    `Thanks for the report. You can try fixing this yourself on haynesnetwork.com:\n\n1. Open L and sign in with your Plex account. The link then opens the show this report is about.\n${steps}${extra}\n\nIf that doesn't sort it out, reply here and staff will take a look.`;
+  const TOWER = "\n\nAlso check that you're playing it from the HaynesTower or HaynesOps server, not from Plex's own free movies and shows.";
+  const steps = (kind: (typeof KINDS)[number], onePress: { playbackHelp: boolean; audioLanguage: boolean }) =>
+    seerrIssueCommentText({ kind, link: 'L', issue: ep, onePress }).split('\n').slice(3, 5).join(' ');
+
+  it('are byte for byte what they were while it is off', () => {
+    const before: Record<(typeof KINDS)[number], string> = {
+      missing: frame('2. Press Force Search on S02E06.\n3. If a download is stuck, it offers to import it. If nothing turns up, it can list every available download so you can pick one.'),
+      wont_play: frame("2. Press Fix on S02E06 and pick the reason that fits, such as Won't play.\n3. It checks the file first and shows what it will change before anything happens.", TOWER),
+      wrong_language: frame('2. Press Fix on S02E06, pick Wrong language, and choose the language you want.\n3. If the file already has that language, it helps you switch to it. If not, it can look for a copy in that language.'),
+      subtitles: frame('2. Press Fix on S02E06 and pick Missing subtitles.\n3. It searches for subtitles and leaves the video file alone.'),
+      other: frame("2. Press Force Search if something is missing, or Fix if it won't play, is in the wrong language or quality, is the wrong episode, or is missing subtitles.\n3. Pick the reason that fits. It shows what it will do before anything changes."),
+    };
+    for (const kind of KINDS) {
+      expect(seerrIssueCommentText({ kind, link: 'L', issue: ep })).toBe(before[kind]);
+      expect(seerrIssueCommentText({ kind, link: 'L', issue: ep, onePress: null })).toBe(before[kind]);
+    }
+  });
+
+  it('name the buttons that an episode has on the page, and ask for no reason', () => {
+    const all = { playbackHelp: true, audioLanguage: true };
+    const none = { playbackHelp: false, audioLanguage: false };
+    expect(steps('wont_play', all)).toMatch(/^2\. Press Fix on S02E06\. It asks no questions: .* press More and then Playback help instead\.$/);
+    expect(steps('wrong_language', all)).toContain('2. Press More on S02E06, then Audio language, and choose the language you want.');
+    expect(steps('subtitles', all)).toContain('2. Press More on S02E06, then Find subtitles.');
+    expect(steps('other', all)).toContain('Audio language or Find subtitles');
+    // A remedy that staff have switched off is not in the menu, so it is not named either.
+    for (const kind of KINDS) {
+      expect(steps(kind, none)).not.toMatch(/Playback help|Audio language/);
+      for (const row of [all, none]) if (kind !== 'missing') expect(steps(kind, row)).not.toMatch(/[Pp]ick |reason|[—–]/);
+    }
+    expect(steps('wrong_language', none)).toMatch(/^2\. Press Fix on S02E06\./);
+    expect(seerrIssueCommentText({ kind: 'missing', link: 'L', issue: ep, onePress: all })).toBe(seerrIssueCommentText({ kind: 'missing', link: 'L', issue: ep }));
+    // Movies and seasons keep the Fix that asks, and its words.
+    for (const issue of [{ mediaType: 'movie' as const, problemSeason: 0, problemEpisode: 0 }, { mediaType: 'tv' as const, problemSeason: 2, problemEpisode: 0 }]) {
+      for (const kind of KINDS) expect(seerrIssueCommentText({ kind, link: 'L', issue, onePress: all })).toBe(seerrIssueCommentText({ kind, link: 'L', issue }));
+    }
+  });
+});
+
 describe('the Seerr Issue bridge (embedded Postgres)', () => {
   let t: TestDb;
   let memberId: string;
@@ -243,6 +289,28 @@ describe('the Seerr Issue bridge (embedded Postgres)', () => {
       expect(s.state.calls).toEqual([]);
     }
     expect(await t.db.select().from(seerrIssueWrites)).toEqual([]);
+  });
+
+  it('words a report on an episode for the switch and the remedies as they are when it posts', async () => {
+    await turnOn();
+    const report = (id: number) => baseIssue({ id, issueType: 2, problemSeason: 2, problemEpisode: 5 });
+    const seerr = fakeSeerr([report(31)]);
+    const said = async (id: number) => {
+      await mirror(seerr);
+      await pass(seerr, [id]);
+      return (await writeRow(id, 'comment'))!.body;
+    };
+    try {
+      expect(await said(31)).toContain('2. Press Fix on S02E05, pick Wrong language');
+      await setOnePressFix({ db: t.db, on: true, actorId: adminId });
+      seerr.state.issues.push(report(32));
+      expect(await said(32)).toContain('2. Press Fix on S02E05. It asks no questions');
+      await setRepairGuideRemedies({ db: t.db, remedies: { language_check: true }, actorId: adminId });
+      seerr.state.issues.push(report(33));
+      expect(await said(33)).toContain('2. Press More on S02E05, then Audio language');
+    } finally {
+      await t.db.delete(appSettings).where(inArray(appSettings.key, ['one_press_fix', 'repair_guide_remedies']));
+    }
   });
 
   it('comments once per new issue as the bridge user, worded for it, and never on an old, resolved or unmapped one', async () => {
