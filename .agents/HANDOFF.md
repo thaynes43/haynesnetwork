@@ -34,19 +34,24 @@
 - **The first supervised run is completed** (2026-12-30, Powerless S01E05, run 30b50251; OPS-020 section 8). A finished download waited an hour
   without a pass and the old file stayed. Engine off again, no mark left. The owner accepted it on 2026-12-30 ("Accept, build the
   rest", OP1562 note 16305) and is asked again before viewers get the button. A person deletes the safe copy after 2027-01-06, by its full path (OP1562).
-- **The schedule and its alerts are built (OP1614), engine off:** the CronJob `sync-episode-fix` every 2 minutes, alerts for a run that
-  needs a person and for a worker that does not run (DESIGN-055 D-16 decision 15, OPS-020 sections 7 and 9). A rollout to a newer image needs
-  no `fix-open` any more; before a rollback it is `fix-open --to <tag>`. Next: install both, then the owner's ruling
-  on running without a safe copy (OPS-020 section 7, condition 7), then the engine on for staff's runs, one on each file server, each with the
-  owner's yes for the source. The button is OP1615. After an update of Sonarr the cases of the exchange run on the rig again before
-  the engine is used; Sonarr offers 5.0.0 today.
+- **Live since v0.135.0 (2026-12-30), engine off:** the schedule (CronJob `haynesnetwork-sync-episode-fix`, every 2 minutes) and its alerts
+  (OP1614; DESIGN-055 D-16 decision 15, OPS-020 sections 7 and 9). To stop the feature switch the setting off, never suspend the CronJob. A
+  rollout to a newer image needs no `fix-open`; before a rollback it is `fix-open --to <tag>`. No real page to the phone was tried yet.
+- **Live since v0.136.0 (2026-12-30), engine off:** the engine also reads SABnzbd-Fast (OP1623), where Sonarr sends the shows tagged
+  `mediarequests` (502 of 1,014 with files). The key is installed; a read-only plan for two of those shows names that client. No real repair
+  went through it yet.
+- **Owner ruling 2026-12-30:** "You can manage the automated repairs without asking keep the work moving" (OP1562 note 16475). The coordinator picks
+  the episodes and Sonarr's usual sources, no question per episode. The first ones: only files shown to be bad, one at a time, each with a
+  proven safe copy, the result checked before the next. Viewers get the button only after his yes; ADR-130 stays Proposed until then.
+- **Next: OP1625, then the first real reports.** The files behind three open Seerr reports were looked at (read-only): Harry Potter (2026) S01E01 is
+  Dolby Vision only (30 such files in 16 shows), Franklin (1997) S01E01, E02, E03 and E07 are files of Apple's 2024 drama (E01 and E07 seen, the others by length and group), Daniel Tiger S01E01-02 is
+  Wild Kratts (S01E03-04 is right). The engine does not know the first two causes yet: do not start those runs before OP1625 is live.
+- **The button (OP1615, PR 1159)** is built and off; ten review findings are being fixed. It goes in switched off.
+- After an update of Sonarr the cases of the exchange run on the rig again before the engine goes on; Sonarr offers 5.0.0 today.
 - `CLAUDE.md`'s copy of the e2e path list still needs `redact` added (PR 1144 is merged; the script has it). The owner's file.
-- **Two causes the plan missed (OP1625):** a picture with only Dolby Vision (30 files), and a file far too long for its show, such as another
+- **Two causes the plan missed (OP1625, PR 1163, not live yet):** a picture with only Dolby Vision (30 files), and a file far too long for its show, such as another
   show of the same name (127 files, about 18 of them right). The choice and the Copy Check follow (DESIGN-055 D-16, "Two causes that were
   missed"). Franklin S01 cannot be repaired while its profile takes no 480p, 576p or 720p.
-- **Shows tagged `mediarequests` (502 of 1,014 with files), OP1623:** the engine also reads SABnzbd-Fast, where Sonarr sends those (the owner:
-  "Yes, add the key"). It needs `SABNZBD_FAST_API_KEY`, which goes into haynes-ops only after an image with OP1623 is live everywhere. Without
-  the key such a show is refused, as before. The tags are the owner's routing and stay as they are.
 - Open for the owner: the names in the top bar (OP1564), DESIGN-055 Q-15 (recycle bin) and Q-16 (a staging show for shows
   with no spare episode), and whether the janitor should leave a download alone while a Fix waits for it (OP1574). OP1568
   holds the files that may be copies of each other: candidates only, no repair without him. Next small fix: OP1576, a
