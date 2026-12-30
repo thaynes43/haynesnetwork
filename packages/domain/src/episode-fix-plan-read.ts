@@ -276,7 +276,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
   const linked = new Set(episodes.map((e) => e.episodeFileId));
   // A file with a Keep Mark is judged by its own quality, which only the run that marked it knows.
   const marked = rawFiles.find((f) => f.id === slot[0]!.episodeFileId && isKeepMark(f.quality));
-  const own = marked && (await qualityBeforeMark({ db, seriesId, file: { id: marked.id, path: `${series.path.replace(/[/\\]+$/, '')}/${marked.relativePath ?? ''}`, size: marked.size ?? 0 } }));
+  const own = marked && (await qualityBeforeMark({ db, seriesId, file: { id: marked.id, path: `${series.path.replace(/[/\\]+$/, '')}/${marked.relativePath ?? ''}`, size: marked.size ?? 0, quality: marked.quality } }));
   if (own) marked.quality = own.original;
   const files = rawFiles.filter((f) => linked.has(f.id)).map((f) => planFileFacts(f, history, judged.get(f.id) ?? null));
   const file = files.find((f) => f.id === slot[0]!.episodeFileId) ?? null;
@@ -427,7 +427,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
     if (seerrGap) couldNotTell.push(`Which seasons someone is still waiting for in Seerr: ${seerrGap}. So an episode that would complete its season is left out.`);
     for (const x of excluded) sparesLeftOut[x.why] = (sparesLeftOut[x.why] ?? 0) + 1;
     const places = usable.map((e) => placeOf(e, now));
-    const chosen = chooseStagingEpisodes(places, slot.length);
+    const chosen = chooseStagingEpisodes(usable.map((e) => ({ episodeId: e.id, seasonNumber: e.seasonNumber, episodeNumber: e.episodeNumber })), slot.length);
     place =
       chosen !== null
         ? { kind: 'spare', episodes: chosen.map((id) => places.find((p) => p.episodeId === id)!), alternatives: usable.length - chosen.length, usable: places }
@@ -435,7 +435,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
             kind: 'none',
             why:
               slot.length > 1 && usable.length > 0
-                ? `this file holds ${slot.length} episodes, and no season of the show has ${slot.length} spare episodes a run may use`
+                ? `this file holds ${slot.length} episodes, and no season of the show has ${slot.length} spare episodes with numbers that follow each other`
                 : 'this show has no spare episode a run may use',
           };
   }
@@ -631,7 +631,7 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
     const rules = { now, queuedEpisodeIds, unmonitoredOnly: settings.unmonitorsDeleted === true };
     const { why: _, ...seerrRules } = seerrRulesFor(awaited, s, new Set(episodes.map((e) => e.seasonNumber)));
     const usable = spareEpisodes(episodes, { ...rules, ...seerrRules }).usable;
-    const places = usable.map((e) => ({ episodeId: e.id, seasonNumber: e.seasonNumber }));
+    const places = usable.map((e) => ({ episodeId: e.id, seasonNumber: e.seasonNumber, episodeNumber: e.episodeNumber }));
     for (const f of files) {
       const holds = episodes.filter((e) => e.episodeFileId === f.id).length;
       if (holds === 0 || chooseStagingEpisodes(places, holds)) continue;

@@ -163,6 +163,22 @@ describe('the Episode Re-map surface (DESIGN-055 D-04)', () => {
     expect(rows).toEqual([{ seriesId: 1061, seasonNumber: 1, episodeNumbers: [23], episodeFileId: 78961, existingPath: 'Season 1/a.mkv', newPath: 'Season 1/b.mkv' }]);
   });
 
+  it('GET /parse?title=&path= says which episodes Sonarr reads in the name of a file', async () => {
+    const stub = stubFetch([{ path: '/api/v3/parse', body: { id: 0, title: 'x.mkv', parsedEpisodeInfo: { seriesTitle: '', seasonNumber: 1, episodeNumbers: [3], special: false }, episodes: [] } }]);
+    const read = await new SonarrClient({ ...SONARR, fetchImpl: stub.fetchImpl }).parsePath('/tv/Some Show/Season 1/03 - third.mkv');
+    // Without a title Sonarr answers with nothing at all.
+    expect(Object.fromEntries(stub.calls[0]!.url.searchParams)).toEqual({ title: '03 - third.mkv', path: '/tv/Some Show/Season 1/03 - third.mkv' });
+    expect(read).toMatchObject({ parsedEpisodeInfo: { seasonNumber: 1, episodeNumbers: [3] }, episodes: [] });
+  });
+
+  it.each([['Tue, 29 Dec 2026 12:00:00 GMT', new Date('2026-12-29T12:00:00Z')], ['no date', null], [null, null]])('GET /system/task says when Sonarr starts its own commands, and what time it is there (%s)', async (date, now) => {
+    const body = [{ id: 5, name: 'Housekeeping', taskName: 'Housekeeping', interval: 1440, lastExecution: '2026-12-29T03:00:00Z', nextExecution: '2026-12-30T03:00:00Z' }];
+    const asked: string[] = [];
+    const fetchImpl = (async (url: unknown) => (asked.push(new URL(String(url)).pathname), new Response(JSON.stringify(body), { headers: date === null ? {} : { date } }))) as typeof fetch;
+    expect(await new SonarrClient({ ...SONARR, fetchImpl }).listTasks()).toMatchObject({ tasks: [{ taskName: 'Housekeeping', interval: 1440, nextExecution: '2026-12-30T03:00:00Z' }], now });
+    expect(asked).toEqual(['/api/v3/system/task']);
+  });
+
   it('GET /command lists the running and recent commands', async () => {
     const stub = stubFetch([
       { path: '/api/v3/command', body: [{ id: 398069, name: 'ManualImport', status: 'started', message: '', started: '2026-10-13T01:08:00Z' }] },

@@ -453,10 +453,15 @@ describe('spare episodes', () => {
   });
 
   it('needs one for each episode of the file, all in one season', () => {
-    const place = (id: number, seasonNumber: number) => ({ episodeId: id, seasonNumber, label: '', monitored: true, aired: true });
+    const place = (id: number, seasonNumber: number) => ({ episodeId: id, seasonNumber, episodeNumber: id, label: '', monitored: true, aired: true });
     expect(chooseStagingEpisodes([place(1, 2), place(2, 3), place(3, 3)], 2)).toEqual([2, 3]);
     expect(chooseStagingEpisodes([place(1, 2), place(2, 3)], 2)).toBeNull();
     expect(chooseStagingEpisodes([place(1, 2)], 1)).toEqual([1]);
+    // Numbers that follow each other: Sonarr reads "S00E03-E08" as six episodes.
+    const at = (episodeId: number, episodeNumber: number) => ({ episodeId, seasonNumber: 0, episodeNumber });
+    expect(chooseStagingEpisodes([at(1, 3), at(2, 8), at(3, 7)], 2)).toEqual([3, 2]);
+    expect(chooseStagingEpisodes([at(1, 3), at(2, 8)], 2)).toBeNull();
+    expect(chooseStagingEpisodes([at(1, 3), at(2, 8)], 1)).toEqual([1]);
   });
 });
 
@@ -689,7 +694,7 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
       const { filesWithNoPlace, multiEpisodeFilesWithNoPlace } = (await runFixCensus({ arr, now: NOW, clientAddress: SAB, seerr: NOBODY })).spares;
       return [p.place.kind === 'spare' ? p.place.episodes.map((e) => e.episodeId) : p.place.kind === 'none' ? p.place.why : null, filesWithNoPlace, multiEpisodeFilesWithNoPlace];
     };
-    expect(await place([{ id: 620, s: 6, e: 20 }, { id: 630, s: 0, e: 1 }])).toEqual(['this file holds 2 episodes, and no season of the show has 2 spare episodes a run may use', 1, 1]);
+    expect(await place([{ id: 620, s: 6, e: 20 }, { id: 630, s: 0, e: 1 }])).toEqual(['this file holds 2 episodes, and no season of the show has 2 spare episodes with numbers that follow each other', 1, 1]);
     expect(await place([{ id: 620, s: 6, e: 20 }, { id: 630, s: 0, e: 1 }, { id: 631, s: 0, e: 2 }])).toEqual([[630, 631], 0, 0]);
   });
 

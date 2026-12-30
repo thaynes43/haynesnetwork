@@ -20,6 +20,8 @@ export interface RequestOptions {
   body?: unknown;
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  /** The answer's own headers, before its body is read (DESIGN-055 D-16: `Date`, the server's clock). */
+  onHeaders?: (headers: Headers) => void;
 }
 
 export interface ArrHttpOptions {
@@ -205,6 +207,7 @@ export class ArrHttp {
     options: RequestOptions = {},
   ): Promise<T> {
     const response = await this.request(method, path, options);
+    options.onHeaders?.(response.headers);
     const url = response.url || this.buildUrl(path, options.query);
     let json: unknown;
     try {

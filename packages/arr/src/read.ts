@@ -132,10 +132,14 @@ import {
   arrCommandStatusSchema,
   radarrManualImportCandidateSchema,
   sonarrManualImportCandidateSchema,
+  sonarrParsedPathSchema,
+  sonarrTaskSchema,
   sonarrRenamePreviewSchema,
   type ArrCommandStatus,
   type RadarrManualImportCandidate,
   type SonarrManualImportCandidate,
+  type SonarrParsedPath,
+  type SonarrTask,
   type SonarrRenamePreview,
 } from './schemas/manual-import';
 import {
@@ -546,6 +550,22 @@ export class SonarrClient extends ArrReadClientBase {
     return this.http.requestJson('GET', 'manualimport', z.array(sonarrManualImportCandidateSchema), {
       query: { seriesId, seasonNumber, filterExistingFiles: false },
     });
+  }
+
+  /** DESIGN-055 D-16 — `GET /system/task`: when Sonarr starts its own scheduled commands next, and what its own clock says (null: it did not tell). */
+  async listTasks(): Promise<{ tasks: SonarrTask[]; now: Date | null }> {
+    let said: string | null = null;
+    const tasks = await this.http.requestJson('GET', 'system/task', z.array(sonarrTaskSchema), { onHeaders: (h) => (said = h.get('date')) });
+    const now = new Date(said ?? NaN);
+    return { tasks, now: Number.isNaN(now.getTime()) ? null : now };
+  }
+
+  /**
+   * DESIGN-055 D-16 — `GET /parse?title=&path=`: the episodes Sonarr reads in this file's name, as its scan of the library does. Without a
+   * title it answers nothing, whatever the path; with both it reads the path.
+   */
+  parsePath(path: string): Promise<SonarrParsedPath> {
+    return this.http.requestJson('GET', 'parse', sonarrParsedPathSchema, { query: { title: path.split(/[/\\]/).at(-1)!, path } });
   }
 
   /**

@@ -161,3 +161,19 @@ export const sonarrRenamePreviewSchema = z.object({
   newPath: z.string().nullish(),
 });
 export type SonarrRenamePreview = z.infer<typeof sonarrRenamePreviewSchema>;
+
+/**
+ * `GET /parse?title=&path=` (Sonarr 4.0.20.3012 `ParseController`): what Sonarr reads in the name of a file. `episodes`: those of the show that it
+ * finds by the title in the name; absent when it finds none.
+ */
+export const sonarrParsedPathSchema = z
+  .object({
+    parsedEpisodeInfo: z.object({ seasonNumber: z.number().int().nullish(), episodeNumbers: z.array(z.number().int()).nullish() }).passthrough().nullish(),
+    episodes: z.array(z.object({ id: z.number().int(), seriesId: z.number().int().nullish() }).passthrough()).nullish(),
+  })
+  .passthrough();
+export type SonarrParsedPath = z.infer<typeof sonarrParsedPathSchema>;
+
+/** `GET /system/task` (Sonarr 4.0.20.3012 `TaskController`): what Sonarr starts by itself, and when. `taskName` is the command's name. */
+export const sonarrTaskSchema = z.object({ taskName: z.string(), interval: z.number().nullish(), nextExecution: z.string() }).passthrough();
+export type SonarrTask = z.infer<typeof sonarrTaskSchema>;
