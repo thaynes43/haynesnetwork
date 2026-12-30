@@ -312,7 +312,10 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
    marked?", also for a mark that no run reports: Sonarr can carry out a write after the app has given up on it.
 2. Remove the downloads that the run's report names, with their files. Do this in Sonarr's queue, or in SABnzbd when Sonarr does not list them.
    Press Retry on none of them.
-3. Run the second command. It says what it would write. Run it again with `--apply` at the end to write it.
+3. Run the second command. It says what it would write. **Compare the file it names with the one in `fix-show --run "$RUN"`, after `The old
+   file:`: the same path, or at least the same episode and size.** When the run's own file is gone, the command can pick the marked file of another run of the
+   same show. If it is another file, do not go on: name the run that file belongs to. `fix-marks` says which one that is.
+   Run it again with `--apply` at the end to write it.
 
 The second command asks for the downloads of **every** Fix about that file, whichever of its runs is named, and refuses while one is left. With
 `--apply` it waits up to 10 minutes for Sonarr's current round and for scans of the show, looks for downloads once more, and only then
@@ -330,6 +333,9 @@ kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scrip
 - **A job that is being unpacked and that nothing holds.** SABnzbd ignores the delete until it is done. That holds also for a job that is being unpacked when Sonarr comes back. The engine asks every 6 seconds, but Sonarr imports in its first round after the unpacking. When that round comes in those last seconds, Sonarr wins and the old file is gone. The run then says that it was its own download. This needs a grab that went wrong first.
 - **A worker that dies right after the grab** together with a Sonarr that did not write the grab down. With the Keep Mark Sonarr refuses that import at every round, however long nobody looks. The exception is a file that reads as a Remux inside: Sonarr imports it over the episode, and the run ends as `superseded` and says so. An image from before the mark loses the old file for any release. So the first steps still run back to back, and the safe copy comes first.
 
+- **A Sonarr that stops in the middle of the exchange**, when somebody has also pressed Retry on the release. Sonarr puts the old file back
+  without its mark and imports the copy over it a round later, about a minute, unless a step of the run comes first. So after a restart
+  of Sonarr in the middle of a run take the next step at once (section 1, step 2), and nobody presses Retry on this release.
 - **A Sonarr whose first round comes within 6 seconds of its start**, after it stopped in the moment it took our download. A step that is running needs that long to see it and take the job out. By itself Sonarr waits 30 seconds. A grab or an import by somebody else right after the start brings the round forward.
 
 ## 7. Before this runs on a schedule, and before the button

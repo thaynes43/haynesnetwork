@@ -2729,7 +2729,7 @@ the file again as soon as it sees it back on E, before it decides anything else.
 | 2. Mark | File id, path, size, original quality, the mark | Waits until no scan, refresh, rename or import of the show is queued or running. Then the quality of that one file id | Same id, path and size, and exactly the mark | E is marked or not, and there is no download. The next pass reads it, and marks again only when the original quality is still there |
 | 3. Grab on P | As today | Only when reads right before it show the mark on E, the same last entry and the same propers setting | As today (decision 3). **After a 409 the run keeps looking for 20 seconds**, where one look was enough before: a job that shows up later would come after the mark is off | **Recorded:** held as today. **Not recorded:** Sonarr blocks it in every round. The next pass takes it out (decision 11) |
 | 4. Stage, check | As today | As today. A copy that fails is removed, and step 3 follows with the next one. The mark stays on | As today | As today. E keeps the marked file |
-| 5. Exchange | As today, with both qualities | As today | As today, and the mark on the old file | Before or after it, the old file is marked, on E or on P. Between its two entries the file is on disk without a record, and a scan can put it back on E under a new id, with the quality of its name. **The next step of the run marks it again before any decision**, also after a stop or with the switch off, and reads that back. Then it goes on: the exchange once more, or, when another copy is in the queue, the end by step 7, which counts that copy, so the mark stays and staff hear of it. Between the scan and that step the file has no mark, and a round of Sonarr in those moments can take it. An undo sends the mark too |
+| 5. Exchange | As today, with both qualities | As today | As today, and the mark on the old file | Before or after it, the old file is marked, on E or on P. Between its two entries the file is on disk without a record, and a scan can put it back on E under a new id, with the quality of its name. **The next step of the run marks it again before any decision**, also after a stop or with the switch off, and reads that back. Then it goes on: the exchange once more, or, when another copy is in the queue, the end by step 7, which counts that copy, so the mark stays and staff hear of it. **Between the scan and that step the file has no mark, and Sonarr needs no help for the scan:** see "What stays open". An undo sends the mark too |
 | 6. Delete the old file | As today | As today | As today | As today. Nothing is left to unmark |
 | 7. Any other end | The original quality | First the download is proved gone and Sonarr's rounds are waited for (decisions 3 and 11). Then the quality goes back, on the file with the saved id, or after an undo with the saved path and size, and only when it still has exactly the mark. It waits for a quiet show first, as in step 2 | The original quality. Then once more after the show is quiet again: a scan that read the record before can write the mark back | Read again. Sending it twice is harmless |
 
@@ -2792,8 +2792,16 @@ round, about a minute. They help when a pass is at work, and not when nobody loo
 - a person who imports by hand in Sonarr, or changes or deletes the file: no check runs for that;
 - a file that reads as the last entry of the profile though its release name does not say so (the exception above);
 - E is removed or renumbered at TVDB while marked, or its file or folder is away during a scan;
-- the moments between a read and a write around the exchange, and between a scan inside it and the step that marks the file again, as in
-  the table above;
+- the moments between a read and a write around the exchange;
+- **Sonarr dies between the two entries of the exchange, a retried copy is finished, and no step of the run follows before Sonarr's second
+  round.** In the first round Sonarr takes the copy for the episode, removes the new file there, and fails because the old file is at the
+  target path. It then scans the show by itself and puts the old file back without the mark. In the second round it imports the copy
+  over it. The rig lost the old file this way (keep-013). A step that runs between those two rounds marks the file, and it is kept
+  (keep-012). When it is lost, the run ends as `needs_staff`, and its report says "Nothing was deleted", which is true of the run and not
+  of Sonarr. **An open gap.** The next change closes it by sending the old
+  file to P first: by Sonarr's source its record then moves with the mark, and a scan or a round takes neither;
+- **`fix-unmark` can reach another run's file:** when the named run's own file is gone, it takes any file of the show with the same mark, and
+  all marks of a profile are equal. The next change refuses that. Until then OPS-020 says what to compare;
 - a job that somebody retries after the mark is off;
 - **a change of the show's quality profile while a download is out** (by hand, or by recyclarr's daily sync). When an entry comes to stand
   above the mark's, Sonarr takes a file of that entry over the marked one. The run sees a new profile only before its next grab;
@@ -2889,7 +2897,8 @@ mark. It costs space, and no file is in danger.
 starts such a connection again after its own 120 seconds, and the job is then done at 121. Without that a job took 1 to 4 seconds, but for the one whose unpacking was held.
 Those 4 cases, and the 3 with a repack of the file's own group, ran again in keep-006 and passed.
 
-**Two runs on one file** (2026-12-30, commit `c1a4f669`, runs keep-010 and keep-011; C3 and C4 in keep-007 and keep-008). The review of the build found that a second run could take
+**Two runs on one file, and a crash inside the exchange** (2026-12-30, commit `0b4195f4`, runs keep-012 and keep-013; the cases with two runs also at
+`c1a4f669`, keep-007 to keep-011). The review of the build found that a second run could take
 the mark off while the first one's copy was there. In each case below, a person presses Retry in SABnzbd on the first run's failed job, so a
 finished copy is there under an id that no run knows. The first run ends with the mark on.
 
@@ -2900,6 +2909,15 @@ finished copy is there under an id that no run knows. The first run ends with th
 | C3: the second run has such a copy of its own, and staff name the first run | **Refused** for either run. Once the copy is gone it works by the first run's id as well, and `fix-open` lists neither |
 | C4: a round of Sonarr has read the job, the job is removed, and staff take the mark off before Sonarr imports | The command waited for that round. Sonarr then refused the import, "Not an upgrade", and the command saw the job in its queue and refused. Asked again after the next round, it wrote |
 | C4: a new copy arrives while the command waits for a scan | **Refused**, right before the write |
+| D6: Sonarr is killed between the two entries of the exchange, and a copy of the release is finished when it is back. A pass runs after Sonarr's first round | **Kept.** The run marks the old file again under its new id, ends `not_fixed`, and names the copy. Six rounds later the file is there with the mark. `fix-unmark` refuses until the copy is gone |
+| D6, control: the engine as it was reviewed (`ce2bfc36`) does that pass. This part of it is the same at `c1a4f669` | **Lost** |
+| D6, and no pass runs (`D6 nobody looks`) | **Lost** in Sonarr's second round. An open gap (see "What stays open") |
+
+keep-012 has 114 checks that hold and one case that broke off, C4 with the round, because the rig's download did not finish in 40 seconds. That case
+ran to its end in keep-013. `D6 nobody looks` is the one check there that does not hold.
+
+At `0b4195f4` these passed as well: the exchange with the worker killed before and after it (R8), R11 (Sonarr killed inside, the way back by hand, a file with two
+episodes), R15, a job that finishes at once, and a whole replacement.
 
 *How the control loads the older engine.* `old-ce2bfc36` in the rig is that commit's source, and its `@hnet/domain` resolves inside that
 folder. The engine file there has the hash that git has for the commit. The first control, in keep-010, kept the file and proves nothing:
