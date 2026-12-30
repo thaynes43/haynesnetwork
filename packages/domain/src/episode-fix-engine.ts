@@ -375,6 +375,7 @@ const BESIDE_AN_IMPORT = new Set(['Housekeeping', 'RefreshSeries', 'RescanSeries
 const FIX_TASK_SOON_MS = 2 * 60_000;
 /** The states of a download in Sonarr's queue (`trackedDownloadState`) after which nothing of it is imported. */
 const NEVER_IMPORTED = new Set(['imported', 'failed', 'failedpending', 'ignored']);
+const TASKS_NOT_THERE = 'Sonarr to have its schedule, which it does not have yet right after its start';
 const TASK_SOON = "one of Sonarr's own tasks that is about to start and works on every show's files";
 const FILES_BUSY = "a scan, refresh or import of the show's files";
 /** The staff command that takes a mark off (repair-guide.ts). */
@@ -1820,21 +1821,26 @@ class Pass {
     return directories.length + files.length === 0 || files.some((f) => f.path === old.path) ? 'unknown' : 'gone';
   }
 
-  /** Every file in the show's folder and the folders in it, whether Sonarr knows it or not. Null: it could not be read, or it is empty. */
-  private async filesOfShow(run: EpisodeFixRunRow): Promise<Array<{ path: string; size?: number | null }> | null> {
+  /**
+   * Every file in the show's folder and the folders in it, whether Sonarr knows it or not, and the folders that answer that they are
+   * empty: that is what a folder looks like whose share is away. Null: they could not be read, or there is no file at all.
+   */
+  private async filesOfShow(run: EpisodeFixRunRow): Promise<{ files: Array<{ path: string; size?: number | null }>; empty: string[] } | null> {
     try {
       const seen: Array<{ path: string; size?: number | null }> = [];
+      const empty: string[] = [];
       let folders = [(await this.sonarr.getSeriesById(run.seriesId)).path];
       for (let depth = 0; depth < 3 && folders.length > 0; depth += 1) {
         const next: string[] = [];
         for (const at of folders) {
           const { directories, files } = await this.sonarr.listFolder(at);
+          if (directories.length + files.length === 0) empty.push(at.replace(/\/+$/, ''));
           seen.push(...files);
           next.push(...directories);
         }
         folders = next;
       }
-      return seen.length === 0 ? null : seen;
+      return seen.length === 0 ? null : { files: seen, empty };
     } catch (err) {
       if (!isUpstream(err)) throw err;
       return null;
@@ -1844,14 +1850,16 @@ class Pass {
   private async lostFiles(run: EpisodeFixRunRow, attempts: readonly EpisodeFixAttemptRow[], state: EpisodeFixFinalState, sides: Sides): Promise<string[]> {
     if (run.oldPath === null || (state !== 'needs_staff' && state !== 'superseded')) return [];
     const deletes = attempts.flatMap((x) => calls(x, 'delete_old'));
-    const files = await this.filesOfShow(run);
+    const show = await this.filesOfShow(run);
     const paths = { old: run.oldPath, fresh: run.keepMark?.fresh?.path };
     const say = (what: string, whose: MarkedFile, f: Known, then: string): string[] => {
       const which = `${f.path} (${f.size} bytes)`;
-      if (files === null) return [`It is not known whether ${what.toLowerCase()} is still there: ${which}. The show's folder could not be read.${then}`];
+      if (show === null) return [`It is not known whether ${what.toLowerCase()} is still there: ${which}. The show's folder could not be read.${then}`];
+      const { files, empty } = show;
       if (files.some((x) => same({ path: x.path, size: x.size ?? null }, f))) return [];
       const now = sides.files.find((x) => this.which(run, x) === whose);
       if (now && files.some((x) => same({ path: x.path, size: x.size ?? null }, { path: now.path, size: f.size }))) return [`${what} has another name now: ${now.path} (${f.size} bytes). It was ${f.path}.`];
+      if (empty.includes(f.path.slice(0, f.path.lastIndexOf('/')))) return [`It is not known whether ${what.toLowerCase()} is still there: ${which}. Its folder answers that it is empty, and that can also be a folder that is away.${then}`];
       const like = files.find((x) => x.size === f.size && x.path !== (whose === 'old' ? paths.fresh : paths.old));
       if (like) return [`${what} is not at its place any more: ${which}. A file of exactly that size is at ${like.path}, and that may be it.${then}`];
       return [`${what} is not there any more: ${which}. ${files.some((x) => x.path === f.path) ? 'Another file has taken its place.' : 'There is no file in its place.'} ${deletes.length > 0 && what === 'The old file' ? 'This run had asked Sonarr to delete it.' : 'This run did not delete it.'}${then}`];
@@ -2373,17 +2381,20 @@ class Pass {
     if (!(await this.filesQuiet(run))) return wait(FILES_BUSY);
     // The last look. A schedule or a list that cannot be read sends nothing: the read throws, and the next pass looks again. With no file
     // on the episode, every minute counts more than all of that: a file with the mark goes there at once.
-    const [again, commands, { tasks, now }, rivals, copies, ofShow] = await Promise.all([
+    // The schedule comes before the commands: Sonarr fills it at its start right after it has put its queued commands back, so with the
+    // whole list there the commands are all there too (4.0.20.3012). A list without these two is not filled yet.
+    const { tasks, now } = judged.e === 'none' ? { tasks: null, now: null } : await this.sonarr.listTasks();
+    if (tasks && !['Housekeeping', 'RefreshSeries'].every((name) => tasks.some((t) => t.taskName === name))) return wait(TASKS_NOT_THERE);
+    const [again, commands, rivals, copies, ofShow] = await Promise.all([
       this.sides(run),
       this.sonarr.listCommands(),
-      judged.e === 'none' ? { tasks: [], now: null } : this.sonarr.listTasks(),
       start ? this.rivalsNow(run, a) : [],
       start ? this.copiesOfFixes(run) : [],
       kind === 'exchange' && judged.e === 'old' ? this.downloadsOfShow(run, a.downloadId) : [],
     ]);
     // By Sonarr's own clock when it tells: two minutes are little between two clocks.
     const soon = (at: string) => !(Date.parse(at) - (now ?? this.now()).getTime() >= FIX_TASK_SOON_MS);
-    if (tasks.some((t) => BESIDE_AN_IMPORT.has(t.taskName) && t.interval !== 0 && soon(t.nextExecution))) return wait(TASK_SOON);
+    if (tasks?.some((t) => BESIDE_AN_IMPORT.has(t.taskName) && t.interval !== 0 && soon(t.nextExecution))) return wait(TASK_SOON);
     const old = this.old(run);
     const staged = this.staged(a)!;
     const first = kind === 'exchange' && calls(a, kind).length === 0;

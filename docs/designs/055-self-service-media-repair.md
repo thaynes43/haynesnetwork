@@ -1976,7 +1976,12 @@ the old file (keep-013). Old file first: the same loss was left inside its first
 - no scan, refresh, rename, import or housekeeping is queued or running for this show or for all shows;
 - **Sonarr starts none of its own within 2 minutes, and none is overdue** (`GET /system/task`: `Housekeeping`, `RefreshSeries`, `RescanSeries`), by Sonarr's own clock (the
   `Date` of that answer), or ours when it gives none. 30 seconds after its own start Sonarr starts everything that is overdue, however late it is, so a look in those 30 seconds
-  has to wait for it. A schedule that cannot be read sends nothing. Command 2 waits for this as well;
+  has to wait for it. A schedule that cannot be read sends nothing. Command 2 waits for this as well.
+  **A list without `Housekeeping` or `RefreshSeries` counts as not read.** For a moment after its start Sonarr answers with an empty list, and then fills it task by task
+  (rig, keep-021). **The commands are read after the schedule.** At its start Sonarr first puts the commands back that were queued when it stopped and then fills the schedule, both
+  on one thread, so with a whole schedule such a scan is in the list. This was measured on 4.0.20.3012, in its trace log. It comes from the order in which Sonarr registers its
+  classes, and its source does not fix that order, so **a new version of Sonarr needs that look again** (OPS-020 section 7). A slower rule that does not depend on it is not built: wait
+  until `RefreshMonitoredDownloads`, which runs every minute, has run since Sonarr's start time (`GET /system/status`);
 - **no download of a Fix for this file or episode is left**, in Sonarr's queue or in SABnzbd, by the rule for taking a mark off (decision 14). One that is
   there: `not_fixed`, the old file on E, and the mark stays. Left out are a job that Sonarr has imported, and one with that name from before every such grab;
 - no other download in Sonarr's queue or history may land on E or P;
@@ -2002,7 +2007,7 @@ these come together:
    one that is started after the last look by a person or by a tool with Sonarr's key (the list below);
 2. **no command of ours follows.** That is the time from command 1 until the next command is sent, about 15 to 20 requests. The worker dies in it, or the pass ends in it.
    So the pass does not end there by itself: until E was read back with a file on it, neither the time limit nor `--max-steps` counts, and when Sonarr does not answer it asks again every
-   9 seconds. It gives up after 30 more minutes, because the job has to end. In that time Sonarr has not answered or has not become quiet;
+   9 seconds. It gives up 30 minutes after the last send, because the job has to end. In that time Sonarr has not answered or has not become quiet;
 3. a finished copy that Sonarr can import onto E comes after the last look, and its name on the disk is the old file's;
 4. Sonarr scans the show, which puts the old file back on E without its mark. It does that by itself when it finds that name taken;
 5. no pass of the run comes before Sonarr's next round after that. It has a round every minute.
@@ -2020,7 +2025,7 @@ it: the last look, the worker's next read, and in a supervised run OPS-020 secti
 
 **When a file is gone, the first line of the report says so.** At `needs_staff` and `superseded` the run reads the show's folder and the folders in it. When no file there has the old file's path and
 size, the report begins with that: whether another file has its place, or where a file of exactly that size is, and that the way back is the safe copy. The same for the new file when the
-run ends without it. When the folder cannot be read, it says that nobody knows.
+run ends without it. When the folder cannot be read, or the file's own folder answers that it is empty, it says that nobody knows: a folder whose share is away looks empty.
 
 **A scan that finds a file without a record makes the record anew, and the release group is lost** (rig, keep-020 `undo_killed`; the bytes are whole). The write that gives a file its own quality back could
 set the group too, and the scene name, the indexer flags, the languages and the release type. Not built: nothing of the run depends on them.

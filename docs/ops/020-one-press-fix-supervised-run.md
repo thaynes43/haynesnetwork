@@ -75,7 +75,8 @@ a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5
    They were equal to the second at 2026-12-29 10:59Z. The engine tells its own download by its id, not by a time, so a
    difference costs no file. But a Sonarr that is behind makes it miss the end of its own scan, and the record of the run is
    hard to read. More than 10 seconds apart: do not start, find out why.
-5. **Sonarr.** "Redownload Failed" is off. **Choose a show without the tag `mediarequests`.** Sonarr sends the downloads of a
+5. **Sonarr.** It is version 4.0.20.3012 (System > Status), or the rig has shown the two things of section 7 for the version it has.
+   "Redownload Failed" is off. **Choose a show without the tag `mediarequests`.** Sonarr sends the downloads of a
    tagged show to `SABnzbd-Fast`, which this app cannot read, so a Fix is refused for now: 531 of 1,106 shows on 2026-12-29.
    Do not take the tag off, and do not change a client in Sonarr, to get a Fix through. Whether the app may read that client
    too is a later question for the owner.
@@ -197,7 +198,7 @@ minutes a new one then does nothing.
    - no other download of this show, of whatever episode, is in Sonarr's queue. The step waits for one that is.
 
    The first step puts the new file on the episode. It can say that it waits for one of Sonarr's own tasks: take it again later. **Take the next step at once.** It puts the old file on the spare
-   episode. The first step does not end before the episode has a file again, so it can take longer when Sonarr is slow or away. **Stay until `fix-show` says `THE DELETE`.** If a step breaks off here, or the pod dies, start the next one at once: a
+   episode. The first step does not end before the episode has a file again, so it can take longer when Sonarr is slow or away, up to about 2.5 hours at the worst. Do not break it off. **Stay until `fix-show` says `THE DELETE`.** If a step breaks off here, or the pod dies, start the next one at once: a
    step that was cut off holds the run for up to 5 minutes, so repeat it until it does something. Then Sonarr shows the new file on the episode and the old one on the spare episode, both with the mark's quality, and both are on the disk.
 6. **`NEXT STEP: THE DELETE`. Stop and play the episode itself**, in Plex. If anything is wrong, go to section 4 and do not take another step.
 7. **One step: the delete.** Then step until `fix-show` says `completed`. Look at the episode in Sonarr and in Plex once more, and check that the spare episode is empty and the job is gone from SABnzbd.
@@ -315,6 +316,7 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | The run waits for `a search of Sonarr's` | Someone searches for this show, or Sonarr does. It goes on by itself when that search has ended. Look at System, Tasks in Sonarr. |
 | The run waits for `a download of this show to leave Sonarr's queue`, or ends with `has been stuck in Sonarr for more than a day` | It can be for any episode of the show. While Sonarr can still import it, it can start a scan in the wrong moment. Import it or remove it in Sonarr. Nothing was exchanged. |
 | The run waits for `one of Sonarr's own tasks that is about to start` | Sonarr starts it by itself, also one that is overdue, 30 seconds after its own start. Take the step again some minutes later. If it stays, look at System, Tasks in Sonarr. |
+| The run waits for `Sonarr to have its schedule, which it does not have yet right after its start` | It is there within a second of Sonarr's start. Take the step again. If it stays, look in System, Tasks in Sonarr for `Housekeeping` and `Refresh Series`: without both nothing is sent. |
 | The report begins with `The old file is not there any more`, or `It is not known whether` | Read no further before you have looked at the disk (`stat`, section 4). When the old file is gone, the safe copy is the way back: section 4, "After the delete". Then report it. |
 | The report begins with `The old file is not at its place any more` or `has another name now` | Somebody moved or renamed it. Compare the sum of the file it names with the one you wrote down. |
 | `A marked file of unknown origin` | The engine cannot tell which file it is, so it writes nothing to it. Compare its sum with the one of the old file. Play it. This is the only case in which a person sets the quality by hand in Sonarr: after no download of the run is left. Then run `fix-unmark` once more to close the record. |
@@ -408,7 +410,12 @@ Q-16 is not a condition. Shows without a spare episode, and shows tagged `mediar
 
 **What to know when setting it up:**
 
-- **One start of the job can last about an hour.** It takes up runs for 30 minutes, and a pass that begins at the end of those can
-  take 30 minutes itself. Give the job no shorter time limit.
+- **Allow about 2.5 hours for one start of the job.** It takes up runs for 30 minutes, and a pass that begins at the end of those can
+  take 30 minutes itself. In the exchange a pass does not end while the episode has no file (DESIGN-055 D-16 decision 6), and those
+  30 minutes start anew with every command it sends, up to four. The review saw 112 minutes in one pass, with a Sonarr that was silent
+  for 28 minutes after each command. **A shorter time limit of the job kills the worker just while the episode has no file.**
+- **After every update of Sonarr this engine stays off until the rig has shown two things on the new version:** that Sonarr puts its
+  queued commands back before it fills its schedule (DESIGN-055 D-16 decision 6), and that the cases of the exchange still hold.
+  Both depend on how that version works inside, and were shown on 4.0.20.3012. A supervised run needs this too.
 - **Up to four runs are worked on side by side**, each of another show. With four slow ones a fifth waits for up to 30 minutes.
   Every run also waits while Sonarr carries out an import, whoever asked for it.

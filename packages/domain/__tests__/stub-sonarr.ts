@@ -174,6 +174,8 @@ export class StubSonarr {
   ahead: number | null = 0;
   /** When Sonarr starts its own tasks next. */
   tasks: Array<{ taskName: string; nextExecution: string; interval?: number }> = [];
+  /** Right after its start its schedule is empty, and then it is filled task by task. */
+  schedule: 'whole' | 'without Housekeeping' | 'without RefreshSeries' | 'empty' = 'whole';
   /** What Sonarr reads in the name of a file, when not what its numbers say. */
   reads = new Map<string, number[]>();
   /** Called before each of these writes, for what another command does at that moment. */
@@ -403,6 +405,12 @@ export class StubSonarr {
   private forgets = false;
   /** What a search found is kept in memory for 30 minutes, and a grab needs it (ReleaseController). When each was found. */
   private found = new Map<string, number>();
+  private scheduled(): StubSonarr['tasks'] {
+    if (this.schedule === 'empty') return [];
+    const later = new Date(this.now().getTime() + 6 * 3_600_000).toISOString();
+    const own = ['MessagingCleanup', 'RefreshSeries', 'Housekeeping'].filter((n) => !this.tasks.some((t) => t.taskName === n)).map((taskName) => ({ taskName, nextExecution: later }));
+    return [...own, ...this.tasks].filter((t) => this.schedule !== `without ${t.taskName}`);
+  }
   restart(): void {
     this.forgets = true;
     this.found.clear();
@@ -601,7 +609,7 @@ export class StubSonarr {
         return json({ id: 1, name: 'FHD-UHD', upgradeAllowed: true, items: this.profile.map(item) });
       }
       if (path === '/system/task' && this.refuse.has('tasks')) return json({ message: 'no' }, 500);
-      if (path === '/system/task') return new Response(JSON.stringify(this.tasks.map((t, i) => ({ id: i + 1, name: t.taskName, interval: 1440, ...t }))), { headers: { 'content-type': 'application/json', ...(this.ahead === null ? {} : { date: new Date(this.now().getTime() + this.ahead).toUTCString() }) } });
+      if (path === '/system/task') return new Response(JSON.stringify(this.scheduled().map((t, i) => ({ id: i + 1, name: t.taskName, interval: 1440, ...t }))), { headers: { 'content-type': 'application/json', ...(this.ahead === null ? {} : { date: new Date(this.now().getTime() + this.ahead).toUTCString() }) } });
       if (path === '/parse') {
         // Sonarr finds the show by the title in the name, and lists the episodes of the numbers it reads there.
         if (!q.get('title')) return new Response(null, { status: 200 });

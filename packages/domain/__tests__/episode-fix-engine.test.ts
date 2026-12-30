@@ -5642,6 +5642,26 @@ describe('the Keep Mark (D-16, decision 14)', () => {
       s.fetch = real;
       expect(first(run.report)).toBe(`It is not known whether the old file is still there: ${OLD_PATH} (1300000 bytes). The show's folder could not be read. The way back is the safe copy, if one was made.`);
     });
+    it.each([
+      ['answers that it is empty', { status: 200, body: { parent: '/', directories: [], files: [] } }, 'Its folder answers that it is empty, and that can also be a folder that is away.'],
+      ['cannot be read', { status: 500, body: {} }, "The show's folder could not be read."],
+    ] as const)('only the season folder %s, and both files are there: it does not say that they are gone', async (_, { status, body }, why) => {
+      const runId = await press();
+      await before(runId, 'cleaning');
+      s.refuse.add('delete');
+      s.disk.set('/tv/Some Show/tvshow.nfo', content('NFO', 5, '0:01'));
+      const real = s.fetch;
+      s.fetch = (async (input: unknown, init: RequestInit = {}) =>
+        decodeURIComponent(String(input)).includes('/filesystem') && /Season/.test(decodeURIComponent(String(input))) ? new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }) : real(input as never, init)) as typeof fetch;
+      const { run } = await toEnd(runId);
+      s.fetch = real;
+      expect(run.state).toBe('needs_staff');
+      expect(s.onDisk('OLD')).toHaveLength(1);
+      expect(run.report!.split('\n').slice(0, 2)).toEqual([
+        `It is not known whether the old file is still there: ${OLD_PATH} (1300000 bytes). ${why} The way back is the safe copy, if one was made.`,
+        `It is not known whether the new copy is still there: ${P_PATH} (2000001 bytes). ${why}`,
+      ]);
+    });
     it('the new copy is gone at the end', async () => {
       const runId = await press();
       await before(runId, 'cleaning');
@@ -5849,6 +5869,25 @@ describe('the Keep Mark (D-16, decision 14)', () => {
       s.commands = [];
       expect(await passes(runId)).toMatchObject({ state: what.startsWith('a finished') ? 'not_fixed' : 'completed' });
     });
+    it.each(['empty', 'without Housekeeping', 'without RefreshSeries'] as const)('Sonarr has just started and its schedule is still %s: nothing is sent', async (schedule) => {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      s.schedule = schedule;
+      for (let i = 0; i < 3; i += 1) expect((await pass())?.waiting).toContain('Sonarr to have its schedule');
+      expect([swaps(), s.holds(E), s.qualityOf(E)]).toEqual([[], 'OLD', MARK]);
+      s.schedule = 'whole';
+      expect((await toEnd(runId)).run.state).toBe('completed');
+    });
+    it('a scan that Sonarr has put back into its queue by the time it has its schedule is seen: the commands are read after that', async () => {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      const back = afterRead('/system/task', 1, () => s.commands.push({ id: 1, status: 'queued', name: 'RescanSeries', body: { seriesId: 77 } }));
+      await advanceEpisodeFixRuns(deps({ passMs: 10_000, maxSteps: 1 }));
+      back();
+      expect(swaps()).toEqual([]);
+      s.commands = [];
+      expect((await toEnd(runId)).run.state).toBe('completed');
+    });
     it('the way back does not wait for such a task: the episode has no file', async () => {
       await emptied();
       s.tasks = [{ taskName: 'Housekeeping', nextExecution: new Date(clock + 60_000).toISOString() }];
@@ -5883,9 +5922,10 @@ describe('the Keep Mark (D-16, decision 14)', () => {
 
     describe('while the episode has no file', () => {
       const other = (o: object = {}) => ({ queueId: 88, downloadId: nzo('other9'), title: 'Some.Show.S01E02.1080p.WEB-DL-ELSE', file: { path: '/dl/y/y.mkv', content: content('TWO2', 1_250_000, '22:10', { reads: 'HDTV-720p' }) }, sizeLeft: 0, state: 'done' as const, ...o });
-      it.each(['cannot be read', 'has a task that is due', 'does not matter: another download of the show is there'])('the schedule %s: a file goes there at once, on the first look', async (how) => {
+      it.each(['cannot be read', 'is still empty', 'has a task that is due', 'does not matter: another download of the show is there'])('the schedule %s: a file goes there at once, on the first look', async (how) => {
         await emptied(1);
         if (how.startsWith('cannot')) s.refuse.add('tasks');
+        else if (how.startsWith('is still')) s.schedule = 'empty';
         else if (how.startsWith('has')) s.tasks = [{ taskName: 'Housekeeping', nextExecution: new Date(clock).toISOString() }];
         else s.jobs.push(other());
         await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
