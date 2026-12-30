@@ -313,13 +313,15 @@ Decision 14 there, the Keep Mark, is proposed to close it. It is not built.
 
 **A schedule needs all of these:**
 
-1. The Keep Mark is built and in the running image, and cases R1 to R11 of D-16 have passed.
-2. The live Sonarr was read: its setting for propers and repacks, and the last entry of each quality profile in use (D-16, A13).
+1. The Keep Mark is built and in the running image, and cases R1 to R11 and R13 to R19 of D-16 have passed. Its core was tried by hand on
+   2026-12-29 and held.
+2. The staff listing of marks left behind exists, and is empty before the schedule starts.
 3. A supervised run was completed with the mark. In it, no pass runs for an hour while the finished download is held. Afterwards `fix-show` shows the original quality again, or the old file deleted.
 4. Somebody is told when a run is still open an hour after its deadline, or ends with the mark still on. Today that is only in the
    job's log and in `fix-show`.
 5. A rollout is still asked for by hand: `fix-open` (section 1, step 2, and OPS-004 section 2). haynes-ops does not run it, and Flux
-   does not wait for it. When R10 has passed, one that was forgotten costs no old file.
+   does not wait for it. When R10 and R16 have passed, one that was forgotten costs no
+   old file, but it can leave a mark behind. Look at the listing after every rollout.
 6. The coordinator has lifted the freeze and the hold on downloads.
 
 Then a schedule takes only runs that staff started. The recycle bin (Q-15) is recommended here and not a condition: there is no safe
