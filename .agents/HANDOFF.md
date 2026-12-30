@@ -26,8 +26,9 @@
   Then one supervised run with `docs/ops/020-one-press-fix-supervised-run.md`: a checked safe copy first, no restart of
   Sonarr or SABnzbd meanwhile, engine off again afterwards. Keep both files of run 676d038c in the backup folder.
 - **No schedule and no button yet.** If Sonarr restarts and imports while no pass of the app runs, the old file can be lost,
-  and no schedule closes that. Built on branch `agent/op1562-keep-mark` (2026-12-30, not merged, engine off, reviewed, and the review's points about two runs on one file closed): DESIGN-055
+  and no schedule closes that. Built and merged (#1152, 2026-12-30, engine off): DESIGN-055
   D-16 decision 14, the Keep Mark, which makes Sonarr itself refuse the import (not for files that read as Remux), with the recycle bin (Q-15, the owner's setting) beside it. Conditions: OPS-020 section 7.
+  Second change, branch `agent/op1562-exchange-order`: the exchange sends the old file first (decision 6), and `fix-unmark` never takes another run's file.
 - In work: PR #1144, one shared redaction of service keys for every client. `CLAUDE.md`'s copy of the e2e path list needs
   `redact` added when it lands; the script has it.
 - The engine refuses shows tagged `mediarequests` (531 of 1,106): Sonarr sends those to SABnzbd-Fast, which the app

@@ -156,10 +156,11 @@ export class StubSonarr {
   alsoQueued: Array<{ downloadId: string; episodeId?: number; seasonNumber?: number; seriesId?: number }> = [];
   /**
    * What happens once inside the next ManualImport: `cut` stops the copy, `unrecorded` stops it after the copy
-   * and the clean-up of the download, before the file is recorded, and `between` stops after its first entry.
+   * and the clean-up of the download, before the file is recorded, and `between` stops after its first entry. `inside` stops in the
+   * first entry, when the file's old record is deleted and the new one is not written yet.
    * `unwritten` stops it in the next grab, between its client and its history.
    */
-  crash: 'unwritten' | 'cut' | 'unrecorded' | 'between' | null = null;
+  crash: 'unwritten' | 'cut' | 'unrecorded' | 'between' | 'inside' | null = null;
   /** Called between the two entries of an exchange. */
   between: (() => void) | null = null;
   /** Deletes of episode files and renames that do nothing. */
@@ -350,8 +351,10 @@ export class StubSonarr {
   }
   /** "Not an upgrade for existing episode file(s)". The job stays, and is tried again in every round. */
   private isNoUpgrade(j: Job, ids: number[]): boolean {
+    return this.isWorse(this.readsAs(j), ids);
+  }
+  private isWorse(fresh: Quality, ids: number[]): boolean {
     const place = (q: Quality) => this.profile.findIndex((x) => [x].flat().includes(q.quality.name));
-    const fresh = this.readsAs(j);
     return ids.some((id) => {
       const r = this.records.find((x) => x.id === this.ep(id).episodeFileId);
       if (!r) return false;
@@ -457,6 +460,12 @@ export class StubSonarr {
       if (i === 0 && entries.length > 1 && this.refuse.has('first_entry')) return;
       if (e.path.startsWith(`${ROOT}/`)) {
         if (this.disk.has(e.path)) {
+          if (this.crash === 'inside') {
+            this.crash = null;
+            for (const r of this.records.filter((x) => x.path === e.path)) this.unlink(r.id);
+            this.down = true;
+            return;
+          }
           if (e.downloadId) this.deleteFilesOf(e.episodeIds);
           this.link(e.path, e.episodeIds, e.quality);
         }
@@ -489,8 +498,10 @@ export class StubSonarr {
     for (const path of this.disk.keys()) {
       const r = this.records.find((x) => x.path === path);
       if (r && this.episodes.some((e) => e.episodeFileId === r.id)) continue;
+      // Its record goes, and it is judged like any other file: not linked where it is no upgrade (UpgradeSpecification).
+      if (r) this.unlink(r.id);
       const ids = this.namedBy(path);
-      if (ids) this.link(path, ids);
+      if (ids && !this.isWorse(this.named(path) ?? Q('WEBDL-1080p'), ids)) this.link(path, ids);
     }
   }
   private proper(r: Record_): string {

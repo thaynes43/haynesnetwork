@@ -490,7 +490,7 @@ async function appendMarkCall(tx: Transaction, run: EpisodeFixRunRow, kind: 'mar
   return id;
 }
 /** Is it the same file: by its size, and its id or its path? */
-const sameOldFile = (r: Pick<EpisodeFixRunRow, 'oldFileId' | 'oldPath' | 'oldSize'>, f: { id: number | null; path: string | null; size: number | null }) =>
+export const sameOldFile = (r: Pick<EpisodeFixRunRow, 'oldFileId' | 'oldPath' | 'oldSize'>, f: { id: number | null; path: string | null; size: number | null }) =>
   r.oldSize !== null && r.oldSize === f.size && (r.oldFileId === f.id || r.oldPath === f.path);
 /** Ended runs that left their mark on this file have nothing left there: another run has taken it over, or it is off. */
 async function closeKeptMarks(tx: Transaction, run: EpisodeFixRunRow, by: 'taken_over' | 'off', now: Date): Promise<void> {
@@ -597,15 +597,22 @@ export async function qualityBeforeMark(input: { db?: DbClient; seriesId: number
   return run ? { runId: run.id, original: run.keepMark!.original } : null;
 }
 
+export interface SameFile {
+  fileId: number;
+  path: string;
+  /** The episodes Sonarr has it on now. */
+  episodeIds: readonly number[];
+}
 /**
- * What every run about this file or these episodes sent for, the older ones and the newer ones. A copy that another one left behind
+ * What every run about this file or these episodes sent for (`also`: what the file is and where it is now, when that differs), the older ones and the newer ones. A copy that another one left behind
  * is imported over the file just like one of this run.
  */
-export async function attemptsOnSameFile(input: { db?: DbClient; run: EpisodeFixRunRow }): Promise<EpisodeFixAttemptRow[]> {
-  const { run } = input;
+export async function attemptsOnSameFile(input: { db?: DbClient; run: EpisodeFixRunRow; also?: SameFile }): Promise<EpisodeFixAttemptRow[]> {
+  const { run, also } = input;
   const db = resolveDb(input.db);
   const runs = await db.select().from(episodeFixRuns).where(eq(episodeFixRuns.seriesId, run.seriesId));
-  const about = runs.filter((r) => r.id === run.id || r.episodeIds.some((id) => run.episodeIds.includes(id)) || (run.oldFileId !== null && r.oldFileId === run.oldFileId) || (run.oldPath !== null && r.oldPath === run.oldPath));
+  const now = (r: EpisodeFixRunRow) => also !== undefined && (r.oldFileId === also.fileId || r.oldPath === also.path || r.episodeIds.some((id) => also.episodeIds.includes(id)));
+  const about = runs.filter((r) => r.id === run.id || r.episodeIds.some((id) => run.episodeIds.includes(id)) || (run.oldFileId !== null && r.oldFileId === run.oldFileId) || (run.oldPath !== null && r.oldPath === run.oldPath) || now(r));
   return db.select().from(episodeFixAttempts).where(inArray(episodeFixAttempts.runId, about.map((r) => r.id)));
 }
 

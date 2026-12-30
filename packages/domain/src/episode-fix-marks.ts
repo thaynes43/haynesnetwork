@@ -6,7 +6,7 @@ import { isKeepMark, sameFileQuality, type ManualImportQuality, type SonarrEpiso
 import type { DbClient, EpisodeFixRunRow } from '@hnet/db';
 import type { ArrClientBundle } from './arr-clients';
 import { beforeUnmark, downloadsUnderMark, episodeFixErrorText, EpisodeFixRefusedError, keepMarkInName, qualityText, seriesIsBusy, type FixDownloadClient, type UnmarkReads } from './episode-fix-engine';
-import { beginStaffUnmark, closeStaffMark, listEpisodeFixRuns, listMarkedEpisodeFixRuns, readEpisodeFixRun, settleStaffUnmark } from './episode-fix-run';
+import { beginStaffUnmark, closeStaffMark, listEpisodeFixRuns, listMarkedEpisodeFixRuns, readEpisodeFixRun, runsThatKeptTheirMark, sameOldFile, settleStaffUnmark } from './episode-fix-run';
 import { guardArrCall } from './media-children';
 
 export interface KeepMarkFound {
@@ -110,7 +110,11 @@ export async function takeKeepMarkOff(input: TakeKeepMarkOffInput): Promise<{ do
   };
   const files = await read();
   const known = files.filter((f) => f.size === run.oldSize && (f.id === run.oldFileId || f.path === run.oldPath));
-  const likely = known.length > 0 ? known : files.filter((f) => mine(f) || (f.size === run.oldSize && keepMarkInName(mark, f.path)));
+  // All marks of one profile are equal, so a mark alone does not say whose file it is. What another run started with is that run's.
+  const others = (await listMarkedEpisodeFixRuns(db)).filter((r) => r.seriesId === run.seriesId && r.id !== run.id);
+  const ownerOf = (f: (typeof files)[number]) => (known.includes(f) ? undefined : others.find((r) => sameOldFile(r, { id: f.id, path: f.path, size: f.size ?? null })));
+  const byMark = files.filter((f) => mine(f) || (f.size === run.oldSize && keepMarkInName(mark, f.path)));
+  const likely = known.length > 0 ? known : byMark.filter((f) => !ownerOf(f));
   const file = input.fileId !== undefined ? files.find((f) => f.id === input.fileId) : likely.length === 1 ? likely[0] : undefined;
   const until = now().getTime() + UNMARK_WAIT_MS;
   const poll = async (ready: () => Promise<boolean>) => {
@@ -120,6 +124,9 @@ export async function takeKeepMarkOff(input: TakeKeepMarkOffInput): Promise<{ do
     }
     return true;
   };
+  // The episodes the file is on now, which can be others than the run's.
+  const on = file ? (await sonarr.listEpisodes(run.seriesId)).filter((e) => e.episodeFileId === file.id).map((e) => e.id) : [];
+  const reads: UnmarkReads = { db, sonarr, jobs: () => input.downloadClient.jobs(), poll, ...(file ? { also: { fileId: file.id, path: file.path, episodeIds: on } } : {}) };
   const quiet = () => poll(async () => !seriesIsBusy(await sonarr.listCommands(), run.seriesId));
   /**
    * There is nothing to take off: only this app's record of the mark is closed. Not while a scan runs, which can write the mark back, or
@@ -127,6 +134,14 @@ export async function takeKeepMarkOff(input: TakeKeepMarkOffInput): Promise<{ do
    */
   const close = async (lines: string[], found: Record<string, unknown>) => {
     if (mark.kept === false) return { done: true, lines };
+    // The file has no mark, or is another one: what is there of the release is imported over it.
+    let there: string[] | null = null;
+    try {
+      there = await downloadsUnderMark(reads, run);
+    } catch {
+      lines = [...lines, 'Whether a download of a Fix for this episode is still there could not be read.'];
+    }
+    if (there && there.length > 0) lines = [...lines, `CAREFUL: a download of a Fix for this episode is still there (${there.join(', ')}), and no mark protects the episode's file. Sonarr can import it over that file. Remove it.`];
     if (!input.apply) return { done: true, lines: [...lines, 'Nothing was written. Add --apply to close the record of this mark, so that fix-open does not name it any more.'] };
     const still = async () => JSON.stringify((await read()).map((f) => [f.id, f.path, f.size, f.quality]));
     const before = JSON.stringify(files.map((f) => [f.id, f.path, f.size, f.quality]));
@@ -134,8 +149,16 @@ export async function takeKeepMarkOff(input: TakeKeepMarkOffInput): Promise<{ do
     await closeStaffMark({ db, runId: run.id, found, now: now() });
     return { done: true, lines: [...lines, 'The record of this mark is closed.'] };
   };
+  const owner = file && ownerOf(file);
+  if (owner) throw new EpisodeFixRefusedError(`File ${file.id} (${file.path}) is the file another Fix started with (run ${owner.id}), so its own quality is on that run's record. Name that run instead.`);
+  // Another run's file can have a new path and size too. Then only its mark is left to go by, and that is anybody's.
+  const same = { id: run.oldFileId, path: run.oldPath, size: run.oldSize };
+  const lost = runsThatKeptTheirMark(others).find((r) => !sameOldFile(r, same) && !files.some((f) => sameOldFile(r, { id: f.id, path: f.path, size: f.size ?? null })));
+  if (file && input.fileId === undefined && known.length === 0 && file.size !== run.oldSize && lost) {
+    throw new EpisodeFixRefusedError(`File ${file.id} (${file.path}) has a mark, and it can be the file of this run or of run ${lost.id}. Look at both runs with fix-show, then name the file with --file ${file.id}.`);
+  }
   if (!file) {
-    if (input.fileId === undefined && likely.length === 0) return close(['The file this run had marked is not in the show any more, and no other file has its mark.'], { file: null });
+    if (input.fileId === undefined && likely.length === 0) return close([`The file this run had marked is not in the show any more, and ${byMark.length > 0 ? 'the marked files there are those of other runs' : 'no other file has its mark'}.`], { file: null });
     if (input.fileId === undefined && likely.length > 1) throw new EpisodeFixRefusedError(`More than one file could be meant. Name one with --file: ${likely.map((f) => `${f.id} (${f.path})`).join(', ')}.`);
     throw new EpisodeFixRefusedError(`Sonarr has no file ${input.fileId} in this show.`);
   }
@@ -149,12 +172,6 @@ export async function takeKeepMarkOff(input: TakeKeepMarkOffInput): Promise<{ do
     return close([...lines, `It has no mark: it is down as ${qualityText(file.quality as Record<string, unknown>)}, which somebody else has set. That was left alone. To write its own quality (${qualityText(own)}) all the same, name it with --file ${file.id}.`], { fileId: file.id, quality: file.quality });
   }
 
-  const reads: UnmarkReads = {
-    db,
-    sonarr,
-    jobs: () => input.downloadClient.jobs(),
-    poll,
-  };
   const refuseIf = (left: readonly string[]) => {
     if (left.length > 0) throw new EpisodeFixRefusedError(`A download of a Fix for this episode is still there (${left.join(', ')}). Sonarr would import it over the file once the mark is gone. Remove it first.`);
   };

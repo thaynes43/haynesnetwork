@@ -1940,9 +1940,35 @@ After staging, Sonarr removes the job and its files from the download client, so
 **A command's status proves nothing.** Sonarr reported "completed, successful" for imports that failed. Every write in this
 design is judged by reading the result back.
 
-**6. The exchange.** One `ManualImport` command with two entries, in this order: the new file onto E, then the old file
-onto P. Both files are already in the series folder, so Sonarr only rewrites its records. No bytes move. In the proof E was
-never without a file (122 polls, and a log of every database write). The whole command took 0.11 seconds.
+**6. The exchange.** One `ManualImport` command with two entries, in this order: **the old file onto P, then the new file
+onto E** (changed 2026-12-30, OP1562; it was the other way round). Both files are already in the series folder, so Sonarr only
+rewrites its records. No bytes move. Sonarr runs the entries one after the other.
+
+*Why the old file goes first.* Sonarr can stop between the two entries, and then nobody may look for hours. The first entry moves
+the old file's record to P **with its Keep Mark** (decision 14). A scan leaves a file alone that has a record and an episode, and no
+import goes over the marked file on P. With the new file first, the old one had no record between the entries: a scan put it back on E without
+its mark, and Sonarr imported a finished copy of the release over it. The rig lost the old file that way (keep-013).
+
+*What this order costs.* **E has no file for a moment**, between the two entries. The first version of this decision chose the other order to
+avoid exactly that, and "E was never without a file" is no longer true. For a viewer it is about a tenth of a second. When Sonarr
+stops right there, it lasts until the next step of the run:
+
+- the episode reads as missing in Sonarr and in this app. On the disk nothing has moved or changed its name, so Plex goes on playing the old file;
+- the next step sends the same two entries once more, old file first, and the run goes on. After two of those it takes the exchange back;
+- a finished copy of the release that Sonarr would import onto the empty E: when its target name is the old file's, the import fails and Sonarr
+  scans by itself, which changes nothing. The run sees the copy, puts the old file back on E with its mark, ends `not_fixed` and
+  names the copy. When it gets another name, it lands on E. The run then ends `needs_staff`: the old file is on P with its mark, nothing was
+  deleted, and the report names both;
+- **Sonarr can fetch any release for an episode that is missing**, by its feed or a search. While that download is there, the run
+  takes the exchange back and ends `not_fixed`. The mark stays on, because Sonarr would import that release over the old file otherwise, and staff take
+  it off once the download is gone (`fix-unmark` asks for these downloads too). If it was imported already: `needs_staff`, as above;
+- nobody looks for more than 24 hours: `needs_staff`, without another try. The old file is on P with its mark.
+
+*What is left.* Sonarr can stop **inside** the first entry, after it has deleted the old record and before the new one has its episode. These are a few
+writes to its database, one right after the other, and no file is touched between them. Then the old file has no record, and a scan can put it back on E without its mark. The run's next step
+marks it again before it decides anything. When no step comes first and a copy is finished, the old file can still be lost.
+
+*A run that an older image has started* has the entries saved in the old order. They are told apart by their episodes and sent old file first.
 
 Right before it, in one step, the run:
 
@@ -1952,8 +1978,7 @@ Right before it, in one step, the run:
 
 The command **never carries a download id**: with one on the first entry, Sonarr treats the file as a new download and
 deletes the old file. It names **every episode** of both files: with one of a pair left out, that episode ends with no file.
-The order matters too. Reversed, or sent a second time, it leaves E empty for a moment. So the run reads first and never
-repeats it blind.
+So the run reads first and never repeats it blind.
 
 **Before a repeat or an undo** the run waits until no `ManualImport` is queued or running. Sonarr compares these commands only
 by file path, so an undo sent during the exchange is silently joined to it and never runs. A command that was queued when
@@ -2270,7 +2295,7 @@ owner's choice.
   - Sonarr records a failed release against the staging show, so only the app's own records stop the same bad release from being
     tried again.
 - **Could it serve every show?** Yes, in principle, and one path is simpler than two. It would also end the Plex, Seerr and
-  "P's own release" problems of a spare episode. But with a spare episode E is never empty and the old file is never deleted
+  "P's own release" problems of a spare episode. But with a spare episode E is empty only between two records and the old file is never deleted
   first. So the recommendation is to use it only for the shows without one.
 - **What the rig must prove first:**
   1. The hold works when the grab names an episode of another series, with the same restarts and bypasses tried.
@@ -2463,11 +2488,13 @@ While a run is open, Fix on that episode shows its progress to everyone. It is t
 | The show leaves Sonarr | The run takes its own download out of the client, then ends for staff: `not_fixed` before the exchange, `needs_staff` after it. The report says that the files could not be read. Test: `ends when the show has left Sonarr at …` |
 | Someone puts a file on P meanwhile | Staging stops before the import, because P is read just before. If it happens in the seconds between, Sonarr deletes that file, as the proof showed. Never E's. See the bypasses |
 | Someone repairs E by hand, or Sonarr upgrades it, before the exchange | E's file id no longer matches. The run removes its own copy and ends `superseded` |
-| The same, during the exchange | The newer file loses its record but not its bytes. The read-back sees a third file in the folder and ends `needs_staff` |
+| The same, during the exchange | The newer file loses its record but not its bytes. The read-back sees a third file in the folder and ends `needs_staff`. **On E between the two entries** the second entry takes only its episode away: the run finds its record, which is newer than our copy's and has no episode. A scan can have removed that record; then the run completes, and the file is on the disk without a place |
 | Somebody else's download for E or P appears, or a search that can take one runs | "So the run looks for itself before each write that counts", above. Tests: describe `another download that may land on the episode or the spare one (edge cases of #1562)` |
 | Stop is pressed, or the switch goes off, after a step has begun | The grab, the staging import, the first exchange and the delete of the old file are checked against both in the transaction that saves their intent. Refused there, nothing is sent. What finishes or takes back a started exchange is never held back. Test: `… is not sent when … came after the step had begun` |
-| The exchange stops between its two entries | E holds the new file. The old file is on disk without a record, and a later scan can put it back on E. Both files are kept. The same exchange, sent once more after decision 6's checks, repaired it every time in the proof. If it does not, a scan puts the old file back on E; the run then deletes its own copy and takes the next release. If the scan changes nothing: `needs_staff`, nothing deleted |
-| The first entry fails | Not an exchange. The old file may be on P or E. The run links the old file back to E, reads it back, then deletes the new one. If it cannot read that back: `needs_staff` |
+| The exchange stops between its two entries | E is empty, and the old file is on P with its mark (decision 6). Both files are kept. The same exchange is sent once more after decision 6's checks. If that never works, the old file goes back to E; the run then deletes its own copy and takes the next release. Tests: describe `the exchange sends the old file first` |
+| It stops inside its first entry | The old file is on disk without a record, P holds the new one, and a scan can put the old file back on E without its mark. The run marks it again and goes on as above |
+| The first entry fails, and the second does not | E holds the new file, and the old one has no episode. The exchange is sent once more. If that fails too, a scan puts the old file back on E. If the scan changes nothing: `needs_staff`, nothing deleted |
+| The old file cannot be put back on E | Tried twice, then `needs_staff`, nothing deleted |
 | The old file's delete fails | The new file is in place. The delete is retried after a fresh read, and only while no scan, refresh, rename or import works on the show's files. 24 hours after the first try, a ticket. A run that was paused gets a try first. When something holds up even the first try, such as a search that never ends, the 24 hours count from the exchange |
 | The rename fails | The episode plays under a temporary name. Retried hourly; 24 hours after the first try, a ticket |
 | The copy passes and is still wrong | The viewer presses Fix again. The first replacement is excluded, and the runtime check now applies |
@@ -2592,7 +2619,7 @@ that behaves as the real one did. The number is the proof's scenario.
 | P got a file just before staging, and staging deleted it (5e) | 5 | P is read right before. Not empty: another P, or staff | `never stages onto an episode that has gained a file` |
 | P's own release replaced our staged copy. The exchange put it on E, and the delete removed the old file (5e) | 6, 2 | P's id, path and size are compared before the exchange, and E's new size before the delete | `does not exchange when P holds another file than the staged one`; `does not delete when E's new file has another size than the staged one` |
 | A download id on the first entry made Sonarr delete the old file (3b) | 6 | Never sent | `never sends a download id in the exchange` |
-| A scan ran between the two entries. E ended on the old file, or on nothing. 5 of 20 scans started at random moments ended wrong. No bytes were lost (5f) | 6 | Waits for scans before. After, a wrong end is read back and the exchange sent once more | `waits while a scan, refresh or import of the series is queued or running`; `sends the exchange once more when a scan put the old file back or left E empty` |
+| A scan ran between the two entries. E ended on the old file, or on nothing. 5 of 20 scans started at random moments ended wrong. No bytes were lost (5f) | 6 | Waits for scans before. After, a wrong end is read back and the exchange sent once more | `waits while a scan, refresh or import of the series is queued or running`; `sends the exchange once more when it was half done` |
 | A file put on E's old path by hand after the exchange was deleted, because Sonarr still reported the old size (5d) | 2 | `RescanSeries`, wait, then read | `rescans before the delete and keeps an old file whose size changed` |
 | An undo sent during the exchange was joined to it and never ran (5c) | 6 | Waits until nothing is queued or running | `sends no repeat or undo while an import is queued or running` |
 | A command queued when Sonarr was killed ran after the restart (5c) | 6 | The same wait before anything is read or sent | `waits for an import left over from before a restart` |
@@ -2709,7 +2736,7 @@ is 500. Renaming episodes is on. So the mark is Bluray-2160p Remux, and the exce
 - A rescan or a rename by somebody else keeps the mark. A rename while marked **writes the false quality into the file's name**. No bytes
   are lost, and the run ends because the path changed, as today. Its report names the false name. A rename after the mark is off puts
   the right name back.
-- Apart from a half done exchange, the mark is lost when Sonarr drops the record during a scan: the file or the show's folder is gone
+- Apart from an exchange that stopped inside its first entry, the mark is lost when Sonarr drops the record during a scan: the file or the show's folder is gone
   (decision 13), or no episode is linked to the file any more, as when TVDB removes or renumbers E. An import onto E can then go through.
   In the last case the old bytes stay on the disk without a record. A record that is made again takes its quality from the file's name
   and its picture: right when the name is right, false after a rename while marked.
@@ -2719,7 +2746,7 @@ is 500. Renaming episodes is on. So the mark is Bluray-2160p Remux, and the exce
   event. Sonarr's own queue shows the job as blocked.
 
 **The steps.** The old file is marked from before the grab until it is deleted, or is on E with our download gone. The only state
-without the mark is a half done exchange: the old file has no record then, and a scan puts it back on E with the quality of its name. Our
+without the mark is an exchange that Sonarr left inside its first entry (decision 6): the old file has no record then, and a scan puts it back on E with the quality of its name. Our
 own download has been used up by then, but **a retried copy of it can be in the queue**, and Sonarr would import that one. So the run marks
 the file again as soon as it sees it back on E, before it decides anything else.
 
@@ -2729,7 +2756,7 @@ the file again as soon as it sees it back on E, before it decides anything else.
 | 2. Mark | File id, path, size, original quality, the mark | Waits until no scan, refresh, rename or import of the show is queued or running. Then the quality of that one file id | Same id, path and size, and exactly the mark | E is marked or not, and there is no download. The next pass reads it, and marks again only when the original quality is still there |
 | 3. Grab on P | As today | Only when reads right before it show the mark on E, the same last entry and the same propers setting | As today (decision 3). **After a 409 the run keeps looking for 20 seconds**, where one look was enough before: a job that shows up later would come after the mark is off | **Recorded:** held as today. **Not recorded:** Sonarr blocks it in every round. The next pass takes it out (decision 11) |
 | 4. Stage, check | As today | As today. A copy that fails is removed, and step 3 follows with the next one. The mark stays on | As today | As today. E keeps the marked file |
-| 5. Exchange | As today, with both qualities | As today | As today, and the mark on the old file | Before or after it, the old file is marked, on E or on P. Between its two entries the file is on disk without a record, and a scan can put it back on E under a new id, with the quality of its name. **The next step of the run marks it again before any decision**, also after a stop or with the switch off, and reads that back. Then it goes on: the exchange once more, or, when another copy is in the queue, the end by step 7, which counts that copy, so the mark stays and staff hear of it. **Between the scan and that step the file has no mark, and Sonarr needs no help for the scan:** see "What stays open". An undo sends the mark too |
+| 5. Exchange | As today, with both qualities | As today | As today, and the mark on the old file | Before it, after it and between its two entries the old file is marked, on E or on P. Only inside the first entry is it on disk without a record, and a scan can put it back on E under a new id, with the quality of its name. **The next step of the run marks it again before any decision**, also after a stop or with the switch off, and reads that back. Then it goes on: the exchange once more, or, when another copy is in the queue, the end by step 7, which counts that copy, so the mark stays and staff hear of it. **Between the scan and that step the file has no mark, and Sonarr needs no help for the scan:** see "What stays open". An undo sends the mark too |
 | 6. Delete the old file | As today | As today | As today | As today. Nothing is left to unmark |
 | 7. Any other end | The original quality | First the download is proved gone and Sonarr's rounds are waited for (decisions 3 and 11). Then the quality goes back, on the file with the saved id, or after an undo with the saved path and size, and only when it still has exactly the mark. It waits for a quiet show first, as in step 2 | The original quality. Then once more after the show is quiet again: a scan that read the record before can write the mark back | Read again. Sending it twice is harmless |
 
@@ -2793,15 +2820,12 @@ round, about a minute. They help when a pass is at work, and not when nobody loo
 - a file that reads as the last entry of the profile though its release name does not say so (the exception above);
 - E is removed or renumbered at TVDB while marked, or its file or folder is away during a scan;
 - the moments between a read and a write around the exchange;
-- **Sonarr dies between the two entries of the exchange, a retried copy is finished, and no step of the run follows before Sonarr's second
-  round.** In the first round Sonarr takes the copy for the episode, removes the new file there, and fails because the old file is at the
-  target path. It then scans the show by itself and puts the old file back without the mark. In the second round it imports the copy
-  over it. The rig lost the old file this way (keep-013). A step that runs between those two rounds marks the file, and it is kept
-  (keep-012). When it is lost, the run ends as `needs_staff`, and its report says "Nothing was deleted", which is true of the run and not
-  of Sonarr. **An open gap.** The next change closes it by sending the old
-  file to P first: by Sonarr's source its record then moves with the mark, and a scan or a round takes neither;
-- **`fix-unmark` can reach another run's file:** when the named run's own file is gone, it takes any file of the show with the same mark, and
-  all marks of a profile are equal. The next change refuses that. Until then OPS-020 says what to compare;
+- **Sonarr dies inside the first entry of the exchange**, between writes to its database that follow each other at once, a retried copy is finished, and no step of the run
+  follows before Sonarr's second round (decision 6). Sonarr then puts the old file back on E without the mark and imports the copy over it. With the
+  new file first this was open for the whole time between the two entries, and the rig lost the old file (keep-013);
+- **a marked file with a new path and a new size, while two runs of the show each miss their file.** All marks of a profile are equal, so nothing says
+  whose it is. `fix-unmark` refuses until staff name the file. It never takes a file that another run started with, not even with `--file`, and it asks for
+  the downloads of the episodes that the file is on now as well as for those of the run;
 - a job that somebody retries after the mark is off;
 - **a change of the show's quality profile while a download is out** (by hand, or by recyclarr's daily sync). When an entry comes to stand
   above the mark's, Sonarr takes a file of that entry over the marked one. The run sees a new profile only before its next grab;
@@ -2911,7 +2935,7 @@ finished copy is there under an id that no run knows. The first run ends with th
 | C4: a new copy arrives while the command waits for a scan | **Refused**, right before the write |
 | D6: Sonarr is killed between the two entries of the exchange, and a copy of the release is finished when it is back. A pass runs after Sonarr's first round | **Kept.** The run marks the old file again under its new id, ends `not_fixed`, and names the copy. Six rounds later the file is there with the mark. `fix-unmark` refuses until the copy is gone |
 | D6, control: the engine as it was reviewed (`ce2bfc36`) does that pass. This part of it is the same at `c1a4f669` | **Lost** |
-| D6, and no pass runs (`D6 nobody looks`) | **Lost** in Sonarr's second round. An open gap (see "What stays open") |
+| D6, and no pass runs (`D6 nobody looks`) | **Lost** in Sonarr's second round. The order of the exchange was changed for it (decision 6) |
 
 keep-012 has 114 checks that hold and one case that broke off, C4 with the round, because the rig's download did not finish in 40 seconds. That case
 ran to its end in keep-013. `D6 nobody looks` is the one check there that does not hold.
@@ -3112,6 +3136,7 @@ below say.
 | A file already in the series folder only changes records | `ManualImportService.cs` 495, 548; `ImportApprovedEpisodes.cs` 161-174 |
 | Linking overwrites the episode's file id; removing a record detaches only that id | `Tv/EpisodeRepository.cs` 190-207; `Tv/EpisodeService.cs` 257-302 |
 | A scan may drop or re-link a file with no episode, records only | `MediaFiles/MediaFileTableCleanupService.cs` 52-57; `MediaFiles/DiskScanService.cs` 134-143 |
+| Old file first (decision 6): its new record has the quality that was sent, so the mark. A scan asks the same upgrade rule as an import before it links a file with no record, and leaves a file with a record and an episode alone | `MediaFiles/EpisodeImport/ImportApprovedEpisodes.cs` 88-176; `MediaFiles/DiskScanService.cs` 134-143; `MediaFiles/EpisodeImport/Specifications/UpgradeSpecification.cs` 43-89 |
 | Rename never overwrites | `MediaFiles/RenameEpisodeFileService.cs` 110-149 |
 | Tracked side subtitles are deleted on a re-link | `Extras/Files/ExtraFileService.cs` 104-131 |
 | Delete goes through the recycle bin when one is set | `MediaFiles/MediaFileDeletionService.cs`; `MediaFiles/RecycleBinProvider.cs` 69-136 |
@@ -3155,7 +3180,7 @@ were local, so the two file servers are still for step 2's live run. A real SABn
 | # | Assumption | State |
 |---|---|---|
 | A1 | The hold: a finished download grabbed for P stays blocked | **Holds**, with the bypasses above |
-| A2 | The two-entry command links both files, in order, and E is never empty | **Holds**, when no scan runs beside it |
+| A2 | The two-entry command links both files, in order, and E is never empty | **Held** with the new file first, when no scan runs beside it. With the old file first (decision 6, 2026-12-30) E is empty between the two entries |
 | A3 | A staged file reports its runtime at once | **Holds**, and says nothing about whether the copy is whole |
 | A4 | Rename works right after the delete, and an early rename never overwrites | **Holds** |
 | A5, A6 | The guest path | Dropped with it. Q-16 needs the same two proofs for a staging show |
