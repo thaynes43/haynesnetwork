@@ -502,9 +502,11 @@ export async function stopOnePressFix(input: { db?: DbClient; runId: string; use
   });
 }
 
-/** The open run of a Fix Request, for "Close" on it: with one-press Fix on, that is Stop. */
+/**
+ * The open run of a Fix Request, for "Close" on it: that is Stop, also while one-press Fix is off and for a run of staff. The engine
+ * does not look at the request, so one that is closed under it would only say that nothing happens any more.
+ */
 export async function openOnePressRunOf(input: { db?: DbClient; fixRequestId: string }): Promise<string | null> {
-  if (!(await onePressFixOn(input.db))) return null;
   const [run] = await resolveDb(input.db).select({ id: episodeFixRuns.id }).from(episodeFixRuns).where(and(eq(episodeFixRuns.fixRequestId, input.fixRequestId), isNull(episodeFixRuns.finishedAt)));
   return run?.id ?? null;
 }

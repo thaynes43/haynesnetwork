@@ -2,7 +2,7 @@
 // the audited switch, what "Close" means on an open run, and that all of it is absent while the switch is off. The rules of
 // the run itself are proven in packages/domain/__tests__/one-press-fix.test.ts.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { sql } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 import * as schema from '@hnet/db/schema';
 import {
   buildArrClientBundle,
@@ -122,6 +122,20 @@ describe('fix.onePress*', () => {
     expect((await runs())[0]!.stopRequestedAt).not.toBeNull();
     expect((await t.db.select().from(schema.fixRequests))[0]!.status).toBe('actioned');
     await expect(as(other).close({ fixRequestId: fix!.id })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('closing it is the same Stop after the switch went off, for its person and for an admin', async () => {
+    for (const who of [viewer, admin]) {
+      const { runId } = await press();
+      await setOnePressFix({ db: t.db, on: false, actorId: null });
+      const [fix] = await t.db.select().from(schema.fixRequests).orderBy(desc(schema.fixRequests.createdAt)).limit(1);
+      expect(await as(who).close({ fixRequestId: fix!.id })).toEqual({ status: 'actioned' });
+      expect((await runs()).find((r) => r.id === runId)!.stopRequestedAt).not.toBeNull();
+      expect(await claimEpisodeFixRun({ db: t.db, owner: 'test' })).toBe(runId);
+      await finishEpisodeFixRun({ db: t.db, runId: runId!, owner: 'test', state: 'stopped', reason: 'Stopped by a person.', report: null });
+      expect((await t.db.select().from(schema.fixRequests).where(eq(schema.fixRequests.id, fix!.id)))[0]!.status).toBe('closed_manually');
+      await setOnePressFix({ db: t.db, on: true, actorId: null });
+    }
   });
 
   it('is in My Fixes and on the title in the words of its dialog, and every other Fix is as it was', async () => {

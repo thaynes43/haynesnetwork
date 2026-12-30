@@ -862,7 +862,7 @@ export const fixRouter = router({
     .input(z.object({ fixRequestId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       return mapDomainErrors(async () => {
-        // A one-press Fix that is still at work ends itself, so closing it asks it to stop.
+        // A Fix Run that is still at work ends its request itself, so closing it asks it to stop, whatever the switches say.
         const runId = await openOnePressRunOf({ db: ctx.db, fixRequestId: input.fixRequestId });
         if (runId !== null) {
           await stopOnePressFix({ db: ctx.db, runId, userId: ctx.user.id, userIsAdmin: ctx.user.role.isAdmin });

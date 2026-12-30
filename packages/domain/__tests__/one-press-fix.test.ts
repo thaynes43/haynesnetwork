@@ -429,11 +429,14 @@ describe('Stop', () => {
     await expect(stopOnePressFix({ db: t.db, runId, userId: viewer })).rejects.toThrow('already ended');
   });
 
-  it('is what closing its request means', async () => {
+  it('is what closing its request means, also after the switch went off, until the run has ended', async () => {
     const runId = await started();
     const { fix } = await read(runId);
     expect(await openOnePressRunOf({ db: t.db, fixRequestId: fix.id })).toBe(runId);
     await setOnePressFix({ db: t.db, on: false, actorId: null });
+    expect(await openOnePressRunOf({ db: t.db, fixRequestId: fix.id })).toBe(runId);
+    await stopOnePressFix({ db: t.db, runId, userId: viewer, now: new Date(clock) });
+    expect((await toEnd(runId)).run.state).toBe('stopped');
     expect(await openOnePressRunOf({ db: t.db, fixRequestId: fix.id })).toBeNull();
   });
 });

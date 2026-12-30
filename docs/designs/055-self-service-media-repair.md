@@ -3396,7 +3396,7 @@ were local, so the two file servers are still for step 2's live run. A real SABn
 Built 2026-12-30 (OP1615), behind the audited setting `one_press_fix`, off by default. An admin switches it on `/admin/fixes`. The
 engine has its own switch, and the button needs both. **The owner is asked before a viewer gets it.** ADR-130 stays Proposed and hard rule 8
 stays as it is until his yes to the button, and the admin card says so beside the setting. With `one_press_fix` off, text and
-behavior are what they were. Movies, seasons, music, books and episodes without a file keep their Fix or Force Search with it on too.
+behavior are what they were, but for the Feed rule, Close on an open run, and the wait for this setting (all below). Movies, seasons, music, books and episodes without a file keep their Fix or Force Search with it on too.
 
 **The press** (`fix.onePressStart`, `pressOnePressFix`). It takes the show and the episode and nothing else, reads, and then starts the run,
 joins the one that is there, or says why there is none. A second press or a second person always gets the first one's run: it is looked for
@@ -3436,7 +3436,8 @@ Fix has none meanwhile, and its link opens no guide. Seasons keep their Fix, whi
 opens the move alone, so its way back does not lead to the old questions.
 
 **Stop** is one plain press, for the person who pressed Fix and for admins. It is there until the first command of the exchange is written
-down, and the server refuses it after that. Closing the Fix Request of an open run is the same Stop: the run ends the request itself.
+down, and the server refuses it after that. Closing the Fix Request of an open run is the same Stop, also while the setting is off and for a run of
+staff: the run ends the request itself, and the engine would go on under one that is closed.
 
 **Force Search** on an episode that the run keeps out of searches (its spare one) opens the run with one line of explanation. On the episode
 itself the chip stands in its place.
