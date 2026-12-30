@@ -2364,7 +2364,8 @@ moves it there instead of deleting it. Until then such a run ends with staff bef
 
 The list is D-09's: Sonarr's own decisions with the current file ignored (P1 decision 2). A release is dropped when it is:
 
-- the current release, or the same group and quality as it (D-09 decision 4);
+- the current release, or the same group and quality as it (D-09 decision 4). That includes that group's own repack, which could be the very
+  correction the episode needs. Left as it is, because it costs a repair and no file;
 - already tried for this episode in 30 days, by normalized name or guid. One that Sonarr or the indexer refused only for the rest
   of that run (decision 11);
 - a season pack, or a release that covers other episodes;
@@ -2835,6 +2836,39 @@ and size, and nothing of ours is left behind at the end. It fails on any other e
 | R18 | A rename while marked, then the record is lost and made again | The report names the false name. After the staff command and a rename the first name and quality are back |
 | R19 | A grab answers 409, and its job shows up in the client 1, 10 and 19 seconds later | The job is found and removed before the mark comes off |
 
+**Results on the rig, with the engine itself** (2026-12-30, commit `8c20e891`, runs keep-005, keep-006 and full-keep-01). Every case ran to
+its end on that commit. R12 was not asked for: no recycle bin is used.
+
+| Case | Result |
+|---|---|
+| R1 | **Kept.** 10 rounds, all by Sonarr's own timer, in 9.1 minutes with no pass, both programs restarted twice. `importBlocked`, "Not an upgrade". The next pass took the job out, and then the mark. Every field of the record as before |
+| R2 | **Kept**, all nine: 2160p WEB-DL, a PROPER of another group, and a higher score, each with every propers setting. A repack by the current file's own group never gets this far, because the run takes nothing of the same group and quality |
+| R3 | Do Not Prefer and a higher score: **lost, as expected**. The run ends `superseded`, says so, and deletes nothing. The other two settings: **kept** |
+| R4 | **Kept.** SABnzbd's own Retry finished the job under a new id. The run left it alone, ended with the mark on, and `fix-open` and `fix-marks` listed it. `fix-unmark` refused while that job was there, and worked once it was gone |
+| R5 | A search and an RSS round grabbed nothing. A 2160p Remux of a higher score was grabbed, **as expected**. The control without a mark grabbed a normal release |
+| R6 | **Kept**, over 4 rounds during the unpacking and 10 after it |
+| R7 | The mark was on at every grab, and the first record was back at the end |
+| R8 | **Before and after each write the next pass ended the run.** The grab: 10.5 minutes when the worker died before it, 0.3 minutes when it died after it. A worker that died before the grab ended the run without a repair until `8c20e891` |
+| R9 | The run did not end, and the mark stayed, while SABnzbd did not answer or the job was still there |
+| R10 | The janitor of the previous image imported nothing, with everything enforced and either kind of download |
+| R11 | **Right in all four:** the exchange, Sonarr killed inside it, a two-episode file, and the way back. The way back was sent by hand (OPS-020 section 4). The engine's own undo is covered by unit tests only |
+| R13 | The engine took no release that says "remux", and its reason and `fix-plan` say so. By hand, all three were **lost, as expected** |
+| R14 | A new last entry and a new propers setting: the mark was written again before the grab. A group: nothing was downloaded |
+| R15 | The scan wrote the mark back once. The run saw that and took it off again |
+| R16 | The older image left the mark, `fix-marks` and `fix-open` listed it, and `fix-unmark` took it off. When the older image completed the run, no mark was left |
+| R17 | The old bytes stayed on the disk. TVDB cannot be changed on the rig, so the episode's row in Sonarr's database was changed instead |
+| R18 | The report names the false name and what to do. After `fix-unmark` and a rename the first name and quality were back |
+| R19 | 1, 10 and 19 seconds: found and taken out before the mark came off |
+| Before the mark: `due_0`, `unrecorded_removed`, `replace`, `failed_next` | **All right with the new order of steps.** In `due_0` and `unrecorded_removed` the app took out a job that Sonarr had not written down, and the next release replaced the file |
+
+*Left behind.* When a finished download is taken out through Sonarr before one of Sonarr's rounds has seen it as finished, its folder stays on the
+download disk and the report does not name it (R8 at the last write, R15). The same can hold for the folder of a failed job (R4). This was so before the
+mark. It costs space, and no file is in danger.
+
+*The rig's own waits.* In 4 of the 50 cases of keep-005 the case gave up while SABnzbd had no answer yet from the rig's news server. SABnzbd
+starts such a connection again after its own 120 seconds, and the job is then done at 121. Without that a job took 1 to 4 seconds, but for the one whose unpacking was held.
+Those 4 cases, and the 3 with a repack of the file's own group, ran again in keep-006 and passed.
+
 **The hold on real downloads touches none of these.** It touches only the live supervised runs.
 
 **The build can start before the supervised run**, on a branch. The engine is off, the mark is an addition before the grab and at the
@@ -3067,8 +3101,8 @@ were local, so the two file servers are still for step 2's live run. A real SABn
 | A8 | Ghosts' search took none of 99 releases because none counted as an upgrade. Read live on 2026-12-29: none of its four season 6 files (WEBDL-2160p, score 1775) meets the quality cutoff, so the cutoff was not the reason. The 99 rejection texts were not read | Open. The Checked Swap does not depend on it |
 | A9 | Which Sonarr connections are on, and which of them message people | `fix-census` lists them. Notifications, point 5 |
 | A10 | A Retry in SABnzbd gives the job a new id | Yes: `retry_job` in 5.2.0 adds the job's folder again as a new job and removes the old one from the history |
-| A11 | Decision 14: Sonarr refuses every automatic import onto a marked file, over restarts and for hours | **Holds** for an unrecorded and a recorded grab over restarts and 6 to 9 rounds, with the exception. The other ways are read, not run: R4 to R6 |
-| A12 | Decision 14: nothing takes the mark off by itself while the file is there | **Holds** for a rescan and a rename. Read, not run, for a scan that writes media info (R7, R15) and for an episode that is no longer linked (R17) |
+| A11 | Decision 14: Sonarr refuses every automatic import onto a marked file, over restarts and for hours | **Holds** for an unrecorded and a recorded grab over restarts and up to 10 rounds in 9 minutes, with the exception. Also for a retry, RSS, a search and a job that is being unpacked (R4 to R6). Hours were not tried |
+| A12 | Decision 14: nothing takes the mark off by itself while the file is there | **Holds** for a rescan and a rename. A scan that reads media info only writes back what it read before (R7, R15). When the episode is gone or renumbered, the bytes stay (R17) |
 | A13 | Decision 14: with the live propers setting, no show's own releases stand on the last entry of its profile | **Refuted live:** Bluray-2160p Remux is allowed and is the cutoff. So the run takes no release that says "remux" |
 | A14 | Bazarr takes a file's quality from Sonarr for its subtitle score | Not read |
 
