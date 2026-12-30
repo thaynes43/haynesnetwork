@@ -715,7 +715,7 @@ export async function advanceEpisodeFixRuns(deps: EpisodeFixEngineDeps): Promise
   };
   // A pass can take hours, and the alert looks back one hour. All of them, also one that is under way: it was past its end before.
   let telling = Promise.resolve();
-  const again = setInterval(() => void (telling = tell(undefined, true)), deps.tellAgainMs ?? FIX_TELL_AGAIN_MS);
+  const again = setInterval(() => void (telling = telling.then(() => tell(undefined, true))), deps.tellAgainMs ?? FIX_TELL_AGAIN_MS);
   try {
     // The ended ones first, because a pass can take long. An open one gets its pass before that, which may be the one that ends it.
     await tell((r) => !r.why.includes('overdue'));
