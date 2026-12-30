@@ -3,7 +3,7 @@
 import { fixRunLine } from '../media';
 import { describe, expect, it } from 'vitest';
 import type { GuideRemedies } from '../repair-guide';
-import { chipRun, episodeMoreActions, fixIsOffered, reportFor, rowNotes, runKeepingBack, type OnePressRun, type OnePressStatus } from '../one-press-fix';
+import { chipRun, episodeMoreActions, fixIsOffered, namedForReport, onePressPollMs, reportFor, rowNotes, runKeepingBack, type OnePressRun, type OnePressStatus } from '../one-press-fix';
 
 const run = (o: Partial<OnePressRun>): OnePressRun => ({
   runId: 'r1',
@@ -15,6 +15,7 @@ const run = (o: Partial<OnePressRun>): OnePressRun => ({
   look: 'searching',
   chip: 'Looking',
   text: 'Looking for a better copy.',
+  again: null,
   percent: null,
   open: true,
   canStop: true,
@@ -22,7 +23,7 @@ const run = (o: Partial<OnePressRun>): OnePressRun => ({
   endedAt: null,
   ...o,
 });
-const ended = (o: Partial<OnePressRun> = {}) => run({ open: false, canStop: false, phase: 'completed', chip: 'Replaced', text: 'Replaced.', ...o });
+const ended = (o: Partial<OnePressRun> = {}) => run({ open: false, canStop: false, phase: 'completed', chip: 'Replaced', text: 'Replaced.', again: 'Press Fix again if it is wrong.', ...o });
 const status = (o: Partial<OnePressStatus> = {}): OnePressStatus => ({ on: true, blocked: null, forStaff: [], runs: [], ...o });
 const NOTHING_READ: ReadonlySet<string> = new Set();
 
@@ -64,13 +65,33 @@ describe('the line after a reload', () => {
   it('says how the last Fix ended, and nothing about one that is at work', () => {
     const notes = rowNotes(status({ runs: [run({ runId: 'open', episodeIds: [1] }), ended({ runId: 'done', episodeIds: [3, 4] })] }));
     expect([...notes.keys()]).toEqual([3, 4]);
-    expect(notes.get(3)).toEqual({ runId: 'done', text: 'Replaced.' });
+    expect(notes.get(3)).toEqual({ runId: 'done', text: 'Replaced.', again: 'Press Fix again if it is wrong.' });
+  });
+
+  it('never asks for another press where only staff can help', () => {
+    expect(rowNotes(status({ forStaff: [3], runs: [ended()] })).get(3)!.again).toBeNull();
   });
 
   it('says why there is no Fix where only staff can help', () => {
     const notes = rowNotes(status({ forStaff: [3, 9], runs: [ended({ phase: 'needs_staff', text: 'This one needs a person to finish it.' })] }));
     expect(notes.get(3)!.text).toMatch(/^This one needs a person to finish it\. Only a person can help .*Report a problem/);
     expect(notes.get(9)!.text).toMatch(/^Only a person can help/);
+  });
+});
+
+describe('the page asks again', () => {
+  it('while a Fix is at work, and not when all is done', () => {
+    expect(onePressPollMs(status({ runs: [ended(), run({ runId: 'r2' })] }), null)).toBe(5_000);
+    expect(onePressPollMs(status({ runs: [ended()] }), null)).toBe(false);
+    expect(onePressPollMs(undefined, null)).toBe(false);
+  });
+
+  it('while the dialog waits for a run that the last answer did not have, or that never came', () => {
+    expect(onePressPollMs(status(), 'r9')).toBe(5_000);
+    expect(onePressPollMs(undefined, 'r9')).toBe(5_000);
+    expect(onePressPollMs(status({ runs: [ended({ runId: 'r9' })] }), 'r9')).toBe(false);
+    // Switched off meanwhile: no answer will ever have it.
+    expect(onePressPollMs(status({ on: false }), 'r9')).toBe(false);
   });
 });
 
@@ -94,22 +115,51 @@ describe('the "More" menu', () => {
 
 describe('the Seerr report an action answers', () => {
   const report = (seerrIssueId: number, o: Partial<Parameters<typeof reportFor>[0][number]>) =>
-    ({ seerrIssueId, status: 'open', problemSeason: 1, problemEpisode: 3, targetChildId: null, ...o }) as Parameters<typeof reportFor>[0][number];
+    ({ seerrIssueId, issueType: 1, status: 'open', problemSeason: 1, problemEpisode: 3, targetChildId: null, ...o }) as Parameters<typeof reportFor>[0][number];
   const e3 = { arrChildId: 103, seasonNumber: 1, episodeNumber: 3 };
 
   it('is an open one about exactly this episode', () => {
-    expect(reportFor([report(7, {})], null, e3)).toBe(7);
-    expect(reportFor([report(7, { status: 'resolved' })], null, e3)).toBeNull();
-    expect(reportFor([report(7, { problemEpisode: 4 })], null, e3)).toBeNull();
+    expect(reportFor([report(7, {})], null, e3, 'fix')).toBe(7);
+    expect(reportFor([report(7, { status: 'resolved' })], null, e3, 'fix')).toBeNull();
+    expect(reportFor([report(7, { problemEpisode: 4 })], null, e3, 'fix')).toBeNull();
     // The episode Sonarr has it under wins over the numbers in the report.
-    expect(reportFor([report(7, { targetChildId: 104 })], null, e3)).toBeNull();
+    expect(reportFor([report(7, { targetChildId: 104 })], null, e3, 'fix')).toBeNull();
   });
 
   it('is the one the person came with, when it is about the whole show', () => {
     const whole = report(8, { problemSeason: 0, problemEpisode: 0 });
-    expect(reportFor([whole], 8, e3)).toBe(8);
-    expect(reportFor([whole], null, e3)).toBeNull();
-    expect(reportFor([report(9, { problemEpisode: 5 })], 9, e3)).toBeNull();
+    expect(reportFor([whole], 8, e3, 'fix')).toBe(8);
+    expect(reportFor([whole], null, e3, 'fix')).toBeNull();
+    expect(reportFor([report(9, { problemEpisode: 5 })], 9, e3, 'fix')).toBeNull();
+  });
+});
+
+describe('a report about the sound or the subtitles', () => {
+  const report = (seerrIssueId: number, issueType: number) =>
+    ({ seerrIssueId, issueType, status: 'open', problemSeason: 1, problemEpisode: 3, targetChildId: null }) as Parameters<typeof reportFor>[0][number];
+  const e3 = { arrChildId: 103, seasonNumber: 1, episodeNumber: 3 };
+
+  it('is not closed by a Fix, unless the person came to it from there', () => {
+    for (const type of [2, 3]) {
+      expect(reportFor([report(7, type)], null, e3, 'fix')).toBeNull();
+      expect(reportFor([report(7, type)], 7, e3, 'fix')).toBe(7);
+      expect(reportFor([report(7, type), report(8, 1)], null, e3, 'fix')).toBe(8);
+    }
+    expect(reportFor([report(7, 4)], null, e3, 'fix')).toBe(7);
+  });
+
+  it('is answered by the action that has its name, and that action answers no other', () => {
+    const all = [report(1, 1), report(2, 2), report(3, 3)];
+    expect(reportFor(all, null, e3, 'audioLanguage')).toBe(2);
+    expect(reportFor(all, null, e3, 'findSubtitles')).toBe(3);
+    expect(reportFor(all, null, e3, 'playbackHelp')).toBe(1);
+    expect(reportFor([report(1, 1)], 1, e3, 'findSubtitles')).toBeNull();
+  });
+
+  it('opens that action, where staff have it switched on', () => {
+    const on = { language_check: true } as GuideRemedies;
+    expect([1, 2, 3, 4].map((type) => namedForReport(type, on))).toEqual([null, 'audioLanguage', 'findSubtitles', null]);
+    expect(namedForReport(2, undefined)).toBeNull();
   });
 });
 

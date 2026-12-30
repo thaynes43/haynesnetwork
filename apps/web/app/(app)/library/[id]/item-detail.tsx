@@ -25,6 +25,7 @@ import {
   MediaAction,
   ConsumeLink,
   ReservedActionSlot,
+  type MediaActionType,
   type MediaHeroBadge,
 } from '@hnet/ui';
 import { BackLink } from '@/components/back-link';
@@ -72,7 +73,7 @@ import {
 import { ForceSearchDialog } from './force-search-dialog';
 import { describeGuideError } from '@/lib/app-error';
 import { SeerrReportBanner } from './seerr-report-banner';
-import { chipRun, episodeMoreActions, fixIsOffered, reportFor, runKeepingBack } from '@/lib/one-press-fix';
+import { chipRun, episodeMoreActions, fixIsOffered, namedForReport, reportFor, runKeepingBack } from '@/lib/one-press-fix';
 import { KeptRoom, OnePressChip, OnePressFixDialog, OnePressNote, ReportProblemDialog, useOnePressFix, type OnePressTarget } from './one-press-fix';
 import { guideIntroText, seerrGuideEntry, type SeerrGuideEntry } from '@/lib/seerr-issues';
 import { SeerrIssueLinkContext } from '@/lib/seerr-issue-link-context';
@@ -646,11 +647,9 @@ export function ItemDetail({
   /** An episode's buttons with one-press Fix on: Fix (with a file), Force Search, and "More" for everything else. */
   function onePressSlot(child: { arrChildId: number; label: string; hasFile: boolean; seasonNumber?: number | null; episodeNumber?: number | null }): ReactNode {
     const id = child.arrChildId;
-    const about: OnePressTarget = {
-      episodeId: id,
-      label: child.label,
-      seerrIssueId: reportFor(reports.data ?? [], arrivedId, { arrChildId: id, seasonNumber: child.seasonNumber ?? null, episodeNumber: child.episodeNumber ?? null }),
-    };
+    const answers = (action: MediaActionType) =>
+      reportFor(reports.data ?? [], arrivedId, { arrChildId: id, seasonNumber: child.seasonNumber ?? null, episodeNumber: child.episodeNumber ?? null }, action);
+    const about: OnePressTarget = { episodeId: id, label: child.label, seerrIssueId: answers('fix') };
     const run = chipRun(oneFix.status, id, oneFix.quiet);
     if (run !== null) return <OnePressChip run={run} label={child.label} onOpen={() => oneFix.show(about, run.runId)} />;
     const back = child.hasFile ? null : runKeepingBack(oneFix.status, id);
@@ -676,7 +675,7 @@ export function ItemDetail({
             onFire={() =>
               back !== null
                 ? oneFix.show({ ...about, label: back.label, lead: `${child.label} isn’t searched while this one is being fixed.` }, back.runId)
-                : setAction({ mode: 'search', target: { ...target, hasFile: child.hasFile }, seerrIssueId: about.seerrIssueId })
+                : setAction({ mode: 'search', target: { ...target, hasFile: child.hasFile }, seerrIssueId: answers('forceSearch') })
             }
           />
           {!child.hasFile ? null : oneFix.mode === 'unread' ? (
@@ -689,7 +688,7 @@ export function ItemDetail({
                 onFire: () =>
                   named === 'reportProblem'
                     ? setReporting(about)
-                    : setAction({ mode: 'fix', target, named: named as GuideNamedAction, seerrIssueId: about.seerrIssueId }),
+                    : setAction({ mode: 'fix', target, named: named as GuideNamedAction, seerrIssueId: answers(named) }),
               }))}
             />
           )}
@@ -708,6 +707,7 @@ export function ItemDetail({
     return (
       <span className={`child-row__note${over ? ' child-row__note--over' : ''}`} data-testid="one-press-note">
         {note.text}
+        {note.again !== null ? <span className={fixIsOffered(oneFix.status, episodeId) ? undefined : 'child-row__note--over'}> {note.again}</span> : null}
       </span>
     );
   }
@@ -718,12 +718,25 @@ export function ItemDetail({
     return entry !== null && oneFix.mode === 'loading' && needsOnePressAnswer(entry) ? null : entry;
   }
 
-  /** A report about one episode with a file: how its Fix stands, else Fix itself. Undefined: the report opens a guide. */
-  function onePressEntry(seerrIssueId: number, entry: SeerrGuideEntry | null): ReactNode | undefined {
+  /** A report about one episode with a file: how its Fix stands, else what its type asks for, else Fix itself. Undefined: the report opens a guide. */
+  function onePressEntry({ seerrIssueId, issueType }: NonNullable<typeof reports.data>[number], entry: SeerrGuideEntry | null): ReactNode | undefined {
     if (entry === null || !isEpisodeFix(entry) || entry.target?.childId === undefined) return undefined;
     const about: OnePressTarget = { episodeId: entry.target.childId, label: entry.target.label, seerrIssueId };
     const run = chipRun(oneFix.status, about.episodeId, oneFix.quiet);
     if (run !== null) return <OnePressChip run={run} label={about.label} onOpen={() => oneFix.show(about, run.runId)} />;
+    const named = namedForReport(issueType, guide.data?.remedies);
+    if (named !== null) {
+      return (
+        <MediaAction
+          action={named}
+          scopeLabel={entry.scopeLabel}
+          size="sm"
+          disabled={tombstoned}
+          testId="seerr-report-action"
+          onFire={() => setAction({ mode: 'fix', target: { scope: 'episode', childId: about.episodeId, label: about.label }, named, seerrIssueId })}
+        />
+      );
+    }
     return fixIsOffered(oneFix.status, about.episodeId) ? (
       <MediaAction action="fix" scopeLabel={entry.scopeLabel} size="sm" disabled={tombstoned} testId="seerr-report-action" onFire={() => oneFix.press(about)} />
     ) : (
@@ -879,7 +892,7 @@ export function ItemDetail({
             entry={reportEntry(report)}
             unread={oneFix.mode === 'unread' && entryFor(report) !== null && needsOnePressAnswer(entryFor(report)!)}
             disabled={tombstoned}
-            onePress={onePress ? onePressEntry(report.seerrIssueId, entryFor(report)) : undefined}
+            onePress={onePress ? onePressEntry(report, entryFor(report)) : undefined}
             onOpen={(entry) =>
               setAction({ mode: entry.mode, target: entry.target, reason: entry.reason, seerrIssueId: report.seerrIssueId })
             }

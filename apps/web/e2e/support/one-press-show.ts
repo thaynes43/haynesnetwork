@@ -117,7 +117,7 @@ async function main(): Promise<void> {
           res.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'application/json' });
           return res.end(await r.text());
         }
-        const body = (raw ? JSON.parse(raw) : {}) as { until?: string; passes?: number; finish?: boolean; left?: number; releases?: typeof releases; spares?: boolean; down?: boolean; engine?: boolean };
+        const body = (raw ? JSON.parse(raw) : {}) as { until?: string; passes?: number; finish?: boolean; left?: number; releases?: typeof releases; spares?: boolean; down?: boolean; engine?: boolean; redownload?: boolean };
         if (url.pathname === '/pass') {
           for (let i = 0; i < (body.until ? 200 : (body.passes ?? 1)); i += 1) {
             const now = (await listEpisodeFixRuns({ openOnly: true })).at(-1);
@@ -132,6 +132,7 @@ async function main(): Promise<void> {
           // With a file on every episode there is nowhere to check a new copy.
           if (body.spares === false) for (const n of [7, 8]) if (show.holds(100 + n) === null) show.put([100 + n], content(`FILE${n}`, 1_000_000 + n * 100_000, `2${n}:0${n}`));
           if (body.down !== undefined) show.down = body.down;
+          if (body.redownload !== undefined) show.redownloadFailed = body.redownload;
           if (body.engine !== undefined) await setEpisodeFixEngine({ on: body.engine, actorId: null });
         } else if (url.pathname !== '/state') return answer(404, { message: 'not here' });
         answer(200, await state());

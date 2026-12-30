@@ -12,7 +12,7 @@ import { MediaAction, PhaseChip, ProgressMeter, ReservedActionSlot } from '@hnet
 import { trpc } from '@/lib/trpc-client';
 import { describeGuideError } from '@/lib/app-error';
 import { actionPhaseTone } from '@/lib/media';
-import { ONE_PRESS_POLL_MS, rowNotes, type OnePressResult, type OnePressRun, type OnePressStatus } from '@/lib/one-press-fix';
+import { onePressPollMs, rowNotes, type OnePressResult, type OnePressRowNote, type OnePressRun, type OnePressStatus } from '@/lib/one-press-fix';
 import { Modal } from '@/components/modal';
 
 const DOUBLE_PRESS_MS = 500;
@@ -39,7 +39,7 @@ export interface OnePressFix {
   /** The runs that show no chip: ended when the page came, or read since. */
   quiet: ReadonlySet<string>;
   /** As the page came. */
-  notes: ReadonlyMap<number, { runId: string | null; text: string }>;
+  notes: ReadonlyMap<number, OnePressRowNote>;
   showNote: string | null;
   open: OnePressTarget | null;
   answer: OnePressResult | null;
@@ -55,6 +55,10 @@ export interface OnePressFix {
 export function useOnePressFix(o: { mediaItemId: string; enabled: boolean; onChanged: () => void }): OnePressFix {
   const { mediaItemId } = o;
   const utils = trpc.useUtils();
+  const [open, setOpen] = useState<OnePressTarget | null>(null);
+  const [answer, setAnswer] = useState<OnePressResult | null>(null);
+  // A refusal has its own words, so only a run that goes on is waited for.
+  const waitsFor = open !== null && answer !== null && answer.outcome !== 'refused' ? answer.runId : null;
   const query = trpc.fix.onePressStatus.useQuery(
     { mediaItemId },
     {
@@ -65,12 +69,10 @@ export function useOnePressFix(o: { mediaItemId: string; enabled: boolean; onCha
       // It can wait for Sonarr's queue, and must not hold up what the page asks at the same time.
       trpc: { context: { skipBatch: true } },
       refetchOnWindowFocus: true,
-      refetchInterval: (q) => ((q.state.data as OnePressStatus | undefined)?.runs.some((r) => r.open) ? ONE_PRESS_POLL_MS : false),
+      refetchInterval: (q) => onePressPollMs(q.state.data as OnePressStatus | undefined, waitsFor),
     },
   );
   const status = query.data;
-  const [open, setOpen] = useState<OnePressTarget | null>(null);
-  const [answer, setAnswer] = useState<OnePressResult | null>(null);
   const [quiet, setQuiet] = useState<ReadonlySet<string>>(() => new Set());
   const [came, setCame] = useState<{ notes: OnePressFix['notes']; showNote: string | null } | null>(null);
   const [drawnUnread, setDrawnUnread] = useState(false);
@@ -226,12 +228,15 @@ export function OnePressFixDialog({
   const failed = fix.failed !== null && fix.failed !== undefined;
   // What was refused and saved for staff is told in the words of its run, which know whether staff have it.
   const text = run
-    ? run.text
+    ? `${run.text}${run.again ? ` ${run.again}` : ''}`
     : refused
       ? refused.text
       : failed
         ? describeGuideError(fix.failed)
-        : 'Starting…';
+        : fix.answer !== null && fix.status?.on === false
+          ? // Staff have switched one-press Fix off meanwhile. The run goes on.
+            'This goes on by itself. My Fixes shows how it stands.'
+          : 'Starting…';
   const canStop = run?.canStop === true;
   const tone = run ? actionPhaseTone(run.look) : refused || failed ? 'danger' : 'neutral';
   const close = () => {

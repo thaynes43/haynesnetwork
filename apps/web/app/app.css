@@ -3597,9 +3597,28 @@ input[aria-invalid='true'] {
 .repair-guide-settings__hint {
   font-size: 12px;
 }
-.repair-guide-settings__wait {
+/* What one-press Fix needs beside its switch. It is read once, when the page loads. The badge column has one width, and a row has room for two lines from the
+   start; no press on this page changes it (hard rule 9). */
+.repair-guide-settings__needs {
   margin: 0 0 6px;
   font-size: 13px;
+}
+.repair-guide-settings__needs ul {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.repair-guide-settings__needs li {
+  display: grid;
+  grid-template-columns: 5.5em minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  min-height: 3em;
+}
+.repair-guide-settings__needs li > .badge {
+  justify-self: start;
 }
 .repair-guide-settings__status {
   min-height: 1.5em;

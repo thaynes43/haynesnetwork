@@ -7,6 +7,7 @@
 import { useState } from 'react';
 import { trpc } from '@/lib/trpc-client';
 import { describeMutationError } from '@/lib/app-error';
+import { formatWhen } from '@/lib/media';
 
 type Remedy =
   | 'replacement_preview'
@@ -72,6 +73,45 @@ const REMEDIES: ReadonlyArray<{ key: Remedy; label: string; hint: string }> = [
     hint: 'When the file has no track in the wanted language, a Wrong language Fix on an episode or a movie shows the release with that audio that would replace it, then removes the file, blocks the download it came from, and downloads that release. With none available, nothing is removed. A season is fixed one episode at a time. Needs the audio check above.',
   },
 ];
+
+/**
+ * Everything one-press Fix needs beside its switch, each as it is now. All of it has to be there together: without the schedule, for one, a
+ * press starts a Fix that nobody works on. Read once, with room for two lines a row from the start.
+ */
+function OnePressNeeds() {
+  const needs = trpc.fix.onePressNeeds.useQuery(undefined, { trpc: { context: { skipBatch: true } } });
+  const d = needs.data;
+  const rows: Array<{ what: string; ok: boolean | null; says: string }> = [
+    { what: 'The repair engine', ok: d ? d.engineOn : null, says: d?.engineOn ? 'On.' : 'Off, so Fix only says that it isn’t available. Its switch: repair-guide.ts settings --fix-engine on.' },
+    {
+      what: 'The schedule (sync-episode-fix)',
+      ok: d ? d.workerSeenAt !== null : null,
+      says: d?.workerSeenAt ? `Last worked on a Fix ${formatWhen(d.workerSeenAt)}. This can’t show whether it runs while there is nothing to fix.` : 'Has not worked on any Fix yet. Without it a Fix starts and never moves.',
+    },
+    { what: 'The key for SABnzbd', ok: d ? d.keys.sabnzbd : null, says: d?.keys.sabnzbd ? 'There.' : 'Missing (SABNZBD_API_KEY).' },
+    { what: 'The key for SABnzbd-Fast', ok: d ? d.keys.sabnzbdFast : null, says: d?.keys.sabnzbdFast ? 'There.' : 'Missing (SABNZBD_FAST_API_KEY). Shows whose downloads go there are refused, each with a ticket.' },
+    {
+      what: 'Sonarr’s settings',
+      ok: d ? d.settings !== null && d.settings.length === 0 : null,
+      says: d?.settings === null ? 'Sonarr didn’t answer, so they could not be read.' : d && d.settings.length > 0 ? d.settings.map((s) => s.why).join(' ') : 'Nothing is in the way.',
+    },
+  ];
+  return (
+    <div className="repair-guide-settings__needs">
+      <p>It needs all of these at the same time, here and in the schedule’s own job:</p>
+      <ul data-testid="one-press-needs">
+        {rows.map((r) => (
+          <li key={r.what}>
+            <span className={`badge badge--${r.ok === null ? 'muted' : r.ok ? 'ok' : 'warn'}`}>{r.ok === null ? (needs.isError ? 'Unknown' : '…') : r.ok ? 'OK' : 'Look'}</span>
+            <span>
+              <strong>{r.what}.</strong> {r.ok === null ? '' : r.says}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 export function RepairGuideSettings() {
   const utils = trpc.useUtils();
@@ -146,12 +186,7 @@ export function RepairGuideSettings() {
             <strong>Leave this off until the owner has said yes to it.</strong> ADR-130 is still Proposed and hard rule 8 still
             asks for a confirm. From the moment this is saved, every viewer who can use Fix has it.
           </p>
-          <p className="repair-guide-settings__wait">
-            It needs the repair engine on as well, which has a switch of its own (repair-guide.ts settings --fix-engine on).{' '}
-            {settings.data?.episodeFixEngineOn
-              ? 'The engine is on now.'
-              : 'The engine is off now, so Fix would only say that it isn’t available.'}
-          </p>
+          <OnePressNeeds />
           <label className="check-row repair-guide-settings__row">
             <input type="checkbox" checked={onePress} onChange={(e) => setOnePress(e.target.checked)} />
             <span>

@@ -57,12 +57,12 @@ async function setSwitches(page: Page, on: boolean): Promise<void> {
 }
 
 /** Put a report about S01E02 in the stub Seerr, or none, and mirror it. */
-async function setReport(on: boolean): Promise<void> {
+async function setReport(on: boolean, issueType = 1): Promise<void> {
   const env = readRuntimeEnv();
   const now = '2026-10-12T09:00:00.000Z';
   const by = { id: 3, email: 'fresh-member@example.test', plexUsername: 'stubfresh', username: null, displayName: 'stubfresh', userType: 1, permissions: 32, avatar: '/avatar.png' };
   const report = {
-    id: SEERR_REPORT, issueType: 1, status: 1, problemSeason: 1, problemEpisode: 2, createdAt: now, updatedAt: now, createdBy: by, modifiedBy: null,
+    id: SEERR_REPORT, issueType, status: 1, problemSeason: 1, problemEpisode: 2, createdAt: now, updatedAt: now, createdBy: by, modifiedBy: null,
     media: { id: 9990, downloadStatus: [], status: 5, mediaType: 'tv', tmdbId: 1, tvdbId: 1 },
     comments: [{ id: 9991, message: 'It stops after ten minutes', createdAt: now, updatedAt: now }],
   };
@@ -351,6 +351,43 @@ test.describe('One-press Fix on an episode (ADR-130, DESIGN-055 D-16 step 3)', (
     await dialog(page).getByRole('button', { name: 'Stop' }).click();
     await at('/pass', { until: 'end' });
     await phase(page, 'stopped');
+    await page.context().close();
+  });
+
+  test('a report about subtitles has Find subtitles in place of Fix', async ({ browser }) => {
+    await setReport(true, 3);
+    const page = await newViewer(browser, 'fresh-member', DESKTOP);
+    await page.goto(`/r/seerr/${SEERR_REPORT}`);
+    await page.waitForURL(/\/library\/[0-9a-f-]{36}/);
+    await expect(row(page, 2)).toBeInViewport();
+    await expect(page.getByTestId('seerr-report').getByRole('button')).toHaveText(/^Find subtitles/);
+    await page.getByTestId('seerr-report').getByRole('button').click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(dialog(page)).toHaveCount(0);
+    expect((await at('/state')).runs.every((r) => r.ended)).toBe(true);
+    await setReport(true);
+    await page.context().close();
+  });
+
+  test("a setting of Sonarr's is one notice for everybody, and the admin card names it", async ({ browser }) => {
+    await at('/show', { redownload: true });
+    const page = await newViewer(browser, 'member', PHONE);
+    await openShow(page);
+    const before = (await at('/state')).runs.length;
+    await exactFix(row(page, 1)).click();
+    await expect(dialog(page)).toContainText("Fix isn't available right now. Try again later.");
+    expect((await at('/state')).runs).toHaveLength(before);
+    await asAdmin(browser, async (admin) => {
+      await admin.goto('/admin/fixes');
+      const needs = admin.getByTestId('one-press-needs').getByRole('listitem');
+      await expect(needs).toHaveCount(5);
+      await expect(needs.filter({ hasText: 'The repair engine' })).toContainText('On.');
+      await expect(needs.filter({ hasText: 'The schedule' })).toContainText('Last worked on a Fix');
+      await expect(needs.filter({ hasText: 'Sonarr’s settings' })).toContainText('Redownload Failed');
+    });
+    await at('/show', { redownload: false });
+    await openShow(page);
+    await expect(exactFix(row(page, 1))).toBeVisible();
     await page.context().close();
   });
 
