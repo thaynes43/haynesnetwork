@@ -1945,6 +1945,27 @@ describe('a failed LazyLibrarian add reads as what it is (OP1593)', () => {
     expect(await backoffs()).toEqual([oneDay, oneDay]);
     expect(await labels()).toEqual([found, found]);
   });
+  it('a format whose library copy went away waits on its twin’s failed add, and says so', async () => {
+    const held = await library();
+    await ordered();
+    const f = fixture([]);
+    f.add.mockResolvedValue('false');
+    await runListBookRequests({ db: t.db, ...f, now });
+    expect(await rowsOf()).toMatchObject({
+      ebook: { llBookId: volume.volumeId, ebookStatus: 'requested' },
+      audiobook: { audioStatus: 'landed', llBookId: null },
+    });
+    expect(await labels()).toEqual([found, 'In your library']);
+    await t.db.update(booksItems).set({ deletedAt: now }).where(eq(booksItems.id, held.id));
+    await runListBookRequests({ db: t.db, ...f, now: later(3_600_000) });
+    const { audiobook } = await rowsOf();
+    expect(audiobook).toMatchObject({ audioStatus: 'requested', llBookId: null });
+    expect(audiobook.lastReconciledAt).not.toBeNull();
+    expect(f.add).toHaveBeenCalledTimes(1);
+    expect(f.gb.resolveVolume).toHaveBeenCalledTimes(1);
+    expect(await backoffs()).toEqual([oneDay, oneDay]);
+    expect(await labels()).toEqual([found, found]);
+  });
   it('the non-English edge: the add goes through, the formats read differently, and the pass adds nothing more', async () => {
     await ordered();
     const f = fixture([]);
@@ -2043,10 +2064,10 @@ describe('the state rule for "Found, trying again" (OP1593, D-06)', () => {
       [found, found],
     ],
     [
-      'its twin settled missing',
+      'its twin asked for again after its library copy went away (it keeps last_reconciled_at)',
       failedAdd,
-      { ...waiting, audioStatus: 'missing', lastReconciledAt: now },
-      [found, 'Not found yet'],
+      { ...waiting, lastReconciledAt: now },
+      [found, found],
     ],
     [
       'its twin with its own book, once listed',

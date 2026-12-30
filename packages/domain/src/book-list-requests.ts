@@ -312,14 +312,12 @@ export type ListBookState = {
 /**
  * OP1593 (D-06): a request still to be added and backing off. Its own format is `requested`, or `missing` because an
  * earlier book was named as another work (the pass then clears the book id and keeps `missing` through the next
- * resolve). It has never been reconciled since (`last_reconciled_at` is null: every reconcile and every settle of a
- * lost book stamps it, and a resolve clears it), it is not parked, and it is in Mint Backoff.
+ * resolve). It is not parked, and it is in Mint Backoff.
  */
 function listAwaitsAdd(row: BookRequestRow): boolean {
   const status = statusOf(row);
   return (
     (status === 'requested' || status === 'missing') &&
-    row.lastReconciledAt === null &&
     row.unroutableReason === null &&
     row.mintBackoffCount > 0
   );
@@ -328,15 +326,18 @@ function listAwaitsAdd(row: BookRequestRow): boolean {
 /**
  * The pass chose this row's book, LazyLibrarian has never listed it for this request, and the add waits out its Mint
  * Backoff to be tried again. A failed add is what leaves a row like this: a lookup miss and a book found to be another
- * work have no book id. One edge reads alike: a book whose add later went through but that LazyLibrarian lists as
- * non-English keeps its old backoff, and the list pass adds nothing more, until the English-edition pass switches it
- * (to a book still to be added) or parks it.
+ * work have no book id, and a book LazyLibrarian once listed, lost or not, has `last_reconciled_at`. One edge reads
+ * alike: a book whose add later went through but that LazyLibrarian lists as non-English keeps its old backoff, and the
+ * list pass adds nothing more, until the English-edition pass switches it (to a book still to be added) or parks it.
  */
 function listAddFailed(row: BookRequestRow): boolean {
-  return row.llBookId !== null && listAwaitsAdd(row);
+  return row.llBookId !== null && row.lastReconciledAt === null && listAwaitsAdd(row);
 }
 
-/** Its twin's add failed, and this format, with no book of its own, waits on that add under the same lookup key. */
+/**
+ * Its twin's add failed, and this format, with no book of its own, waits on that add under the same lookup key. Its own
+ * `last_reconciled_at` says nothing here: a format asked for again after its library copy went away keeps it.
+ */
 function listWaitsOnFailedAdd(row: BookRequestRow, twin: BookRequestRow | undefined): boolean {
   return (
     twin !== undefined &&
