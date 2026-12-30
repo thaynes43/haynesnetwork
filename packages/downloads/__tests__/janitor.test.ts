@@ -88,6 +88,18 @@ describe('SABnzbd janitor calls', () => {
     ]);
   });
 
+  it('removeJob throws when SABnzbd answers 200 with an error, and not when the queue does not know the job', async () => {
+    const calls: URL[] = [];
+    const sab = (answer: unknown) => new SabnzbdWriteClient({ baseUrl: 'http://sab.test', apiKey: 'sab-secret', fetchImpl: sabStub(answer, calls) });
+    const err = await sab({ status: false, error: 'API Key Incorrect' }).removeJob('SABnzbd_nzo_a1_b2').catch((e) => e);
+    expect(err).toBeInstanceOf(DownloadsHttpError);
+    expect(err.message).toContain('SABnzbd refused the delete: API Key Incorrect');
+    expect(err.message).not.toContain('sab-secret');
+    calls.length = 0;
+    await sab({ status: false, nzo_ids: [] }).removeJob('SABnzbd_nzo_a1_b2');
+    expect(calls).toHaveLength(2);
+  });
+
   it('removeJob and deleteHistoryJob take nothing but one whole job id', async () => {
     const calls: URL[] = [];
     const sab = new SabnzbdWriteClient({ baseUrl: 'http://sab.test', apiKey: 'sab-secret', fetchImpl: sabStub({ status: true }, calls) });

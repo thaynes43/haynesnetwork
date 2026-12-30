@@ -2719,7 +2719,9 @@ is 500. Renaming episodes is on. So the mark is Bluray-2160p Remux, and the exce
   event. Sonarr's own queue shows the job as blocked.
 
 **The steps.** The old file is marked from before the grab until it is deleted, or is on E with our download gone. The only state
-without the mark is a half done exchange, where the old file has no record. Our download has been used up by then.
+without the mark is a half done exchange: the old file has no record then, and a scan puts it back on E with the quality of its name. Our
+own download has been used up by then, but **a retried copy of it can be in the queue**, and Sonarr would import that one. So the run marks
+the file again as soon as it sees it back on E, before it decides anything else.
 
 | # | Saved first | Write | Read back | If the app dies right after |
 |---|---|---|---|---|
@@ -2727,7 +2729,7 @@ without the mark is a half done exchange, where the old file has no record. Our 
 | 2. Mark | File id, path, size, original quality, the mark | Waits until no scan, refresh, rename or import of the show is queued or running. Then the quality of that one file id | Same id, path and size, and exactly the mark | E is marked or not, and there is no download. The next pass reads it, and marks again only when the original quality is still there |
 | 3. Grab on P | As today | Only when reads right before it show the mark on E, the same last entry and the same propers setting | As today (decision 3). **After a 409 the run keeps looking for 20 seconds**, where one look was enough before: a job that shows up later would come after the mark is off | **Recorded:** held as today. **Not recorded:** Sonarr blocks it in every round. The next pass takes it out (decision 11) |
 | 4. Stage, check | As today | As today. A copy that fails is removed, and step 3 follows with the next one. The mark stays on | As today | As today. E keeps the marked file |
-| 5. Exchange | As today, with both qualities | As today | As today, and the mark on the old file | Before or after it, the old file is marked, on E or on P. Between its two entries the file is on disk without a record, and a scan can put it back on E with the quality of its name. That is today's failure row. No bytes are lost, and step 2 marks it again before another grab. An undo sends the mark too |
+| 5. Exchange | As today, with both qualities | As today | As today, and the mark on the old file | Before or after it, the old file is marked, on E or on P. Between its two entries the file is on disk without a record, and a scan can put it back on E under a new id, with the quality of its name. **The next step of the run marks it again before any decision**, also after a stop or with the switch off, and reads that back. Then it goes on: the exchange once more, or, when another copy is in the queue, the end by step 7, which counts that copy, so the mark stays and staff hear of it. Between the scan and that step the file has no mark, and a round of Sonarr in those moments can take it. An undo sends the mark too |
 | 6. Delete the old file | As today | As today | As today | As today. Nothing is left to unmark |
 | 7. Any other end | The original quality | First the download is proved gone and Sonarr's rounds are waited for (decisions 3 and 11). Then the quality goes back, on the file with the saved id, or after an undo with the saved path and size, and only when it still has exactly the mark. It waits for a quiet show first, as in step 2 | The original quality. Then once more after the show is quiet again: a scan that read the record before can write the mark back | Read again. Sending it twice is harmless |
 
@@ -2790,12 +2792,15 @@ round, about a minute. They help when a pass is at work, and not when nobody loo
 - a person who imports by hand in Sonarr, or changes or deletes the file: no check runs for that;
 - a file that reads as the last entry of the profile though its release name does not say so (the exception above);
 - E is removed or renumbered at TVDB while marked, or its file or folder is away during a scan;
-- the moments between a read and a write around the exchange, and a scan inside it, as in the table above;
+- the moments between a read and a write around the exchange, and between a scan inside it and the step that marks the file again, as in
+  the table above;
 - a job that somebody retries after the mark is off;
 - **a change of the show's quality profile while a download is out** (by hand, or by recyclarr's daily sync). When an entry comes to stand
   above the mark's, Sonarr takes a file of that entry over the marked one. The run sees a new profile only before its next grab;
 - **a write that Sonarr carries out after the app has given up on it.** The run read the file before that and may have ended, so the
-  mark is there and no run says so. Nothing is lost by it. `fix-marks` finds it, and `fix-unmark` takes it off;
+  mark is there and no run says so. Nothing is lost by it. `fix-marks` finds it, and `fix-unmark` takes it off. **The same with a write that
+  takes a mark off:** it can come so late that a later run has marked the file again, and then that run's mark is gone. That run reads the
+  mark once more right before its grab, so only a write that comes after that read does harm;
 - a copy that passes every check and is wrong. Only the recycle bin helps there.
 
 **A stronger form, for later, and the owner's choice:** put a quality that nobody gets, such as Raw-HD, in the last place of the profile,
@@ -2883,6 +2888,30 @@ mark. It costs space, and no file is in danger.
 *The rig's own waits.* In 4 of the 50 cases of keep-005 the case gave up while SABnzbd had no answer yet from the rig's news server. SABnzbd
 starts such a connection again after its own 120 seconds, and the job is then done at 121. Without that a job took 1 to 4 seconds, but for the one whose unpacking was held.
 Those 4 cases, and the 3 with a repack of the file's own group, ran again in keep-006 and passed.
+
+**Two runs on one file** (2026-12-30, commit `c1a4f669`, runs keep-010 and keep-011; C3 and C4 in keep-007 and keep-008). The review of the build found that a second run could take
+the mark off while the first one's copy was there. In each case below, a person presses Retry in SABnzbd on the first run's failed job, so a
+finished copy is there under an id that no run knows. The first run ends with the mark on.
+
+| Case | Result |
+|---|---|
+| C2: the second run takes the mark over and ends by itself before its own grab, because Sonarr cannot remove that copy | **Kept**, over 6 rounds. The mark stays, the report names the copy, and `fix-unmark` refuses for either run. It works once the copy is gone |
+| C2, control: the first run by this engine, the second one by the engine as it was reviewed (`ce2bfc36`) | **Lost.** The second run took the mark off, and the next round imported the copy |
+| C3: the second run has such a copy of its own, and staff name the first run | **Refused** for either run. Once the copy is gone it works by the first run's id as well, and `fix-open` lists neither |
+| C4: a round of Sonarr has read the job, the job is removed, and staff take the mark off before Sonarr imports | The command waited for that round. Sonarr then refused the import, "Not an upgrade", and the command saw the job in its queue and refused. Asked again after the next round, it wrote |
+| C4: a new copy arrives while the command waits for a scan | **Refused**, right before the write |
+
+*How the control loads the older engine.* `old-ce2bfc36` in the rig is that commit's source, and its `@hnet/domain` resolves inside that
+folder. The engine file there has the hash that git has for the commit. The first control, in keep-010, kept the file and proves nothing:
+it loaded the reviewer's worktree, which had moved to the new engine in the meantime. The results of keep-010 and keep-011 name only the
+commit under test, for the control too. From keep-012 on they have the folder, the commit and the hash for each part.
+
+*Why the second run did not end in keep-007 to keep-009.* In 007 Sonarr refused the second run's release, because it was no better than the
+copy in its queue, so that run ended before it took the mark over. In 008 the rig gave up on a pass after 600 seconds. In 009 its passes of
+one minute all fell inside the 10 minutes that the engine waits between two tries. In 010 the rig set the time of the refused removal back.
+So the engine is not stuck there, but it is slow: a removal that is refused every time is repeated for up to 30 minutes, three times, with
+10 minutes between, so such a run can stay in "grabbing" for about 1 hour 50 minutes. It then ends by itself with the mark on. OPS-020 says
+what staff see meanwhile.
 
 **The hold on real downloads touches none of these.** It touches only the live supervised runs.
 

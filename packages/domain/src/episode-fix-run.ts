@@ -512,14 +512,15 @@ async function settleMarkCall(tx: Transaction, run: EpisodeFixRunRow, callId: st
 
 /**
  * Save a write of the Keep Mark that is about to be sent (decision 14). `set`: what the mark is from now on, saved with it, so the
- * file's own quality is on record before anything is written over it. Setting it goes `forward`; taking it off never waits.
+ * file's own quality is on record before anything is written over it. Setting it goes `forward`; taking it off never waits, and
+ * neither does setting it `again` on a file that lost it inside a started exchange.
  */
 export async function beginEpisodeFixMarkCall(
-  input: Owned & { intent: Record<string, unknown> } & ({ kind: 'mark'; set: Omit<EpisodeFixKeepMark, 'calls'> } | { kind: 'unmark'; set?: never }),
+  input: Owned & { intent: Record<string, unknown> } & ({ kind: 'mark'; set: Omit<EpisodeFixKeepMark, 'calls'>; again?: boolean } | { kind: 'unmark'; set?: never; again?: never }),
 ): Promise<string> {
   return inTransaction(input.db, async (tx) => {
     const run = await owned(tx, input);
-    if (input.kind === 'mark') await assertGoesForward(tx, run, false);
+    if (input.kind === 'mark' && !input.again) await assertGoesForward(tx, run, false);
     await tx.update(episodeFixRuns).set({ leaseUntil: newLease() }).where(eq(episodeFixRuns.id, run.id));
     // From here on this run answers for the mark, also for one that an earlier run left there.
     if (input.kind === 'mark') await closeKeptMarks(tx, run, 'taken_over', input.now ?? new Date());
@@ -559,6 +560,16 @@ export async function settleStaffUnmark(input: StaffUnmark & { callId: string; r
     const kept = input.result.off !== true;
     await settleMarkCall(tx, run.keepMark ? { ...run, keepMark: { ...run.keepMark, kept } } : run, input.callId, input.result, input.now ?? new Date());
     if (!kept) await closeKeptMarks(tx, run, 'off', input.now ?? new Date());
+  });
+}
+/** The mark an ended run left is not on its file any more, or the file is gone: nothing is written to Sonarr, and its record is closed. */
+export async function closeStaffMark(input: StaffUnmark & { found: Record<string, unknown> }): Promise<void> {
+  await inTransaction(input.db, async (tx) => {
+    const run = await endedRun(tx, input.runId);
+    const now = input.now ?? new Date();
+    await tx.update(episodeFixRuns).set({ keepMark: { ...run.keepMark!, kept: false }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'mark_closed', now, { by: 'staff', found: input.found });
+    await closeKeptMarks(tx, run, 'off', now);
   });
 }
 /** Ended runs whose old file still has the mark, as far as this app has written down. `fix-marks` reads what Sonarr has. */

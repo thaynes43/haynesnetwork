@@ -40,8 +40,9 @@ a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5
    30 seconds after its start. Nothing in the app can prevent that. If one of them restarts by itself in the middle of a run,
    take the next step at once and read `fix-show`: `superseded` with "this Fix's own download" means that it happened. The old
    file is gone then, and **the safe copy is the way back** (section 4, after the delete).
-   **No change of a quality profile while a run is open**, by hand in Sonarr or through recyclarr. Its sync writes the profiles
-   every day; look when it runs, and keep clear of it. The mark on the old file holds only as long as it is the last entry of the profile.
+   **No change of a quality profile while a file is marked**, with a run open or not, by hand in Sonarr or through recyclarr. `fix-marks`
+   lists the marked files (section 5). recyclarr writes the profiles every day: a sync that changes nothing does no harm, so merge no change
+   to them in haynes-ops until that list is empty. The mark holds only as long as it is the last entry of the profile.
 3. **Nothing else at work.** No other repair on this show, and nobody downloads for it. **Until the run has ended, nobody uses
    Force Search, Search Missing or Fix on the site for this show, nobody requests it in Seerr, and nobody searches it in
    Sonarr.** Pick a show and an hour when that is unlikely, and tell whoever could do it. A copy found by such a search can
@@ -282,7 +283,9 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | `more than one client`, or `Sonarr is avoiding a download client after errors` | Nothing was sent, because it is not certain where the download would go. The second one ends by itself when that client works again. Look at Sonarr's health page. |
 | The download is in the other SABnzbd | Leave it. The engine takes it back through Sonarr, and waits while that client is down. |
 | `the show's folder: Sonarr does not see it` | Do not scan. Find out why the share is missing. A scan now makes Sonarr forget every file of the show. |
-| The run waits for the download to leave the client | Leave the job. SABnzbd ignores a delete while it verifies, repairs or unpacks, so the engine keeps asking until the job is gone. An hour after the run's 24 hours are over its report names the job once. Only then remove it by hand, by that id. |
+| The run waits for the download to leave the client | Leave the job. SABnzbd ignores a delete while it verifies, repairs or unpacks, so the engine keeps asking until the job is gone. An hour after the run's 24 hours are over its report names the job once, and the last error when a delete was refused (such as `HTTP 403`: the app's key is wrong). Only then remove it by hand, by that id. |
+| A run stays in `grabbing` and `fix-open` still names it | A removal that is refused every time is repeated for up to 30 minutes, three times, with 10 minutes between: up to about 1 hour 50 minutes. **Do not roll out in that time.** Meanwhile `fix-show` says `grabbing` and `NEXT STEP: send the grab for the spare episode`, with one line `clear_queue` for each try; the step itself says `an earlier download to leave the queue`. No ticket comes. The file stays marked. The run then ends by itself, says that the download `is stuck in Sonarr's queue and could not be removed`, and keeps the mark. |
+| SABnzbd is gone for good | The run cannot end while nobody answers, and the file stays marked. Bring up a SABnzbd, also an empty one, at the app's `SABNZBD_URL` with the app's key. The run finds no job there and ends by itself. |
 | `superseded`, with "this Fix's own download" | Sonarr imported the engine's download before it could be removed. The old file is gone from the episode and nobody checked the new one. Play it. Put the safe copy back when it is wrong (section 4, after the delete). |
 | `Left on the download disk: ...` | The engine removed a finished job in SABnzbd itself, and SABnzbd keeps its folder. The line names the video itself when the folder holds only that. Nothing imports it. A person may delete that one folder later. |
 | A copy failed because `the download client refused the release as a duplicate` | SABnzbd has completed that release before, so it did not download it again. The run took the next one. Sonarr put the release on its blocklist. If it is wanted, a person can take it off there (Activity, Blocklist). It is none of the 3 copies of a run. |
@@ -313,7 +316,8 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 
 The second command asks for the downloads of **every** Fix about that file, whichever of its runs is named, and refuses while one is left. With
 `--apply` it waits up to 10 minutes for Sonarr's current round and for scans of the show, looks for downloads once more, and only then
-writes. When it says that it wrote nothing, run it again later. Never set the quality by hand in Sonarr instead: that skips all of this.
+writes. When it says that it wrote nothing, run it again later. When the mark is not on the file any more, or the file is gone or was
+replaced, `--apply` writes nothing to Sonarr and only closes the record, so that `fix-open` stops naming the run. Never set the quality by hand in Sonarr instead: that skips all of this.
 
 ```sh
 kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts fix-marks

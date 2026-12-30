@@ -138,8 +138,10 @@ function deps(o: Partial<EpisodeFixEngineDeps> = {}): EpisodeFixEngineDeps {
 const press = async (o: { requesterId?: string | null; episodeId?: number } = {}) =>
   (await startEpisodeFix({ db: t.db, arr: deps().arr, mediaItemId, episodeId: E, requesterId: null, clientAddress: s.client.address, now: new Date(clock), ...o })).runId;
 /** One pass of the worker, then two minutes in which Sonarr does its own work. */
-async function pass(o: Partial<EpisodeFixEngineDeps> = {}) {
-  const { passes } = await advanceEpisodeFixRuns(deps(o));
+/** One pass of the worker. A pass that ends with an error of the app fails the test, unless that says it expects one. */
+async function pass(o: Partial<EpisodeFixEngineDeps> = {}, mayFail = false) {
+  const { passes, failed } = await advanceEpisodeFixRuns(deps(o));
+  if (!mayFail) expect(failed).toEqual([]);
   clock += 2 * MIN;
   if (promise) expect(safe()).toBe(true);
   s.work();
@@ -160,10 +162,10 @@ async function until(runId: string, state: string, each: () => void = () => {}, 
   throw new Error(`still ${(await read(runId)).run.state}`);
 }
 /** To the end, with every download finishing at once. */
-async function toEnd(runId: string, max = 1_500) {
+async function toEnd(runId: string, max = 1_500, mayFail = false) {
   for (let i = 0; i < max; i += 1) {
     s.finish();
-    await pass();
+    await pass({}, mayFail);
     const rec = await read(runId);
     if (rec.run.finishedAt) return rec;
   }
@@ -3794,7 +3796,8 @@ it('goes on with the next show when one run breaks off on an error of our own, a
   } }));
   expect(result.failed.map((f) => f.runId).sort()).toEqual([runId, other.runId].sort());
   expect(result.failed.find((f) => f.runId === runId)!.error).toBe('a bug');
-  expect((await toEnd(runId)).run.state).toBe('completed');
+  // The second show fails on every pass.
+  expect((await toEnd(runId, 1_500, true)).run.state).toBe('completed');
 });
 
 it('adds a second failure to the ticket that is still open', async () => {
@@ -4833,6 +4836,33 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     await toEnd(runId);
   });
 
+  it.each<[string, () => Response, string]>([
+    ['403', () => new Response('API Key Incorrect', { status: 403 }), '(HTTP 403)'],
+    ['200 with status false', () => Response.json({ status: false, error: 'API Key Incorrect' }), 'API Key Incorrect'],
+  ])('the report names the last error when the client refuses every delete: %s', async (_, answer, text) => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    s.crash = 'unwritten';
+    const dead = s.kill('POST /release', true);
+    await Promise.race([pass(), dead]);
+    await lapse();
+    s.restart();
+    s.finish();
+    s.refuse.add('remove');
+    const real = (s as never as { sab: typeof fetch }).sab;
+    const fetchImpl = (async (input: unknown, init: RequestInit = {}) => (new URL(String(input)).searchParams.get('name') === 'delete' ? answer() : real(input as never, init))) as typeof fetch;
+    const url = `http://${s.client.address.host}:${s.client.address.port}`;
+    const downloadClient = sabnzbdFixClient(new SabnzbdWriteClient({ baseUrl: url, apiKey: 'test', fetchImpl }), url);
+    await pass({ downloadClient });
+    clock += 26 * 60 * MIN;
+    for (let i = 0; i < 2; i += 1) await pass({ downloadClient });
+    const { run, attempts } = await read(runId);
+    expect(attempts.at(-1)!.calls.filter((c) => c.kind === 'remove_job').at(-1)!.result).toMatchObject({ gone: false, error: expect.stringContaining(text) as string });
+    expect(run.report!.split('\n').find((l) => l.startsWith('The last error when its download was to be removed:'))).toContain(text);
+    s.refuse.clear();
+    await toEnd(runId);
+  });
+
   it('is on for as long as the client is away and the job may still be there', async () => {
     const runId = await press();
     await before(runId, 'grabbing');
@@ -5149,7 +5179,7 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     await stop(runId);
     await toEnd(runId);
     s.records.find((r) => r.path === OLD_PATH)!.quality = Q('Bluray-1080p');
-    await expect(unmark(runId)).rejects.toThrow('which somebody else has set');
+    expect(await unmark(runId)).toMatchObject({ done: true, lines: expect.arrayContaining([expect.stringContaining('which somebody else has set. That was left alone')]) as string[] });
     expect(s.qualityOf(E)).toBe('Bluray-1080p v1 r0');
     await expect(unmark(runId, { fileId: 9_999 })).rejects.toThrow('no file 9999');
     expect((await unmark(runId, { fileId: s.records.find((r) => r.path === OLD_PATH)!.id })).done).toBe(true);
@@ -5212,6 +5242,87 @@ describe('the Keep Mark (D-16, decision 14)', () => {
       expect(await unmark(runId)).toMatchObject({ done: true, lines: expect.arrayContaining(['Its name says "Bluray-2160p Remux", which is false. Rename the file in Sonarr, and it gets its old name back.']) as string[] });
       s.rename(s.records.map((r) => r.id));
       expect([s.disk.has(NAME), s.qualityOf(E)]).toEqual([true, OWN]);
+    });
+  });
+
+  describe('Sonarr dies inside the exchange, and a scan puts the old file back on the episode without its mark', () => {
+    /** One pass sends the exchange, and Sonarr dies after the first of the two entries. A retried copy of the release is there when it is back. */
+    const half = async (copy = true) => {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      const job = { queueId: 77, downloadId: nzo('retry9'), title: s.releases[0]!.title, file: { path: '/dl/x/x.mkv', content: s.releases[0]!.content }, sizeLeft: 0, state: 'downloading' } as (typeof s.jobs)[number];
+      s.crash = 'between';
+      await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
+      expect([s.holds(E), s.holds(P), s.onDisk('OLD').length]).toEqual(['NEW1', null, 1]);
+      s.restart();
+      s.round();
+      if (copy) s.jobs.push(job);
+      return runId;
+    };
+    const kept = async (runId: string, state: string, own = 'WEBDL-1080p') => {
+      const { run } = await read(runId);
+      expect(run).toMatchObject({ state, keepMark: { kept: true, original: Q(own) } });
+      expect(run.outcomeReason).toContain(`The old file keeps its mark in Sonarr, so that nothing is imported over it: the release is still in the download client or in Sonarr's queue (${nzo('retry9')}).`);
+      expect(s.qualityOf(E)).toBe(MARK);
+      s.finish();
+      nobody(5);
+      untouched();
+      s.jobs = [];
+      expect((await unmark(runId)).done).toBe(true);
+      expect(s.qualityOf(E)).toBe(`${own} v1 r0`);
+    };
+
+    it('is marked again before anything is decided, and keeps the mark for as long as a copy is there', async () => {
+      const runId = await half();
+      for (let i = 0; i < 40 && !(await read(runId)).run.finishedAt; i += 1) await pass({ maxSteps: 1 });
+      await kept(runId, 'not_fixed');
+    });
+
+    it.each(['a stop', 'the switch off', 'both'])('also after %s', async (how) => {
+      const runId = await half();
+      if (how !== 'the switch off') await stop(runId);
+      if (how !== 'a stop') await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+      for (let i = 0; i < 40 && !(await read(runId)).run.finishedAt; i += 1) await pass({ maxSteps: 1 });
+      await kept(runId, how === 'the switch off' ? 'not_fixed' : 'stopped');
+    });
+
+    it.each([false, true])('also when the worker dies at that write (after it: %s)', async (after) => {
+      const runId = await half();
+      const dead = s.kill('PUT /episodefile/bulk', after);
+      await Promise.race([pass(), dead]);
+      await lapse();
+      for (let i = 0; i < 40 && !(await read(runId)).run.finishedAt; i += 1) await pass({ maxSteps: 1 });
+      await kept(runId, 'not_fixed');
+    });
+
+    it.each([false, true])('is marked again also when a scan from before that write takes the mark off once more (the worker dies right after it: %s)', async (dies) => {
+      // The name of the file says another quality than its own.
+      s.records.find((r) => r.path === OLD_PATH)!.quality = Q('HDTV-720p');
+      const runId = await half();
+      let end: (() => void) | null = null;
+      during('PUT /api/v3/episodefile/bulk', () => (end = s.slowScan()));
+      if (dies) {
+        const dead = s.kill('PUT /episodefile/bulk', true);
+        await Promise.race([pass(), dead]);
+        await lapse();
+      }
+      for (let i = 0; i < (dies ? 3 : 10) && (dies || !end); i += 1) await pass({ maxSteps: 1, passMs: 20_000 });
+      expect((await read(runId)).run.ending).toBeNull();
+      end!();
+      expect(s.qualityOf(E)).toBe(OWN);
+      for (let i = 0; i < 40 && !(await read(runId)).run.finishedAt; i += 1) await pass({ maxSteps: 1 });
+      await kept(runId, 'not_fixed', 'HDTV-720p');
+    });
+
+    it.each([false, true])('goes on with the exchange when no copy is there (after a scan by somebody else: %s)', async (scan) => {
+      const runId = await half(false);
+      if (scan) s.rescan();
+      expect([s.holds(E), s.qualityOf(E)]).toEqual(scan ? ['OLD', OWN] : ['NEW1', OWN]);
+      const { run } = await toEnd(runId);
+      expect(run.state).toBe('completed');
+      expect([s.holds(E), s.qualityOf(E), s.onDisk('OLD')]).toEqual(['NEW1', OWN, []]);
+      // Without the scan the exchange itself, sent once more, links the old file with its mark.
+      expect(writes()).toEqual(scan ? [[OWN, MARK], [OWN, MARK]] : [[OWN, MARK]]);
     });
   });
 
@@ -5437,6 +5548,121 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     nobody(3);
     untouched();
     expect(s.qualityOf(E)).toBe(MARK);
+  });
+
+  describe('the record of a mark that is not there any more', () => {
+    const left = async () => {
+      const runId = await held();
+      s.jobs.push({ ...s.jobs[0]!, queueId: 5, downloadId: nzo('retry') });
+      await toEnd(runId);
+      s.jobs = [];
+      expect(await open_()).toEqual([runId]);
+      return runId;
+    };
+    const open_ = async () => runsThatKeptTheirMark(await listEpisodeFixRuns({ db: t.db })).map((r) => r.id);
+    const old = () => s.records.find((r) => r.path === OLD_PATH)!;
+
+    it.each<[string, () => void]>([
+      ['its own quality is back', () => (old().quality = Q('WEBDL-1080p'))],
+      ['somebody set another one', () => (old().quality = Q('Bluray-1080p'))],
+      [
+        'the file is gone',
+        () => {
+          s.disk.delete(OLD_PATH);
+          s.rescan();
+        },
+      ],
+      [
+        'the file was replaced',
+        () => {
+          s.disk.delete(OLD_PATH);
+          s.rescan();
+          s.put([E], content('PERSON', 5_000_000, '25:00'));
+        },
+      ],
+    ])('is closed by staff, and nothing is written to Sonarr: %s', async (_, change) => {
+      const runId = await left();
+      change();
+      const from = s.sent.length;
+      expect((await unmark(runId, { apply: false })).lines.at(-1)).toBe('Nothing was written. Add --apply to close the record of this mark, so that fix-open does not name it any more.');
+      expect(await open_()).toEqual([runId]);
+      const { done, lines } = await unmark(runId);
+      expect([done, lines.at(-1)]).toEqual([true, 'The record of this mark is closed.']);
+      expect(await open_()).toEqual([]);
+      expect((await mark(runId)).kept).toBe(false);
+      expect(s.sent).toHaveLength(from);
+      const { actionsTaken } = (await t.db.select().from(fixRequests))[0]!;
+      expect((actionsTaken as Array<{ step: string; by?: string }>).filter((x) => x.step === 'fix_run_mark_closed')).toMatchObject([{ by: 'staff' }]);
+    });
+
+    it('stays open while a scan runs, which can write the mark back', async () => {
+      const runId = await left();
+      const end = s.slowScan();
+      old().quality = Q('WEBDL-1080p');
+      expect((await unmark(runId)).done).toBe(false);
+      expect(await open_()).toEqual([runId]);
+      end();
+      expect(s.qualityOf(E)).toBe(MARK);
+      expect((await unmark(runId)).done).toBe(true);
+      expect(s.qualityOf(E)).toBe(OWN);
+    });
+
+    it('is closed after a command that died between its write and its note', async () => {
+      const runId = await left();
+      const dead = s.kill('PUT /episodefile/bulk', true);
+      await Promise.race([unmark(runId), dead]);
+      expect([s.qualityOf(E), await open_()]).toEqual([OWN, [runId]]);
+      expect((await unmark(runId)).done).toBe(true);
+      expect(await open_()).toEqual([]);
+    });
+
+    it('is left open for another file of the show', async () => {
+      const other = s.records.find((r) => r.id === s.episodes.find((x) => x.id === 104)!.episodeFileId)!;
+      s.disk.set(other.path, { ...s.disk.get(other.path)!, size: old().size });
+      other.size = old().size;
+      const runId = await left();
+      s.releases = [release(8, { title: 'Some.Show.S01E04.1080p.WEB-DL-NEW8' })];
+      const next = await press({ episodeId: 104 });
+      // Two files of a show can have the same size.
+      expect((await read(next)).run.oldSize).toBe(old().size);
+      await until(next, 'downloading');
+      expect(await open_()).toEqual([runId]);
+      s.jobs.push({ ...s.jobs[0]!, queueId: 6, downloadId: nzo('second') });
+      await stop(next);
+      await toEnd(next);
+      expect((await open_()).sort()).toEqual([runId, next].sort());
+      s.jobs = [];
+      expect((await unmark(next)).done).toBe(true);
+      expect(await open_()).toEqual([runId]);
+      expect(s.qualityOf(E)).toBe(MARK);
+    });
+  });
+
+  it.each(['a copy that was there at the first look goes', 'somebody sets another quality', 'the file is written over'])('staff write nothing when, while the command waits, %s', async (how) => {
+    const runId = await held();
+    const job = { ...s.jobs[0]!, queueId: 5, downloadId: nzo('retry') };
+    s.jobs.push(job);
+    await toEnd(runId);
+    if (!how.startsWith('a copy')) s.jobs = [];
+    const from = s.qualityWrites.length;
+    const end = s.slowScan();
+    let naps = 0;
+    const sleep = async (ms: number) => {
+      clock += ms;
+      if ((naps += 1) !== 4) return;
+      end();
+      if (how.startsWith('a copy')) s.jobs = [];
+      if (how.startsWith('somebody')) s.records.find((r) => r.path === OLD_PATH)!.quality = Q('Bluray-1080p');
+      if (how.startsWith('the file')) {
+        s.disk.set(OLD_PATH, content('BY HAND', 1_400_000, '23:03'));
+        s.rescan();
+      }
+    };
+    // With a copy at the first look, no round was waited for.
+    if (how.startsWith('a copy')) await expect(unmark(runId, { sleep })).rejects.toThrow('still there');
+    else expect(await unmark(runId, { sleep })).toMatchObject({ done: false, lines: expect.arrayContaining(['Nothing was written: the file has changed in Sonarr since it was read. Run this command again.']) as string[] });
+    expect(s.qualityWrites).toHaveLength(from);
+    promise = false;
   });
 
   it('staff write only when the scan that runs has ended', async () => {

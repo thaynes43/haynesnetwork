@@ -31,6 +31,7 @@ import {
   openEpisodeFixAttempt,
   openFixWaitsFor,
   openWorkWaitsFor,
+  attemptsOnSameFile,
   qualityBeforeMark,
   patchEpisodeFixAttempt,
   readEpisodeFixRun,
@@ -491,6 +492,15 @@ describe('moving on', () => {
     expect(await find({ id: 31, path: '/tv/Some Show/S01E03.mkv', size: 1000 })).toEqual({ runId, original: own1 });
     expect(await find({ id: 30, path: '/tv/Some Show/S01E03.mkv', size: 1001 })).toBeNull();
     expect(await find({ id: 31, path: '/tv/other.mkv', size: 1000 })).toBeNull();
+  });
+
+  it('knows what other runs sent for the same file, also under another episode', async () => {
+    const { runId } = await grabbing();
+    await finishEpisodeFixRun({ ...own(runId), state: 'stopped', reason: 'x', report: null });
+    const { run } = await readEpisodeFixRun({ db: t.db, runId });
+    const found = async (o: Partial<typeof run>) => (await attemptsOnSameFile({ db: t.db, run: { ...run, id: '00000000-0000-4000-8000-000000000000', episodeIds: [999], oldFileId: 999, oldPath: '/tv/other.mkv', ...o } })).length;
+    expect([await found({}), await found({ episodeIds: run.episodeIds }), await found({ oldFileId: run.oldFileId }), await found({ oldPath: run.oldPath })]).toEqual([0, 1, 1, 1]);
+    expect(await found({ seriesId: run.seriesId + 1, oldFileId: run.oldFileId })).toBe(0);
   });
 
   it('leaves neither the change nor the audit entry when one of them fails', async () => {

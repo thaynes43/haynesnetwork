@@ -140,7 +140,7 @@ export class ProwlarrWriteClient extends ProwlarrReadClient {
 // ---------------------------------------------------------------------------
 
 /** SAB's answer to a delete: `{ status: true }`. A history delete says true for an unknown id too, a queue delete false. */
-const sabStatusSchema = z.object({ status: z.boolean().optional() }).passthrough();
+const sabStatusSchema = z.object({ status: z.boolean().optional(), error: z.string().optional() }).passthrough();
 
 /**
  * One job id of SABnzbd: `str(uuid.uuid4())` since version 5 (nzbqueue.py), `SABnzbd_nzo_...` before it, which old jobs keep.
@@ -188,8 +188,11 @@ export class SabnzbdWriteClient extends SabnzbdReadClient {
    */
   async removeJob(nzoId: string): Promise<void> {
     this.oneJob(nzoId);
-    await this.getJson({ mode: 'queue', name: 'delete', del_files: 1, value: nzoId }, sabStatusSchema);
-    await this.getJson({ mode: 'history', name: 'delete', del_files: 1, archive: 0, value: nzoId }, sabStatusSchema);
+    for (const where of [{ mode: 'queue' }, { mode: 'history', archive: 0 }]) {
+      const { error } = await this.getJson({ ...where, name: 'delete', del_files: 1, value: nzoId }, sabStatusSchema);
+      // `status: false` alone also means that this list does not know the job. A refusal says why.
+      if (error) throw new DownloadsHttpError(`${this.base}/api?mode=${where.mode}&name=delete`, undefined, `SABnzbd refused the delete: ${error}`);
+    }
   }
 }
 
