@@ -22,7 +22,7 @@ import {
   type UserWatchContribution,
   type UserWatchStat,
 } from '@hnet/domain';
-import { redactSecrets, type LidarrLookup, type RadarrLookup, type SonarrLookup, type TautulliMetadata } from '@hnet/arr';
+import { isKeepMark, redactSecrets, type ArrFile, type LidarrLookup, type RadarrLookup, type SonarrLookup, type TautulliMetadata } from '@hnet/arr';
 import {
   dominantResolution,
   guidsFromMetadata,
@@ -395,6 +395,11 @@ async function fetchArrList(
   return map;
 }
 
+/** The tier most of a show's files have. A file with a Keep Mark (DESIGN-055 D-16 decision 14) is left out: that quality is not its own. */
+export function showResolution(files: ReadonlyArray<Pick<ArrFile, 'quality'>>): Resolution | null {
+  return dominantResolution(files.filter((f) => !isKeepMark(f.quality)).map((f) => resolutionFromInt(f.quality?.quality?.resolution)));
+}
+
 /**
  * DESIGN-008 D-02 (resolution fix) — per LIVE Sonarr series, fetch `GET /episodefile?seriesId=`
  * and reduce to the DOMINANT episode-file resolution tier. Serial: cheap in-cluster (~16ms/req
@@ -412,9 +417,7 @@ async function fetchSonarrResolutions(
   for (const seriesId of seriesIds) {
     try {
       const files = await sonarr.listEpisodeFiles(seriesId);
-      const dominant = dominantResolution(
-        files.map((f) => resolutionFromInt(f.quality?.quality?.resolution)),
-      );
+      const dominant = showResolution(files);
       if (dominant !== null) out.set(seriesId, dominant);
     } catch (err) {
       logger.warn('metadata-refresh: sonarr episodefile fetch failed', {

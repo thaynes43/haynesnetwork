@@ -22,13 +22,14 @@ import {
   type EpisodeFixCall,
   type EpisodeFixEnding,
   type EpisodeFixFinalState,
+  type EpisodeFixKeepMark,
   type EpisodeFixOpenState,
   type EpisodeFixRunRow,
   type EpisodeFixState,
   type FixStatus,
   type Transaction,
 } from '@hnet/db';
-import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { getAppSetting } from './app-settings';
 import { inTransaction, resolveDb } from './db-client';
 import { InvalidFixTransitionError, NotFoundError } from './errors';
@@ -432,6 +433,11 @@ export class EpisodeFixHeldBackError extends Error {
   readonly code = 'EPISODE_FIX_HELD_BACK' as const;
 }
 
+async function assertGoesForward(tx: Transaction, run: EpisodeFixRunRow, exchanged: boolean): Promise<void> {
+  if ((await getAppSetting(tx, 'episode_fix_engine')) !== true) throw new EpisodeFixHeldBackError('the engine is off');
+  if (run.stopRequestedAt !== null && !exchanged) throw new EpisodeFixHeldBackError('a person asked the run to stop');
+}
+
 /**
  * Save what is about to be sent. The returned id names the call in `settleEpisodeFixCall`. `forward`: a call that starts
  * something (a grab, a staging import, the first exchange, the delete of the old file). It is not saved, and so not sent,
@@ -442,10 +448,7 @@ export async function beginEpisodeFixCall(input: Owned & { kind: string; intent:
   return inTransaction(input.db, async (tx) => {
     const run = await owned(tx, input);
     const attempt = await currentAttempt(tx, run.id);
-    if (input.forward) {
-      if ((await getAppSetting(tx, 'episode_fix_engine')) !== true) throw new EpisodeFixHeldBackError('the engine is off');
-      if (run.stopRequestedAt !== null && !attempt.calls.some((c) => c.kind === 'exchange')) throw new EpisodeFixHeldBackError('a person asked the run to stop');
-    }
+    if (input.forward) await assertGoesForward(tx, run, attempt.calls.some((c) => c.kind === 'exchange'));
     const id = `${input.kind}-${attempt.calls.length + 1}`;
     const call: EpisodeFixCall = { id, kind: input.kind, at: now.toISOString(), intent: input.intent };
     await tx
@@ -474,6 +477,136 @@ export async function settleEpisodeFixCall(input: Owned & { callId: string; resu
       .where(eq(episodeFixAttempts.id, attempt.id));
     await audit(tx, run, 'result', now, { attemptNo: attempt.attemptNo, call: input.callId, result: input.result });
   });
+}
+
+async function appendMarkCall(tx: Transaction, run: EpisodeFixRunRow, kind: 'mark' | 'unmark', intent: Record<string, unknown>, now: Date, set?: Omit<EpisodeFixKeepMark, 'calls'>): Promise<string> {
+  const mark = set ?? run.keepMark;
+  if (!mark) throw new InvalidFixTransitionError(`Fix run ${run.id} has no mark to take off`);
+  const calls = run.keepMark?.calls ?? [];
+  const id = `${kind}-${calls.length + 1}`;
+  const keepMark: EpisodeFixKeepMark = { ...mark, calls: [...calls, { id, kind, at: now.toISOString(), intent }] };
+  await tx.update(episodeFixRuns).set({ keepMark, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+  await audit(tx, run, 'call', now, { call: id, intent });
+  return id;
+}
+/** Is it the same file: by its size, and its id or its path? */
+const sameOldFile = (r: Pick<EpisodeFixRunRow, 'oldFileId' | 'oldPath' | 'oldSize'>, f: { id: number | null; path: string | null; size: number | null }) =>
+  r.oldSize !== null && r.oldSize === f.size && (r.oldFileId === f.id || r.oldPath === f.path);
+/** Ended runs that left their mark on this file have nothing left there: another run has taken it over, or it is off. */
+async function closeKeptMarks(tx: Transaction, run: EpisodeFixRunRow, by: 'taken_over' | 'off', now: Date): Promise<void> {
+  const rows = await tx.select().from(episodeFixRuns).where(and(eq(episodeFixRuns.seriesId, run.seriesId), isNotNull(episodeFixRuns.keepMark), isNotNull(episodeFixRuns.finishedAt)));
+  const file = { id: run.oldFileId, path: run.oldPath, size: run.oldSize };
+  for (const r of runsThatKeptTheirMark(rows).filter((x) => x.id !== run.id && sameOldFile(x, file))) {
+    await tx.update(episodeFixRuns).set({ keepMark: { ...r.keepMark!, kept: false }, updatedAt: now }).where(eq(episodeFixRuns.id, r.id));
+    await audit(tx, r, 'mark_closed', now, { by, otherRunId: run.id });
+  }
+}
+/** A call keeps its first result. */
+async function settleMarkCall(tx: Transaction, run: EpisodeFixRunRow, callId: string, result: Record<string, unknown>, now: Date): Promise<void> {
+  const mark = run.keepMark;
+  if (!mark?.calls.some((c) => c.id === callId && c.result === undefined)) return;
+  const calls = mark.calls.map((c) => (c.id === callId ? { ...c, result, resultAt: now.toISOString() } : c));
+  await tx.update(episodeFixRuns).set({ keepMark: { ...mark, calls }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+  await audit(tx, run, 'result', now, { call: callId, result });
+}
+
+/**
+ * Save a write of the Keep Mark that is about to be sent (decision 14). `set`: what the mark is from now on, saved with it, so the
+ * file's own quality is on record before anything is written over it. Setting it goes `forward`; taking it off never waits, and
+ * neither does setting it `again` on a file that lost it inside a started exchange.
+ */
+export async function beginEpisodeFixMarkCall(
+  input: Owned & { intent: Record<string, unknown> } & ({ kind: 'mark'; set: Omit<EpisodeFixKeepMark, 'calls'>; again?: boolean } | { kind: 'unmark'; set?: never; again?: never }),
+): Promise<string> {
+  return inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    if (input.kind === 'mark' && !input.again) await assertGoesForward(tx, run, false);
+    await tx.update(episodeFixRuns).set({ leaseUntil: newLease() }).where(eq(episodeFixRuns.id, run.id));
+    // From here on this run answers for the mark, also for one that an earlier run left there.
+    if (input.kind === 'mark') await closeKeptMarks(tx, run, 'taken_over', input.now ?? new Date());
+    return appendMarkCall(tx, run, input.kind, input.intent, input.now ?? new Date(), input.set);
+  });
+}
+
+/** Save what the read-back of that write found. */
+export async function settleEpisodeFixMarkCall(input: Owned & { callId: string; result: Record<string, unknown> }): Promise<void> {
+  await inTransaction(input.db, async (tx) => settleMarkCall(tx, await owned(tx, input), input.callId, input.result, input.now ?? new Date()));
+}
+
+interface StaffUnmark {
+  db?: DbClient;
+  runId: string;
+  now?: Date;
+}
+/** An ended run, locked. While one is open on the show, the marks there are the worker's alone. */
+async function endedRun(tx: Transaction, runId: string): Promise<EpisodeFixRunRow> {
+  const [run] = await tx.select().from(episodeFixRuns).where(eq(episodeFixRuns.id, runId)).for('update');
+  if (!run) throw new NotFoundError(`Fix run ${runId} not found`);
+  if (run.finishedAt === null) throw new InvalidFixTransitionError(`Fix run ${run.id} is still open`);
+  return run;
+}
+/** Staff take off a mark that an ended run left (`repair-guide.ts fix-unmark`): the same record and audit trail as the run's own calls. */
+export async function beginStaffUnmark(input: StaffUnmark & { intent: Record<string, unknown> }): Promise<string> {
+  return inTransaction(input.db, async (tx) => {
+    const run = await endedRun(tx, input.runId);
+    const [open] = await tx.select({ id: episodeFixRuns.id }).from(episodeFixRuns).where(and(eq(episodeFixRuns.seriesId, run.seriesId), isNull(episodeFixRuns.finishedAt))).limit(1);
+    if (open) throw new InvalidFixTransitionError(`Fix run ${open.id} of the same show is open`);
+    return appendMarkCall(tx, run, 'unmark', { ...input.intent, by: 'staff' }, input.now ?? new Date());
+  });
+}
+export async function settleStaffUnmark(input: StaffUnmark & { callId: string; result: Record<string, unknown> }): Promise<void> {
+  await inTransaction(input.db, async (tx) => {
+    const run = await endedRun(tx, input.runId);
+    const kept = input.result.off !== true;
+    await settleMarkCall(tx, run.keepMark ? { ...run, keepMark: { ...run.keepMark, kept } } : run, input.callId, input.result, input.now ?? new Date());
+    if (!kept) await closeKeptMarks(tx, run, 'off', input.now ?? new Date());
+  });
+}
+/** The mark an ended run left is not on its file any more, or the file is gone: nothing is written to Sonarr, and its record is closed. */
+export async function closeStaffMark(input: StaffUnmark & { found: Record<string, unknown> }): Promise<void> {
+  await inTransaction(input.db, async (tx) => {
+    const run = await endedRun(tx, input.runId);
+    const now = input.now ?? new Date();
+    await tx.update(episodeFixRuns).set({ keepMark: { ...run.keepMark!, kept: false }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'mark_closed', now, { by: 'staff', found: input.found });
+    await closeKeptMarks(tx, run, 'off', now);
+  });
+}
+/** Ended runs whose old file still has the mark, as far as this app has written down. `fix-marks` reads what Sonarr has. */
+export function runsThatKeptTheirMark(runs: readonly EpisodeFixRunRow[]): EpisodeFixRunRow[] {
+  // An image from before the mark ends a run without a word about it. A completed run has deleted the file.
+  return runs.filter((r) => r.finishedAt !== null && r.keepMark !== null && (r.keepMark.kept ?? r.state !== 'completed'));
+}
+
+/** Every run that has marked a file, the newest first. */
+export async function listMarkedEpisodeFixRuns(db?: DbClient): Promise<EpisodeFixRunRow[]> {
+  return resolveDb(db).select().from(episodeFixRuns).where(isNotNull(episodeFixRuns.keepMark)).orderBy(desc(episodeFixRuns.createdAt));
+}
+
+/**
+ * The quality this file had before a run marked it, from the newest run that did. For a mark that was left behind: an older image
+ * ends a run without taking it off, and a run can end while it has to stay.
+ */
+export async function qualityBeforeMark(input: { db?: DbClient; seriesId: number; file: { id: number; path: string; size: number } }): Promise<{ runId: string; original: Record<string, unknown> } | null> {
+  const rows = await resolveDb(input.db)
+    .select()
+    .from(episodeFixRuns)
+    .where(and(eq(episodeFixRuns.seriesId, input.seriesId), isNotNull(episodeFixRuns.keepMark), eq(episodeFixRuns.oldSize, input.file.size)))
+    .orderBy(desc(episodeFixRuns.createdAt));
+  const run = rows.find((r) => r.oldFileId === input.file.id || r.oldPath === input.file.path);
+  return run ? { runId: run.id, original: run.keepMark!.original } : null;
+}
+
+/**
+ * What every run about this file or these episodes sent for, the older ones and the newer ones. A copy that another one left behind
+ * is imported over the file just like one of this run.
+ */
+export async function attemptsOnSameFile(input: { db?: DbClient; run: EpisodeFixRunRow }): Promise<EpisodeFixAttemptRow[]> {
+  const { run } = input;
+  const db = resolveDb(input.db);
+  const runs = await db.select().from(episodeFixRuns).where(eq(episodeFixRuns.seriesId, run.seriesId));
+  const about = runs.filter((r) => r.id === run.id || r.episodeIds.some((id) => run.episodeIds.includes(id)) || (run.oldFileId !== null && r.oldFileId === run.oldFileId) || (run.oldPath !== null && r.oldPath === run.oldPath));
+  return db.select().from(episodeFixAttempts).where(inArray(episodeFixAttempts.runId, about.map((r) => r.id)));
 }
 
 /** This release is done with; the run chooses again. Only the final `used` leaves the run where it is (see finish). */
@@ -590,6 +723,8 @@ export async function finishEpisodeFixRun(
     reason: string;
     /** What staff should read about this run, when they should read about it. */
     report: EpisodeFixReport | null;
+    /** The old file keeps its Keep Mark (decision 14). */
+    markKept?: boolean;
     adminEmail?: string;
   },
 ): Promise<{ ticketId: string | null }> {
@@ -610,7 +745,7 @@ export async function finishEpisodeFixRun(
       .where(and(eq(episodeFixAttempts.runId, run.id), isNull(episodeFixAttempts.outcome)));
     await tx
       .update(episodeFixRuns)
-      .set({ state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseUntil: null })
+      .set({ ...(run.keepMark ? { keepMark: { ...run.keepMark, kept: input.markKept === true } } : {}), state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseUntil: null })
       .where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'ended', now, { from: run.state, to: input.state, reason: input.reason, ticketId });
     if ((OPEN_FIX_STATUSES as readonly string[]).includes(fix.status)) {
@@ -653,6 +788,13 @@ export const fixGrabError = (a: Pick<Tried, 'checks'>) => (a.checks.grabError as
  */
 export const fixReleaseRefused = (a: Tried) =>
   !a.grabbed && a.outcome === 'failed' && !fixReleaseForgotten(a) && (grabSays(a, (r) => r.ok === false && typeof r.error === 'string') || fixGrabError(a)?.client === false);
+/**
+ * The worker died with the grab: it wrote down that it would send it, and nothing after that. Then nothing showed a download, so
+ * nobody knows of anything against the release. Not so when the worker was there and Sonarr gave it no answer (`noAnswer`).
+ */
+export const fixGrabUnseen = (a: Tried) => !a.grabbed && a.outcome === 'failed' && fixGrabError(a) === null && a.checks.noAnswer !== true && grabSays(a, (r) => r.found === false);
+/** So often one run asks for the same release when its worker dies with the grab. Each time costs 10 minutes of looking. */
+export const FIX_UNSEEN_GRABS = 2;
 /** Its download was taken out only because Sonarr did not answer. Nothing is known against it, and nobody has it in full. */
 const unanswered = (a: Tried) => grabSays(a, (r) => r.unanswered === true);
 /** Does it count as a copy that was downloaded? Not when the client refused it as a duplicate. */
@@ -661,7 +803,8 @@ export const fixCopyTried = (a: Tried) => a.grabbed && !unanswered(a) && a.check
 /**
  * Every release tried for these episodes in the last 30 days, by any run, the asking one (`runId`) included. Not one that may
  * be tried again: its download was taken out only because Sonarr did not answer, or Sonarr had forgotten it. One that was
- * refused stays out for the run that asked for it, and no longer: the next press may find the indexer working.
+ * refused stays out for the run that asked for it, and no longer: the next press may find the indexer working. One whose grab died
+ * with the worker stays out for that run from the second time on.
  */
 export async function recentEpisodeFixAttempts(input: { db?: DbClient; seriesId: number; episodeIds: readonly number[]; runId?: string; now?: Date }): Promise<{ titles: string[]; guids: string[]; downloads: number }> {
   const since = new Date((input.now ?? new Date()).getTime() - EPISODE_FIX_BOUND_WINDOW_MS);
@@ -684,7 +827,10 @@ export async function recentEpisodeFixAttempts(input: { db?: DbClient; seriesId:
         gte(episodeFixAttempts.createdAt, since),
       ),
     );
-  const rows = found.filter((r) => !unanswered(r) && !fixReleaseForgotten(r) && (r.runId === input.runId || !fixReleaseRefused(r)));
+  const mine = (r: (typeof found)[number]) => r.runId === input.runId;
+  const unseen = found.filter((r) => mine(r) && fixGrabUnseen(r));
+  const maySendAgain = (r: (typeof found)[number]) => fixGrabUnseen(r) && (!mine(r) || unseen.filter((u) => u.title === r.title).length < FIX_UNSEEN_GRABS);
+  const rows = found.filter((r) => !unanswered(r) && !fixReleaseForgotten(r) && !maySendAgain(r) && (mine(r) || !fixReleaseRefused(r)));
   // A stuck download that was cleared out of the way counts as tried too.
   const cleared = found.flatMap((r) => r.calls.filter((c) => c.kind === 'clear_queue' && typeof c.intent.title === 'string').map((c) => c.intent.title as string));
   return { titles: [...rows.map((r) => r.title), ...cleared], guids: rows.map((r) => r.guid), downloads: rows.filter(fixCopyTried).length };

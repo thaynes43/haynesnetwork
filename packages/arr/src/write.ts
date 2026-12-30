@@ -3,7 +3,8 @@
 // search) and Restore (add-item / create-tag), plus the later ruled additions (the ADR-083 queue janitor; the
 // ADR-093 Release Block profile and Seerr watchlist enrollment; the ADR-094 janitor release block on Lidarr; the ADR-097
 // title exclusion on Radarr and Sonarr; the ADR-109 ManualImport of the Import Check, DESIGN-055 D-07, the Episode
-// Re-map's ManualImport of library files and RenameFiles, D-04, and the Release Pick's interactive-search grab, D-06).
+// Re-map's ManualImport of library files and RenameFiles, D-04, and the Release Pick's interactive-search grab, D-06; the
+// ADR-130 Keep Mark, D-16 decision 14).
 // This
 // entrypoint may be imported ONLY by
 // packages/domain — enforced by the D-12 guard test. Exercised exclusively via fetch stubs in tests.
@@ -27,7 +28,7 @@ import {
   type SeerrUserWatchlistSync,
 } from './schemas/release-block';
 import { commandResponseSchema, tagSchema, type ArrCommandResponse, type ArrTag } from './schemas/common';
-import { sonarrManualImportCandidateSchema, type ManualImportMode, type RadarrManualImportFile, type SonarrManualImportFile, type SonarrManualImportCandidate } from './schemas/manual-import';
+import { sonarrManualImportCandidateSchema, type ManualImportMode, type RadarrManualImportFile, type ManualImportQuality, type SonarrManualImportFile, type SonarrManualImportCandidate } from './schemas/manual-import';
 import type { ArrReleaseGrab, RadarrReleaseOverrideGrab, SonarrReleaseOverrideGrab } from './schemas/release';
 import { sonarrSeriesSchema, type SonarrSeries } from './schemas/sonarr';
 import { radarrMovieSchema, type RadarrMovie } from './schemas/radarr';
@@ -212,6 +213,16 @@ export class SonarrWriteClient extends ReleaseProfileWriteClient {
   /** `DELETE /episodefile/{id}` — Fix fallback path (AC-08). */
   deleteEpisodeFile(episodeFileId: number): Promise<void> {
     return this.http.requestVoid('DELETE', `episodefile/${episodeFileId}`);
+  }
+
+  /**
+   * ADR-130 / DESIGN-055 D-16 decision 14 — `PUT /episodefile/bulk [{id, quality}]`: set the quality Sonarr has written down for
+   * one file. Sonarr 4.0.20.3012 changes only the fields that are given, touches no file and sends no event. Hard rule 4: the Keep
+   * Mark of a Fix Run, and the file's own quality back. The answer proves nothing, because a scan that read the record
+   * before can write the old quality back: read the file once the show is quiet.
+   */
+  setEpisodeFileQuality(episodeFileId: number, quality: ManualImportQuality): Promise<void> {
+    return this.http.requestVoid('PUT', 'episodefile/bulk', { body: [{ id: episodeFileId, quality }] });
   }
 
   /** `POST /command {name: 'EpisodeSearch', episodeIds}` (D-03 payload keys). */

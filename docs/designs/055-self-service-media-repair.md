@@ -4,7 +4,7 @@
   approved in PLAN-077's order, one phase per release, each verified live before the next)
 - **Implementation amendment, 2026-10-14:** driving-agent design review authorized P4 decision 40 implementation
   at 09:36Z. This is not a new owner ADR ruling or approval for live execution. Accepted ADRs stay unchanged.
-- **Last updated:** 2026-12-29 (OP1562, D-16: decision 14, the Keep Mark, proposed to close the gap while no pass runs, and its core tried by hand on the disposable Sonarr; Q-15 and Q-16 as one question each). Before that 2026-12-29 (OP1562, D-16: the proof with a real SABnzbd 5.2.0; a download that Sonarr recorded as failed is over at once; the app's own removal leaves no job in SABnzbd's archive). Before that 2026-12-29 (OP1562, D-16: the job ids of SABnzbd 5, and what the proof's stand-in for SABnzbd did not show). Before that 2026-12-29 (OP1562, D-09 and D-16: a season Fix and a search of a season, show or collection leave out the episodes an open Fix Run holds). Before that 2026-12-29 (OP1572, D-07: a download goes to staff while any open Fix waits for another episode that a removal or an import would touch, and an import counts only its own file, and a Fix is not waited for on a download it marked failed itself; D-08 and D-09: a Fix leaves a download alone while another episode's copy in it is still coming, searches for the missing episodes too when their copy in it is stuck, and gives the queued download as the reason when it is the reason). Before that 2026-12-29 (OP1571, D-02: a Repair Request and a Fix take the same title lock, and a season Fix does not hold up a repair of an episode it left out; D-07: a download that also holds an episode such a Fix still acts on goes to staff). Before that 2026-12-29 (OP1563, D-09 and D-15: a pack held for a copy says whether that copy is on its way or stopped, and Force Search on a season or a show leaves out the episodes with a copy, but searches the ones an open season Fix is for). Before that 2026-12-29 (OP1563, D-09 and D-15: a season Fix leaves out an episode whose new copy was already found, and file Fixes that overlap are refused). Before that 2026-12-29 (D-16 proposed: one-press Fix for one episode, ADR-130, OP1562). Before that 2026-12-29 (OP1559, the small dead ends: D-02, D-06, D-07, D-09 and D-15). Before that 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
+- **Last updated:** 2026-12-30 (OP1562, D-16: decision 14, the Keep Mark, built; what differs from the proposal, and its proof on the rig). Before that 2026-12-29 (OP1562, D-16: decision 14, the Keep Mark, proposed to close the gap while no pass runs, and its core tried by hand on the disposable Sonarr; Q-15 and Q-16 as one question each). Before that 2026-12-29 (OP1562, D-16: the proof with a real SABnzbd 5.2.0; a download that Sonarr recorded as failed is over at once; the app's own removal leaves no job in SABnzbd's archive). Before that 2026-12-29 (OP1562, D-16: the job ids of SABnzbd 5, and what the proof's stand-in for SABnzbd did not show). Before that 2026-12-29 (OP1562, D-09 and D-16: a season Fix and a search of a season, show or collection leave out the episodes an open Fix Run holds). Before that 2026-12-29 (OP1572, D-07: a download goes to staff while any open Fix waits for another episode that a removal or an import would touch, and an import counts only its own file, and a Fix is not waited for on a download it marked failed itself; D-08 and D-09: a Fix leaves a download alone while another episode's copy in it is still coming, searches for the missing episodes too when their copy in it is stuck, and gives the queued download as the reason when it is the reason). Before that 2026-12-29 (OP1571, D-02: a Repair Request and a Fix take the same title lock, and a season Fix does not hold up a repair of an episode it left out; D-07: a download that also holds an episode such a Fix still acts on goes to staff). Before that 2026-12-29 (OP1563, D-09 and D-15: a pack held for a copy says whether that copy is on its way or stopped, and Force Search on a season or a show leaves out the episodes with a copy, but searches the ones an open season Fix is for). Before that 2026-12-29 (OP1563, D-09 and D-15: a season Fix leaves out an episode whose new copy was already found, and file Fixes that overlap are refused). Before that 2026-12-29 (D-16 proposed: one-press Fix for one episode, ADR-130, OP1562). Before that 2026-12-29 (OP1559, the small dead ends: D-02, D-06, D-07, D-09 and D-15). Before that 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
   missing, is a pick for all of them). Before that 2026-10-13 (P4 decision 25, issue #928: the staff Second-Copy Fix). Before that 2026-10-13 (P5 decision 15: another movie's release is refused; P5 decisions 1-14 after D-06: the Release Pick as built, the season list narrowed to the episode, Q-07's override half resolved, the Release List, the open check per episode, the follow-through). Before that 2026-10-13 (P4 decisions 18 to 24, the owner's ruling on Q-11: staff's Season Re-map puts every file of a season where its own name says, passing cycles through a parking episode, after a Plex check, a watch-state check and an evidence spot-check). Before that 2026-10-13 (Q-10 ruled A, ADR-113: the Mislabel Block's mislabelled-name terms, D-05 "Q-10 ruling decisions"). Before that 2026-10-13 (P4 decisions after D-05: the Episode Re-map as built, no discard, the Title Check and the Mislabel Block as built; decisions 15 to 17: a flag the person cannot act on goes to staff, a library's own names are no evidence, staff run the re-map from the cluster). Before that 2026-10-12 (P3 decisions after D-11: the Seerr Issue mirror, the title page reports, the `/r/seerr/<id>` link, the admin list and Activity's Import Check row; P2 decisions in D-02, D-05 and D-07; P1 decisions in D-08 and D-09; D-12 and Q-04 and Q-09 amended: the readiness gate is the owner's judgment, ADR-112)
 - **Satisfies:** PRD-001 R-262..R-271, US-18, US-19, AC-40..AC-45; governed by ADR-109 (repair in place), ADR-110
   (episode-title evidence; amended by ADR-113, mislabelled-name terms), ADR-111 (Seerr issue bridge and readiness gate). Extends DESIGN-005 (Fix D-15, Force Search
@@ -2067,9 +2067,9 @@ needs a second key. The choice is made apart from the address it is compared wit
 
 *The grab itself* gets 30 seconds. Sonarr fetches the release from the indexer before it answers, and goes on with that when
 nobody waits any more. Then the download is looked for, in the same pass until 2 minutes after the grab was sent, so one that
-Sonarr passes on late is still found and held. It is never sent twice. With the 2 minutes that Sonarr's client gives a grab
+Sonarr passes on late is still found and held. It is not sent again meanwhile. With the 2 minutes that Sonarr's client gives a grab
 elsewhere, a small download could be fetched and unpacked before anybody looked for it. A refusal that comes after the 30
-seconds is not heard: the next release then follows after the 10 minutes in which nothing showed the grab.
+seconds is not heard: the run goes on after the 10 minutes in which nothing showed the grab (**A refused grab** below).
 
 *After the grab* Sonarr's record has to name that client, and that client has to list the job within 20 seconds. Otherwise
 nothing we can watch holds the download, and it is taken back.
@@ -2184,7 +2184,12 @@ What a run does then:
   It keeps what a search found in memory for 30 minutes, and not beyond a restart (`ReleaseController`). The indexer was not
   asked then. The run searches again at once and may take the same release. That is one of the 8, and neither counts as a refusal
   nor ends a row of them. Its other 404s are refusals;
-- a grab without an answer keeps its rule: looked for, and never taken after 10 minutes. It ends a row of refusals.
+- a grab without an answer keeps its rule: looked for, and never taken after 10 minutes. It ends a row of refusals;
+- **the worker died with the grab**: it had written down that it would send it, and nothing after that, and nothing shows it for 10
+  minutes. Then nothing is known against the release, so the run asks for it once more, and leaves it out after the second time. A
+  later press may take it at once (2026-12-30, from rig case R8; before, it was out for 30 days). Each time is one of the 8. When the
+  first download shows up after all beside the second, the run takes the second back, leaves the first to staff, and ends `not_fixed`.
+  The old file stays, with its mark on.
 
 When Sonarr imports our own download onto the episode before it could be removed, the run ends as `superseded`, and its reason
 and report say that it was this Fix's own download, with its id. They never call it a change by someone else.
@@ -2209,11 +2214,11 @@ show. So the engine asks Sonarr what is in the folder right before every scan. M
 A scan that takes longer than a pass stays open, and the next pass picks it up.
 That pass knows the scan by Sonarr's end time against the worker's clock; when the two differ, the worst is one more scan.
 
-**14. The Keep Mark (Proposed, not built).** Before the grab, the app sets the quality of E's file in Sonarr to the best entry of
+**14. The Keep Mark (Proposed; built 2026-12-30, with the engine off).** Before the grab, the app sets the quality of E's file in Sonarr to the best entry of
 that show's quality profile. Sonarr then refuses every automatic import onto E by itself, also of a download that nothing holds,
 for as long as nobody looks. The mark comes off only when the run's download is proved gone. The run takes no release with "remux" in
-its name. Comparison, steps, limits and proof:
-"The gap while nobody looks".
+its name, and none that Sonarr reads as that best entry. Comparison, steps, limits and proof:
+"The gap while nobody looks". What the build does otherwise: "As built", there.
 
 #### Measured live, 2026-12-29
 
@@ -2359,7 +2364,8 @@ moves it there instead of deleting it. Until then such a run ends with staff bef
 
 The list is D-09's: Sonarr's own decisions with the current file ignored (P1 decision 2). A release is dropped when it is:
 
-- the current release, or the same group and quality as it (D-09 decision 4);
+- the current release, or the same group and quality as it (D-09 decision 4). That includes that group's own repack, which could be the very
+  correction the episode needs. Left as it is, because it costs a repair and no file;
 - already tried for this episode in 30 days, by normalized name or guid. One that Sonarr or the indexer refused only for the rest
   of that run (decision 11);
 - a season pack, or a release that covers other episodes;
@@ -2645,7 +2651,7 @@ the old file is gone.
 #### The gap while nobody looks: comparison and proposal
 
 **Proposed, 2026-12-29. Read in the sources of Sonarr 4.0.20.3012 and SABnzbd 5.2.0. The core of B was also run by hand ("Tried by
-hand", below). The coordinator takes B, with D beside it. Nothing here is built.**
+hand", below). The coordinator takes B, with D beside it. B was built on 2026-12-30 ("As built", below).**
 
 The test for each candidate: the app is dead for hours from any moment on, and Sonarr and SABnzbd restart at will. Are the old
 file's bytes still there, without anybody acting?
@@ -2713,7 +2719,9 @@ is 500. Renaming episodes is on. So the mark is Bluray-2160p Remux, and the exce
   event. Sonarr's own queue shows the job as blocked.
 
 **The steps.** The old file is marked from before the grab until it is deleted, or is on E with our download gone. The only state
-without the mark is a half done exchange, where the old file has no record. Our download has been used up by then.
+without the mark is a half done exchange: the old file has no record then, and a scan puts it back on E with the quality of its name. Our
+own download has been used up by then, but **a retried copy of it can be in the queue**, and Sonarr would import that one. So the run marks
+the file again as soon as it sees it back on E, before it decides anything else.
 
 | # | Saved first | Write | Read back | If the app dies right after |
 |---|---|---|---|---|
@@ -2721,7 +2729,7 @@ without the mark is a half done exchange, where the old file has no record. Our 
 | 2. Mark | File id, path, size, original quality, the mark | Waits until no scan, refresh, rename or import of the show is queued or running. Then the quality of that one file id | Same id, path and size, and exactly the mark | E is marked or not, and there is no download. The next pass reads it, and marks again only when the original quality is still there |
 | 3. Grab on P | As today | Only when reads right before it show the mark on E, the same last entry and the same propers setting | As today (decision 3). **After a 409 the run keeps looking for 20 seconds**, where one look was enough before: a job that shows up later would come after the mark is off | **Recorded:** held as today. **Not recorded:** Sonarr blocks it in every round. The next pass takes it out (decision 11) |
 | 4. Stage, check | As today | As today. A copy that fails is removed, and step 3 follows with the next one. The mark stays on | As today | As today. E keeps the marked file |
-| 5. Exchange | As today, with both qualities | As today | As today, and the mark on the old file | Before or after it, the old file is marked, on E or on P. Between its two entries the file is on disk without a record, and a scan can put it back on E with the quality of its name. That is today's failure row. No bytes are lost, and step 2 marks it again before another grab. An undo sends the mark too |
+| 5. Exchange | As today, with both qualities | As today | As today, and the mark on the old file | Before or after it, the old file is marked, on E or on P. Between its two entries the file is on disk without a record, and a scan can put it back on E under a new id, with the quality of its name. **The next step of the run marks it again before any decision**, also after a stop or with the switch off, and reads that back. Then it goes on: the exchange once more, or, when another copy is in the queue, the end by step 7, which counts that copy, so the mark stays and staff hear of it. **Between the scan and that step the file has no mark, and Sonarr needs no help for the scan:** see "What stays open". An undo sends the mark too |
 | 6. Delete the old file | As today | As today | As today | As today. Nothing is left to unmark |
 | 7. Any other end | The original quality | First the download is proved gone and Sonarr's rounds are waited for (decisions 3 and 11). Then the quality goes back, on the file with the saved id, or after an undo with the saved path and size, and only when it still has exactly the mark. It waits for a quiet show first, as in step 2 | The original quality. Then once more after the show is quiet again: a scan that read the record before can write the mark back | Read again. Sending it twice is harmless |
 
@@ -2736,13 +2744,71 @@ without the mark is a half done exchange, where the old file has no record. Our 
   subtitle search for E can score wrongly. It costs nothing else.
 - The writer is `episode-fix-run.ts` through `@hnet/arr/write`. Hard rule 4 and ADR-130 name the write in the PR that builds it.
 
+**As built, 2026-12-30.** The steps above hold, with these differences:
+
+- **Step 2 happens at the end of "choose"**, once a release was found, so a run that finds nothing writes nothing. "Grab" then reads the
+  profile, the propers setting and the file once more right before it sends. When the mark had to be written there, everything is read again first.
+- **When the last entry of the profile changes, the new mark is written over the old one.** It does not come off in between. When it
+  becomes a group, the run ends and downloads nothing.
+- **Also refused: a release that Sonarr itself reads as the last entry**, whatever its name says. Only while there is a file to protect.
+  When a run finds nothing else, its reason says how many it left out for this. `fix-plan --search` names them.
+- **The writes belong to the run, not to a release:** `episode_fix_runs.keep_mark` (migration 0120) has the file's own quality, every mark
+  written, and the intent and result of each write. A write counts only when the show is quiet afterwards and the read shows it.
+- **A download with the name of a release the run sent for, which nothing proves to be its own** (a retry has a new id), is left alone, as
+  before. If it is there when the run ends, the mark stays. The report names the ids and the command.
+- **One rule for taking a mark off, for the engine and for `fix-unmark`** (`beforeUnmark`, after the review of 2026-12-30). It asks for the
+  downloads of every run about this file or episode, not only of its own: a second run that takes the mark over and ends before its grab
+  used to take it off while the first one's copy was there. The order: the downloads; when none is left, the end of the round of Sonarr's
+  that is running; a quiet show; the file; and the downloads once more, right before the write. When Sonarr or the download client does
+  not answer, the mark stays: the run stays open and says so in its report an hour after its deadline, and the staff command writes nothing.
+- **At a takeover the later run answers for the mark.** The earlier run is closed for it (`kept: false`, with an audit entry), so
+  `fix-open` names one run. The later one also knows the mark it found, in case the profile has changed since. When staff take a mark off,
+  it is closed for every ended run about that file.
+- **A mark that an earlier run left** is recognised by the next run, which takes the file's own quality from that run's record. Without such
+  a record it downloads nothing. `fix-plan` compares group and quality with that own quality too.
+- **When somebody has changed the old file during the run** (another size), the mark still comes off. The report says that the quality in
+  Sonarr is the old file's and that nobody has read it from this one.
+- **Staff:** `fix-open` and `fix-show` print the mark, also of ended runs that left one. `fix-marks` reads every show once and lists each
+  marked file with its run. `fix-unmark --run <id>` says what it would write, and writes it with `--apply`. It refuses while the run or
+  another Fix of the show is open, and while a download of any run about that file is left. With `--file` it takes only a file that has the
+  mark, or the size of the run's old file. It is saved and audited like the run's own writes.
+- **A failed delete at SABnzbd** (an error answer, or no connection) is asked again within the same pass, like one that SABnzbd ignored. It
+  used to end the pass as an error of the app.
+- **The nightly metadata refresh leaves a marked file out** of a show's resolution.
+- **Off, with no open run, nothing is read or written that was not before.**
+
+**A Remux that shows only inside the download, before the import.** Not built. Read in the sources and seen on the rig:
+
+- SABnzbd's file list names only the posted files, so archive volumes, and only while the job is in its queue. It shows the video's
+  name when that was posted without an archive. It never shows an MKV title.
+- SABnzbd's history names the video itself when a finished job holds only that one file. The engine reads that list already.
+- Sonarr's manual-import list for the finished job, and its record of the staged copy on P, show the quality it reads from name, title and picture.
+
+So nothing sees it for certain before the job is finished. The last two are cheap, but they need a pass between that moment and Sonarr's next
+round, about a minute. They help when a pass is at work, and not when nobody looks, which is what the mark is for.
+
 **What stays open with the mark:**
 
 - a person who imports by hand in Sonarr, or changes or deletes the file: no check runs for that;
 - a file that reads as the last entry of the profile though its release name does not say so (the exception above);
 - E is removed or renumbered at TVDB while marked, or its file or folder is away during a scan;
-- the moments between a read and a write around the exchange, and a scan inside it, as in the table above;
-- a job that somebody retries after the run has ended;
+- the moments between a read and a write around the exchange;
+- **Sonarr dies between the two entries of the exchange, a retried copy is finished, and no step of the run follows before Sonarr's second
+  round.** In the first round Sonarr takes the copy for the episode, removes the new file there, and fails because the old file is at the
+  target path. It then scans the show by itself and puts the old file back without the mark. In the second round it imports the copy
+  over it. The rig lost the old file this way (keep-013). A step that runs between those two rounds marks the file, and it is kept
+  (keep-012). When it is lost, the run ends as `needs_staff`, and its report says "Nothing was deleted", which is true of the run and not
+  of Sonarr. **An open gap.** The next change closes it by sending the old
+  file to P first: by Sonarr's source its record then moves with the mark, and a scan or a round takes neither;
+- **`fix-unmark` can reach another run's file:** when the named run's own file is gone, it takes any file of the show with the same mark, and
+  all marks of a profile are equal. The next change refuses that. Until then OPS-020 says what to compare;
+- a job that somebody retries after the mark is off;
+- **a change of the show's quality profile while a download is out** (by hand, or by recyclarr's daily sync). When an entry comes to stand
+  above the mark's, Sonarr takes a file of that entry over the marked one. The run sees a new profile only before its next grab;
+- **a write that Sonarr carries out after the app has given up on it.** The run read the file before that and may have ended, so the
+  mark is there and no run says so. Nothing is lost by it. `fix-marks` finds it, and `fix-unmark` takes it off. **The same with a write that
+  takes a mark off:** it can come so late that a later run has marked the file again, and then that run's mark is gone. That run reads the
+  mark once more right before its grab, so only a write that comes after that read does harm;
 - a copy that passes every check and is wrong. Only the recycle bin helps there.
 
 **A stronger form, for later, and the owner's choice:** put a quality that nobody gets, such as Raw-HD, in the last place of the profile,
@@ -2771,7 +2837,7 @@ of each case came by Sonarr's timer, and some of the later ones were asked for b
 | 5: release and file name say WEB-DL 1080p, the picture is 2160p, no title | **Kept:** it reads as WEBDL-2160p |
 | 6: the job removed, then the mark off | Every field of the record as before: quality, version 1, real 0, formats, score 30. Kept over 3 more rounds and a scan |
 
-Not tried here: a recorded job retried, RSS, a job being unpacked, the exchange, and anything of the engine. Those stay in the list below.
+Not tried in those hand runs: a recorded job retried, RSS, a job being unpacked, the exchange, and anything of the engine. Those stay in the list below.
 
 **Proof on the disposable Sonarr and SABnzbd.** Generated video only. Every case passes when E's old file is there with its exact path
 and size, and nothing of ours is left behind at the end. It fails on any other end.
@@ -2797,6 +2863,73 @@ and size, and nothing of ours is left behind at the end. It fails on any other e
 | R17 | E is renumbered, and E is removed, while marked and with an unrecorded job | The old bytes are on the disk. The run ends for staff |
 | R18 | A rename while marked, then the record is lost and made again | The report names the false name. After the staff command and a rename the first name and quality are back |
 | R19 | A grab answers 409, and its job shows up in the client 1, 10 and 19 seconds later | The job is found and removed before the mark comes off |
+
+**Results on the rig, with the engine itself** (2026-12-30, commit `8c20e891`, runs keep-005, keep-006 and full-keep-01). Every case ran to
+its end on that commit. R12 was not asked for: no recycle bin is used.
+
+| Case | Result |
+|---|---|
+| R1 | **Kept.** 10 rounds, all by Sonarr's own timer, in 9.1 minutes with no pass, both programs restarted twice. `importBlocked`, "Not an upgrade". The next pass took the job out, and then the mark. Every field of the record as before |
+| R2 | **Kept**, all nine: 2160p WEB-DL, a PROPER of another group, and a higher score, each with every propers setting. A repack by the current file's own group never gets this far, because the run takes nothing of the same group and quality |
+| R3 | Do Not Prefer and a higher score: **lost, as expected**. The run ends `superseded`, says so, and deletes nothing. The other two settings: **kept** |
+| R4 | **Kept.** SABnzbd's own Retry finished the job under a new id. The run left it alone, ended with the mark on, and `fix-open` and `fix-marks` listed it. `fix-unmark` refused while that job was there, and worked once it was gone |
+| R5 | A search and an RSS round grabbed nothing. A 2160p Remux of a higher score was grabbed, **as expected**. The control without a mark grabbed a normal release |
+| R6 | **Kept**, over 4 rounds during the unpacking and 10 after it |
+| R7 | The mark was on at every grab, and the first record was back at the end |
+| R8 | **Before and after each write the next pass ended the run.** The grab: 10.5 minutes when the worker died before it, 0.3 minutes when it died after it. A worker that died before the grab ended the run without a repair until `8c20e891` |
+| R9 | The run did not end, and the mark stayed, while SABnzbd did not answer or the job was still there |
+| R10 | The janitor of the previous image imported nothing, with everything enforced and either kind of download |
+| R11 | **Right in all four:** the exchange, Sonarr killed inside it, a two-episode file, and the way back. The way back was sent by hand (OPS-020 section 4). The engine's own undo is covered by unit tests only |
+| R13 | The engine took no release that says "remux", and its reason and `fix-plan` say so. By hand, all three were **lost, as expected** |
+| R14 | A new last entry and a new propers setting: the mark was written again before the grab. A group: nothing was downloaded |
+| R15 | The scan wrote the mark back once. The run saw that and took it off again |
+| R16 | The older image left the mark, `fix-marks` and `fix-open` listed it, and `fix-unmark` took it off. When the older image completed the run, no mark was left |
+| R17 | The old bytes stayed on the disk. TVDB cannot be changed on the rig, so the episode's row in Sonarr's database was changed instead |
+| R18 | The report names the false name and what to do. After `fix-unmark` and a rename the first name and quality were back |
+| R19 | 1, 10 and 19 seconds: found and taken out before the mark came off |
+| Before the mark: `due_0`, `unrecorded_removed`, `replace`, `failed_next` | **All right with the new order of steps.** In `due_0` and `unrecorded_removed` the app took out a job that Sonarr had not written down, and the next release replaced the file |
+
+*Left behind.* When a finished download is taken out through Sonarr before one of Sonarr's rounds has seen it as finished, its folder stays on the
+download disk and the report does not name it (R8 at the last write, R15). The same can hold for the folder of a failed job (R4). This was so before the
+mark. It costs space, and no file is in danger.
+
+*The rig's own waits.* In 4 of the 50 cases of keep-005 the case gave up while SABnzbd had no answer yet from the rig's news server. SABnzbd
+starts such a connection again after its own 120 seconds, and the job is then done at 121. Without that a job took 1 to 4 seconds, but for the one whose unpacking was held.
+Those 4 cases, and the 3 with a repack of the file's own group, ran again in keep-006 and passed.
+
+**Two runs on one file, and a crash inside the exchange** (2026-12-30, commit `0b4195f4`, runs keep-012 and keep-013; the cases with two runs also at
+`c1a4f669`, keep-007 to keep-011). The review of the build found that a second run could take
+the mark off while the first one's copy was there. In each case below, a person presses Retry in SABnzbd on the first run's failed job, so a
+finished copy is there under an id that no run knows. The first run ends with the mark on.
+
+| Case | Result |
+|---|---|
+| C2: the second run takes the mark over and ends by itself before its own grab, because Sonarr cannot remove that copy | **Kept**, over 6 rounds. The mark stays, the report names the copy, and `fix-unmark` refuses for either run. It works once the copy is gone |
+| C2, control: the first run by this engine, the second one by the engine as it was reviewed (`ce2bfc36`) | **Lost.** The second run took the mark off, and the next round imported the copy |
+| C3: the second run has such a copy of its own, and staff name the first run | **Refused** for either run. Once the copy is gone it works by the first run's id as well, and `fix-open` lists neither |
+| C4: a round of Sonarr has read the job, the job is removed, and staff take the mark off before Sonarr imports | The command waited for that round. Sonarr then refused the import, "Not an upgrade", and the command saw the job in its queue and refused. Asked again after the next round, it wrote |
+| C4: a new copy arrives while the command waits for a scan | **Refused**, right before the write |
+| D6: Sonarr is killed between the two entries of the exchange, and a copy of the release is finished when it is back. A pass runs after Sonarr's first round | **Kept.** The run marks the old file again under its new id, ends `not_fixed`, and names the copy. Six rounds later the file is there with the mark. `fix-unmark` refuses until the copy is gone |
+| D6, control: the engine as it was reviewed (`ce2bfc36`) does that pass. This part of it is the same at `c1a4f669` | **Lost** |
+| D6, and no pass runs (`D6 nobody looks`) | **Lost** in Sonarr's second round. An open gap (see "What stays open") |
+
+keep-012 has 114 checks that hold and one case that broke off, C4 with the round, because the rig's download did not finish in 40 seconds. That case
+ran to its end in keep-013. `D6 nobody looks` is the one check there that does not hold.
+
+At `0b4195f4` these passed as well: the exchange with the worker killed before and after it (R8), R11 (Sonarr killed inside, the way back by hand, a file with two
+episodes), R15, a job that finishes at once, and a whole replacement.
+
+*How the control loads the older engine.* `old-ce2bfc36` in the rig is that commit's source, and its `@hnet/domain` resolves inside that
+folder. The engine file there has the hash that git has for the commit. The first control, in keep-010, kept the file and proves nothing:
+it loaded the reviewer's worktree, which had moved to the new engine in the meantime. The results of keep-010 and keep-011 name only the
+commit under test, for the control too. From keep-012 on they have the folder, the commit and the hash for each part.
+
+*Why the second run did not end in keep-007 to keep-009.* In 007 Sonarr refused the second run's release, because it was no better than the
+copy in its queue, so that run ended before it took the mark over. In 008 the rig gave up on a pass after 600 seconds. In 009 its passes of
+one minute all fell inside the 10 minutes that the engine waits between two tries. In 010 the rig set the time of the refused removal back.
+So the engine is not stuck there, but it is slow: a removal that is refused every time is repeated for up to 30 minutes, three times, with
+10 minutes between, so such a run can stay in "grabbing" for about 1 hour 50 minutes. It then ends by itself with the mark on. OPS-020 says
+what staff see meanwhile.
 
 **The hold on real downloads touches none of these.** It touches only the live supervised runs.
 
@@ -3030,8 +3163,8 @@ were local, so the two file servers are still for step 2's live run. A real SABn
 | A8 | Ghosts' search took none of 99 releases because none counted as an upgrade. Read live on 2026-12-29: none of its four season 6 files (WEBDL-2160p, score 1775) meets the quality cutoff, so the cutoff was not the reason. The 99 rejection texts were not read | Open. The Checked Swap does not depend on it |
 | A9 | Which Sonarr connections are on, and which of them message people | `fix-census` lists them. Notifications, point 5 |
 | A10 | A Retry in SABnzbd gives the job a new id | Yes: `retry_job` in 5.2.0 adds the job's folder again as a new job and removes the old one from the history |
-| A11 | Decision 14: Sonarr refuses every automatic import onto a marked file, over restarts and for hours | **Holds** for an unrecorded and a recorded grab over restarts and 6 to 9 rounds, with the exception. The other ways are read, not run: R4 to R6 |
-| A12 | Decision 14: nothing takes the mark off by itself while the file is there | **Holds** for a rescan and a rename. Read, not run, for a scan that writes media info (R7, R15) and for an episode that is no longer linked (R17) |
+| A11 | Decision 14: Sonarr refuses every automatic import onto a marked file, over restarts and for hours | **Holds** for an unrecorded and a recorded grab over restarts and up to 10 rounds in 9 minutes, with the exception. Also for a retry, RSS, a search and a job that is being unpacked (R4 to R6). Hours were not tried |
+| A12 | Decision 14: nothing takes the mark off by itself while the file is there | **Holds** for a rescan and a rename. A scan that reads media info only writes back what it read before (R7, R15). When the episode is gone or renumbered, the bytes stay (R17) |
 | A13 | Decision 14: with the live propers setting, no show's own releases stand on the last entry of its profile | **Refuted live:** Bluray-2160p Remux is allowed and is the cutoff. So the run takes no release that says "remux" |
 | A14 | Bazarr takes a file's quality from Sonarr for its subtitle score | Not read |
 
@@ -3060,7 +3193,7 @@ Sonarr or storage setting. It does not cover a new series or root folder in Sona
 | 5. Wrong-content extras | Watch Carry, and keeping the old file on the episode it belongs to | One live case |
 | 6. Season and movie Fixes read the queue first | Today both still mark the newest grab as failed, which blocks it, without reading the queue. So they can block a good copy that is on its way. They get the same first look as an episode (D-07, D-15), and wait for what is coming | One season and one movie with a download on its way: nothing is blocked |
 | 7. The staging show | Only if the owner says yes to Q-16 | The rig's proof listed there |
-| 8. The Keep Mark (decision 14) | The quality write, steps 2 and 7, the refusal of "remux", the 20 seconds after a 409, the mark in `fix-open` and `fix-show`, the staff listing and command, the metadata refresh. Staff only, behind the same switch | Cases R1 to R11 and R13 to R19, then one supervised live run with the mark. Before any schedule, so before step 3 |
+| 8. The Keep Mark (decision 14) | The quality write, steps 2 and 7, the refusal of "remux", the 20 seconds after a 409, the mark in `fix-open` and `fix-show`, the staff listing and command, the metadata refresh. Staff only, behind the same switch. **Built 2026-12-30** | Cases R1 to R11 and R13 to R19, then one supervised live run with the mark. Before any schedule, so before step 3 |
 
 Step 6 does not depend on the others and can go first. What a schedule needs first is in OPS-020 section 7. Step 3 is one release so that no choice disappears before its new place exists. Until step 4, a missing episode keeps
 Force Search as its only action, and rows 7 and 8 go to replacement or to staff.

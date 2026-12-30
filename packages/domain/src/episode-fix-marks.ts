@@ -1,0 +1,188 @@
+// DESIGN-055 D-16 decision 14 (OpenProject #1562) — the Keep Mark (T-358) for staff: which files in Sonarr have one, and the
+// command that puts a file's own quality back after its run has ended. An open run takes its mark off by itself.
+//
+// Hard rule 4: the write is `@hnet/arr/write`'s setEpisodeFileQuality, with its intent and result saved by episode-fix-run.ts.
+import { isKeepMark, sameFileQuality, type ManualImportQuality, type SonarrEpisodeFileRelease } from '@hnet/arr';
+import type { DbClient, EpisodeFixRunRow } from '@hnet/db';
+import type { ArrClientBundle } from './arr-clients';
+import { beforeUnmark, downloadsUnderMark, episodeFixErrorText, EpisodeFixRefusedError, keepMarkInName, qualityText, seriesIsBusy, type FixDownloadClient, type UnmarkReads } from './episode-fix-engine';
+import { beginStaffUnmark, closeStaffMark, listEpisodeFixRuns, listMarkedEpisodeFixRuns, readEpisodeFixRun, settleStaffUnmark } from './episode-fix-run';
+import { guardArrCall } from './media-children';
+
+export interface KeepMarkFound {
+  series: string;
+  seriesId: number;
+  fileId: number;
+  path: string;
+  size: number | null;
+  quality: string;
+  /** The run that knows the file's own quality. Null: none does. */
+  run: { id: string; open: boolean; state: string; ownQuality: string } | null;
+}
+
+export interface KeepMarkList {
+  shows: number;
+  files: number;
+  marks: KeepMarkFound[];
+  /** Shows that could not be read: the list says nothing about them. */
+  failed: string[];
+}
+
+const markedBy = (runs: readonly EpisodeFixRunRow[], f: { id: number; path: string; size: number | null }, seriesId: number) => {
+  const here = runs.filter((r) => r.seriesId === seriesId && r.oldSize === f.size);
+  return here.find((r) => r.oldFileId === f.id || r.oldPath === f.path) ?? here[0] ?? null;
+};
+const inShow = (root: string, f: SonarrEpisodeFileRelease) => ({ id: f.id, path: `${root.replace(/[/\\]+$/, '')}/${f.relativePath ?? ''}`, size: f.size ?? null, quality: f.quality });
+
+/** Every marked file in Sonarr, one read per show, two shows at a time. It writes nothing. */
+export async function listKeepMarks(input: { db?: DbClient; arr: ArrClientBundle; onProgress?: (done: number, total: number) => void }): Promise<KeepMarkList> {
+  const sonarr = input.arr.read.sonarr;
+  const runs = await listMarkedEpisodeFixRuns(input.db);
+  const shows = (await guardArrCall('sonarr series', () => sonarr.listSeries())).filter((s) => s.statistics.episodeFileCount > 0);
+  const out: KeepMarkList = { shows: 0, files: 0, marks: [], failed: [] };
+  let next = 0;
+  let done = 0;
+  const work = async () => {
+    for (let s = shows[next++]; s; s = shows[next++]) {
+      try {
+        const files = await sonarr.listEpisodeFileReleases(s.id);
+        out.shows += 1;
+        out.files += files.length;
+        for (const f of files.map((x) => inShow(s.path, x)).filter((x) => isKeepMark(x.quality))) {
+          const run = markedBy(runs, f, s.id);
+          out.marks.push({
+            series: s.title,
+            seriesId: s.id,
+            fileId: f.id,
+            path: f.path,
+            size: f.size,
+            quality: qualityText(f.quality as Record<string, unknown>),
+            run: run && { id: run.id, open: run.finishedAt === null, state: run.state, ownQuality: qualityText(run.keepMark!.original) },
+          });
+        }
+      } catch (err) {
+        out.failed.push(`${s.title}: ${episodeFixErrorText(err)}`);
+      }
+      input.onProgress?.((done += 1), shows.length);
+    }
+  };
+  await Promise.all([work(), work()]);
+  return out;
+}
+
+export interface TakeKeepMarkOffInput {
+  db?: DbClient;
+  arr: ArrClientBundle;
+  downloadClient: FixDownloadClient;
+  runId: string;
+  /** Needed only when more than one file could be meant, or nothing but the caller says that this one is. */
+  fileId?: number;
+  /** False: say what would be written, and write nothing. */
+  apply: boolean;
+  now?: () => Date;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** How long the command waits for a scan or import of the show to end. */
+export const UNMARK_WAIT_MS = 10 * 60_000;
+
+/**
+ * Put back the own quality of the file an ended run had marked. Refused while the run is open, while another Fix of the show is, and
+ * while a download is there that Sonarr would import over the file once the mark is gone.
+ */
+export async function takeKeepMarkOff(input: TakeKeepMarkOffInput): Promise<{ done: boolean; lines: string[] }> {
+  const { db, arr } = input;
+  const sonarr = arr.read.sonarr;
+  const now = input.now ?? (() => new Date());
+  const sleep = input.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  const { run } = await readEpisodeFixRun({ db, runId: input.runId });
+  const mark = run.keepMark;
+  if (!mark) throw new EpisodeFixRefusedError('This run has marked no file.');
+  if (run.finishedAt === null) throw new EpisodeFixRefusedError('This run is still open, and takes its mark off itself when it ends. To end it: fix-stop.');
+  const other = (await listEpisodeFixRuns({ db, openOnly: true, limit: 1000 })).find((r) => r.seriesId === run.seriesId);
+  if (other) throw new EpisodeFixRefusedError(`Another Fix of this show is open (${other.id}). Wait until it has ended.`);
+
+  const own = mark.original as ManualImportQuality;
+  const mine = (f: Pick<SonarrEpisodeFileRelease, 'quality'>) => mark.marks.some((m) => sameFileQuality(m, f.quality));
+  const read = async () => {
+    const { path } = await sonarr.getSeriesById(run.seriesId);
+    return (await sonarr.listEpisodeFileReleases(run.seriesId)).map((f) => inShow(path, f));
+  };
+  const files = await read();
+  const known = files.filter((f) => f.size === run.oldSize && (f.id === run.oldFileId || f.path === run.oldPath));
+  const likely = known.length > 0 ? known : files.filter((f) => mine(f) || (f.size === run.oldSize && keepMarkInName(mark, f.path)));
+  const file = input.fileId !== undefined ? files.find((f) => f.id === input.fileId) : likely.length === 1 ? likely[0] : undefined;
+  const until = now().getTime() + UNMARK_WAIT_MS;
+  const poll = async (ready: () => Promise<boolean>) => {
+    while (!(await ready())) {
+      if (now().getTime() >= until) return false;
+      await sleep(2_000);
+    }
+    return true;
+  };
+  const quiet = () => poll(async () => !seriesIsBusy(await sonarr.listCommands(), run.seriesId));
+  /**
+   * There is nothing to take off: only this app's record of the mark is closed. Not while a scan runs, which can write the mark back, or
+   * put a file back that it has not found yet.
+   */
+  const close = async (lines: string[], found: Record<string, unknown>) => {
+    if (mark.kept === false) return { done: true, lines };
+    if (!input.apply) return { done: true, lines: [...lines, 'Nothing was written. Add --apply to close the record of this mark, so that fix-open does not name it any more.'] };
+    const still = async () => JSON.stringify((await read()).map((f) => [f.id, f.path, f.size, f.quality]));
+    const before = JSON.stringify(files.map((f) => [f.id, f.path, f.size, f.quality]));
+    if (!(await quiet()) || (await still()) !== before) return { done: false, lines: [...lines, 'The record was not closed: a scan, refresh or import of the show is still running, or has changed its files. Run this command again.'] };
+    await closeStaffMark({ db, runId: run.id, found, now: now() });
+    return { done: true, lines: [...lines, 'The record of this mark is closed.'] };
+  };
+  if (!file) {
+    if (input.fileId === undefined && likely.length === 0) return close(['The file this run had marked is not in the show any more, and no other file has its mark.'], { file: null });
+    if (input.fileId === undefined && likely.length > 1) throw new EpisodeFixRefusedError(`More than one file could be meant. Name one with --file: ${likely.map((f) => `${f.id} (${f.path})`).join(', ')}.`);
+    throw new EpisodeFixRefusedError(`Sonarr has no file ${input.fileId} in this show.`);
+  }
+  // The saved quality is that of one file. The mark tells it, or its size.
+  if (!mine(file) && file.size !== run.oldSize) throw new EpisodeFixRefusedError(`File ${file.id} (${file.path}) is not the file this run had marked: it has no mark and another size.`);
+  const wrongName = keepMarkInName(mark, file.path);
+  const rename = wrongName ? [`Its name says "${wrongName}", which is false. Rename the file in Sonarr, and it gets its old name back.`] : [];
+  const lines = [`File ${file.id}: ${file.path} (${file.size ?? 'unknown'} bytes)`, `In Sonarr now: ${qualityText(file.quality as Record<string, unknown>)}. Its own quality: ${qualityText(own)}.`];
+  if (sameFileQuality(file.quality, own)) return close([...lines, 'It has its own quality. There is nothing to take off.', ...rename], { fileId: file.id, quality: file.quality });
+  if (!mine(file) && !wrongName && input.fileId === undefined) {
+    return close([...lines, `It has no mark: it is down as ${qualityText(file.quality as Record<string, unknown>)}, which somebody else has set. That was left alone. To write its own quality (${qualityText(own)}) all the same, name it with --file ${file.id}.`], { fileId: file.id, quality: file.quality });
+  }
+
+  const reads: UnmarkReads = {
+    db,
+    sonarr,
+    jobs: () => input.downloadClient.jobs(),
+    poll,
+  };
+  const refuseIf = (left: readonly string[]) => {
+    if (left.length > 0) throw new EpisodeFixRefusedError(`A download of a Fix for this episode is still there (${left.join(', ')}). Sonarr would import it over the file once the mark is gone. Remove it first.`);
+  };
+  if (!input.apply) {
+    refuseIf(await downloadsUnderMark(reads, run));
+    return { done: false, lines: [...lines, 'Nothing was written. Add --apply to write its own quality.', ...rename] };
+  }
+  const ready = await beforeUnmark(reads, run, async () => (await read()).find((f) => f.id === file.id));
+  if ('wait' in ready) return { done: false, lines: [...lines, `Nothing was written: ${ready.wait}${ready.wait.endsWith('running') ? '' : ' is still running'}. Try again later.`] };
+  refuseIf(ready.left);
+  const was = ready.file;
+  if (!was || was.path !== file.path || was.size !== file.size || !sameFileQuality(was.quality, file.quality as ManualImportQuality)) {
+    return { done: false, lines: [...lines, 'Nothing was written: the file has changed in Sonarr since it was read. Run this command again.'] };
+  }
+  const call = await beginStaffUnmark({ db, runId: run.id, intent: { fileId: file.id, path: file.path, size: file.size, from: file.quality, to: own }, now: now() });
+  let error: string | undefined;
+  try {
+    await arr.write.sonarr.setEpisodeFileQuality(file.id, own);
+  } catch (err) {
+    // The answer proves nothing. What Sonarr has now does.
+    error = episodeFixErrorText(err);
+  }
+  // A scan that read the record before the write puts the old quality back when it ends.
+  const settled = await quiet();
+  const after = (await read()).find((f) => f.id === file.id);
+  const off = settled && after !== undefined && sameFileQuality(after.quality, own);
+  await settleStaffUnmark({ db, runId: run.id, callId: call, result: { off, ...(off ? {} : { quality: after?.quality ?? null }), ...(error ? { error } : {}) }, now: now() });
+  return off
+    ? { done: true, lines: [...lines, 'Its own quality was written and read back.', ...rename] }
+    : { done: false, lines: [...lines, `It did not stay: Sonarr has ${after ? qualityText(after.quality as Record<string, unknown>) : 'no such file'}${settled ? '' : ', and a scan is still running'}.${error ? ` ${error}` : ''} Run this command again.`] };
+}

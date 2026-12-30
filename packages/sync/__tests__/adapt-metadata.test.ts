@@ -12,6 +12,7 @@ import {
   tmdbPathFromRemote,
   type WatchContribution,
 } from '../src/adapt-metadata';
+import { showResolution } from '../src/metadata-refresh';
 
 describe('resolutionFromInt (DESIGN-008 D-02 — real per-file tier from *arr quality int)', () => {
   it('maps the live *arr resolution ints to the RESOLUTIONS enum', () => {
@@ -47,6 +48,13 @@ describe('dominantResolution (DESIGN-008 D-02 — Sonarr series mode across epis
 
   it('returns null for a series with no episode files', () => {
     expect(dominantResolution([])).toBeNull();
+  });
+
+  it('leaves out a file that a one-press Fix has marked: its quality is not its own (DESIGN-055 D-16 decision 14)', () => {
+    const file = (resolution: number, version = 1, real = 0) => ({ quality: { quality: { id: 1, name: 'x', resolution }, revision: { version, real } } });
+    expect(showResolution([file(1080), file(2160, 99, 99), file(2160, 99, 99)])).toBe('1080p');
+    expect(showResolution([file(1080), file(2160, 2), file(2160)])).toBe('2160p');
+    expect(showResolution([file(2160, 99, 99)])).toBeNull();
   });
 });
 

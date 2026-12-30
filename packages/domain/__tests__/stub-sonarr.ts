@@ -10,6 +10,8 @@
 // - its first download client is SABnzbd 5.2.0 as its source has it, asked by the app's own SabnzbdWriteClient;
 // - it has two SABnzbd clients: a show with the second one's tag goes there unless the grab names a client by id
 //   (DownloadService.DownloadReport), and a client that is down is missing from the queue without an error;
+// - an automatic import is checked against the file that is there (UpgradeSpecification), by the place of the quality in the profile and
+//   then by the revision, which counts only when propers are preferred. With both equal it goes through, as every score here is the same;
 // - a scan while the show's folder is not there drops every file record of the show (DiskScanService.Scan).
 import { createHash } from 'node:crypto';
 import { SabnzbdWriteClient } from '@hnet/downloads/write';
@@ -30,6 +32,8 @@ export interface Content {
   audio?: string;
   audioStreams?: number;
   resolution?: string;
+  /** The quality Sonarr reads from the finished file: its name, its title, its picture. None: that of its release. */
+  reads?: string;
   /** The size it should have: a copy that was cut off keeps the length and the sound of the whole. */
   partOf?: number;
 }
@@ -49,6 +53,11 @@ interface Record_ {
   size: number;
   seasonNumber: number;
   what: Content;
+  quality: Quality;
+}
+export interface Quality {
+  quality: { id: number; name: string; source: string; resolution: number };
+  revision: { version: number; real: number; isRepack: boolean };
 }
 interface History {
   id: number;
@@ -88,6 +97,7 @@ interface Entry {
   path: string;
   episodeIds: number[];
   downloadId?: string;
+  quality?: Quality;
 }
 export interface Release {
   guid: string;
@@ -101,7 +111,13 @@ export interface Release {
 
 const ROOT = '/tv/Some Show';
 const SAB_URL = 'http://sab.downloads.svc.cluster.local:8080';
-const Q = (name: string) => ({ quality: { id: 3, name, source: 'web', resolution: name.includes('1080') ? 1080 : 720 }, revision: { version: 1, real: 0 } });
+const IDS: Record<string, number> = { 'HDTV-720p': 4, 'WEBDL-720p': 5, 'WEBDL-1080p': 3, 'Bluray-1080p': 7, 'Bluray-1080p Remux': 20, 'WEBDL-2160p': 18, 'Bluray-2160p': 19, 'Bluray-2160p Remux': 21, 'Raw-HD': 10 };
+export const Q = (name: string, version = 1, real = 0): Quality => ({
+  quality: { id: IDS[name]!, name, source: name.startsWith('Bluray') ? 'bluray' : name.startsWith('HDTV') ? 'television' : 'web', resolution: Number(/(\d+)p/.exec(name)?.[1] ?? 1080) },
+  revision: { version, real, isRepack: false },
+});
+/** What naming with {Quality Full} makes of it, as the rig's Sonarr did. */
+const fullName = (q: Quality) => `${q.quality.name}${q.revision.version > 1 ? ' Proper' : ''}${q.revision.real > 0 ? ' REAL' : ''}`;
 const EN = [{ id: 1, name: 'English' }];
 
 const whyFailed = (j: Job) => j.failed ?? 'Aborted, cannot be completed - https://sabnzbd.org/not-complete';
@@ -116,6 +132,13 @@ export class StubSonarr {
   releases: Release[] = [];
   blocked: string[] = [];
   mediaInfoOn = true;
+  /** The show's quality profile, the worst first. A list in it is a group. */
+  profile: Array<string | string[]> = ['HDTV-720p', 'WEBDL-720p', 'WEBDL-1080p', 'Bluray-1080p', 'WEBDL-2160p', 'Bluray-2160p', 'Bluray-2160p Remux'];
+  propers: 'preferAndUpgrade' | 'doNotUpgrade' | 'doNotPrefer' = 'doNotPrefer';
+  /** The naming format has the quality in it. */
+  qualityInName = false;
+  /** A write of a file's quality is answered with success and does nothing. */
+  keepsQuality = false;
   originalLanguage = 'English';
   redownloadFailed = false;
   /** Sonarr's Remove Failed: it takes a failed download out of its client. On in the live system, for both SABnzbd clients. */
@@ -140,9 +163,12 @@ export class StubSonarr {
   /** Called between the two entries of an exchange. */
   between: (() => void) | null = null;
   /** Deletes of episode files and renames that do nothing. */
-  refuse = new Set<'job' | 'delete' | 'rename' | 'remove' | 'grab' | 'copy' | 'first_entry' | 'scan'>();
+  refuse = new Set<'quality' | 'job' | 'delete' | 'rename' | 'remove' | 'grab' | 'copy' | 'first_entry' | 'scan'>();
   /** Every write that reached Sonarr, in order. */
   sent: Array<{ what: string; body: unknown }> = [];
+  /** Each write of a file's quality, with the jobs that were in the client at that moment, and the marked episodes at each grab. */
+  qualityWrites: Array<{ from: string; to: string; jobs: string[] }> = [];
+  markedAtGrab: number[][] = [];
   bazarr = 0;
   /** Sonarr's download clients. The second one is for shows with its tag. This app reads the first. */
   clients = [
@@ -165,6 +191,7 @@ export class StubSonarr {
   /** What SABnzbd says of a job it is fetching: megabytes in all and left, and its speed in megabytes a second. A long way to go. */
   fetching: (j: Job) => { mb: number; left: number; speed: number } = () => ({ mb: 10_000, left: 8_000, speed: 10 });
   private stale: Job[] = [];
+
   /** SABnzbd's duplicate check (`no_dupes` 3): a new job of a name that it has completed fails at once. On in the live system. */
   noDupes = true;
   /** Names of completed jobs that were taken out of its history and are still in its archive. */
@@ -194,15 +221,30 @@ export class StubSonarr {
   ep(id: number): Episode {
     return this.episodes.find((e) => e.id === id)!;
   }
-  nameFor(ids: number[]): string {
+  /** The quality of the file an episode has, as Sonarr has it written down. */
+  qualityOf(id: number): string | null {
+    const r = this.records.find((x) => x.id === this.ep(id).episodeFileId);
+    return r ? `${r.quality.quality.name} v${r.quality.revision.version} r${r.quality.revision.real}` : null;
+  }
+  /** A scan that reads the records now and writes them back when the returned function is called (UpdateMediaInfoService). */
+  slowScan(): () => void {
+    const before = this.records.map((r) => [r.id, r.quality] as const);
+    const c: Command = { id: this.ids++, name: 'RescanSeries', status: 'started', body: { seriesId: 77 } };
+    this.commands.push(c);
+    return () => {
+      for (const [id, quality] of before) for (const r of this.records) if (r.id === id) r.quality = quality;
+      Object.assign(c, { status: 'completed', ended: this.now().toISOString() });
+    };
+  }
+  nameFor(ids: number[], quality = Q('WEBDL-1080p')): string {
     const eps = ids.map((id) => this.ep(id));
     const s = String(eps[0]!.seasonNumber).padStart(2, '0');
-    return `${ROOT}/Season ${s}/Some Show - S${s}${eps.map((e) => `E${String(e.episodeNumber).padStart(2, '0')}`).join('')}.mkv`;
+    return `${ROOT}/Season ${s}/Some Show - S${s}${eps.map((e) => `E${String(e.episodeNumber).padStart(2, '0')}`).join('')}${this.qualityInName ? ` - ${fullName(quality)}` : ''}.mkv`;
   }
   /** Put a file on disk under its proper name and link it. */
   put(ids: number[], content: Content, path = this.nameFor(ids)): Record_ {
     this.disk.set(path, content);
-    return this.link(path, ids);
+    return this.link(path, ids, Q(content.reads ?? 'WEBDL-1080p'));
   }
   holds(id: number): string | null {
     const e = this.ep(id);
@@ -296,13 +338,30 @@ export class StubSonarr {
         if (this.removesFailed) this.jobs = this.jobs.filter((x) => x !== j);
       }
       if (j.state !== 'done' || !this.lists(j)) continue;
+      // It knows from its history what it has imported, and does not take that twice.
+      if (this.history.some((h) => h.eventType === 'downloadFolderImported' && h.downloadId === j.downloadId)) continue;
       const named = this.namedBy(j.file.path) ?? this.namedBy(j.title);
       const grabbed = grabs.map((h) => h.episodeId);
       const onto = named ?? (grabbed.length > 0 ? grabbed : null);
       if (!onto || (grabbed.length > 0 && onto.some((id) => !grabbed.includes(id)))) continue;
+      if (this.isNoUpgrade(j, onto)) continue;
       this.importDownload(j, onto);
     }
   }
+  /** "Not an upgrade for existing episode file(s)". The job stays, and is tried again in every round. */
+  private isNoUpgrade(j: Job, ids: number[]): boolean {
+    const place = (q: Quality) => this.profile.findIndex((x) => [x].flat().includes(q.quality.name));
+    const fresh = this.readsAs(j);
+    return ids.some((id) => {
+      const r = this.records.find((x) => x.id === this.ep(id).episodeFileId);
+      if (!r) return false;
+      const d = place(fresh) - place(r.quality);
+      if (d !== 0) return d < 0;
+      const [a, b] = [fresh.revision, r.quality.revision];
+      return this.propers === 'preferAndUpgrade' && (a.real - b.real || a.version - b.version) < 0;
+    });
+  }
+  private readsAs = (j: Job) => Q(j.file.content.reads ?? 'WEBDL-1080p');
   private lists(j: Job): boolean {
     return !this.forgets && !j.unlisted && !j.agedOut && !this.clientsDown.has(j.client ?? 1);
   }
@@ -337,14 +396,19 @@ export class StubSonarr {
     const ids = numbers.flatMap((n) => this.episodes.filter((e) => e.seasonNumber === Number(m[1]) && e.episodeNumber === n).map((e) => e.id));
     return ids.length > 0 ? ids : null;
   }
+  private named(path: string): Quality | null {
+    const name = Object.keys(IDS).sort((a, b) => b.length - a.length).find((q) => path.includes(` ${q}`));
+    return name ? Q(name, path.includes(' Proper') ? 2 : 1, path.includes(' REAL') ? 1 : 0) : null;
+  }
   private unlink(fileId: number): void {
     this.records = this.records.filter((r) => r.id !== fileId);
     for (const e of this.episodes) if (e.episodeFileId === fileId) e.episodeFileId = 0;
   }
-  private link(path: string, ids: number[]): Record_ {
+  /** `quality`: what the import says. A scan has only the name of the file. */
+  private link(path: string, ids: number[], quality?: Quality): Record_ {
     const content = this.disk.get(path)!;
     for (const old of this.records.filter((r) => r.path === path)) this.unlink(old.id);
-    const r: Record_ = { id: this.ids++, path, size: content.size, seasonNumber: this.ep(ids[0]!).seasonNumber, what: content };
+    const r: Record_ = { id: this.ids++, path, size: content.size, seasonNumber: this.ep(ids[0]!).seasonNumber, what: content, quality: quality ?? this.named(path) ?? Q('WEBDL-1080p') };
     this.records.push(r);
     for (const id of ids) this.ep(id).episodeFileId = r.id;
     return r;
@@ -357,9 +421,9 @@ export class StubSonarr {
       this.unlink(r.id);
     }
   }
-  private importDownload(job: Job, ids: number[]): void {
+  private importDownload(job: Job, ids: number[], quality = this.readsAs(job)): void {
     this.deleteFilesOf(ids);
-    const to = this.nameFor(ids);
+    const to = this.nameFor(ids, quality);
     if (this.crash === 'cut') {
       this.crash = null;
       this.disk.set(to, { ...job.file.content, size: Math.floor(job.file.content.size / 3), partOf: job.file.content.size });
@@ -376,7 +440,7 @@ export class StubSonarr {
     if (this.refuse.has('copy')) return;
     if (!this.disk.has(to)) {
       this.disk.set(to, job.file.content);
-      const r = this.link(to, ids);
+      const r = this.link(to, ids, quality);
       for (const id of ids) this.event('downloadFolderImported', job.title, job.downloadId, id, { fileId: String(r.id) });
     } else {
       // The target name is taken. The import counts as done, the job stays, and Sonarr queues a scan of its own, which
@@ -394,11 +458,11 @@ export class StubSonarr {
       if (e.path.startsWith(`${ROOT}/`)) {
         if (this.disk.has(e.path)) {
           if (e.downloadId) this.deleteFilesOf(e.episodeIds);
-          this.link(e.path, e.episodeIds);
+          this.link(e.path, e.episodeIds, e.quality);
         }
       } else {
         const job = this.jobs.find((j) => j.file.path === e.path);
-        if (job) this.importDownload(job, e.episodeIds);
+        if (job) this.importDownload(job, e.episodeIds, e.quality);
       }
       if (i === 0 && entries.length > 1) {
         if (this.crash === 'between') {
@@ -431,9 +495,9 @@ export class StubSonarr {
   }
   private proper(r: Record_): string {
     const ids = this.episodes.filter((e) => e.episodeFileId === r.id).map((e) => e.id);
-    return ids.length === 0 ? r.path : this.nameFor(ids);
+    return ids.length === 0 ? r.path : this.nameFor(ids, r.quality);
   }
-  private rename(ids: number[]): void {
+  rename(ids: number[]): void {
     if (this.refuse.has('rename')) return;
     for (const r of this.records.filter((x) => ids.includes(x.id))) {
       const to = this.proper(r);
@@ -470,9 +534,19 @@ export class StubSonarr {
     const page = (records: unknown[]) => json({ page: 1, pageSize: 1000, totalRecords: records.length, records });
     if (this.showGone && /^\/(series|episode|episodefile|history\/series|rename|manualimport|release)(\/|$)/.test(path) && (method === 'GET' || path.startsWith('/episodefile'))) return json({ message: 'NotFound' }, 404);
     if (method === 'GET') {
-      if (path === '/series/77') return json({ id: 77, title: 'Some Show', sortTitle: 'some show', year: 2020, tvdbId: 1, monitored: true, monitorNewItems: 'all', qualityProfileId: 1, rootFolderPath: '/tv', path: ROOT, tags: this.showTags, seriesType: 'standard', seasonFolder: true, status: 'ended', ended: true, added: '2020-01-01T00:00:00Z', originalLanguage: { id: 1, name: this.originalLanguage } });
+      const show = { id: 77, title: 'Some Show', sortTitle: 'some show', year: 2020, tvdbId: 1, monitored: true, monitorNewItems: 'all', qualityProfileId: 1, rootFolderPath: '/tv', path: ROOT, tags: this.showTags, seriesType: 'standard', seasonFolder: true, status: 'ended', ended: true, added: '2020-01-01T00:00:00Z', originalLanguage: { id: 1, name: this.originalLanguage } };
+      if (path === '/series/77') return json(show);
+      if (path === '/series') return json([{ ...show, statistics: { seasonCount: 1, episodeFileCount: this.records.length, episodeCount: this.episodes.length, totalEpisodeCount: this.episodes.length, sizeOnDisk: 0 } }]);
       if (path === '/episode') return json(this.episodes.map((e) => ({ ...e, hasFile: e.episodeFileId !== 0 })));
       if (path === '/episodefile') return json(this.records.map((r) => this.file(r)));
+      if (path.startsWith('/episodefile/')) {
+        const r = this.records.find((x) => x.id === Number(path.split('/')[2]));
+        return r ? json({ ...this.file(r), path: r.path }) : json({ message: 'NotFound' }, 404);
+      }
+      if (path === '/qualityprofile/1') {
+        const item = (x: string | string[]): object => (typeof x === 'string' ? { quality: Q(x).quality, items: [], allowed: true } : { id: 1001, name: x.join('/'), items: x.map(item), allowed: true });
+        return json({ id: 1, name: 'FHD-UHD', upgradeAllowed: true, items: this.profile.map(item) });
+      }
       if (path === '/history/series') return json(this.history.map((h) => ({ ...h, quality: Q('WEBDL-1080p') })));
       if (path === '/history') return page(this.history.filter((h) => h.eventType === 'grabbed' && h.episodeId === Number(q.get('episodeId'))).reverse().map((h) => ({ ...h, seriesId: 77, quality: Q('WEBDL-1080p') })));
       if (path === '/command') return json(this.commands);
@@ -480,7 +554,7 @@ export class StubSonarr {
         const c = this.commands.find((x) => x.id === Number(path.split('/')[2]));
         return c ? json({ ...c, result: c.status === 'completed' ? 'successful' : 'unknown' }) : json({}, 404);
       }
-      if (path === '/config/mediamanagement') return json({ recycleBin: '', enableMediaInfo: this.mediaInfoOn, autoUnmonitorPreviouslyDownloadedEpisodes: false, copyUsingHardlinks: true });
+      if (path === '/config/mediamanagement') return json({ recycleBin: '', enableMediaInfo: this.mediaInfoOn, autoUnmonitorPreviouslyDownloadedEpisodes: false, copyUsingHardlinks: true, downloadPropersAndRepacks: this.propers });
       if (path === '/downloadclient') {
         return json(this.clients.map(({ host, port, ...c }) => ({ ...c, fields: [{ name: 'host', value: host }, { name: 'port', value: port }, { name: 'apiKey', value: 'a secret' }] })));
       }
@@ -504,10 +578,10 @@ export class StubSonarr {
       }
       if (path === '/manualimport' && q.get('downloadId')) {
         const j = this.jobs.find((x) => x.downloadId === q.get('downloadId') && x.state === 'done' && this.lists(x));
-        return json(j ? [{ id: 1, path: j.file.path, name: j.title, folderName: j.title, size: j.file.content.size, quality: Q('WEBDL-1080p'), languages: EN, releaseGroup: 'NEW', downloadId: j.downloadId, rejections: [{ reason: 'Episode was not found in the grabbed release', type: 'permanent' }] }] : []);
+        return json(j ? [{ id: 1, path: j.file.path, name: j.title, folderName: j.title, size: j.file.content.size, quality: this.readsAs(j), languages: EN, releaseGroup: 'NEW', downloadId: j.downloadId, rejections: [{ reason: 'Episode was not found in the grabbed release', type: 'permanent' }] }] : []);
       }
       if (path === '/manualimport') {
-        return json(this.records.filter((r) => r.seasonNumber === Number(q.get('seasonNumber'))).map((r) => ({ id: r.id, path: r.path, size: r.size, quality: Q('WEBDL-1080p'), languages: EN, releaseGroup: 'GRP', episodeFileId: r.id })));
+        return json(this.records.filter((r) => r.seasonNumber === Number(q.get('seasonNumber'))).map((r) => ({ id: r.id, path: r.path, size: r.size, quality: r.quality, languages: EN, releaseGroup: 'GRP', episodeFileId: r.id })));
       }
     }
     if (method === 'PATCH') {
@@ -516,6 +590,7 @@ export class StubSonarr {
     }
     const label = `${method} ${path}${body.name ? ` ${String(body.name)}` : ''}`;
     this.sent.push({ what: label, body: method === 'DELETE' ? Object.fromEntries(q) : body });
+    if (method === 'POST' && path === '/release') this.markedAtGrab.push(this.episodes.filter((e) => this.qualityOf(e.id)?.endsWith('v99 r99')).map((e) => e.id));
     if (method === 'POST' && path === '/release') {
       if (this.now().getTime() - (this.found.get(String(body.guid)) ?? -Infinity) >= 30 * 60_000) {
         // System.Text.Json writes the apostrophe as an escape.
@@ -549,6 +624,19 @@ export class StubSonarr {
       this.event('downloadFailed', h.sourceTitle, h.downloadId, h.episodeId, { message: 'Manually marked as failed' });
       return json({});
     }
+    if (method === 'PUT' && path === '/episodefile/bulk') {
+      const text = (q: Quality) => `${q.quality.name} v${q.revision.version} r${q.revision.real}`;
+      for (const f of body as unknown as Array<{ id: number; quality: Quality }>) {
+        const r = this.records.find((x) => x.id === f.id);
+        this.qualityWrites.push({ from: r ? text(r.quality) : 'no file', to: text(f.quality), jobs: this.jobs.filter((j) => (j.client ?? 1) === 1 && !this.history.some((h) => h.eventType === 'downloadFolderImported' && h.downloadId === j.downloadId)).map((j) => j.title) });
+      }
+      if (this.refuse.has('quality')) return json({ message: 'database is locked' }, 500);
+      for (const f of body as unknown as Array<{ id: number; quality: Quality }>) {
+        const r = this.records.find((x) => x.id === f.id);
+        if (r && !this.keepsQuality) r.quality = f.quality;
+      }
+      return json([], 202);
+    }
     if (method === 'DELETE' && path.startsWith('/episodefile/')) {
       const r = this.records.find((x) => x.id === Number(path.split('/')[2]));
       if (!r) return json({}, 404);
@@ -580,7 +668,7 @@ export class StubSonarr {
       seasonNumber: r.seasonNumber,
       relativePath: r.path.slice(ROOT.length + 1),
       size: r.size,
-      quality: Q('WEBDL-1080p'),
+      quality: r.quality,
       releaseGroup: 'GRP',
       mediaInfo: c.runTime === null ? null : { runTime: c.runTime, audioLanguages: c.audio ?? 'eng', subtitles: '', audioStreamCount: c.audioStreams ?? 1, resolution: c.resolution ?? '1920x1080' },
     };

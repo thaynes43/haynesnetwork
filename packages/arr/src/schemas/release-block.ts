@@ -100,7 +100,7 @@ export const arrReleaseQualitySchema = z
       })
       .nullish(),
     /** DESIGN-055 D-09 — the release's revision (`version` 2+ is a PROPER or REPACK). */
-    revision: z.object({ version: z.number().int().nullish() }).nullish(),
+    revision: z.object({ version: z.number().int().nullish(), real: z.number().int().nullish() }).nullish(),
   })
   .nullish();
 export type ArrReleaseQuality = z.infer<typeof arrReleaseQualitySchema>;

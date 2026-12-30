@@ -14,6 +14,7 @@
 //   tsx repair-guide.ts fix-open   (before a rollout or rollback: exit code 2 while a Fix run is open, 3 while the engine is on)
 //   tsx repair-guide.ts fix-start --tvdb <id> --episode S06E03   (then the `episode-fix` sync mode does the work)
 //   tsx repair-guide.ts fix-census [--concurrency <1-4>] [--json]
+//   tsx repair-guide.ts fix-marks  (the files that still have a Keep Mark; fix-unmark --run <id> --apply takes one off)
 //   tsx repair-guide.ts title-check (--backfill [--dry-run] [--json] | --flags <sonarr series id>)
 //   tsx repair-guide.ts season-plan --tvdb <id> --season <n> [--place <from>:<to>,...] [--keep <n>,...] [--json]
 //   tsx repair-guide.ts season-run  --tvdb <id> --season <n> [--place ...] [--keep ...] --digest <d> [--ignore-plex]
@@ -96,7 +97,7 @@
 // Env: DATABASE_URL, SONARR_API_KEY, RADARR_API_KEY, LIDARR_API_KEY, BAZARR_API_KEY (URLs default in-cluster), and the
 // TAUTULLI_* keys for `evidence`.
 import { and, eq, isNull } from 'drizzle-orm';
-import { REPAIR_GUIDE_REMEDIES, db as defaultDb, getPool, mediaItems, users, type RepairGuideRemedy } from '@hnet/db';
+import { REPAIR_GUIDE_REMEDIES, db as defaultDb, getPool, mediaItems, users, type EpisodeFixRunRow, type RepairGuideRemedy } from '@hnet/db';
 import { resolveTautulliInstances } from '@hnet/arr';
 import { TautulliClient } from '@hnet/arr/read';
 import {
@@ -166,7 +167,15 @@ import {
   type EpisodeFixPlan,
   type EpisodeFixRunRecord,
   episodeFixEngineOn,
+  episodeFixDepsFromEnv,
+  episodeFixIsMarked,
   episodeFixNextStep,
+  listKeepMarks,
+  listMarkedEpisodeFixRuns,
+  qualityText,
+  runsThatKeptTheirMark,
+  takeKeepMarkOff,
+  type KeepMarkList,
   leftFolders,
   fixClientAddressFromEnv,
   episodeFixWaitsForSwitch,
@@ -201,6 +210,8 @@ const USAGE = `Usage:
   repair-guide.ts fix-show [--run <id>] [--json]
   repair-guide.ts fix-stop --run <id>
   repair-guide.ts fix-open
+  repair-guide.ts fix-marks [--json]
+  repair-guide.ts fix-unmark --run <id> [--file <sonarr file id>] [--apply]
   repair-guide.ts title-check (--backfill [--dry-run] [--json] | --flags <sonarr series id>)
   repair-guide.ts remap-plan --tvdb <id> --season <n> [--shift <from>:<+1|-1>[:<through>] | --move <from>:<to>]
   repair-guide.ts remap-run  --tvdb <id> --season <n> (--shift ... | --move ...) --digest <the remap-plan digest>
@@ -257,7 +268,11 @@ open run where it is and lists it; fix-stop still ends one and takes its downloa
 old file, its download client and job, the next step and what it did (docs/ops/020 is the run under supervision), or the last 20 without --run; a staff run files no ticket, so its report is here and on /admin/fixes. fix-stop
 asks a run to stop: before the swap it removes its own download and leaves the current file; after it, it finishes.
 fix-open only reads. Run it before every rollout or rollback: it lists the open runs and exits with 2 while there is one,
-and with 3 when there is none but the engine is on, so that one can start. Only 0 means go.
+and with 3 when there is none but the engine is on, so that one can start. Only 0 means go. It also names the runs whose
+old file is marked in Sonarr (the Keep Mark: its quality reads as the best of the profile, so nothing is imported over it).
+fix-marks only reads: every file in Sonarr with such a mark, one read per show, and the run it is from. Exit code 1 when a show
+could not be read. fix-unmark puts the file's own quality back after its run has ended; without --apply it only says what it
+would write. It is refused while a download of that run is left. An open run takes its mark off by itself.
 Remedies: ${REPAIR_GUIDE_REMEDIES.join(', ')}.`;
 
 export interface RepairGuideArgs {
@@ -276,6 +291,8 @@ export interface RepairGuideArgs {
     | 'fix-show'
     | 'fix-stop'
     | 'fix-open'
+    | 'fix-marks'
+    | 'fix-unmark'
     | 'title-check'
     | 'remap-plan'
     | 'remap-run'
@@ -351,7 +368,10 @@ export interface RepairGuideArgs {
   knownIssue?: string[];
   /** settings: turn the Checked Swap's engine on or off. */
   fixEngine?: boolean;
-  /** fix-show / fix-stop: the Fix Run's id. */
+  /** fix-unmark: Sonarr's id of the file, and whether to write. */
+  file?: number;
+  apply?: boolean;
+  /** fix-show / fix-stop / fix-unmark: the Fix Run's id. */
   run?: string;
   /** title-check: the one-off backfill (with `dryRun`: write nothing), or one series' open flags. */
   backfill?: boolean;
@@ -446,6 +466,8 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
     command !== 'fix-show' &&
     command !== 'fix-stop' &&
     command !== 'fix-open' &&
+    command !== 'fix-marks' &&
+    command !== 'fix-unmark' &&
     command !== 'title-check' &&
     command !== 'remap-plan' &&
     command !== 'remap-run' &&
@@ -564,6 +586,14 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
         if (!value || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)) throw new Error('--run needs the id fix-start printed');
         args.run = value;
         i += 1;
+        break;
+      case '--file':
+        if (!value || !/^[1-9]\d*$/.test(value)) throw new Error("--file needs Sonarr's id of the file");
+        args.file = Number(value);
+        i += 1;
+        break;
+      case '--apply':
+        args.apply = true;
         break;
       case '--backfill':
         args.backfill = true;
@@ -741,6 +771,14 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
     if (rest.length > 0) throw new Error('fix-open takes nothing');
     return args;
   }
+  if (command === 'fix-marks' || command === 'fix-unmark') {
+    const allowed = ['command', 'replaceFile', ...(command === 'fix-marks' ? ['json'] : ['run', 'file', 'apply'])];
+    if (args.replaceFile || Object.keys(args).some((k) => !allowed.includes(k)) || (command === 'fix-unmark' && !args.run)) {
+      throw new Error('fix-marks takes only --json; fix-unmark needs --run, with only --file and --apply');
+    }
+    return args;
+  }
+  if (args.file !== undefined || args.apply) throw new Error('--file and --apply are for fix-unmark');
   if (args.search) throw new Error('--search is for fix-plan');
   if (args.fixEngine !== undefined && command !== 'settings') throw new Error('--fix-engine is for settings');
   if (command === 'fix-start' || command === 'fix-show' || command === 'fix-stop') {
@@ -750,7 +788,7 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
     }
     return args;
   }
-  if (args.run) throw new Error('--run is for fix-show and fix-stop');
+  if (args.run) throw new Error('--run is for fix-show, fix-stop and fix-unmark');
   if (args.concurrency !== undefined) throw new Error('--concurrency is for fix-census');
   if (command === 'replace-part-plan' || command === 'replace-part-run') {
     const allowed = ['command', 'replaceFile', 'parent', 'part', 'digest', 'evidence'];
@@ -973,18 +1011,58 @@ const FIX_REMEDY_TEXT: Record<FixRemedy, string> = {
 
 const inMiB = (n: number | null) => (n === null ? 'size unknown' : `${(n / 1_048_576).toFixed(1)} MiB`);
 
-/** `fix-open` (OPS-020): may the image be changed now? Exit code 2 while a Fix run is open, 3 while one can start (exported for the test). */
-export function openFixRunsCheck(runs: ReadonlyArray<{ id: string; state: string; createdAt: Date }>, engine: { on: boolean }): { code: 0 | 2 | 3; lines: string[] } {
-  if (runs.length === 0) return engine.on ? { code: 3, lines: ['No Fix run is open.', 'NOT YET: the engine is on, so one can start at any moment. Before a rollout: settings --fix-engine off, then this check again.'] } : { code: 0, lines: ['No Fix run is open.'] };
+/** What the Keep Mark of a run means for whoever looks: null when its old file has none, as far as this app has written down. */
+function keepMarkLine(run: Pick<EpisodeFixRunRow, 'id' | 'state' | 'finishedAt' | 'keepMark' | 'oldPath'>): string | null {
+  const m = run.keepMark;
+  if (!m || (run.finishedAt ? runsThatKeptTheirMark([run as EpisodeFixRunRow]).length === 0 : !episodeFixIsMarked(run))) return null;
+  const what = `marked in Sonarr as ${qualityText(m.marks.at(-1)!)}, so that nothing is imported over it. Its own quality is ${qualityText(m.original)}`;
+  return run.finishedAt ? `The old file is still ${what}. Take the mark off when no download is left: fix-unmark --run ${run.id} --apply` : `The old file is ${what}, and goes back when the run ends.`;
+}
+
+/**
+ * `fix-open` (OPS-020): may the image be changed now? Exit code 2 while a Fix run is open, 3 while one can start. A mark that an
+ * ended run left holds no rollout up: Sonarr keeps it, whichever image runs (exported for the test).
+ */
+export function openFixRunsCheck(
+  runs: ReadonlyArray<Pick<EpisodeFixRunRow, 'id' | 'state' | 'createdAt' | 'finishedAt' | 'keepMark' | 'oldPath'>>,
+  engine: { on: boolean },
+  marked: ReadonlyArray<Pick<EpisodeFixRunRow, 'id' | 'state' | 'finishedAt' | 'keepMark' | 'oldPath'>> = [],
+): { code: 0 | 2 | 3; lines: string[] } {
+  const left = marked.map((r) => ({ r, line: keepMarkLine(r) })).filter((x) => x.line !== null).map(({ r, line }) => `${r.id}  ${r.state}  ${r.oldPath}\n  ${line}`);
+  const kept = left.length > 0 ? ['', `${left.length} ended ${left.length === 1 ? 'run has' : 'runs have'} left a file marked. This does not hold up a rollout.`, ...left] : [];
+  if (runs.length === 0) {
+    return engine.on
+      ? { code: 3, lines: ['No Fix run is open.', 'NOT YET: the engine is on, so one can start at any moment. Before a rollout: settings --fix-engine off, then this check again.', ...kept] }
+      : { code: 0, lines: ['No Fix run is open.', ...kept] };
+  }
   return {
     code: 2,
     lines: [
       `DO NOT CHANGE THE IMAGE: ${runs.length} Fix ${runs.length === 1 ? 'run is' : 'runs are'} open.`,
-      'An older image does not know that a run holds a download, and can import it over the current file.',
-      ...runs.map((r) => `${r.id}  ${r.createdAt.toISOString()}  ${r.state}`),
+      'An older image does not know that a run holds a download, and can import it over the current file. It does not take a mark off either.',
+      ...runs.flatMap((r) => [`${r.id}  ${r.createdAt.toISOString()}  ${r.state}`, ...(keepMarkLine(r) ? [`  ${keepMarkLine(r)}`] : [])]),
       'End each one first (fix-stop, then the episode-fix mode until fix-show says that it has ended), and run this check again.',
+      ...kept,
     ],
   };
+}
+
+/** `fix-marks` in plain lines (exported for the test). */
+export function formatKeepMarks(list: KeepMarkList): string {
+  const left = list.marks.filter((m) => !m.run?.open);
+  return [
+    `${list.shows} show(s) and ${list.files} episode file(s) read. Marked: ${list.marks.length}, of which ${left.length} belong to no open Fix run.`,
+    ...list.marks.flatMap((m) => [
+      '',
+      `${m.series}: ${m.path} (${m.size ?? 'unknown'} bytes, file ${m.fileId}), ${m.quality}`,
+      m.run === null
+        ? '  No Fix run of this app knows its own quality. A person has to set it in Sonarr.'
+        : m.run.open
+          ? `  Run ${m.run.id} is open (${m.run.state}) and takes it off when it ends. Its own quality is ${m.run.ownQuality}.`
+          : `  Run ${m.run.id} has ended (${m.run.state}). Its own quality is ${m.run.ownQuality}. To put it back: fix-unmark --run ${m.run.id} --file ${m.fileId} --apply`,
+    ]),
+    ...(list.failed.length > 0 ? ['', `Could not read ${list.failed.length} show(s), so a mark there is not listed:`, ...list.failed.map((f) => `  ${f}`)] : []),
+  ].join('\n');
 }
 
 /** `fix-plan` in plain lines (exported for the test). */
@@ -1059,6 +1137,9 @@ export function formatFixRun({ run, attempts, fix, current }: EpisodeFixRunRecor
   }
   if (!run.finishedAt) lines.push(`NEXT STEP: ${run.stopRequestedAt && !current?.calls.some((c) => c.kind === 'exchange') ? "take the run's own download and copy out, and end" : episodeFixNextStep({ run, current, attempts })}`);
   if (run.oldPath) lines.push(`The old file: ${run.oldPath} (${run.oldSize} bytes, Sonarr file ${run.oldFileId})`);
+  const marked = keepMarkLine(run);
+  if (marked) lines.push(marked);
+  for (const c of run.keepMark?.calls ?? []) lines.push(`   ${c.at}  ${c.kind}: ${!c.result ? 'sent, no answer yet' : c.result.on === false || c.result.off === false ? 'did not stay' : 'done'}`);
   if (run.stagingEpisodeIds.length > 0) lines.push(`Spare episode(s): ${run.stagingEpisodeIds.join(', ')}`);
   for (const a of attempts) {
     lines.push('', `${a.attemptNo}. ${a.releaseTitle}: ${a.outcome ?? 'now'}${a.outcomeReason ? `. ${a.outcomeReason}` : ''}`);
@@ -1102,7 +1183,7 @@ export function formatFixCensus(c: FixCensus): string {
     `  ${c.twins.ignored} more within 4 KiB are not believed: the file has several look-alikes, or the show has many${c.twins.manyInShow.length > 0 ? ` (${c.twins.manyInShow.join(', ')})` : ''}`,
     ...c.twins.pairs.map((t) => `  ${t.show}: ${t.a} and ${t.b}, ${t.sizeDifference} bytes apart, ${t.runtimeSeconds} seconds`),
     '',
-    `Sonarr: recycle bin ${c.settings.recycleBinSet ? 'set' : 'not set'}, media info ${c.settings.mediaInfoOn ? 'on' : 'off or unknown'}, unmonitor deleted episodes ${c.settings.unmonitorsDeleted ? 'on' : 'off or unknown'}, hard links ${c.settings.hardlinksOn ? 'on' : 'off or unknown'}, search again after a failure ${c.settings.searchesAfterFailure ? 'on' : 'off'}`,
+    `Sonarr: recycle bin ${c.settings.recycleBinSet ? 'set' : 'not set'}, media info ${c.settings.mediaInfoOn ? 'on' : 'off or unknown'}, unmonitor deleted episodes ${c.settings.unmonitorsDeleted ? 'on' : 'off or unknown'}, hard links ${c.settings.hardlinksOn ? 'on' : 'off or unknown'}, search again after a failure ${c.settings.searchesAfterFailure ? 'on' : 'off'}, propers and repacks ${c.settings.propers ?? 'unknown'}`,
     'Download clients (Sonarr\'s own choice for each show, by its tags)',
     ...c.clients.map((r) => (r.why === null ? `  a Fix may download with ${r.client}: ${r.shows} show(s), ${r.files} file(s)` : `  no Fix for ${r.shows} show(s), ${r.files} file(s): ${r.why}`)),
     'Connections',
@@ -1279,9 +1360,26 @@ async function main(): Promise<number> {
   if (args.command === 'title-check') return titleCheck(args, db);
 
   if (args.command === 'fix-open') {
-    const { code, lines } = openFixRunsCheck(await listEpisodeFixRuns({ db, openOnly: true, limit: 1000 }), { on: await episodeFixEngineOn(db) });
+    const { code, lines } = openFixRunsCheck(await listEpisodeFixRuns({ db, openOnly: true, limit: 1000 }), { on: await episodeFixEngineOn(db) }, runsThatKeptTheirMark(await listMarkedEpisodeFixRuns(db)));
     console.log(lines.join('\n'));
     return code;
+  }
+  if (args.command === 'fix-marks') {
+    const list = await listKeepMarks({
+      db,
+      arr: arrClientBundleFromEnv(),
+      onProgress: (done, total) => {
+        if (done % 100 === 0 || done === total) console.error(`repair-guide: ${done} of ${total} shows read`);
+      },
+    });
+    console.log(args.json ? JSON.stringify(list, null, 2) : formatKeepMarks(list));
+    return list.failed.length > 0 ? 1 : 0;
+  }
+  if (args.command === 'fix-unmark') {
+    const { arr, downloadClient } = episodeFixDepsFromEnv();
+    const { done, lines } = await takeKeepMarkOff({ db, arr, downloadClient, runId: args.run!, fileId: args.file, apply: args.apply === true });
+    console.log(lines.join('\n'));
+    return done || !args.apply ? 0 : 1;
   }
   if (args.command === 'fix-show' && !args.run) {
     const runs = await listEpisodeFixRuns({ db, limit: 20 });

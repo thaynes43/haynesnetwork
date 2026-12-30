@@ -38,6 +38,23 @@ export interface EpisodeFixCall {
   resultAt?: string;
 }
 
+/**
+ * DESIGN-055 D-16 decision 14 — the Keep Mark (T-358): while the run may have a download of its own, Sonarr's record of the
+ * file being replaced has the best quality of the show's profile. The qualities are Sonarr's own objects, every field of them.
+ */
+export interface EpisodeFixKeepMark {
+  /** The file's own quality, which goes back. */
+  original: Record<string, unknown>;
+  /** Every mark this run has written, the newest last. The profile can change under an open run. */
+  marks: Record<string, unknown>[];
+  /** Sonarr's setting for propers and repacks when the newest one was written. */
+  propers: string | null;
+  /** Each `mark` and `unmark`, like the calls of an attempt. They belong to the run: a mark outlives a release. */
+  calls: EpisodeFixCall[];
+  /** Written when the run ends: does the file keep its mark? Then staff take it off. Absent: the run is open, or an older image ended it. */
+  kept?: boolean;
+}
+
 /** How a run is going to end, once its own download and staged copy are gone. */
 export interface EpisodeFixEnding {
   state: EpisodeFixFinalState;
@@ -49,7 +66,7 @@ export interface EpisodeFixEnding {
 }
 
 /**
- * ADR-130 / DESIGN-055 D-16 (migration 0119) — a FIX RUN (T-353): one one-press Fix of one episode file, one per Fix
+ * ADR-130 / DESIGN-055 D-16 (migrations 0119, 0120) — a FIX RUN (T-353): one one-press Fix of one episode file, one per Fix
  * Request. BC-03. Written only by packages/domain/src/episode-fix-run.ts (the no-direct-state-writes guard), each change
  * with its entry in the Fix Request's `actions_taken` in the same transaction.
  *
@@ -87,6 +104,7 @@ export const episodeFixRuns = pgTable(
     stopRequestedAt: timestamp('stop_requested_at', { withTimezone: true }),
     /** Decided, and waiting until nothing of the run's own is left in Sonarr. A run never ends before that. */
     ending: jsonb('ending').$type<EpisodeFixEnding>(),
+    keepMark: jsonb('keep_mark').$type<EpisodeFixKeepMark>(),
     deadlineAt: timestamp('deadline_at', { withTimezone: true }).notNull(),
     /** Why the run ended, for staff. */
     outcomeReason: text('outcome_reason'),

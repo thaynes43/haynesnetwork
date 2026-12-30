@@ -56,6 +56,10 @@ import {
   type SonarrQueueRecord,
   type SonarrSeasonMonitoring,
   type SonarrSeries,
+  sonarrEpisodeFileRecordSchema,
+  sonarrQualityLadderSchema,
+  type SonarrEpisodeFileRecord,
+  type SonarrQualityLadder,
 } from './schemas/sonarr';
 import {
   radarrCollectionSchema,
@@ -588,6 +592,16 @@ export class SonarrClient extends ArrReadClientBase {
   /** DESIGN-055 D-16 — `GET /config/mediamanagement`: the settings a Checked Swap depends on. */
   getMediaManagement(): Promise<SonarrMediaManagement> {
     return this.http.requestJson('GET', 'config/mediamanagement', sonarrMediaManagementSchema);
+  }
+
+  /** DESIGN-055 D-16 decision 14 — `GET /qualityprofile/{id}`: the best entry of a show's profile, which the Keep Mark uses. */
+  getQualityLadder(qualityProfileId: number): Promise<SonarrQualityLadder> {
+    return this.http.requestJson('GET', `qualityprofile/${qualityProfileId}`, sonarrQualityLadderSchema);
+  }
+
+  /** DESIGN-055 D-16 decision 14 — `GET /episodefile/{id}`, or null when Sonarr has no such file. */
+  findEpisodeFile(id: number): Promise<SonarrEpisodeFileRecord | null> {
+    return orNullOn404(() => this.http.requestJson('GET', `episodefile/${id}`, sonarrEpisodeFileRecordSchema));
   }
 
   /** DESIGN-055 D-16 — `GET /notification`: which connections take which events (never their settings). */

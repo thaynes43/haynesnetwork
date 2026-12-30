@@ -197,7 +197,11 @@ export const singleRatingSchema = z.object({
  * the file resource (path, size, mediaInfo, …) is tolerated and dropped. */
 export const arrFileSchema = z.object({
   quality: z
-    .object({ quality: z.object({ resolution: z.number().int().optional() }).optional() })
+    .object({
+      quality: z.object({ resolution: z.number().int().optional() }).optional(),
+      /** DESIGN-055 D-16 decision 14 — tells a marked file (`isKeepMark`), whose quality is not its own. */
+      revision: z.object({ version: z.number().int().nullish(), real: z.number().int().nullish() }).nullish().catch(undefined),
+    })
     .optional(),
 });
 export type ArrFile = z.infer<typeof arrFileSchema>;
