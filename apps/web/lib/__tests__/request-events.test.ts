@@ -97,6 +97,12 @@ describe('every recorded field and every reason has words', () => {
       expect(words).not.toMatch(NO_EM_DASH);
   });
 
+  it('words a list miss so it is true for a lookup with no match and for a found book whose add failed (OP1593)', () => {
+    const words = REQUEST_EVENT_REASON_LABEL.list_lookup_missed;
+    expect(words).not.toMatch(/no match|edition|not found/i);
+    expect(words).toMatch(/try again/i);
+  });
+
   it('humanizes a reason or field it does not know yet instead of hiding it', () => {
     expect(requestEventReasonLabel('ll_pushed')).toBe('Sent to LazyLibrarian');
     expect(requestEventReasonLabel('some_new_reason')).toBe('Some new reason');

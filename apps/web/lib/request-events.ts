@@ -22,7 +22,8 @@ export const REQUEST_EVENT_REASON_LABEL: Record<BookRequestEventReason, string> 
   list_want_minted: 'Requested from a book list',
   list_twin_minted: 'Other format added to a book list request',
   list_want_resolved: 'Found the book for LazyLibrarian',
-  list_lookup_missed: 'No matching English edition found yet',
+  // A lookup with no usable English edition and a found book LazyLibrarian did not add share this reason (OP1593).
+  list_lookup_missed: 'Lookup or add missed, will try again later',
   shelf_want_minted: 'Added from a Goodreads shelf',
   shelf_want_refreshed: 'Updated from the Goodreads shelf',
   ll_pushed: 'Sent to LazyLibrarian',
