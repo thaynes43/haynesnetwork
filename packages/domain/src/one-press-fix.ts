@@ -572,15 +572,15 @@ export async function pressOnePressFix(input: PressOnePressFixInput): Promise<On
  * The run is locked from the look to the write, and the engine takes the same lock to save an exchange, so one of the two is
  * first and the other sees it.
  */
-export async function stopOnePressFix(input: { db?: DbClient; runId: string; userId: string; userIsAdmin?: boolean; now?: Date }): Promise<void> {
-  await inTransaction(input.db, async (tx) => {
+export async function stopOnePressFix(input: { db?: DbClient; runId: string; userId: string; userIsAdmin?: boolean; now?: Date }): Promise<{ ended: boolean }> {
+  return inTransaction(input.db, async (tx) => {
     const [run] = await tx.select({ id: episodeFixRuns.id, finishedAt: episodeFixRuns.finishedAt, fixRequestId: episodeFixRuns.fixRequestId }).from(episodeFixRuns).where(eq(episodeFixRuns.id, input.runId)).for('update');
     const [fix] = run ? await tx.select({ requesterId: fixRequests.requesterId }).from(fixRequests).where(eq(fixRequests.id, run.fixRequestId)) : [];
     if (!run || !fix || !isPerson(input, fix.requesterId)) throw new NotFoundError(`Fix run ${input.runId} not found`);
     if (run.finishedAt !== null) throw new InvalidFixTransitionError('This Fix has already ended.');
     const { current } = await readEpisodeFixRun({ db: tx, runId: run.id });
     if (exchangeSent(current)) throw new InvalidFixTransitionError('The new copy is already being put in place, so this Fix cannot be stopped any more.');
-    await requestEpisodeFixStop({ db: tx, runId: run.id, actorId: input.userId, now: input.now });
+    return { ended: (await requestEpisodeFixStop({ db: tx, runId: run.id, actorId: input.userId, now: input.now })).state === 'stopped' };
   });
 }
 

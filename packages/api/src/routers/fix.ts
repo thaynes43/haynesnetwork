@@ -882,8 +882,8 @@ export const fixRouter = router({
         // A Fix Run that is still at work ends its request itself, so closing it asks it to stop, whatever the switches say.
         const runId = await openOnePressRunOf({ db: ctx.db, fixRequestId: input.fixRequestId });
         if (runId !== null) {
-          await stopOnePressFix({ db: ctx.db, runId, userId: ctx.user.id, userIsAdmin: ctx.user.role.isAdmin });
-          return { status: 'actioned' as const };
+          const { ended } = await stopOnePressFix({ db: ctx.db, runId, userId: ctx.user.id, userIsAdmin: ctx.user.role.isAdmin });
+          return { status: ended ? ('closed_manually' as const) : ('actioned' as const) };
         }
         return closeFixManually({
           db: ctx.db,

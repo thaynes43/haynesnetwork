@@ -672,7 +672,7 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
   it('sends a show with no spare episode to staff, and never looks at another show', async () => {
     const s = stubSonarr([FULL_SHOW, LENDER]);
     const plan = await planEpisodeFix({ db: t.db, arr: s.arr, mediaItemId: itemIds.get(701)!, episodeId: 801, now: NOW, clientAddresses: [SAB] });
-    expect(plan.place).toEqual({ kind: 'none', why: 'this show has no spare episode a run may use' });
+    expect(plan.place).toEqual({ kind: 'none', why: 'this show has no spare episode a run may use', because: 'show' });
     expect(s.calls).not.toContain('GET /series');
     expect(s.calls.filter((c) => c === 'GET /episode')).toHaveLength(1);
     expect(s.onlyReads()).toBe(true);

@@ -118,7 +118,8 @@ describe('fix.onePress*', () => {
   });
 
   it('closing its request asks it to stop, and leaves the request to the run', async () => {
-    await press();
+    const { runId } = await press();
+    expect(await claimEpisodeFixRun({ db: t.db, owner: 'test' })).toBe(runId);
     const [fix] = await t.db.select().from(schema.fixRequests);
     expect(await as(viewer).close({ fixRequestId: fix!.id })).toEqual({ status: 'actioned' });
     expect((await runs())[0]!.stopRequestedAt).not.toBeNull();
@@ -126,14 +127,22 @@ describe('fix.onePress*', () => {
     await expect(as(other).close({ fixRequestId: fix!.id })).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
+  it('closing one that no worker has begun ends both at once', async () => {
+    await press();
+    const [fix] = await t.db.select().from(schema.fixRequests);
+    expect(await as(viewer).close({ fixRequestId: fix!.id })).toEqual({ status: 'closed_manually' });
+    expect(await runs()).toMatchObject([{ state: 'stopped', finishedAt: expect.any(Date), ticketId: null }]);
+    expect(await press()).toMatchObject({ outcome: 'started' });
+  });
+
   it('closing it is the same Stop after the switch went off, for its person and for an admin', async () => {
     for (const who of [viewer, admin]) {
       const { runId } = await press();
+      expect(await claimEpisodeFixRun({ db: t.db, owner: 'test' })).toBe(runId);
       await setOnePressFix({ db: t.db, on: false, actorId: null });
       const [fix] = await t.db.select().from(schema.fixRequests).orderBy(desc(schema.fixRequests.createdAt)).limit(1);
       expect(await as(who).close({ fixRequestId: fix!.id })).toEqual({ status: 'actioned' });
       expect((await runs()).find((r) => r.id === runId)!.stopRequestedAt).not.toBeNull();
-      expect(await claimEpisodeFixRun({ db: t.db, owner: 'test' })).toBe(runId);
       await finishEpisodeFixRun({ db: t.db, runId: runId!, owner: 'test', state: 'stopped', reason: 'Stopped by a person.', report: null });
       expect((await t.db.select().from(schema.fixRequests).where(eq(schema.fixRequests.id, fix!.id)))[0]!.status).toBe('closed_manually');
       await setOnePressFix({ db: t.db, on: true, actorId: null });
