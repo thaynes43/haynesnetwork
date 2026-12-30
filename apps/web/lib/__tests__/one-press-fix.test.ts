@@ -1,5 +1,6 @@
 // ADR-130 / DESIGN-055 D-16 step 3 (OpenProject #1615) — what an episode's row shows: its buttons, the chip of its Fix, the
 // line after a reload, the "More" menu, and which Seerr report an action answers.
+import { fixRunLine } from '../media';
 import { describe, expect, it } from 'vitest';
 import type { GuideRemedies } from '../repair-guide';
 import { chipRun, episodeMoreActions, fixIsOffered, reportFor, rowNotes, runKeepingBack, type OnePressRun, type OnePressStatus } from '../one-press-fix';
@@ -110,4 +111,10 @@ describe('the Seerr report an action answers', () => {
     expect(reportFor([whole], null, e3)).toBeNull();
     expect(reportFor([report(9, { problemEpisode: 5 })], 9, e3)).toBeNull();
   });
+});
+
+it("staff's line says a run's end once", () => {
+  expect(fixRunLine({ state: 'stopped', reason: 'Stopped by a person.' })).toBe('Stopped by a person.');
+  expect(fixRunLine({ state: 'not_fixed', reason: '3 copies were tried and none could be used.' })).toBe('Not fixed: 3 copies were tried and none could be used.');
+  expect(fixRunLine({ state: 'downloading', reason: null })).toBe('Downloading a new copy');
 });

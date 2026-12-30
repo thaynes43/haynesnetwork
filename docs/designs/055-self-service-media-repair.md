@@ -3322,7 +3322,8 @@ were local, so the two file servers are still for step 2's live run. A real SABn
 #### As built: the button (step 3)
 
 Built 2026-12-30 (OP1615), behind the audited setting `one_press_fix`, off by default. An admin switches it on `/admin/fixes`. The
-engine has its own switch, and the button needs both. **The owner is asked before a viewer gets it.** With `one_press_fix` off, text and
+engine has its own switch, and the button needs both. **The owner is asked before a viewer gets it.** ADR-130 stays Proposed and hard rule 8
+stays as it is until his yes to the button, and the admin card says so beside the setting. With `one_press_fix` off, text and
 behavior are what they were. Movies, seasons, music, books and episodes without a file keep their Fix or Force Search with it on too.
 
 **The press** (`fix.onePressStart`, `pressOnePressFix`). It takes the show and the episode and nothing else, reads, and then starts the run,
@@ -3351,7 +3352,16 @@ exchange is written down, and that staff were told only with a saved ticket. Bey
 Both read the run every 5 seconds while it is open. Closing the dialog or reloading changes nothing. After the end the chip stays until the
 person has read it; after a reload one line under the row says how the last Fix of the past day ended. The buttons, the chip and each text
 have their place reserved, so nothing moves (hard rule 9). The second click of a double press, which lands beside the new dialog, does not
-close it. My Fixes says how an open run stands in the same words, and `/admin/fixes` shows each run's state, its reason and its report.
+close it. My Fixes and the title's "Fixes on this item" name a person's one-press Fix in the dialog's words (Replaced, Not fixed, Stopped, and in
+My Fixes the progress), also when the setting went off meanwhile, and give no reason, because none was asked. `/admin/fixes` shows each run's
+state, its reason and its report.
+
+**While the page does not know** whether one-press Fix is on, no episode has a Fix button, because the old one would ask questions. Until the first
+answer the page says that the episodes load, so no row is there to move. When that answer fails twice, the rows come without Fix and "More",
+with "Fix for single episodes can't be loaded right now." and "Try again" above them. The room of both buttons, and of the line, is
+kept, so the answer of a retry moves nothing. For the same reason the lines about earlier Fixes then wait for the next visit. A Seerr report whose button would be
+Fix has none meanwhile, and its link opens no guide. Seasons keep their Fix, which is the same either way. "Move it" beside a Title Check flag
+opens the move alone, so its way back does not lead to the old questions.
 
 **Stop** is one plain press, for the person who pressed Fix and for admins. It is there until the first command of the exchange is written
 down, and the server refuses it after that. Closing the Fix Request of an open run is the same Stop: the run ends the request itself.

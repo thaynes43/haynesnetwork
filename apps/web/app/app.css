@@ -3597,6 +3597,10 @@ input[aria-invalid='true'] {
 .repair-guide-settings__hint {
   font-size: 12px;
 }
+.repair-guide-settings__wait {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
 .repair-guide-settings__status {
   min-height: 1.5em;
 }
@@ -4324,6 +4328,23 @@ input[aria-invalid='true'] {
   font-size: 13px;
   color: var(--color-text-muted);
 }
+/* Two lines of text, or the button, from the start: what stands here changes, and the rows below stay. */
+.one-press-note--kept {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+  line-height: 18px;
+}
+.one-press-note--kept > .btn {
+  flex: none;
+}
+.kept-room {
+  visibility: hidden;
+}
+span.kept-room {
+  display: inline-flex;
+}
 .modal.modal--fix {
   width: min(480px, 100%);
 }
@@ -4358,6 +4379,13 @@ input[aria-invalid='true'] {
   }
   .one-press__close {
     min-height: 4.5em;
+  }
+}
+
+/* My Fixes: a one-press Fix was asked for no reason, so its card has no such line. */
+@media (max-width: 759px) {
+  .admin-table td.my-fixes__no-reason {
+    display: none;
   }
 }
 

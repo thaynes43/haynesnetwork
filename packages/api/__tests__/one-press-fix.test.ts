@@ -68,7 +68,9 @@ beforeEach(async () => {
   delete process.env.SEERR_API_KEY;
 });
 
-const as = (user: typeof schema.users.$inferSelect) => {
+const as = (user: typeof schema.users.$inferSelect) => client(user).fix;
+const ledgerAs = (user: typeof schema.users.$inferSelect) => client(user).ledger;
+const client = (user: typeof schema.users.$inferSelect) => {
   const opts = { apiKey: 'test', retryDelayMs: 0, getRetries: 0, fetchImpl: s.fetch } as const;
   const arr = buildArrClientBundle({
     sonarr: { ...opts, baseUrl: 'http://sonarr' },
@@ -76,7 +78,7 @@ const as = (user: typeof schema.users.$inferSelect) => {
     lidarr: { ...opts, baseUrl: 'http://lidarr' },
     bazarr: { ...opts, baseUrl: 'http://bazarr' },
   });
-  return caller(makeCtx(t.db, sessionUser(user), arr)).fix;
+  return caller(makeCtx(t.db, sessionUser(user), arr));
 };
 const press = (user = viewer) => as(user).onePressStart({ mediaItemId: show, episodeId: E });
 const runs = () => t.db.select().from(schema.episodeFixRuns);
@@ -108,6 +110,16 @@ describe('fix.onePress*', () => {
     expect((await runs())[0]!.stopRequestedAt).not.toBeNull();
     expect((await t.db.select().from(schema.fixRequests))[0]!.status).toBe('actioned');
     await expect(as(other).close({ fixRequestId: fix!.id })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('is in My Fixes and on the title in the words of its dialog, and every other Fix is as it was', async () => {
+    await t.db.insert(schema.fixRequests).values({ mediaItemId: movie, requesterId: viewer.id, targetScope: 'item', reason: 'wont_play_corrupt', status: 'failed' });
+    await press();
+    expect((await as(viewer).myFixes()).map((f) => [f.status, f.runLabel])).toEqual([['actioned', 'Working on it'], ['failed', null]]);
+    await t.db.update(schema.episodeFixRuns).set({ state: 'not_fixed', finishedAt: new Date() });
+    await t.db.update(schema.fixRequests).set({ status: 'failed' });
+    expect((await as(viewer).myFixes()).map((f) => f.runLabel)).toEqual(['Not fixed', null]);
+    expect((await ledgerAs(viewer).detail({ id: show })).fixes.map((f) => f.runLabel)).toEqual(['Not fixed']);
   });
 
   it('a title the person cannot see is not there for them', async () => {

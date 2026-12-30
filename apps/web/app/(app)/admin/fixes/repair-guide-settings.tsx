@@ -142,6 +142,16 @@ export function RepairGuideSettings() {
         {/* ADR-130 / DESIGN-055 D-16 step 3. */}
         <fieldset className="field">
           <legend>Fix on an episode</legend>
+          <p className="repair-guide-settings__wait">
+            <strong>Leave this off until the owner has said yes to it.</strong> ADR-130 is still Proposed and hard rule 8 still
+            asks for a confirm. From the moment this is saved, every viewer who can use Fix has it.
+          </p>
+          <p className="repair-guide-settings__wait">
+            It needs the repair engine on as well, which has a switch of its own (repair-guide.ts settings --fix-engine on).{' '}
+            {settings.data?.episodeFixEngineOn
+              ? 'The engine is on now.'
+              : 'The engine is off now, so Fix would only say that it isn’t available.'}
+          </p>
           <label className="check-row repair-guide-settings__row">
             <input type="checkbox" checked={onePress} onChange={(e) => setOnePress(e.target.checked)} />
             <span>
@@ -150,11 +160,6 @@ export function RepairGuideSettings() {
                 Fix on an episode that has a file asks nothing. The app finds out what is wrong, gets another copy, checks
                 it and swaps it in, and saves a ticket when it can&rsquo;t. What Fix used to ask is in the row&rsquo;s
                 &ldquo;More&rdquo; menu. Movies, seasons and missing episodes keep the Fix they have.
-              </span>
-              <span className="muted repair-guide-settings__hint">
-                {settings.data?.episodeFixEngineOn
-                  ? 'The repair engine itself is on.'
-                  : 'The repair engine itself is off, so for now Fix only says that it is not available.'}
               </span>
             </span>
           </label>

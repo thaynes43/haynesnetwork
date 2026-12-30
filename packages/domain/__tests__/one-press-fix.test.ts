@@ -11,6 +11,7 @@ import {
   createFixRequest,
   ingestWebhookNotification,
   ONE_PRESS_PHASES,
+  onePressFixLabels,
   onePressFixOn,
   openOnePressRunOf,
   pressOnePressFix,
@@ -477,6 +478,18 @@ describe('the end', () => {
     expect(await press()).toMatchObject({ outcome: 'refused', why: 'for_staff' });
     await t.db.update(tickets).set({ status: 'complete' });
     expect((await status()).forStaff).toEqual([]);
+  });
+
+  it('has the same words in the lists of Fixes, also after the switch went off; a run of staff has none', async () => {
+    const mine = await started();
+    const words = async () => [...(await onePressFixLabels({ db: t.db, fixRequestIds: (await t.db.select().from(fixRequests)).map((f) => f.id) })).values()];
+    expect(await words()).toEqual(['Working on it']);
+    await toEnd(mine);
+    await setOnePressFix({ db: t.db, on: false, actorId: null });
+    expect(await words()).toEqual(['Replaced']);
+    expect(await onePressFixLabels({ db: t.db, fixRequestIds: [] })).toEqual(new Map());
+    await t.db.update(fixRequests).set({ requesterId: null });
+    expect(await words()).toEqual([]);
   });
 
   it('shows the answer for a day', async () => {

@@ -8,7 +8,7 @@
 // - an open run belongs to everyone who can see the episode, so its progress has no name in it.
 import type { SonarrQueueRecord } from '@hnet/arr';
 import { episodeFixRuns, fixRequests, mediaItems, ticketReplies, tickets, users, type DbClient, type EpisodeFixAttemptRow } from '@hnet/db';
-import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNull, or } from 'drizzle-orm';
+import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { getAppSetting, setAppSetting } from './app-settings';
 import type { ActionPhase, ActionProgress } from './action-progress';
 import type { ArrClientBundle } from './arr-clients';
@@ -166,6 +166,10 @@ function percentOf(queue: readonly SonarrQueueRecord[] | null, downloadId: strin
   return Math.max(0, Math.min(99, Math.floor(((q.size - q.sizeleft) / q.size) * 100)));
 }
 
+/** An ended run's phase is its state, but for the show that could not be repaired at all. */
+const endPhase = (run: { state: string; diagnosis: unknown }): OnePressPhase =>
+  (run.diagnosis as { refused?: unknown }).refused === 'show' ? 'cannot_fix' : (run.state as OnePressPhase);
+
 async function describeRun(o: OnePressReader, rec: EpisodeFixRunRecord, engineOn: boolean, queue: () => Promise<SonarrQueueRecord[] | null>): Promise<OnePressRun> {
   const { run, fix, current } = rec;
   const now = o.now ?? new Date();
@@ -181,8 +185,7 @@ async function describeRun(o: OnePressReader, rec: EpisodeFixRunRecord, engineOn
       .limit(1);
     at = await openPhase(rec, { engineOn, behindAnother: before !== undefined && before.id !== run.id, queue, now });
   } else {
-    const refused = (run.diagnosis as { refused?: unknown }).refused === 'show';
-    at = { phase: refused ? 'cannot_fix' : (run.state as OnePressPhase), percent: null };
+    at = { phase: endPhase(run), percent: null };
   }
   const words = WORDS[at.phase];
   return {
@@ -205,11 +208,29 @@ async function describeRun(o: OnePressReader, rec: EpisodeFixRunRecord, engineOn
 
 /** The same answer in the words of ADR-028's live phase, for My Fixes and every other place that shows a Fix by its id. */
 export async function onePressFixProgress(o: OnePressReader & { fixRequestId: string }): Promise<ActionProgress | null> {
-  if (!(await onePressFixOn(o.db))) return null;
-  const [row] = await resolveDb(o.db).select({ id: episodeFixRuns.id, seriesId: episodeFixRuns.seriesId }).from(episodeFixRuns).where(eq(episodeFixRuns.fixRequestId, o.fixRequestId));
-  if (!row) return null;
+  const [row] = await resolveDb(o.db)
+    .select({ id: episodeFixRuns.id, seriesId: episodeFixRuns.seriesId, requesterId: fixRequests.requesterId })
+    .from(episodeFixRuns)
+    .innerJoin(fixRequests, eq(fixRequests.id, episodeFixRuns.fixRequestId))
+    .where(eq(episodeFixRuns.fixRequestId, o.fixRequestId));
+  // A person's own Fix keeps its words when the switch goes off meanwhile. Staff's have them only with the switch on.
+  if (!row || (row.requesterId === null && !(await onePressFixOn(o.db)))) return null;
   const run = await describeRun(o, await readEpisodeFixRun({ db: o.db, runId: row.id }), await episodeFixEngineOn(o.db), queueOf(o.arr, row.seriesId));
   return { phase: run.look, label: run.chip, message: run.text, retryAllowed: false, ...(run.percent !== null ? { progressPct: run.percent } : {}) };
+}
+
+/**
+ * The Fixes of these that a person started with one press, each in the dialog's words. An open one only has "Working on it"
+ * here: where it stands takes a look at Sonarr's queue (`onePressFixProgress`).
+ */
+export async function onePressFixLabels(input: { db?: DbClient; fixRequestIds: readonly string[] }): Promise<Map<string, string>> {
+  if (input.fixRequestIds.length === 0) return new Map();
+  const rows = await resolveDb(input.db)
+    .select({ id: fixRequests.id, state: episodeFixRuns.state, diagnosis: episodeFixRuns.diagnosis, finishedAt: episodeFixRuns.finishedAt })
+    .from(episodeFixRuns)
+    .innerJoin(fixRequests, eq(fixRequests.id, episodeFixRuns.fixRequestId))
+    .where(and(inArray(fixRequests.id, [...input.fixRequestIds]), isNotNull(fixRequests.requesterId)));
+  return new Map(rows.map((r) => [r.id, r.finishedAt === null ? 'Working on it' : WORDS[endPhase(r)].chip]));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -11,6 +11,7 @@
 import type { ReactNode } from 'react';
 import { MediaAction } from '@hnet/ui';
 import { formatWhen } from '@/lib/media';
+import { KeptRoom } from './one-press-fix';
 import { issueKicker, seerrIssueUrl, type SeerrGuideEntry, type SeerrIssueTypeNumber } from '@/lib/seerr-issues';
 
 export interface SeerrReport {
@@ -50,6 +51,7 @@ export function SeerrReportBanner({
   disabled,
   onOpen,
   onePress,
+  unread = false,
 }: {
   report: SeerrReport;
   /** The person followed this report's `/r/seerr/<id>` link. */
@@ -61,6 +63,8 @@ export function SeerrReportBanner({
   onOpen: (entry: SeerrGuideEntry) => void;
   /** ADR-130 — one-press Fix on the reported episode, in place of the button that opens a guide. */
   onePress?: ReactNode;
+  /** It could not be read what Fix does here: no Fix, and its room is kept. */
+  unread?: boolean;
 }) {
   const yours = arrived && report.viewerIsReporter;
   const resolved = report.status === 'resolved';
@@ -94,7 +98,7 @@ export function SeerrReportBanner({
             Seerr has this one marked resolved. If it still isn&apos;t right, you can try again here.
           </p>
         ) : yours ? (
-          <p className="seerr-report__note">
+          <p className={`seerr-report__note${unread ? ' kept-room' : ''}`}>
             {onePress !== undefined
               ? 'Press Fix and we take care of it. For anything else, use More beside the episode.'
               : "Here's what you can try first. Nothing changes until you confirm."}
@@ -104,6 +108,10 @@ export function SeerrReportBanner({
       <div className="seerr-report__action">
         {onePress !== undefined ? (
           onePress
+        ) : unread ? (
+          <KeptRoom>
+            <MediaAction action="fix" scopeLabel={entry?.scopeLabel} size="sm" onFire={() => undefined} />
+          </KeptRoom>
         ) : entry !== null ? (
           <MediaAction
             action={entry.mode === 'fix' ? 'fix' : 'forceSearch'}

@@ -7,7 +7,7 @@
 //
 // Hard rule 8: the dialog explains, it does not ask. Hard rule 9: its text, its meter and its Stop each keep their place in
 // every state, and the row's slot is reserved for its widest content.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { MediaAction, PhaseChip, ProgressMeter, ReservedActionSlot } from '@hnet/ui';
 import { trpc } from '@/lib/trpc-client';
 import { describeGuideError } from '@/lib/app-error';
@@ -27,8 +27,15 @@ export interface OnePressTarget {
 
 export interface OnePressFix {
   status: OnePressStatus | undefined;
-  /** The first answer is still on its way, so what a row looks like is not known yet. */
-  pending: boolean;
+  /**
+   * Whether the page has one-press Fix. `loading` and `unread` are both "not known": Fix on an episode is then not shown at
+   * all, because the old one would ask what this one must not (ADR-130 C-01).
+   */
+  mode: 'loading' | 'unread' | 'on' | 'off';
+  /** The rows were drawn before the answer came. They keep that size on this page, whatever it says (hard rule 9). */
+  drawnUnread: boolean;
+  retry: () => void;
+  retrying: boolean;
   /** The runs that show no chip: ended when the page came, or read since. */
   quiet: ReadonlySet<string>;
   /** As the page came. */
@@ -53,6 +60,10 @@ export function useOnePressFix(o: { mediaItemId: string; enabled: boolean; onCha
     {
       enabled: o.enabled,
       staleTime: 0,
+      // The rows wait for the first answer. When it fails they are drawn without it, and the page has its own retry.
+      retry: 1,
+      // It can wait for Sonarr's queue, and must not hold up what the page asks at the same time.
+      trpc: { context: { skipBatch: true } },
       refetchOnWindowFocus: true,
       refetchInterval: (q) => ((q.state.data as OnePressStatus | undefined)?.runs.some((r) => r.open) ? ONE_PRESS_POLL_MS : false),
     },
@@ -62,9 +73,11 @@ export function useOnePressFix(o: { mediaItemId: string; enabled: boolean; onCha
   const [answer, setAnswer] = useState<OnePressResult | null>(null);
   const [quiet, setQuiet] = useState<ReadonlySet<string>>(() => new Set());
   const [came, setCame] = useState<{ notes: OnePressFix['notes']; showNote: string | null } | null>(null);
+  const [drawnUnread, setDrawnUnread] = useState(false);
+  if (o.enabled && !drawnUnread && status === undefined && query.isError) setDrawnUnread(true);
   // Taken once, from the first answer this page itself read: a line that came later would push the rows down.
   if (came === null && status && query.isFetchedAfterMount) {
-    setCame({ notes: rowNotes(status), showNote: status.blocked?.text ?? null });
+    setCame({ notes: drawnUnread ? new Map() : rowNotes(status), showNote: status.blocked?.text ?? null });
     setQuiet(new Set(status.runs.filter((r) => !r.open).map((r) => r.runId)));
   }
 
@@ -106,7 +119,10 @@ export function useOnePressFix(o: { mediaItemId: string; enabled: boolean; onCha
 
   return {
     status,
-    pending: o.enabled && query.isPending,
+    mode: !o.enabled ? 'off' : status !== undefined ? (status.on ? 'on' : 'off') : drawnUnread ? 'unread' : 'loading',
+    drawnUnread,
+    retry: () => void query.refetch(),
+    retrying: query.isFetching,
     quiet,
     notes: came?.notes ?? new Map(),
     showNote: came?.showNote ?? null,
@@ -135,6 +151,39 @@ export function useOnePressFix(o: { mediaItemId: string; enabled: boolean; onCha
       if (run && !run.open) setQuiet((q) => new Set([...q, run.runId]));
     },
   };
+}
+
+/**
+ * The line above the seasons: why Fix is not offered, or that this could not be read, with the way to ask again. A line that
+ * was drawn unread keeps its place after that, empty or not, so the rows below it stay where they are.
+ */
+export function OnePressNote({ fix }: { fix: OnePressFix }) {
+  if (!fix.drawnUnread) {
+    return fix.mode === 'on' && fix.showNote !== null ? (
+      <p className="muted one-press-note" data-testid="one-press-blocked">
+        {fix.showNote}
+      </p>
+    ) : null;
+  }
+  return (
+    <div className="one-press-note one-press-note--kept" data-testid="one-press-unread">
+      <span role="status">{fix.mode === 'unread' ? 'Fix for single episodes can’t be loaded right now.' : fix.mode === 'on' ? fix.showNote : null}</span>
+      {fix.mode === 'unread' ? (
+        <button type="button" className="btn sm" disabled={fix.retrying} onClick={fix.retry}>
+          Try again
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Buttons that are not known to be there yet: their room, and nothing to see, press or read out. */
+export function KeptRoom({ children }: { children: ReactNode }) {
+  return (
+    <span className="kept-room" aria-hidden="true">
+      {children}
+    </span>
+  );
 }
 
 /** The row's slot while an episode's Fix is at work, or has just ended: how it stands, and the way back to its dialog. */

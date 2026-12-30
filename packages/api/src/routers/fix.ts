@@ -37,6 +37,7 @@ import {
   openOnePressRunOf,
   pressOnePressFix,
   readOnePressStatus,
+  onePressFixLabels,
   reportEpisodeProblem,
   seerrIssueReaderFromEnv,
   setOnePressFix,
@@ -898,9 +899,12 @@ export const fixRouter = router({
       .where(eq(fixRequests.requesterId, ctx.user.id))
       .orderBy(desc(fixRequests.createdAt), desc(fixRequests.id))
       .limit(100);
+    const runs = await onePressFixLabels({ db: ctx.db, fixRequestIds: rows.filter((r) => r.pathTaken === 'checked_swap').map((r) => r.id) });
     return rows.map((row) => ({
       id: row.id,
       item: { id: row.mediaItemId, title: row.itemTitle, arrKind: row.itemArrKind },
+      /** ADR-130 — a one-press Fix in the dialog's words. Null for every other Fix. */
+      runLabel: runs.get(row.id) ?? null,
       targetLabel: row.targetLabel,
       reason: row.reason,
       reasonText: row.reasonText,

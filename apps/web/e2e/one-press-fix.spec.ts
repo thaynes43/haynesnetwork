@@ -105,6 +105,17 @@ const dialogSize = async (page: Page) => {
 };
 const noSidewaysScroll = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 
+const STATUS = '**/api/trpc/fix.onePressStatus*';
+const exactFix = (at: Locator): Locator => at.getByRole('button', { name: 'Fix', exact: true });
+/** From the top of the page: where every row and its Force Search are. */
+const places = (page: Page) =>
+  page.locator('.child-row').evaluateAll((all) =>
+    all.map((e) => {
+      const at = (el: Element) => { const b = el.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top + window.scrollY), Math.round(b.width), Math.round(b.height)]; };
+      return [...at(e), ...at([...e.querySelectorAll('button')].find((b) => b.textContent === 'Force Search')!)];
+    }),
+  );
+
 test.describe.configure({ mode: 'serial', timeout: 90_000 });
 
 test.describe('One-press Fix on an episode (ADR-130, DESIGN-055 D-16 step 3)', () => {
@@ -137,6 +148,50 @@ test.describe('One-press Fix on an episode (ADR-130, DESIGN-055 D-16 step 3)', (
     await page.context().close();
     await asAdmin(browser, (admin) => setSwitches(admin, true));
   });
+
+  for (const [on, size] of [[false, PHONE], [true, PHONE], [true, DESKTOP]] as const) {
+    test(`Fix is not known to be on or off: no Fix on an episode, and a retry that moves nothing (then ${on ? 'on' : 'off'}, ${size.width})`, async ({ browser }) => {
+      await asAdmin(browser, (page) => setSwitches(page, on));
+      const page = await newViewer(browser, 'member', size);
+      let answer = () => {};
+      const held = new Promise<void>((resolve) => (answer = resolve));
+      let broken = true;
+      await page.route(STATUS, async (route) => {
+        await held;
+        await (broken ? route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }) : route.continue());
+      });
+      await page.goto('/library?tab=tv');
+      await page.getByRole('tab', { name: 'TV' }).click();
+      await page.locator('.media-card').filter({ hasText: 'Some Show' }).click();
+      // The first answer is still on its way: no rows yet, so none can move and none has the old Fix.
+      await expect(page.getByText('Loading episodes…')).toBeVisible();
+      await page.waitForTimeout(1_000);
+      await expect(page.locator('.season')).toHaveCount(0);
+      answer();
+      const line = page.getByTestId('one-press-unread');
+      await expect(line).toContainText('Fix for single episodes can’t be loaded right now.');
+      await openSeason(page);
+      await expect(exactFix(page.locator('[data-episode-row]'))).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^More/ })).toHaveCount(0);
+      await expect(page.locator('[data-episode-row]').getByRole('button', { name: 'Force Search' })).toHaveCount(8);
+      const before = await places(page);
+      const again = line.getByRole('button', { name: 'Try again' });
+      await again.click();
+      await expect(again).toBeDisabled();
+      expect(await places(page)).toEqual(before);
+      await expect(again).toBeEnabled();
+      expect(await places(page)).toEqual(before);
+      broken = false;
+      await again.click();
+      await expect(exactFix(row(page, 1))).toBeVisible();
+      await expect(again).toHaveCount(0);
+      expect(await places(page)).toEqual(before);
+      await exactFix(row(page, 1)).click({ trial: true });
+      await expect(row(page, 1).getByRole('button', { name: /^More/ })).toHaveCount(on ? 1 : 0);
+      await noSidewaysScroll(page);
+      await page.context().close();
+    });
+  }
 
   test('phone: a double press is one Fix, seen through to "Replaced" with nothing moving', async ({ browser }) => {
     const page = await newViewer(browser, 'member', PHONE);
@@ -213,7 +268,13 @@ test.describe('One-press Fix on an episode (ADR-130, DESIGN-055 D-16 step 3)', (
     await page.goto('/bulletin');
     await expect(page.getByText(/Some Show S01E04/)).toHaveCount(1);
     await page.goto('/my-fixes');
-    await expect(page.getByRole('row').filter({ hasText: 'S01E04' })).toContainText('Failed');
+    const mine = page.getByRole('row').filter({ hasText: 'S01E04' });
+    await expect(mine).toContainText('Not fixed');
+    await expect(mine).not.toContainText('Failed');
+    await expect(page.getByRole('row').filter({ hasText: 'S01E03' })).toContainText('Replaced');
+    await page.setViewportSize(PHONE);
+    await expect(mine.locator('[data-label="Status"]')).toBeVisible();
+    await expect(mine.locator('[data-label="Reason"]')).toBeHidden();
     await page.context().close();
     await at('/show', { releases: 'good' });
   });
@@ -272,6 +333,15 @@ test.describe('One-press Fix on an episode (ADR-130, DESIGN-055 D-16 step 3)', (
   test('a Seerr report lands on its row, and Fix answers it', async ({ browser }) => {
     await setReport(true);
     const page = await newViewer(browser, 'fresh-member', DESKTOP);
+    // While it is not known what Fix does here, the report opens nothing and has no Fix either.
+    let broken = true;
+    await page.route(STATUS, (route) => (broken ? route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }) : route.continue()));
+    await page.goto(`/r/seerr/${SEERR_REPORT}`);
+    await expect(page.getByTestId('one-press-unread')).toBeVisible();
+    await expect(row(page, 2)).toBeInViewport();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId('seerr-report').getByRole('button')).toHaveCount(0);
+    broken = false;
     await page.goto(`/r/seerr/${SEERR_REPORT}`);
     await page.waitForURL(/\/library\/[0-9a-f-]{36}/);
     await expect(row(page, 2)).toBeInViewport();
