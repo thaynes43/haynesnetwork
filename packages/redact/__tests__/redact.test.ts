@@ -217,7 +217,8 @@ describe('a long text', () => {
     for (const head of heads) redactSecrets(head + fill(unit));
     redactUrl(`http://x/?${fill(unit)}`);
     expect(performance.now() - started).toBeLessThan(10_000);
-  });
+    // Longer than the bound above, or Vitest's own 5 seconds end the test first on a slow runner.
+  }, 20_000);
 
   it('finds the key at the end of a long text', () => {
     expect(redactSecrets(`${fill('x ')} apikey=${KEY}`).endsWith(` apikey=${REDACTED}`)).toBe(true);
