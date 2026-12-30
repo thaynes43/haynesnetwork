@@ -9,6 +9,7 @@
 //
 // The Fix Request stays at `actioned` for as long as the run is open: `completeFixRequests` closes only
 // `search_triggered` requests, and an import on the Staging Episode must never close one.
+import { sameFileQuality, type ManualImportQuality } from '@hnet/arr';
 import {
   EPISODE_FIX_OPEN_STATES,
   episodeFixAttempts,
@@ -482,7 +483,7 @@ export async function settleEpisodeFixCall(input: Owned & { callId: string; resu
 
 async function appendMarkCall(tx: Transaction, run: EpisodeFixRunRow, kind: 'mark' | 'unmark', intent: Record<string, unknown>, now: Date, set?: Omit<EpisodeFixKeepMark, 'calls'>): Promise<string> {
   // The old file can be marked again after the exchange was sent, and what is saved about the new one stays.
-  const mark = set ? { ...(run.keepMark?.fresh ? { fresh: run.keepMark.fresh } : {}), ...set } : run.keepMark;
+  const mark = set ? { ...(run.keepMark?.fresh ? { fresh: run.keepMark.fresh } : {}), ...(run.keepMark?.oldId ? { oldId: run.keepMark.oldId } : {}), ...set } : run.keepMark;
   if (!mark) throw new InvalidFixTransitionError(`Fix run ${run.id} has no mark to take off`);
   const calls = run.keepMark?.calls ?? [];
   const id = `${kind}-${calls.length + 1}`;
@@ -498,11 +499,38 @@ export const sameOldFile = (r: Pick<EpisodeFixRunRow, 'oldFileId' | 'oldPath' | 
   r.oldSize !== null && r.oldSize === f.size && (r.oldFileId === f.id || r.oldPath === f.path);
 /** The two files a run marks: the one it started with, and the copy it puts in its place. */
 export type MarkedFile = 'old' | 'fresh';
-/** Which of its two files is this one, if either? */
-export function fileOfRun(r: Pick<EpisodeFixRunRow, 'oldFileId' | 'oldPath' | 'oldSize' | 'keepMark'>, f: { id: number | null; path: string | null; size: number | null }): MarkedFile | null {
-  if (sameOldFile(r, f)) return 'old';
-  const fresh = r.keepMark?.fresh;
-  return fresh && fresh.path === f.path && fresh.size === f.size ? 'fresh' : null;
+/** The name of a mark's quality in a file's name, as a rename writes it there. */
+export function keepMarkInName({ marks }: Pick<EpisodeFixKeepMark, 'marks'>, path: string): string | undefined {
+  const name = path.slice(path.lastIndexOf('/'));
+  return marks.map((m) => (m as ManualImportQuality).quality.name ?? '').find((n) => n !== '' && name.includes(n));
+}
+/**
+ * Which of its two files is this one, if either? By Sonarr's id, which a rename keeps; by path and size, which a scan keeps that makes the
+ * record again; and when both have changed, by the size together with the mark, on the file or in its name. When the two files have one
+ * size, that says nothing. Null for a marked file means that nobody knows whose it is, and then its own quality is not known either.
+ */
+export function fileOfRun(r: Pick<EpisodeFixRunRow, 'oldFileId' | 'oldPath' | 'oldSize' | 'keepMark'>, f: { id: number | null; path: string | null; size: number | null; quality?: unknown }): MarkedFile | null {
+  const mark = r.keepMark;
+  const fresh = mark?.fresh;
+  if (fresh?.id !== undefined && fresh.id === f.id) return 'fresh';
+  if (sameOldFile(r, f) || (mark?.oldId !== undefined && mark.oldId === f.id && r.oldSize === f.size)) return 'old';
+  if (!mark || !fresh || f.size === null) return null;
+  if (fresh.path === f.path && fresh.size === f.size) return 'fresh';
+  if (fresh.size === r.oldSize || !(mark.marks.some((m) => sameFileQuality(m, f.quality as ManualImportQuality | null | undefined)) || (f.path !== null && keepMarkInName(mark, f.path)))) return null;
+  return f.size === fresh.size ? 'fresh' : f.size === r.oldSize ? 'old' : null;
+}
+/** Sonarr's ids for the two files after the exchange, or after a scan that has made their records again. */
+export async function rememberEpisodeFixFiles(input: Owned & { old?: number; fresh?: number }): Promise<void> {
+  await inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    const was = run.keepMark;
+    if (!was) return;
+    const keepMark = { ...was, ...(input.old !== undefined ? { oldId: input.old } : {}), ...(was.fresh && input.fresh !== undefined ? { fresh: { ...was.fresh, id: input.fresh } } : {}) };
+    if (keepMark.oldId === was.oldId && keepMark.fresh?.id === was.fresh?.id) return;
+    const now = input.now ?? new Date();
+    await tx.update(episodeFixRuns).set({ keepMark, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'facts', now, { fileIds: { old: keepMark.oldId ?? null, fresh: keepMark.fresh?.id ?? null } });
+  });
 }
 /** Which of its files still have the mark at its end, as far as this app has written down? */
 function keptMarks(r: Pick<EpisodeFixRunRow, 'finishedAt' | 'keepMark' | 'state'>): MarkedFile[] {
@@ -512,7 +540,7 @@ function keptMarks(r: Pick<EpisodeFixRunRow, 'finishedAt' | 'keepMark' | 'state'
 }
 const withKept = (mark: EpisodeFixKeepMark, which: MarkedFile, kept: boolean): EpisodeFixKeepMark => (which === 'old' ? { ...mark, kept } : { ...mark, ...(mark.fresh ? { fresh: { ...mark.fresh, kept } } : {}) });
 /** Ended runs that left their mark on this file have nothing left there: another run has taken it over, or it is off. */
-async function closeKeptMarks(tx: Transaction, run: EpisodeFixRunRow, by: 'taken_over' | 'off', now: Date, file: { id: number | null; path: string | null; size: number | null } = { id: run.oldFileId, path: run.oldPath, size: run.oldSize }): Promise<void> {
+async function closeKeptMarks(tx: Transaction, run: EpisodeFixRunRow, by: 'taken_over' | 'off', now: Date, file: { id: number | null; path: string | null; size: number | null } = { id: run.keepMark?.oldId ?? run.oldFileId, path: run.oldPath, size: run.oldSize }): Promise<void> {
   const rows = await tx.select().from(episodeFixRuns).where(and(eq(episodeFixRuns.seriesId, run.seriesId), isNotNull(episodeFixRuns.keepMark), isNotNull(episodeFixRuns.finishedAt)));
   for (const r of runsThatKeptTheirMark(rows).filter((x) => x.id !== run.id)) {
     const which = fileOfRun(r, file);
@@ -607,7 +635,7 @@ export async function listMarkedEpisodeFixRuns(db?: DbClient): Promise<EpisodeFi
  * The quality this file had before a run marked it, from the newest run that did. For a mark that was left behind: an older image
  * ends a run without taking it off, and a run can end while it has to stay.
  */
-export async function qualityBeforeMark(input: { db?: DbClient; seriesId: number; file: { id: number; path: string; size: number } }): Promise<{ runId: string; original: Record<string, unknown> } | null> {
+export async function qualityBeforeMark(input: { db?: DbClient; seriesId: number; file: { id: number; path: string; size: number; quality?: unknown } }): Promise<{ runId: string; original: Record<string, unknown> } | null> {
   const rows = await resolveDb(input.db)
     .select()
     .from(episodeFixRuns)

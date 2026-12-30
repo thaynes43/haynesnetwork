@@ -30,6 +30,7 @@
   D-16 decision 14, the Keep Mark, which makes Sonarr itself refuse the import (not for files that read as Remux), with the recycle bin (Q-15, the owner's setting) beside it. Conditions: OPS-020 section 7.
   Second change, branch `agent/op1562-exchange-order`: the exchange is two commands and the episode has a file with the mark at every moment (decision 6), and
   `fix-unmark` knows both files. **One rest is open and shown on the rig** (decision 6, "What is left open"): the owner or the coordinator judges it.
+  The list of what nobody may start in Sonarr during a supervised run is in OPS-020 section 3, step 5. `fix-marks` closes every run.
 - In work: PR #1144, one shared redaction of service keys for every client. `CLAUDE.md`'s copy of the e2e path list needs
   `redact` added when it lands; the script has it.
 - The engine refuses shows tagged `mediarequests` (531 of 1,106): Sonarr sends those to SABnzbd-Fast, which the app

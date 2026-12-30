@@ -171,9 +171,12 @@ describe('the Episode Re-map surface (DESIGN-055 D-04)', () => {
     expect(read).toMatchObject({ parsedEpisodeInfo: { seasonNumber: 1, episodeNumbers: [3] }, episodes: [] });
   });
 
-  it('GET /system/task says when Sonarr starts its own commands', async () => {
-    const stub = stubFetch([{ path: '/api/v3/system/task', body: [{ id: 5, name: 'Housekeeping', taskName: 'Housekeeping', interval: 1440, lastExecution: '2026-12-29T03:00:00Z', nextExecution: '2026-12-30T03:00:00Z' }] }]);
-    expect(await new SonarrClient({ ...SONARR, fetchImpl: stub.fetchImpl }).listTasks()).toMatchObject([{ taskName: 'Housekeeping', nextExecution: '2026-12-30T03:00:00Z' }]);
+  it.each([['Tue, 29 Dec 2026 12:00:00 GMT', new Date('2026-12-29T12:00:00Z')], ['no date', null], [null, null]])('GET /system/task says when Sonarr starts its own commands, and what time it is there (%s)', async (date, now) => {
+    const body = [{ id: 5, name: 'Housekeeping', taskName: 'Housekeeping', interval: 1440, lastExecution: '2026-12-29T03:00:00Z', nextExecution: '2026-12-30T03:00:00Z' }];
+    const asked: string[] = [];
+    const fetchImpl = (async (url: unknown) => (asked.push(new URL(String(url)).pathname), new Response(JSON.stringify(body), { headers: date === null ? {} : { date } }))) as typeof fetch;
+    expect(await new SonarrClient({ ...SONARR, fetchImpl }).listTasks()).toMatchObject({ tasks: [{ taskName: 'Housekeeping', interval: 1440, nextExecution: '2026-12-30T03:00:00Z' }], now });
+    expect(asked).toEqual(['/api/v3/system/task']);
   });
 
   it('GET /command lists the running and recent commands', async () => {

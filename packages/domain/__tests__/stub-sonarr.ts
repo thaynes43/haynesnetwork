@@ -75,6 +75,8 @@ export interface Job {
   file: { path: string; content: Content };
   sizeLeft: number;
   state: 'downloading' | 'paused' | 'done' | 'failed';
+  /** When Sonarr took it. */
+  added?: string;
   /** Sonarr has not looked at its client since it sent this one: 2 seconds on the disposable one (probe of run 013). */
   unlisted?: boolean;
   /** Outside the 60 newest jobs Sonarr reads from its client: never listed. */
@@ -168,8 +170,10 @@ export class StubSonarr {
    * record cannot be written, an episode's id that cannot be written is only logged, and the command reports success all the same.
    */
   stopAt: { write: 'delete' | 'clear' | 'insert' | 'link' | 'link2'; dies: boolean } | null = null;
+  /** How far Sonarr's clock is ahead of ours. Null: it does not say what time it is. */
+  ahead: number | null = 0;
   /** When Sonarr starts its own tasks next. */
-  tasks: Array<{ taskName: string; nextExecution: string }> = [];
+  tasks: Array<{ taskName: string; nextExecution: string; interval?: number }> = [];
   /** What Sonarr reads in the name of a file, when not what its numbers say. */
   reads = new Map<string, number[]>();
   /** Called before each of these writes, for what another command does at that moment. */
@@ -284,8 +288,8 @@ export class StubSonarr {
   private clientOf(id = 1) {
     return this.clients.find((c) => c.id === id)!;
   }
-  event(eventType: string, sourceTitle: string, downloadId: string | null, episodeId: number, data: Record<string, string> = {}): void {
-    this.history.push({ id: this.ids++, eventType, date: this.now().toISOString(), sourceTitle, downloadId, episodeId, data });
+  event(eventType: string, sourceTitle: string, downloadId: string | null, episodeId: number, data: Record<string, string> = {}, at = this.now().getTime()): void {
+    this.history.push({ id: this.ids++, eventType, date: new Date(at).toISOString(), sourceTitle, downloadId, episodeId, data });
   }
   /**
    * SABnzbd's own API, as the real 5.2.0 answered on the rig (D-16, "With the real SABnzbd"). Its queue has what is still fetched, its
@@ -597,7 +601,7 @@ export class StubSonarr {
         return json({ id: 1, name: 'FHD-UHD', upgradeAllowed: true, items: this.profile.map(item) });
       }
       if (path === '/system/task' && this.refuse.has('tasks')) return json({ message: 'no' }, 500);
-      if (path === '/system/task') return json(this.tasks.map((t, i) => ({ id: i + 1, name: t.taskName, interval: 1440, ...t })));
+      if (path === '/system/task') return new Response(JSON.stringify(this.tasks.map((t, i) => ({ id: i + 1, name: t.taskName, interval: 1440, ...t }))), { headers: { 'content-type': 'application/json', ...(this.ahead === null ? {} : { date: new Date(this.now().getTime() + this.ahead).toUTCString() }) } });
       if (path === '/parse') {
         // Sonarr finds the show by the title in the name, and lists the episodes of the numbers it reads there.
         if (!q.get('title')) return new Response(null, { status: 200 });
@@ -750,6 +754,7 @@ export class StubSonarr {
       title: j.title,
       size: j.file.content.size,
       sizeleft: j.sizeLeft,
+      ...(j.added ? { added: j.added } : {}),
       status: j.state === 'done' ? 'completed' : j.state,
       trackedDownloadStatus: moving ? 'ok' : 'warning',
       trackedDownloadState: moving ? 'downloading' : j.state === 'done' ? 'importPending' : 'failed',

@@ -249,11 +249,14 @@ export function spareEpisodes(
   return { usable, excluded };
 }
 
-/** The spare episodes for one file: as many as it has episodes, all of one season (Sonarr imports a file into one). */
-export function chooseStagingEpisodes(usable: ReadonlyArray<{ episodeId: number; seasonNumber: number }>, count: number): number[] | null {
+/**
+ * The spare episodes for one file: as many as it has episodes, all of one season (Sonarr imports a file into one), with numbers that follow
+ * each other. Sonarr names a file for episodes 3 and 8 "S00E03-E08", and reads that as 3 to 8.
+ */
+export function chooseStagingEpisodes(usable: ReadonlyArray<{ episodeId: number; seasonNumber: number; episodeNumber: number }>, count: number): number[] | null {
   for (const first of usable) {
-    const season = usable.filter((u) => u.seasonNumber === first.seasonNumber);
-    if (season.length >= count) return season.slice(0, count).map((u) => u.episodeId);
+    const run = Array.from({ length: count }, (_, i) => usable.find((u) => u.seasonNumber === first.seasonNumber && u.episodeNumber === first.episodeNumber + i));
+    if (run.every((u) => u !== undefined)) return run.map((u) => u.episodeId);
   }
   return null;
 }

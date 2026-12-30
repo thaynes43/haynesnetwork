@@ -5,8 +5,8 @@
 import { isKeepMark, sameFileQuality, type ManualImportQuality, type SonarrEpisodeFileRelease } from '@hnet/arr';
 import type { DbClient, EpisodeFixRunRow } from '@hnet/db';
 import type { ArrClientBundle } from './arr-clients';
-import { beforeUnmark, downloadsUnderMark, episodeFixErrorText, EpisodeFixRefusedError, keepMarkInName, qualityText, seriesIsBusy, type FixDownloadClient, type UnmarkReads } from './episode-fix-engine';
-import { beginStaffUnmark, closeStaffMark, fileOfRun, listEpisodeFixRuns, listMarkedEpisodeFixRuns, ownQualityOf, readEpisodeFixRun, runsThatKeptTheirMark, sameOldFile, settleStaffUnmark, type MarkedFile } from './episode-fix-run';
+import { beforeUnmark, downloadsUnderMark, episodeFixErrorText, EpisodeFixRefusedError, qualityText, seriesIsBusy, type FixDownloadClient, type UnmarkReads } from './episode-fix-engine';
+import { beginStaffUnmark, closeStaffMark, fileOfRun, keepMarkInName, listEpisodeFixRuns, listMarkedEpisodeFixRuns, ownQualityOf, readEpisodeFixRun, runsThatKeptTheirMark, sameOldFile, settleStaffUnmark, type MarkedFile } from './episode-fix-run';
 import { guardArrCall } from './media-children';
 
 export interface KeepMarkFound {
@@ -28,12 +28,12 @@ export interface KeepMarkList {
   failed: string[];
 }
 
-const markedBy = (runs: readonly EpisodeFixRunRow[], f: { id: number; path: string; size: number | null }, seriesId: number) => {
+const markedBy = (runs: readonly EpisodeFixRunRow[], f: ReturnType<typeof inShow>, seriesId: number): { run: EpisodeFixRunRow; which: MarkedFile } | null => {
   const here = runs.filter((r) => r.seriesId === seriesId);
   const known = here.find((r) => fileOfRun(r, f));
   if (known) return { run: known, which: fileOfRun(known, f)! };
-  const bySize = here.find((r) => r.oldSize === f.size || r.keepMark?.fresh?.size === f.size);
-  return bySize ? { run: bySize, which: (bySize.oldSize === f.size ? 'old' : 'fresh') as MarkedFile } : null;
+  const bySize = here.find((r) => !r.keepMark?.fresh && r.oldSize === f.size);
+  return bySize ? { run: bySize, which: 'old' } : null;
 };
 const inShow = (root: string, f: SonarrEpisodeFileRelease) => ({ id: f.id, path: `${root.replace(/[/\\]+$/, '')}/${f.relativePath ?? ''}`, size: f.size ?? null, quality: f.quality });
 
@@ -114,15 +114,21 @@ export async function takeKeepMarkOff(input: TakeKeepMarkOffInput): Promise<{ do
   const files = await read();
   // The run can have marked two files. One that has lost its mark is not meant while the other one has it.
   const ours = files.filter((f) => fileOfRun(run, f));
-  const known = ours.some(mine) ? ours.filter(mine) : ours.slice(0, 1);
-  const itsSize = (f: { size: number | null }) => f.size === run.oldSize || (f.size !== null && f.size === mark.fresh?.size);
+  /** Marked, or read back from a name that says the mark. */
+  const wrong = (f: (typeof files)[number]) => mine(f) || (keepMarkInName(mark, f.path) !== undefined && !sameFileQuality(f.quality, ownQualityOf(run, fileOfRun(run, f)!) as ManualImportQuality));
+  const known = ours.some(wrong) ? ours.filter(wrong) : ours.slice(0, 1);
+  // A run that has put a new file on the episode knows both by themselves. A size that both have says nothing.
+  const bySize = (f: { size: number | null }): MarkedFile | null => (f.size === null || mark.fresh?.size === run.oldSize ? null : f.size === run.oldSize ? 'old' : f.size === mark.fresh?.size ? 'fresh' : null);
   // All marks of one profile are equal, so a mark alone does not say whose file it is. What another run started with is that run's.
   const others = (await listMarkedEpisodeFixRuns(db)).filter((r) => r.seriesId === run.seriesId && r.id !== run.id);
-  const ownerOf = (f: (typeof files)[number]) => (ours.includes(f) ? undefined : others.find((r) => fileOfRun(r, { id: f.id, path: f.path, size: f.size ?? null })));
-  const byMark = files.filter((f) => mine(f) || (itsSize(f) && keepMarkInName(mark, f.path)));
-  const likely = known.length > 0 ? known : byMark.filter((f) => !ownerOf(f));
+  const ownerOf = (f: (typeof files)[number]) => (ours.includes(f) ? undefined : others.find((r) => fileOfRun(r, f)));
+  const byMark = files.filter((f) => mine(f) || (bySize(f) && keepMarkInName(mark, f.path)));
+  /** Marked, and nothing says whose it is. */
+  const strays = mark.fresh ? files.filter((f) => mine(f) && !ours.includes(f) && !ownerOf(f)) : [];
+  const unknown = strays.map((f) => `A marked file of unknown origin: ${f.path} (file ${f.id}, ${f.size ?? 'unknown'} bytes). Its own quality is not known, so nothing was written to it. Look at the file, and set its quality in Sonarr by hand.`);
+  const likely = known.length > 0 ? known : mark.fresh ? [] : byMark.filter((f) => !ownerOf(f));
   const file = input.fileId !== undefined ? files.find((f) => f.id === input.fileId) : likely.length === 1 ? likely[0] : undefined;
-  const which: MarkedFile = (file && fileOfRun(run, file)) ?? (mark.fresh && (file?.size === mark.fresh.size || (run.state === 'completed' && file?.size !== run.oldSize)) ? 'fresh' : 'old');
+  const which: MarkedFile = (file && (fileOfRun(run, file) ?? (mark.fresh ? bySize(file) : null))) ?? 'old';
   const own = ownQualityOf(run, which) as ManualImportQuality;
   const until = now().getTime() + UNMARK_WAIT_MS;
   const poll = async (ready: () => Promise<boolean>) => {
@@ -142,6 +148,7 @@ export async function takeKeepMarkOff(input: TakeKeepMarkOffInput): Promise<{ do
    * put a file back that it has not found yet.
    */
   const close = async (lines: string[], found: Record<string, unknown>) => {
+    lines = [...lines, ...unknown];
     if (runsThatKeptTheirMark([run]).length === 0) return { done: true, lines };
     // The file has no mark, or is another one: what is there of the release is imported over it.
     let there: string[] | null = null;
@@ -155,16 +162,22 @@ export async function takeKeepMarkOff(input: TakeKeepMarkOffInput): Promise<{ do
     const still = async () => JSON.stringify((await read()).map((f) => [f.id, f.path, f.size, f.quality]));
     const before = JSON.stringify(files.map((f) => [f.id, f.path, f.size, f.quality]));
     if (!(await quiet()) || (await still()) !== before) return { done: false, lines: [...lines, 'The record was not closed: a scan, refresh or import of the show is still running, or has changed its files. Run this command again.'] };
-    await closeStaffMark({ db, runId: run.id, which: (['old', 'fresh'] as const).filter((w) => !files.some((f) => mine(f) && fileOfRun(run, f) === w)), found, now: now() });
-    return { done: true, lines: [...lines, 'The record of this mark is closed.'] };
+    // One that is not found can be a marked file that nobody knows, so its record stays open for as long as there is one.
+    const over = (['old', 'fresh'] as const).filter((w) => (strays.length === 0 || files.some((f) => fileOfRun(run, f) === w)) && !ours.some((f) => wrong(f) && fileOfRun(run, f) === w));
+    if (over.length > 0) await closeStaffMark({ db, runId: run.id, which: over, found, now: now() });
+    const open = strays.length > 0 && runsThatKeptTheirMark([(await readEpisodeFixRun({ db, runId: run.id })).run]).length > 0;
+    return open ? { done: false, lines: [...lines, 'The record of this run stays open because of that file.'] } : { done: true, lines: [...lines, 'The record of this mark is closed.'] };
   };
   const owner = file && ownerOf(file);
-  if (owner) throw new EpisodeFixRefusedError(`File ${file.id} (${file.path}) is the file another Fix started with (run ${owner.id}), so its own quality is on that run's record. Name that run instead.`);
+  if (owner) throw new EpisodeFixRefusedError(`File ${file.id} (${file.path}) is ${fileOfRun(owner, file!) === 'fresh' ? 'the new copy of another Fix' : 'the file another Fix started with'} (run ${owner.id}), so its own quality is on that run's record. Name that run instead.`);
   // Another run's file can have a new path and size too. Then only its mark is left to go by, and that is anybody's.
   const same = { id: run.oldFileId, path: run.oldPath, size: run.oldSize };
   const lost = runsThatKeptTheirMark(others).find((r) => !sameOldFile(r, same) && !files.some((f) => sameOldFile(r, { id: f.id, path: f.path, size: f.size ?? null })));
   if (file && input.fileId === undefined && file.size !== run.oldSize && !ours.includes(file) && lost) {
     throw new EpisodeFixRefusedError(`File ${file.id} (${file.path}) has a mark, and it can be the file of this run or of run ${lost.id}. Look at both runs with fix-show, then name the file with --file ${file.id}.`);
+  }
+  if (file && mark.fresh && !ours.includes(file) && (mine(file) || !bySize(file))) {
+    throw new EpisodeFixRefusedError(mine(file) ? unknown.find((x) => x.includes(`(file ${file.id},`))! : `File ${file.id} (${file.path}) is not a file this run had marked: it has no mark and another size.`);
   }
   if (!file) {
     if (input.fileId === undefined && likely.length === 0) return close([`The file this run had marked is not in the show any more, and ${byMark.length > 0 ? 'the marked files there are those of other runs' : 'no other file has its mark'}.`], { file: null });
@@ -172,10 +185,10 @@ export async function takeKeepMarkOff(input: TakeKeepMarkOffInput): Promise<{ do
     throw new EpisodeFixRefusedError(`Sonarr has no file ${input.fileId} in this show.`);
   }
   // The saved quality is that of one file. The mark tells it, or its size.
-  if (!mine(file) && !itsSize(file)) throw new EpisodeFixRefusedError(`File ${file.id} (${file.path}) is not the file this run had marked: it has no mark and another size.`);
+  if (!mine(file) && !ours.includes(file) && !bySize(file)) throw new EpisodeFixRefusedError(`File ${file.id} (${file.path}) is not the file this run had marked: it has no mark and another size.`);
   const wrongName = keepMarkInName(mark, file.path);
   const rename = which === 'fresh' && file.path === mark.fresh?.path ? ['Its name is still that of the spare episode. Rename the file in Sonarr.'] : wrongName ? [`Its name says "${wrongName}", which is false. Rename the file in Sonarr, and it gets its old name back.`] : [];
-  const lines = [`File ${file.id}: ${file.path} (${file.size ?? 'unknown'} bytes)`, `In Sonarr now: ${qualityText(file.quality as Record<string, unknown>)}. Its own quality: ${qualityText(own)}.`];
+  const lines = [`File ${file.id}: ${file.path} (${file.size ?? 'unknown'} bytes)`, `In Sonarr now: ${qualityText(file.quality as Record<string, unknown>)}. Its own quality: ${qualityText(own)}.`, ...(which === 'fresh' && file.size !== mark.fresh?.size ? [`Somebody has changed this file since it was read: it had ${mark.fresh?.size} bytes. Do not trust that quality.`] : [])];
   if (sameFileQuality(file.quality, own)) return close([...lines, 'It has its own quality. There is nothing to take off.', ...rename], { fileId: file.id, quality: file.quality });
   if (!mine(file) && !wrongName && input.fileId === undefined) {
     return close([...lines, `It has no mark: it is down as ${qualityText(file.quality as Record<string, unknown>)}, which somebody else has set. That was left alone. To write its own quality (${qualityText(own)}) all the same, name it with --file ${file.id}.`], { fileId: file.id, quality: file.quality });

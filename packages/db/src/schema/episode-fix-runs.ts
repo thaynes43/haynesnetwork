@@ -55,9 +55,12 @@ export interface EpisodeFixKeepMark {
   kept?: boolean;
   /**
    * The new file, which has the mark from the exchange until the old one is deleted. Saved before the exchange: a mark says nothing about
-   * whose file it is, and nothing else tells the new file's own quality. `kept`: the run ended before its mark was off.
+   * whose file it is, and nothing else tells the new file's own quality. `kept`: the run ended before its mark was off. `id`: Sonarr's id
+   * for it after the exchange, which a rename keeps.
    */
-  fresh?: { original: Record<string, unknown>; path: string; size: number; kept?: boolean };
+  fresh?: { original: Record<string, unknown>; path: string; size: number; kept?: boolean; id?: number };
+  /** The old file's id after the exchange. */
+  oldId?: number;
 }
 
 /** How a run is going to end, once its own download and staged copy are gone. */

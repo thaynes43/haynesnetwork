@@ -552,9 +552,12 @@ export class SonarrClient extends ArrReadClientBase {
     });
   }
 
-  /** DESIGN-055 D-16 — `GET /system/task`: when Sonarr starts its own scheduled commands next. */
-  listTasks(): Promise<SonarrTask[]> {
-    return this.http.requestJson('GET', 'system/task', z.array(sonarrTaskSchema));
+  /** DESIGN-055 D-16 — `GET /system/task`: when Sonarr starts its own scheduled commands next, and what its own clock says (null: it did not tell). */
+  async listTasks(): Promise<{ tasks: SonarrTask[]; now: Date | null }> {
+    let said: string | null = null;
+    const tasks = await this.http.requestJson('GET', 'system/task', z.array(sonarrTaskSchema), { onHeaders: (h) => (said = h.get('date')) });
+    const now = new Date(said ?? NaN);
+    return { tasks, now: Number.isNaN(now.getTime()) ? null : now };
   }
 
   /**

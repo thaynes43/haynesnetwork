@@ -175,5 +175,5 @@ export const sonarrParsedPathSchema = z
 export type SonarrParsedPath = z.infer<typeof sonarrParsedPathSchema>;
 
 /** `GET /system/task` (Sonarr 4.0.20.3012 `TaskController`): what Sonarr starts by itself, and when. `taskName` is the command's name. */
-export const sonarrTaskSchema = z.object({ taskName: z.string(), nextExecution: z.string() }).passthrough();
+export const sonarrTaskSchema = z.object({ taskName: z.string(), interval: z.number().nullish(), nextExecution: z.string() }).passthrough();
 export type SonarrTask = z.infer<typeof sonarrTaskSchema>;
