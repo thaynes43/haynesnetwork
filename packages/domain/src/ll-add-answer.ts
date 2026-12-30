@@ -1,4 +1,4 @@
-// OP1594 (DESIGN-056 D-05) — what LazyLibrarian's `addBook&wait=1` answered, read one way for every caller that reads it
+// OP1593 (DESIGN-056 D-05) — what LazyLibrarian's `addBook&wait=1` answered, read one way for every caller that reads it
 // (the list pass and the one re-request in ll-gone.ts). LazyLibrarian answers the JSON text `true` or `false`. It answers
 // `false`, and logs nothing, when Google Books gave it no usable reply for the volume; for 30 seconds after any Google
 // error but a 404 it does not ask Google at all. The answer is only a hint: whether the book is listed is for the

@@ -1477,7 +1477,7 @@ describe('ADR-128: every list request looks for both formats', () => {
       const [first, second] = await backoffs();
       expect(first).toEqual(second);
       expect(first![0]).toBe(1);
-      // OP1594: the book was found; only its add failed, and both formats say so.
+      // OP1593: the book was found; only its add failed, and both formats say so.
       expect(await labels()).toEqual(['Found, trying again', 'Found, trying again']);
       await runListBookRequests({ db: t.db, ...f, now: later(day / 2) });
       expect(f.add).toHaveBeenCalledTimes(1);
@@ -1641,9 +1641,9 @@ describe('ADR-128: every list request looks for both formats', () => {
   });
 });
 
-// OP1594 (DESIGN-056 D-05, D-06): an add LazyLibrarian answers `false` is recorded as a refusal, and a book that was
+// OP1593 (DESIGN-056 D-05, D-06): an add LazyLibrarian answers `false` is recorded as a refusal, and a book that was
 // found but not added reads "Found, trying again" on both formats. Retries, counts, backoff and calls are unchanged.
-describe('a failed LazyLibrarian add reads as what it is (OP1594)', () => {
+describe('a failed LazyLibrarian add reads as what it is (OP1593)', () => {
   const day = 86_400_000;
   const later = (ms: number) => new Date(now.getTime() + ms);
   const found = 'Found, trying again';
@@ -1895,9 +1895,81 @@ describe('a failed LazyLibrarian add reads as what it is (OP1594)', () => {
       'Not found yet',
     ]);
   });
+
+  /** Both formats as older one-format requests, so the pass reaches the ebook first. */
+  const ordered = async () => {
+    await legacyRequest('ebook', userId, book, { createdAt: new Date('2026-12-20T10:00:00Z') });
+    await legacyRequest('audiobook', userId, book, { createdAt: new Date('2026-12-21T10:00:00Z') });
+  };
+  const rowsOf = async () => {
+    const rows = await getListRequests({ db: t.db, userId });
+    return {
+      ebook: rows.find((r) => r.listFormat === 'ebook')!,
+      audiobook: rows.find((r) => r.listFormat === 'audiobook')!,
+    };
+  };
+  it('a book named as another work, then chosen again and refused: both formats read "Found, trying again"', async () => {
+    await ordered();
+    const f = fixture([llBook({ title: 'Some Other Book', author: 'Another Writer' })]);
+    await runListBookRequests({ db: t.db, ...f, now });
+    // The ebook's book is another work: no book id, `missing`, backing off; the audiobook waits with it.
+    expect(await rowsOf()).toMatchObject({
+      ebook: { llBookId: null, ebookStatus: 'missing', mintBackoffCount: 1 },
+      audiobook: { llBookId: null, audioStatus: 'requested', mintBackoffCount: 1 },
+    });
+    expect(await labels()).toEqual(['Not found yet', 'Not found yet']);
+    // After the backoff LazyLibrarian no longer lists that book; the lookup chooses it again and the add is refused.
+    f.snapshot.delete(volume.volumeId);
+    f.add.mockResolvedValue('false');
+    const at = later(day + 60_000);
+    await runListBookRequests({ db: t.db, ...f, now: at });
+    expect(f.gb.resolveVolume).toHaveBeenCalledTimes(2);
+    expect(f.add).toHaveBeenCalledExactlyOnceWith(volume.volumeId);
+    const threeDays = [2, new Date(at.getTime() + 3 * day).toISOString()];
+    expect(await backoffs()).toEqual([threeDays, threeDays]);
+    expect(await rowsOf()).toMatchObject({
+      ebook: { llBookId: volume.volumeId, ebookStatus: 'missing', lastReconciledAt: null },
+      audiobook: { llBookId: null, audioStatus: 'requested' },
+    });
+    expect(await labels()).toEqual([found, found]);
+  });
+  it('a retried add that throws keeps its earlier backoff and still reads "Found, trying again"', async () => {
+    await ordered();
+    const f = fixture([]);
+    f.add.mockResolvedValue('false');
+    await runListBookRequests({ db: t.db, ...f, now });
+    f.add.mockRejectedValue(new Error('fixture add failure'));
+    const report = await runListBookRequests({ db: t.db, ...f, now: later(day + 60_000) });
+    expect(report).toMatchObject({ failed: 1 });
+    expect(f.add).toHaveBeenCalledTimes(2);
+    expect(await backoffs()).toEqual([oneDay, oneDay]);
+    expect(await labels()).toEqual([found, found]);
+  });
+  it('the non-English edge: the add goes through, the formats read differently, and the pass adds nothing more', async () => {
+    await ordered();
+    const f = fixture([]);
+    f.add.mockResolvedValue('false');
+    await runListBookRequests({ db: t.db, ...f, now });
+    f.add.mockImplementation(async (id) => {
+      f.snapshot.set(id, llBook({ bookId: id, language: 'fr' }));
+      return 'true';
+    });
+    await runListBookRequests({ db: t.db, ...f, now: later(day + 60_000) });
+    expect(f.add).toHaveBeenCalledTimes(2);
+    // The ebook made the failed add and keeps its backoff; the audiobook reused the listed book, which reset its own.
+    expect(await rowsOf()).toMatchObject({
+      ebook: { llBookId: volume.volumeId, ebookStatus: 'requested', mintBackoffCount: 1 },
+      audiobook: { llBookId: volume.volumeId, audioStatus: 'requested', mintBackoffCount: 0 },
+    });
+    expect(await labels()).toEqual([found, 'Looking for it']);
+    await runListBookRequests({ db: t.db, ...f, now: later(3 * day) });
+    expect(f.add).toHaveBeenCalledTimes(2);
+    expect(f.queue).not.toHaveBeenCalled();
+    expect(await labels()).toEqual([found, 'Looking for it']);
+  });
 });
 
-describe('the state rule for "Found, trying again" (OP1594, D-06)', () => {
+describe('the state rule for "Found, trying again" (OP1593, D-06)', () => {
   const setRow = (id: string, set: Parameters<typeof updateBookRequests>[3]) =>
     t.db.transaction((tx) =>
       updateBookRequests(
@@ -1947,16 +2019,64 @@ describe('the state rule for "Found, trying again" (OP1594, D-06)', () => {
       ['Not found yet', 'Not found yet'],
     ],
     [
-      'a format settled missing',
-      { ...failedAdd, ebookStatus: 'missing' },
+      'a format settled missing (a settle always stamps last_reconciled_at)',
+      { ...failedAdd, ebookStatus: 'missing', lastReconciledAt: now },
       waiting,
       ['Not found yet', 'Not found yet'],
+    ],
+    [
+      'a format missing since a book named as another work, its book chosen again and its add failed',
+      { ...failedAdd, ebookStatus: 'missing' },
+      waiting,
+      [found, found],
     ],
     [
       'a parked request',
       { ...failedAdd, unroutableReason: 'wrong_volume' },
       waiting,
       ['Not found yet', 'Not found yet'],
+    ],
+    [
+      'its twin missing since a book named as another work, waiting on the add',
+      failedAdd,
+      { ...waiting, audioStatus: 'missing' },
+      [found, found],
+    ],
+    [
+      'its twin settled missing',
+      failedAdd,
+      { ...waiting, audioStatus: 'missing', lastReconciledAt: now },
+      [found, 'Not found yet'],
+    ],
+    [
+      'its twin with its own book, once listed',
+      failedAdd,
+      { ...waiting, llBookId: 'own-book', lastReconciledAt: now },
+      [found, 'Not found yet'],
+    ],
+    [
+      'its twin with its own book, never listed and backing off (its own add failed)',
+      failedAdd,
+      { ...waiting, llBookId: 'own-book' },
+      [found, found],
+    ],
+    [
+      'its twin with its own book and no backoff',
+      failedAdd,
+      { llBookId: 'own-book' },
+      [found, 'Looking for it'],
+    ],
+    [
+      'its twin already wanted',
+      failedAdd,
+      { ...waiting, audioStatus: 'wanted' },
+      [found, 'Not found yet'],
+    ],
+    [
+      'its twin downloading',
+      failedAdd,
+      { ...waiting, audioStatus: 'grabbed' },
+      [found, 'Downloading'],
     ],
   ])('%s', async (_case, ebook, audiobook, expected) => {
     await addBookListItem({ db: t.db, userId, book });
@@ -1969,6 +2089,29 @@ describe('the state rule for "Found, trying again" (OP1594, D-06)', () => {
     expect([view!.formats.ebook.state.label, view!.formats.audiobook.state.label]).toEqual(
       expected,
     );
+  });
+  it('another person’s failed add for the same work leaves my labels alone', async () => {
+    await addBookListItem({ db: t.db, userId, book });
+    const mine = await requestListBook({ db: t.db, userId, workKey: book.workKey });
+    const theirs = {
+      ebook: await legacyRequest('ebook', otherId),
+      audiobook: await legacyRequest('audiobook', otherId),
+    };
+    await setRow(theirs.ebook.id, failedAdd);
+    await setRow(theirs.audiobook.id, waiting);
+    // My audiobook backs off under the same key, but my ebook's add has not failed: mine is a plain miss.
+    await setRow(mine.audiobook.id, waiting);
+    const labelsOf = async (owner: string) => {
+      const states = (await getListBookStates({ db: t.db, userId: owner, works: [book] }))[
+        book.workKey
+      ]!;
+      const [view] = await getListRequestViews({ db: t.db, userId: owner });
+      const read = [states.ebook.label, states.audiobook.label];
+      expect([view!.formats.ebook.state.label, view!.formats.audiobook.state.label]).toEqual(read);
+      return read;
+    };
+    expect(await labelsOf(userId)).toEqual(['Looking for it', 'Not found yet']);
+    expect(await labelsOf(otherId)).toEqual([found, found]);
   });
 });
 

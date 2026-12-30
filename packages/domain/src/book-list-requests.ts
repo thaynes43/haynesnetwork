@@ -310,21 +310,30 @@ export type ListBookState = {
 };
 
 /**
- * OP1594 (D-06): the pass chose this row's book, LazyLibrarian has never listed it for this request, and the add is
- * waiting out its Mint Backoff to be tried again. A failed add is what leaves a row like this: every lookup miss and
- * every book found to be another work has no book id, a settled or queued format is no longer `requested`, a book
- * LazyLibrarian once listed has `last_reconciled_at`, and a parked row is never tried again. One edge reads alike: a
- * book whose add later went through but that LazyLibrarian lists as non-English keeps its old backoff until the
- * English-edition pass switches it (to a book still to be added) or parks it.
+ * OP1593 (D-06): a request still to be added and backing off. Its own format is `requested`, or `missing` because an
+ * earlier book was named as another work (the pass then clears the book id and keeps `missing` through the next
+ * resolve). It has never been reconciled since (`last_reconciled_at` is null: every reconcile and every settle of a
+ * lost book stamps it, and a resolve clears it), it is not parked, and it is in Mint Backoff.
  */
-function listAddFailed(row: BookRequestRow): boolean {
+function listAwaitsAdd(row: BookRequestRow): boolean {
+  const status = statusOf(row);
   return (
-    row.llBookId !== null &&
+    (status === 'requested' || status === 'missing') &&
     row.lastReconciledAt === null &&
     row.unroutableReason === null &&
-    row.mintBackoffCount > 0 &&
-    statusOf(row) === 'requested'
+    row.mintBackoffCount > 0
   );
+}
+
+/**
+ * The pass chose this row's book, LazyLibrarian has never listed it for this request, and the add waits out its Mint
+ * Backoff to be tried again. A failed add is what leaves a row like this: a lookup miss and a book found to be another
+ * work have no book id. One edge reads alike: a book whose add later went through but that LazyLibrarian lists as
+ * non-English keeps its old backoff, and the list pass adds nothing more, until the English-edition pass switches it
+ * (to a book still to be added) or parks it.
+ */
+function listAddFailed(row: BookRequestRow): boolean {
+  return row.llBookId !== null && listAwaitsAdd(row);
 }
 
 /** Its twin's add failed, and this format, with no book of its own, waits on that add under the same lookup key. */
@@ -333,10 +342,8 @@ function listWaitsOnFailedAdd(row: BookRequestRow, twin: BookRequestRow | undefi
     twin !== undefined &&
     listAddFailed(twin) &&
     row.llBookId === null &&
-    row.unroutableReason === null &&
-    row.mintBackoffCount > 0 &&
-    row.mintBackoffKey === twin.mintBackoffKey &&
-    statusOf(row) === 'requested'
+    listAwaitsAdd(row) &&
+    row.mintBackoffKey === twin.mintBackoffKey
   );
 }
 
@@ -917,7 +924,7 @@ export async function runListBookRequests(input: {
             throw error;
           }
           viaAdd = true;
-          // OP1594: what to look at next time. The volume id and the coded answer, never the answer's own text.
+          // OP1593: what to look at next time. The volume id and the coded answer, never the answer's own text.
           const addFields = { llBookId: row.llBookId, llAnswer: answer };
           const fresh = await readSnapshot();
           if (!llSnapshotUsable(fresh)) {

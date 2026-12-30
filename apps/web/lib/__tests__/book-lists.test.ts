@@ -76,7 +76,7 @@ describe('REQUEST_WORDS (ADR-128)', () => {
       'The audiobook is already requested, so Request book adds the ebook.',
     );
   });
-  it('explains "Found, trying again" apart from "Not found yet", in a quiet tone (OP1594)', () => {
+  it('explains "Found, trying again" apart from "Not found yet", in a quiet tone (OP1593)', () => {
     expect(LABEL_TONE['Found, trying again']).toBe('muted');
     expect(LABEL_TONE['Not found yet']).toBe('muted');
     expect(REQUEST_WORDS.checking).toContain('“Not found yet” means we’ll keep checking.');

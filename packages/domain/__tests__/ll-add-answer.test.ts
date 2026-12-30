@@ -1,4 +1,4 @@
-// OP1594 (DESIGN-056 D-05): what LazyLibrarian's `addBook&wait=1` answered, read the one way both callers read it.
+// OP1593 (DESIGN-056 D-05): what LazyLibrarian's `addBook&wait=1` answered, read the one way both callers read it.
 import { describe, expect, it } from 'vitest';
 import { readLlAddAnswer } from '../src/ll-add-answer';
 
