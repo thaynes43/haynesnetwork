@@ -30,7 +30,7 @@ import { getAppSetting, setAppSetting } from './app-settings';
 import type { ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
 import { checkCopy, LIKENESS_CHECKS, type CopyCheckResult } from './episode-fix-checks';
-import { readFixClient, type FixClientAddress } from './episode-fix-client';
+import { fixClientAt, readFixClient, type FixClientAddress } from './episode-fix-client';
 import { planFileFacts, planEpisodeFix, searchReaches, type EpisodeFixPlan, type SeerrRequestReader } from './episode-fix-plan-read';
 import type { FixDiagnosis } from './episode-fix-plan';
 import {
@@ -181,7 +181,7 @@ export interface FixJob {
   /** Only while the client says that it is fetching it: what is left of it, of how much, and the client's speed now. */
   left?: { mb: number; ofMb: number; mbPerSecond: number };
 }
-/** The one download client whose own list this app reads (decision 11). Sonarr may have others, which it cannot look into. */
+/** A download client whose own list this app reads (decision 11). Sonarr may have others, which it cannot look into. */
 export interface FixDownloadClient {
   /** Where this app reads it, to find the same client among Sonarr's. */
   address: FixClientAddress;
@@ -194,8 +194,11 @@ export interface EpisodeFixEngineDeps {
   db?: DbClient;
   arr: ArrClientBundle;
   seerr?: SeerrRequestReader | null;
-  /** Its own list of jobs. Sonarr's queue is a view of it that is empty for a while after a start and a grab. */
-  downloadClient: FixDownloadClient;
+  /**
+   * Each has its own list of jobs. Sonarr's queue is a view of them that is empty for a while after a start and a grab. The first is
+   * the one that older images knew, so a grab of theirs, which names no address, went there.
+   */
+  downloadClients: readonly FixDownloadClient[];
   /** This worker's name, unique per process. */
   owner: string;
   now?: () => Date;
@@ -321,8 +324,8 @@ const ROUND_BUSY = 'a round of Sonarr that is still running';
 export interface UnmarkReads {
   db?: DbClient;
   sonarr: Pick<ArrClientBundle['read']['sonarr'], 'getQueueAll' | 'listCommands' | 'getSeriesReleaseHistory'>;
-  /** The jobs of the download client. */
-  jobs: () => Promise<FixJob[]>;
+  /** The jobs of the download clients that these grabs named (`jobsOfGrabs`). */
+  jobs: (grabs: readonly EpisodeFixCall[]) => Promise<FixJob[]>;
   poll: (ready: () => Promise<boolean>) => Promise<boolean>;
   /** The file as it is now, when the caller found it another way than by what the run saved. */
   also?: SameFile;
@@ -333,8 +336,9 @@ export interface UnmarkReads {
  */
 export async function downloadsUnderMark({ db, sonarr, jobs, also }: UnmarkReads, run: EpisodeFixRunRow): Promise<string[]> {
   const attempts = await attemptsOnSameFile({ db, run, also });
-  if (!attempts.some((a) => lastCall(a, 'grab'))) return [];
-  const [queue, list, history] = await Promise.all([sonarr.getQueueAll(), jobs(), sonarr.getSeriesReleaseHistory(run.seriesId)]);
+  const grabs = attempts.flatMap((a) => lastCall(a, 'grab') ?? []);
+  if (grabs.length === 0) return [];
+  const [queue, list, history] = await Promise.all([sonarr.getQueueAll(), jobs(grabs), sonarr.getSeriesReleaseHistory(run.seriesId)]);
   return downloadsOfGrabs(attempts, queue, list, history);
 }
 /**
@@ -360,6 +364,17 @@ const seen = ({ e, p }: Sides) => {
 const same = (f: Pick<FileOnDisk, 'path' | 'size'>, k: Known | null) => k !== null && f.path === k.path && f.size === k.size;
 const calls = (a: EpisodeFixAttemptRow, kind: string) => a.calls.filter((c) => c.kind === kind);
 const lastCall = (a: EpisodeFixAttemptRow, kind: string): EpisodeFixCall | null => calls(a, kind).at(-1) ?? null;
+/** The client that a grab named, by its address. Sonarr's settings and the show's tags may have changed since. */
+function clientOfGrab(clients: readonly FixDownloadClient[], grab: EpisodeFixCall | null): FixDownloadClient {
+  const named = grab?.intent.client as { name?: string; at?: string } | undefined;
+  const client = named?.at === undefined ? clients[0] : clients.find((c) => fixClientAt(c.address) === named.at);
+  if (!client) throw noAnswer(`this app has no key for "${named?.name ?? 'the client'}", or its address has changed. The download of this Fix went there`);
+  return client;
+}
+/** The jobs of every client that one of these grabs named. All of them have to answer. */
+export async function jobsOfGrabs(clients: readonly FixDownloadClient[], grabs: readonly EpisodeFixCall[]): Promise<FixJob[]> {
+  return (await Promise.all([...new Set(grabs.map((g) => clientOfGrab(clients, g)))].map((c) => c.jobs()))).flat();
+}
 /** Will the client be fetching this job for at least so long? No, when that is not certain. */
 function fetchesFor({ left }: FixJob, ms: number): boolean {
   if (!left) return false;
@@ -643,6 +658,15 @@ async function within<T>(ms: number, path: string, read: (signal: AbortSignal) =
     clearTimeout(timer);
   }
 }
+const noAnswer = (why: string) => Object.assign(new Error(`the download client did not answer: ${why}`), { code: 'FIX_DOWNLOAD_CLIENT' });
+/** A read of a download client. Any error of it counts as one that did not answer. */
+async function fromClient<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (err) {
+    throw (err as { code?: unknown } | null)?.code === 'FIX_DOWNLOAD_CLIENT' ? err : noAnswer(episodeFixErrorText(err));
+  }
+}
 /** Sonarr, the download client or Bazarr did not answer, or answered with an error. */
 function isUpstream(err: unknown): boolean {
   // fetch reports a refused or dropped connection as a TypeError, which the *arr client passes on as it is.
@@ -749,6 +773,8 @@ class Pass {
   private readonly until: number;
   /** After a command of the exchange: so long the pass goes on, past its own limits, until the episode is read back with a file on it. */
   private stayUntil = 0;
+  /** Before the grab of this copy: the client Sonarr would choose for it now. */
+  private sendsTo: { attemptId: string; client: FixDownloadClient } | null = null;
   /** When the grab of this pass came back, with an answer or without. */
   private grabBack: number | null = null;
   constructor(
@@ -1026,7 +1052,7 @@ class Pass {
   }
 
   private plan(run: EpisodeFixRunRow, search: boolean, tried?: { titles: string[]; guids: string[] }, mark?: ManualImportQuality): Promise<EpisodeFixPlan> {
-    return planEpisodeFix({ bestQualityId: mark?.quality.id, db: this.deps.db, arr: this.deps.arr, seerr: this.deps.seerr, mediaItemId: run.mediaItemId, episodeId: run.leadEpisodeId, search, tried, clientAddress: this.deps.downloadClient.address, exceptFixRequestId: run.fixRequestId, now: this.now() });
+    return planEpisodeFix({ bestQualityId: mark?.quality.id, db: this.deps.db, arr: this.deps.arr, seerr: this.deps.seerr, mediaItemId: run.mediaItemId, episodeId: run.leadEpisodeId, search, tried, clientAddresses: this.deps.downloadClients.map((c) => c.address), exceptFixRequestId: run.fixRequestId, now: this.now() });
   }
 
   private summary({ diagnosis: d, couldNotTell }: EpisodeFixPlan): Record<string, unknown> {
@@ -1204,9 +1230,13 @@ class Pass {
     const imported = new Set(history.flatMap((h) => (h.downloadId && h.eventType.toLowerCase() === 'downloadfolderimported' ? [h.downloadId] : [])));
     const recent = new Set(history.flatMap((h) => (h.downloadId && h.date && this.since(h.date) < FIX_RIVAL_UNSEEN_MS ? [h.downloadId] : [])));
     const live = this.rivals(run, a, queue.filter((q) => queueRecordState(q) !== 'failed'), history).filter((r) => r.onE && !(r.id && failed.has(r.id)));
-    if (live.length === 0) return null;
-    const inClient = new Set((await this.clientJobs()).map((j) => j.id));
-    return live.find((r) => r.from === 'queue' || (r.id !== null && !imported.has(r.id) && (recent.has(r.id) || inClient.has(r.id)))) ?? null;
+    const sure = live.find((r) => r.from === 'queue' || (r.id !== null && !imported.has(r.id) && recent.has(r.id)));
+    if (sure) return sure;
+    const old = live.filter((r) => r.id !== null && !imported.has(r.id));
+    if (old.length === 0) return null;
+    // It is somebody else's, so it can be in either client: the show's tags may have been others when it was sent for.
+    const inClient = new Set((await fromClient(() => Promise.all(this.deps.downloadClients.map((c) => c.jobs())))).flat().map((j) => j.id));
+    return old.find((r) => inClient.has(r.id!)) ?? null;
   }
 
   private async grabbing(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow): Promise<Step> {
@@ -1223,6 +1253,10 @@ class Pass {
     if (lead === 'on_its_way') return this.nextRelease('abandoned', 'Another copy is on its way to this episode.');
     if (lead === 'stopped') return this.decide('not_fixed', DOWNLOAD_STOPPED);
     if (queue.some((q) => this.isForSpare(run, q))) return this.nextRelease('abandoned', 'Another download for the spare episode appeared before ours was asked for.');
+    const { tags } = await this.sonarr.getSeriesById(run.seriesId);
+    const client = await readFixClient({ sonarr: this.sonarr, tags, indexerId: a.indexerId, addresses: this.deps.downloadClients.map((c) => c.address) });
+    if ('why' in client) return this.decide('not_fixed', `Nothing was downloaded. ${client.why}`);
+    this.sendsTo = { attemptId: a.id, client: this.deps.downloadClients.find((c) => fixClientAt(c.address) === client.at)! };
     const [stuck] = forE;
     if (stuck) {
       // Every record of it, in the whole queue: one download can hold episodes of another show too.
@@ -1241,9 +1275,6 @@ class Pass {
         !history.some((x) => x.downloadId === h.downloadId && ['downloadfolderimported', 'downloadfailed'].includes(x.eventType.toLowerCase())),
     );
     if (taken) return wait(`the queue to show a download that Sonarr has just taken: "${taken.sourceTitle ?? 'unnamed'}"`);
-    const { tags } = await this.sonarr.getSeriesById(run.seriesId);
-    const client = await readFixClient({ sonarr: this.sonarr, tags, indexerId: a.indexerId, address: this.deps.downloadClient.address });
-    if ('why' in client) return this.decide('not_fixed', `Nothing was downloaded. ${client.why}`);
     // The last reads before the grab. When one of them differs from what was written, there is no grab with that mark.
     const wanted = await this.markWanted(run);
     if ('why' in wanted) return this.decide('not_fixed', wanted.why);
@@ -1327,7 +1358,7 @@ class Pass {
       await moveEpisodeFixRun({ ...this.own(), to: 'downloading' });
       return GO;
     }
-    if (this.elsewhere(lastCall(now, 'grab')!)) return this.decide('not_fixed', `Sonarr sent the download to another download client (${String(result.client)}) than it was told, where this app cannot watch it.`);
+    if (this.elsewhere(lastCall(now, 'grab')!)) return this.decide('not_fixed', `Sonarr sent the download to another download client (${String(result.client)}) than it was told, where this Fix does not watch it.`);
     const why = result.listed === false ? 'The download client did not list the download that Sonarr had sent to it.' : result.unanswered === true ? 'Sonarr did not answer after the grab, so its download was taken out again.' : NOT_ON_SPARE;
     if (!(await this.gone(now.downloadId!))) return wait('our download to leave the queue');
     return (await this.roundOver()) ? this.nextRelease('failed', why) : wait(ROUND_BUSY);
@@ -1488,7 +1519,7 @@ class Pass {
     const send = async () => {
       // Read once more right before each request: a job that has finished by now leaves its folder behind.
       last = (await this.clientJobs()).find((j) => j.id === job.id) ?? last;
-      await this.deps.downloadClient.remove(job.id);
+      await (await this.client()).remove(job.id);
     };
     return this.takeOut('remove_job', job.id, { name: job.name, proof }, o, send, () => (last.folder ? { folder: last.folder } : {}));
   }
@@ -1679,13 +1710,15 @@ class Pass {
       await this.nap();
     }
   }
+  /** The one client that this copy's download is in: the one its grab named, or before that the one it is about to name. */
+  private async client(): Promise<FixDownloadClient> {
+    const a = await this.attempt();
+    const grab = lastCall(a, 'grab');
+    return grab === null && this.sendsTo?.attemptId === a.id ? this.sendsTo.client : clientOfGrab(this.deps.downloadClients, grab);
+  }
   /** `ms`: give up after that. Else each of its requests has the client's own limit. */
-  private async clientJobs(ms?: number) {
-    try {
-      return await (ms === undefined ? this.deps.downloadClient.jobs() : within(ms, 'jobs', (signal) => this.deps.downloadClient.jobs(signal)));
-    } catch (err) {
-      throw Object.assign(new Error(`the download client did not answer: ${episodeFixErrorText(err)}`), { code: 'FIX_DOWNLOAD_CLIENT' });
-    }
+  private clientJobs(ms?: number) {
+    return this.client().then((client) => fromClient(() => (ms === undefined ? client.jobs() : within(ms, 'jobs', (signal) => client.jobs(signal)))));
   }
   /** Did Sonarr import OUR download onto P by itself? It does when it can read no episode from the name. */
   private importedOurs(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, history: readonly ArrReleaseHistoryRecord[]): boolean {
@@ -2242,7 +2275,7 @@ class Pass {
     return left.filter((id) => !grabs.every((g) => this.wereThere(g).includes(id)));
   }
   private unmarkReads(): UnmarkReads {
-    return { db: this.deps.db, sonarr: this.sonarr, jobs: () => this.clientJobs(), poll: (ready) => this.poll(ready) };
+    return { db: this.deps.db, sonarr: this.sonarr, jobs: (grabs) => fromClient(() => jobsOfGrabs(this.deps.downloadClients, grabs)), poll: (ready) => this.poll(ready) };
   }
 
   /** What staff have to know about the marks when the run ends. */
@@ -2870,8 +2903,8 @@ export interface StartEpisodeFixInput {
   mediaItemId: string;
   /** Sonarr's episode id. */
   episodeId: number;
-  /** The download client this app reads. */
-  clientAddress: FixClientAddress;
+  /** The download clients this app reads. */
+  clientAddresses: readonly FixClientAddress[];
   /** Null: staff, from the in-cluster tool. */
   requesterId: string | null;
   requesterIsAdmin?: boolean;
@@ -2890,7 +2923,7 @@ export async function startEpisodeFix(input: StartEpisodeFixInput): Promise<{ ru
     Promise.all([sonarr.getSeriesById(seriesId), sonarr.listEpisodes(seriesId), sonarr.listEpisodeFileReleases(seriesId), sonarr.getDownloadClientConfig()]),
   );
   if (downloads.autoRedownloadFailed) throw new EpisodeFixRefusedError(`This repair cannot start. ${REDOWNLOAD_ON}`);
-  const client = await readFixClient({ sonarr, tags: series.tags, address: input.clientAddress });
+  const client = await readFixClient({ sonarr, tags: series.tags, addresses: input.clientAddresses });
   if ('why' in client) throw new EpisodeFixRefusedError(`This repair cannot start. ${client.why}`);
   const ladder = await guardArrCall('sonarr quality profile', () => sonarr.getQualityLadder(series.qualityProfileId));
   if (!keepMarkFor(ladder)) throw new EpisodeFixRefusedError(`This repair cannot start. ${NO_MARK}`);

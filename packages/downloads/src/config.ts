@@ -50,6 +50,14 @@ export function assertSabnzbdEnv(
   return { baseUrl, apiKey };
 }
 
+/** The second SABnzbd (`sabnzbd-fast`), which Sonarr uses for the shows with that client's tag. Only the one-press Fix reads it. */
+export const SABNZBD_FAST_CLUSTER_URL_DEFAULT = 'http://sabnzbd-fast.downloads.svc.cluster.local:8080';
+/** Its env: `SABNZBD_FAST_API_KEY` and `SABNZBD_FAST_URL` (defaulted). Null without the key: then this app has one SABnzbd. */
+export function sabnzbdFastEnv(env: Record<string, string | undefined> = process.env): SabnzbdConfig | null {
+  const apiKey = env.SABNZBD_FAST_API_KEY?.trim() ?? '';
+  return apiKey ? { baseUrl: env.SABNZBD_FAST_URL?.trim() || SABNZBD_FAST_CLUSTER_URL_DEFAULT, apiKey } : null;
+}
+
 export interface ProwlarrConfig {
   baseUrl: string;
   /** Prowlarr's API key (media-stack 1Password item) — required; auth header `X-Api-Key`; never echoed. */

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import rootPackage from '../../../package.json';
 import { formatAudioScan, formatCarryResult, formatFixCensus, formatFixClose, formatFixPlan, formatKeepMarks, formatReleaseList, formatSeasonPlan, formatTitleCheckBackfill, openFixRunsCheck, parseRepairGuideArgs, runningRelease } from '../src/scripts/repair-guide';
 import type { EpisodeFixPlan, FixCensus, SeasonRemapView, WatchCarryResult } from '@hnet/domain';
+import { EPISODE_FIX_LAST_IMAGE_BEFORE } from '@hnet/domain';
 
 describe('repair-guide.ts arguments', () => {
   it('staff failed-grab retry derives scope only from the original Fix and requires physical discard proof', () => {
@@ -137,22 +138,29 @@ describe('repair-guide.ts arguments', () => {
 
   it('lets an image roll out beside open runs when it can take them over, and only then (D-16 decision 15)', () => {
     const open = { id: 'run-1', state: 'downloading' as const, createdAt: new Date('2026-12-29T12:00:00Z'), finishedAt: null, keepMark: null, oldPath: '/tv/a.mkv' };
-    const at = (to: string, on: boolean, running: string | null = 'v0.136.0') => [[], [open]].map((runs) => openFixRunsCheck(runs, { on }, [], to, running));
+    const last = EPISODE_FIX_LAST_IMAGE_BEFORE.release;
+    const [major, minor, patch] = last.slice(1).split('.').map(Number) as [number, number, number];
+    const next = `v${major}.${minor}.${patch + 1}`;
+    const now = `v${major}.${minor + 2}.0`;
+    const at = (to: string, on: boolean, running: string | null = now) => [[], [open]].map((runs) => openFixRunsCheck(runs, { on }, [], to, running));
     const codes = (to: string, running?: string | null) => [true, false].map((on) => at(to, on, running).map((x) => x.code));
-    // The same release and any since the one that may run with the engine on.
-    for (const to of ['v0.135.0', 'v0.135.4', 'v0.136.0']) expect(codes(to)).toEqual([[0, 0], [0, 0]]);
-    // An older one can take a run over, but not with the engine on.
-    for (const to of ['v0.134.0', 'v0.134.9']) expect(codes(to)).toEqual([[3, 3], [0, 0]]);
-    expect(at('v0.134.0', true)[1]!.lines[0]).toContain('switch the engine off first (settings --fix-engine off)');
+    for (const to of [next, `v${major}.${minor + 1}.0`, now]) expect(codes(to)).toEqual([[0, 0], [0, 0]]);
+    // It would look for a download of the second SABnzbd in the first one (OpenProject #1623).
+    for (const to of [last, 'v0.133.9']) expect(codes(to)).toEqual([[3, 2], [0, 2]]);
     // This image cannot know what a newer one needs.
-    for (const to of ['v0.136.1', 'v1.0.0']) expect(codes(to)).toEqual([[4, 4], [4, 4]]);
-    expect(at('v0.136.1', true)[1]!.lines[0]).toContain('CANNOT KNOW: v0.136.1 is newer than v0.136.0. Its release notes decide.');
+    for (const to of [`v${major}.${minor + 2}.1`, `v${major + 1}.0.0`]) expect(codes(to)).toEqual([[4, 4], [4, 4]]);
+    expect(at(`v${major + 1}.0.0`, true)[1]!.lines[0]).toContain(`CANNOT KNOW: v${major + 1}.0.0 is newer than ${now}. Its release notes decide.`);
     // One that does not know its own release speaks only for what it names.
-    expect([codes('v0.135.0', null)[0], codes('v0.135.1', null)[0], codes('v0.134.0', null)[0]]).toEqual([[0, 0], [4, 4], [3, 3]]);
+    expect([codes(next, null)[0], codes(last, null)[0]]).toEqual([[4, 4], [3, 2]]);
     expect(runningRelease()).toBe(`v${rootPackage.version}`);
     const old = (runs: (typeof open)[], on: boolean) => openFixRunsCheck(runs, { on }, [], 'v0.133.1');
     expect([old([open], true).code, old([], true).code, old([], false).code]).toEqual([2, 3, 0]);
-    expect(old([open], true).lines[0]).toContain('v0.133.1 is older than');
+    expect(old([open], true).lines[0]).toContain('v0.133.1 is not newer than');
+    // An image from before v0.135.0 must not run with the engine on at all, whatever the code is.
+    const stayOff = (to: string) => [at(to, true), at(to, false)].flat().map((x) => x.lines.some((l) => l.startsWith(`Leave the engine off for as long as ${to} runs`)));
+    expect([stayOff('v0.134.9'), stayOff('v0.133.1')].flat()).toEqual(Array(8).fill(true));
+    expect([stayOff('v0.135.0'), stayOff(next)].flat()).toEqual(Array(8).fill(false));
+    expect(openFixRunsCheck([], { on: false }).lines).toEqual(['No Fix run is open.']);
   });
 
   it('says what fix-close ends, where the old file was and that it has not looked, before it writes (D-16 decision 15)', () => {
@@ -636,7 +644,7 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
     place: { kind: 'spare', episodes: [SPARE], alternatives: 1, usable: [SPARE] },
     sparesLeftOut: { would_complete_season: 2 },
     settings,
-    downloadClient: { id: 1, name: 'SABnzbd' },
+    downloadClient: { id: 1, name: 'SABnzbd', at: 'sabnzbd.downloads:8080' },
     couldNotTell: ['Which release it would take: no search was run.'],
   };
 
@@ -650,7 +658,8 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
     expect(text).not.toContain('cannot start');
     expect(formatFixPlan({ ...plan, settings: { ...settings, searchesAfterFailure: true } })).toContain('A Fix cannot start while Sonarr searches again by itself');
     expect(text).toContain('2 would complete season');
-    expect(text).toContain('Downloads with: SABnzbd');
+    expect(text).toContain("Downloads with: SABnzbd, Sonarr's own choice for this show, which this app reads\n");
+    expect(formatFixPlan(plan, 'it answers and lists 3 job(s)')).toContain('which this app reads; it answers and lists 3 job(s)\n');
     const other = formatFixPlan({ ...plan, downloadClient: { why: 'Sonarr sends this show\'s downloads to "Fast", and this app cannot look into that client.' } });
     expect(other).toContain('A Fix cannot download for this show. Sonarr sends this show\'s downloads to "Fast"');
     expect(other).not.toContain('Downloads with');
