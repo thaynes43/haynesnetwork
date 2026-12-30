@@ -1,4 +1,4 @@
-// ADR-130 (Proposed) / DESIGN-055 D-16 step 1 — the one-press Fix's plan for ONE Sonarr episode, PURE: what looks wrong
+// ADR-130 / DESIGN-055 D-16 step 1 — the one-press Fix's plan for ONE Sonarr episode, PURE: what looks wrong
 // and what says so, which release would replace the file and why the others would not, and where the new file would be
 // checked before anything happens to the current one. It decides nothing by itself and writes nothing: the reads live in
 // `episode-fix-plan-read.ts`, staff see it through `repair-guide.ts fix-plan`, and no engine runs it yet.

@@ -1,4 +1,4 @@
-// ADR-130 (Proposed) / DESIGN-055 D-16 decision 11 — which download client a one-press Fix may use. The tags on a show are
+// ADR-130 / DESIGN-055 D-16 decision 11 — which download client a one-press Fix may use. The tags on a show are
 // the owner's routing, so the answer is always the client Sonarr would choose by itself, and a run goes on only when that
 // is the one client whose jobs this app can read.
 import type { ArrDownloadClient } from '@hnet/arr';

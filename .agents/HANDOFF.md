@@ -6,7 +6,7 @@
   one file and download one replacement. Done with `repair-guide.ts replace-run` (staff Fix 9825145e, Watch Carry 16b4092c
   verified). The new file is the Christmas story that S06E04 continues. The ruling covers this file only.
 - Owner ruling 2026-12-29: Fix asks nothing. The backend finds out what is wrong and repairs it; anything with a choice
-  becomes an action with another name. ADR-130 (Proposed), DESIGN-055 D-16.
+  becomes an action with another name. ADR-130 (Accepted 2026-12-30), DESIGN-055 D-16.
 - Released: v0.130.1 (PR 1108, an episode Fix says how its search ended). v0.131.0 (PRs 1114, 1115, 1118: Fix never blocks
   a copy on its way, honest messages, readable text, a search that points to the right tab). OP1559, OP1563 and OP1564 say
   what is deployed and accepted.
@@ -15,10 +15,10 @@
 - Live since v0.132.0 to v0.132.2 (2026-12-29): a season Fix and Force Search leave out what is already downloading, two
   repairs of the same thing cannot both open, Search Missing works through long collections, and a repair of one episode
   no longer throws away a download another one needs (OP1563, OP1571, OP1572). Nobody has used them yet: not accepted.
-- **The engine (the Checked Swap) is live since v0.133.0 and switched off** (`episode_fix_engine`; no CronJob starts it).
+- **The engine (the Checked Swap) is live since v0.133.0 and switched off** (`episode_fix_engine`).
   Owner ruling 2026-12-29: install it, test it and close edge cases without asking each step; report results. v0.133.3,
   v0.133.6 and v0.133.7 hold the fixes (PRs 1134, 1131, 1141, 1143). It is frozen: change it only for something that can lose
-  a file or leak a secret. ADR-130 stays Proposed until a supervised run is accepted.
+  a file or leak a secret.
 - First live run (2026-12-29, Powerless S01E05): stopped by staff, nothing changed in the library. SABnzbd's job ids are
   UUIDs and the app refused them; fixed in v0.133.3. After that every case was run against a real SABnzbd 5.2.0 and Sonarr
   with generated files: no old file lost. Results by commit are in DESIGN-055 D-16 and on OP1562.
@@ -32,10 +32,12 @@
   in `CLAUDE.md` names the two-command exchange and the Keep Mark; the replacement for Powerless S01E05, that one episode, may come from
   Sonarr's usual sources. They cover no schedule, no button and no other episode.
 - **The first supervised run is completed** (2026-12-30, Powerless S01E05, run 30b50251; OPS-020 section 8). A finished download waited an hour
-  without a pass and the old file stayed. Engine off again, no mark left. The owner has not said yet that he accepts it; ADR-130
-  stays Proposed. A person deletes the safe copy after 2027-01-06, by its full path (OP1562).
-- **No schedule and no button yet.** What is missing for a schedule: OPS-020 section 7, above all an alert that reaches a person
-  (condition 4) and the lifted freeze (condition 6). After an update of Sonarr the cases of the exchange run on the rig again before
+  without a pass and the old file stayed. Engine off again, no mark left. The owner accepted it on 2026-12-30 ("Accept, build the
+  rest", OP1562 note 16305), so ADR-130 is Accepted. A person deletes the safe copy after 2027-01-06, by its full path (OP1562).
+- **The schedule and its alerts are built (OP1614), engine off:** the CronJob `sync-episode-fix` every 2 minutes, a page for a run that
+  needs a person and one for a worker that does not run (DESIGN-055 D-16 decision 15, OPS-020 sections 7 and 9). A rollout to a newer image needs
+  no `fix-open` any more; before a rollback it is `fix-open --to <tag>`. Next: install both, then the engine on for staff's runs, one on
+  each file server, each with the owner's yes. The button is OP1615. After an update of Sonarr the cases of the exchange run on the rig again before
   the engine is used; Sonarr offers 5.0.0 today.
 - `CLAUDE.md`'s copy of the e2e path list still needs `redact` added (PR 1144 is merged; the script has it). The owner's file.
 - The engine refuses shows tagged `mediarequests` (531 of 1,106): Sonarr sends those to SABnzbd-Fast, which the app

@@ -134,6 +134,15 @@ describe('repair-guide.ts arguments', () => {
     expect(lines.join('\n')).toContain('run-1  2026-12-29T12:00:00.000Z  downloading');
   });
 
+  it('lets an image roll out beside open runs when it can take them over, and only then (D-16 decision 15)', () => {
+    const open = { id: 'run-1', state: 'downloading' as const, createdAt: new Date('2026-12-29T12:00:00Z'), finishedAt: null, keepMark: null, oldPath: '/tv/a.mkv' };
+    for (const on of [true, false]) for (const runs of [[], [open]]) expect(openFixRunsCheck(runs, { on }, [], 'v0.134.0').code).toBe(0);
+    expect(openFixRunsCheck([open], { on: true }, [], 'v0.134.2').lines[0]).toContain('v0.134.2 can take over an open Fix run');
+    const old = (runs: (typeof open)[], on: boolean) => openFixRunsCheck(runs, { on }, [], 'v0.133.1');
+    expect([old([open], true).code, old([], true).code, old([], false).code]).toEqual([2, 3, 0]);
+    expect(old([open], true).lines[0]).toContain('v0.133.1 is older than');
+  });
+
   it('names every file that is marked in Sonarr, and a mark that was left holds no rollout up (D-16 decision 14)', () => {
     const quality = (name: string, n = 1) => ({ quality: { id: n, name }, revision: { version: n, real: n === 1 ? 0 : n } });
     const call = { id: 'mark-1', kind: 'mark', at: '2026-12-29T12:00:00.000Z', intent: {}, result: { on: true } };
@@ -186,7 +195,12 @@ describe('repair-guide.ts arguments', () => {
     }
     expect(() => parseRepairGuideArgs(['fix-show', '--run', 'x'])).toThrow(/--run needs the id/);
     expect(parseRepairGuideArgs(['fix-open'])).toMatchObject({ command: 'fix-open' });
-    expect(() => parseRepairGuideArgs(['fix-open', '--run', id])).toThrow(/fix-open takes nothing/);
+    expect(parseRepairGuideArgs(['fix-open', '--to', 'v0.134.0'])).toMatchObject({ command: 'fix-open', to: 'v0.134.0' });
+    expect(() => parseRepairGuideArgs(['fix-open', '--run', id])).toThrow(/fix-open takes only --to/);
+    expect(() => parseRepairGuideArgs(['fix-open', '--to', 'latest'])).toThrow(/--to needs a release/);
+    expect(() => parseRepairGuideArgs(['fix-show', '--to', 'v0.134.0'])).toThrow(/--to is for fix-open/);
+    expect(parseRepairGuideArgs(['fix-close', '--run', id])).toMatchObject({ command: 'fix-close', run: id });
+    for (const bad of [['fix-close'], ['fix-close', '--run', id, '--json']]) expect(() => parseRepairGuideArgs(bad)).toThrow(/fix-close need only --run/);
     expect(() => parseRepairGuideArgs(['queue-check', '--run', id])).toThrow(/--run is for/);
     expect(() => parseRepairGuideArgs(['queue-check', '--fix-engine', 'on'])).toThrow(/is for settings/);
     expect(() => parseRepairGuideArgs(['settings', '--fix-engine', 'yes'])).toThrow(/needs on or off/);

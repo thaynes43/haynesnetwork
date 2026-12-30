@@ -1,4 +1,4 @@
-// ADR-130 (Proposed) / DESIGN-055 D-16 step 1 — the reads behind the one-press Fix's plan and its library census.
+// ADR-130 / DESIGN-055 D-16 step 1 — the reads behind the one-press Fix's plan and its library census.
 // READ-ONLY by construction: every *arr call here is a GET on the read client and every database call is a SELECT. The
 // release list is an interactive search (it costs every indexer a hit), so it runs only when the caller asks for it.
 import { and, desc, eq, gte, inArray, ne, or, sql } from 'drizzle-orm';

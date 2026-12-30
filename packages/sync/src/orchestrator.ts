@@ -1469,12 +1469,18 @@ async function runSyncPass(options: RunSyncOptions): Promise<SyncReport> {
 
   // ADR-130 / DESIGN-055 D-16 (OpenProject #1562) — the `episode-fix` mode: one pass over every open Fix Run, through the
   // domain engine. While the audited `episode_fix_engine` setting is off it
-  // only finishes or takes back what was started, and warns about every run that waits. Standalone: no *arr source loop
+  // only finishes or takes back what was started, and warns about every run that waits. A run that needs a person gets its own
+  // line on every start, whatever the setting says, until staff close it (decision 15). Standalone: no *arr source loop
   // and NO sync_runs row (its trail is the Fix Run). Sonarr being down is a run that waits, not a failure of the job.
   if (options.mode === 'episode-fix') {
     const startedAt = new Date();
     if (!options.episodeFix) throw new Error('episode-fix requires its clients (episodeFix)');
-    const result = await advanceEpisodeFixRuns({ ...options.episodeFix, db });
+    const result = await advanceEpisodeFixRuns({
+      ...options.episodeFix,
+      db,
+      // An alert matches this text (haynes-ops lokirule.yaml, OPS-020 section 9): change both together. `| json` skips a list.
+      onNeedsPerson: (r) => logger.error('[episode-fix] needs_person', { ...r, why: r.why.join(',') }),
+    });
     for (const f of result.failed) logger.error('episode-fix run broke off', f);
     for (const p of result.paused) logger.warn('episode-fix run is paused: the engine is off, and its download stays hidden', { ...p });
     for (const p of result.passes) if (p.overdue) logger.warn('episode-fix run is past its end and still open: fix-show has its report', { runId: p.runId, state: p.state, waiting: p.waiting });

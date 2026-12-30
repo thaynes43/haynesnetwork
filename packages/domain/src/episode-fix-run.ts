@@ -1,4 +1,4 @@
-// ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562) — THE FIX RUN'S SINGLE WRITER: every write to
+// ADR-130 / DESIGN-055 D-16 (OpenProject #1562) — THE FIX RUN'S SINGLE WRITER: every write to
 // episode_fix_runs and episode_fix_attempts, each with its entry in the Fix Request's `actions_taken` in the same
 // transaction (hard rule 6). Two kinds of write have no entry, because they decide nothing: the lease (claim, renew,
 // release) and the ticks of a download (its progress, and since when a list does not show it). It calls no *arr; the state
@@ -30,7 +30,7 @@ import {
   type FixStatus,
   type Transaction,
 } from '@hnet/db';
-import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { getAppSetting } from './app-settings';
 import { inTransaction, resolveDb } from './db-client';
 import { InvalidFixTransitionError, NotFoundError } from './errors';
@@ -626,6 +626,54 @@ export function runsThatKeptTheirMark(runs: readonly EpisodeFixRunRow[]): Episod
   return runs.filter((r) => keptMarks(r).length > 0);
 }
 
+/** What an ended run left for a person to look at. The mark is closed by `fix-unmark`, the other two by `fix-close`. */
+export type EpisodeFixLeftover = 'mark_left' | 'needs_staff' | 'old_file';
+export function leftForAPerson(r: EpisodeFixRunRow): EpisodeFixLeftover[] {
+  if (r.finishedAt === null) return [];
+  const looked = r.ending?.closedAt !== undefined;
+  return [
+    ...(keptMarks(r).length > 0 ? (['mark_left'] as const) : []),
+    ...(r.state === 'needs_staff' && !looked ? (['needs_staff'] as const) : []),
+    ...(r.ending?.oldFileInDoubt === true && !looked ? (['old_file'] as const) : []),
+  ];
+}
+/** The ended runs that left something for a person, the oldest first. */
+export async function listEpisodeFixRunsLeftForAPerson(db?: DbClient): Promise<EpisodeFixRunRow[]> {
+  const rows = await resolveDb(db)
+    .select()
+    .from(episodeFixRuns)
+    .where(
+      and(
+        isNotNull(episodeFixRuns.finishedAt),
+        or(
+          eq(episodeFixRuns.state, 'needs_staff'),
+          sql`${episodeFixRuns.ending} ->> 'oldFileInDoubt' = 'true'`,
+          // Nearly every run has marked a file, so the ones whose marks are off stay in the database. `kept` absent: see keptMarks.
+          and(isNotNull(episodeFixRuns.keepMark), sql`(${episodeFixRuns.keepMark} ->> 'kept' = 'true' OR (${episodeFixRuns.keepMark} ->> 'kept' IS NULL AND ${episodeFixRuns.state} <> 'completed') OR ${episodeFixRuns.keepMark} -> 'fresh' ->> 'kept' = 'true')`),
+        ),
+      ),
+    )
+    .orderBy(asc(episodeFixRuns.finishedAt));
+  return rows.filter((r) => leftForAPerson(r).length > 0);
+}
+/**
+ * Staff have looked at what an ended run left (`repair-guide.ts fix-close`), so nothing asks for a person about it any more. It is not
+ * for a mark: that has to come off first, and `fix-unmark` closes it.
+ */
+export async function closeEpisodeFixRun(input: StaffUnmark): Promise<{ closed: EpisodeFixLeftover[] }> {
+  return inTransaction(input.db, async (tx) => {
+    const run = await endedRun(tx, input.runId);
+    const left = leftForAPerson(run);
+    if (left.includes('mark_left')) throw new InvalidFixTransitionError(`Fix run ${run.id} left a file marked. Take the mark off first: fix-unmark --run ${run.id} --apply`);
+    if (left.length === 0) return { closed: [] };
+    const now = input.now ?? new Date();
+    const ending = run.ending ?? { state: run.state as EpisodeFixFinalState, reason: run.outcomeReason ?? '', tellStaff: true, at: run.finishedAt!.toISOString() };
+    await tx.update(episodeFixRuns).set({ ending: { ...ending, closedAt: now.toISOString() }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'closed_by_staff', now, { closed: left });
+    return { closed: left };
+  });
+}
+
 /** Every run that has marked a file, the newest first. */
 export async function listMarkedEpisodeFixRuns(db?: DbClient): Promise<EpisodeFixRunRow[]> {
   return resolveDb(db).select().from(episodeFixRuns).where(isNotNull(episodeFixRuns.keepMark)).orderBy(desc(episodeFixRuns.createdAt));
@@ -783,6 +831,8 @@ export async function finishEpisodeFixRun(
     report: EpisodeFixReport | null;
     /** Which of its two files keep the Keep Mark (decision 14). */
     markKept?: { old: boolean; fresh: boolean };
+    /** The run had begun to act and does not know where the old file is. */
+    oldFileInDoubt?: boolean;
     adminEmail?: string;
   },
 ): Promise<{ ticketId: string | null }> {
@@ -803,9 +853,9 @@ export async function finishEpisodeFixRun(
       .where(and(eq(episodeFixAttempts.runId, run.id), isNull(episodeFixAttempts.outcome)));
     await tx
       .update(episodeFixRuns)
-      .set({ ...(run.keepMark ? { keepMark: withKept(withKept(run.keepMark, 'old', input.markKept?.old === true), 'fresh', input.markKept?.fresh === true) } : {}), state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseUntil: null })
+      .set({ ...(run.keepMark ? { keepMark: withKept(withKept(run.keepMark, 'old', input.markKept?.old === true), 'fresh', input.markKept?.fresh === true) } : {}), ...(input.oldFileInDoubt ? { ending: { ...(run.ending ?? { state: input.state, reason: input.reason, tellStaff: true, at: now.toISOString() }), oldFileInDoubt: true as const } } : {}), state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseUntil: null })
       .where(eq(episodeFixRuns.id, run.id));
-    await audit(tx, run, 'ended', now, { from: run.state, to: input.state, reason: input.reason, ticketId });
+    await audit(tx, run, 'ended', now, { from: run.state, to: input.state, reason: input.reason, ticketId, ...(input.oldFileInDoubt ? { oldFileInDoubt: true } : {}) });
     if ((OPEN_FIX_STATUSES as readonly string[]).includes(fix.status)) {
       await tx.update(fixRequests).set({ status: FIX_STATUS[input.state], updatedAt: now }).where(eq(fixRequests.id, fix.id));
       if (input.state !== 'stopped') {

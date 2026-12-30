@@ -34,6 +34,22 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
 }
 
 /**
+ * The oldest image that can take over an open Fix Run of this one, and that leaves its download and its files alone while the run is
+ * open (DESIGN-055 D-16 decision 15). Raise it with every change after which an older image would do either wrong: another meaning
+ * of what is saved on a run or an attempt, or a step whose state an older image does not know. A newer image always takes over. The
+ * release that raises it has older janitor jobs and web pods beside it for a while, so its notes must ask for the switch off and no open run.
+ */
+export const EPISODE_FIX_OLDEST_IMAGE = 'v0.134.0';
+/** Is this release at least that one? Null: not a release tag. */
+export function takesOverEpisodeFixRuns(tag: string): boolean | null {
+  const parts = (v: string) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(v)?.slice(1).map(Number);
+  const [to, oldest] = [parts(tag), parts(EPISODE_FIX_OLDEST_IMAGE)!];
+  if (!to) return null;
+  const i = to.findIndex((n, at) => n !== oldest[at]);
+  return i < 0 || to[i]! > oldest[i]!;
+}
+
+/**
  * The worker's clients. SONARR_, RADARR_, LIDARR_ and BAZARR_API_KEY (the *arr bundle) and SABNZBD_API_KEY are required:
  * without the download client nobody could watch the download (D-16 decisions 3 and 11). SEERR_API_KEY is optional; without
  * it a spare episode that would complete its season is never used.

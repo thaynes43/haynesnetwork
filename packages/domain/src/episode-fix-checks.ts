@@ -1,4 +1,4 @@
-// ADR-130 (Proposed) / DESIGN-055 D-16 decision 8 — THE COPY CHECK, PURE: what can be said about a new copy while it
+// ADR-130 / DESIGN-055 D-16 decision 8 — THE COPY CHECK, PURE: what can be said about a new copy while it
 // sits on the Staging Episode and the current file is still in place. It never proves the picture is the right episode.
 import { audioLanguageName, fileHasLanguage, hasUnlabelledTrack, parseAudioLanguages } from './fix-guards';
 import {
