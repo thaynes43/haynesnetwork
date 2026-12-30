@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.136.0](https://github.com/thaynes43/haynesnetwork/compare/v0.135.0...v0.136.0) (2026-12-30)
+
+
+### Features
+
+* one-press Fix also works for shows on SABnzbd-Fast ([#1160](https://github.com/thaynes43/haynesnetwork/issues/1160)) ([7dd5cb9](https://github.com/thaynes43/haynesnetwork/commit/7dd5cb9159a89f991aaa51714c695c45f2c6bae0))
+
 ## [0.135.0](https://github.com/thaynes43/haynesnetwork/compare/v0.134.0...v0.135.0) (2026-12-30)
 
 
