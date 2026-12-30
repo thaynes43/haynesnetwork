@@ -149,6 +149,7 @@ export const FIX_LOOK_FRESH_MS = 5 * MINUTE;
 export const FIX_STAGE_SENDS = 3;
 /** The exchange, and once more. */
 export const FIX_EXCHANGE_SENDS = 2;
+export const FIX_PARK_SENDS = 2;
 export const FIX_UNDO_SENDS = 2;
 /** A removal or delete that failed is tried again after this long. Not so for a download that nothing holds. */
 export const FIX_REMOVAL_RETRY_MS = 10 * MINUTE;
@@ -217,7 +218,8 @@ interface FileOnDisk {
   raw: SonarrEpisodeFileRelease;
 }
 /** What a set of episodes holds. */
-type Side = { kind: 'gone' | 'none' | 'mixed'; file: null } | { kind: 'file'; file: FileOnDisk };
+/** `dangling`: the episode has the id of a file that Sonarr has no record of. `mixed`: its episodes do not have one file together. */
+type Side = { kind: 'gone' | 'none' | 'mixed' | 'dangling'; file: null } | { kind: 'file'; file: FileOnDisk };
 interface Sides {
   title: string;
   episodes: SonarrEpisode[];
@@ -247,8 +249,8 @@ interface MarkWanted {
 interface MarkNote {
   reason: string;
   lines: string[];
-  /** The file keeps its mark. */
-  kept: boolean;
+  /** Which of the two files keeps its mark. */
+  kept: { old: boolean; fresh: boolean };
 }
 
 const RUNNING = new Set(['queued', 'started']);
@@ -258,8 +260,8 @@ const REFRESH = 'RefreshMonitoredDownloads';
 const IMPORT_FINISHED = 'ProcessMonitoredDownloads';
 /** Commands that can put a finished download on an episode. */
 const IMPORTS = new Set([IMPORT_FINISHED, 'ManualImport', 'DownloadedEpisodesScan']);
-/** Commands that move, scan or re-link a show's files. */
-const FILE_COMMANDS = new Set(['ManualImport', 'ProcessMonitoredDownloads', 'RescanSeries', 'RefreshSeries', 'RenameFiles', 'RenameSeries', 'MoveSeries', 'BulkMoveSeries', 'DownloadedEpisodesScan']);
+/** Commands that move, scan or re-link a show's files. The housekeeping drops the record of every file without an episode. */
+const FILE_COMMANDS = new Set(['Housekeeping', 'ManualImport', 'ProcessMonitoredDownloads', 'RescanSeries', 'RefreshSeries', 'RenameFiles', 'RenameSeries', 'MoveSeries', 'BulkMoveSeries', 'DownloadedEpisodesScan']);
 /** Is one of them queued or running for this series, or for every series? */
 export function seriesIsBusy(commands: readonly ArrCommandStatus[], seriesId: number): boolean {
   return commands.some((c) => {
@@ -294,7 +296,7 @@ export function sonarrRoundOver(list: () => Promise<ArrCommandStatus[]>, poll: (
     return ids.size === 0;
   });
 }
-const THIRD_FILE = 'A third file appeared during the exchange. This run deleted nothing.';
+const THIRD_FILE = 'During the exchange the two episodes held something else than the two files. This run deleted nothing.';
 /** The calls that take a download out. */
 const REMOVALS = new Set(['remove_download', 'remove_job', 'clear_queue']);
 const ROUND_BUSY = 'a round of Sonarr that is still running';
@@ -317,23 +319,7 @@ export async function downloadsUnderMark({ db, sonarr, jobs, also }: UnmarkReads
   const attempts = await attemptsOnSameFile({ db, run, also });
   if (!attempts.some((a) => lastCall(a, 'grab'))) return [];
   const [queue, list, history] = await Promise.all([sonarr.getQueueAll(), jobs(), sonarr.getSeriesReleaseHistory(run.seriesId)]);
-  const ids = [...run.episodeIds, ...(also?.episodeIds ?? [])];
-  return [...new Set([...downloadsOfGrabs(attempts, queue, list, history), ...fetchedWhileEmpty(attempts, ids, queue, list, history)])];
-}
-/**
- * The exchange leaves the episode without a file for a moment. When Sonarr stops right there, the episode is missing, and Sonarr may
- * fetch any release for it. With the old file back, such a download is there because of this app, so it holds the mark as well.
- * Nobody else's was there when the exchange was sent, so what Sonarr has taken for the episode since our grab came later.
- */
-function fetchedWhileEmpty(attempts: readonly EpisodeFixAttemptRow[], episodeIds: readonly number[], queue: readonly SonarrQueueRecord[], jobs: readonly FixJob[], history: readonly ArrReleaseHistoryRecord[]): string[] {
-  const since = attempts.filter((a) => lastCall(a, 'exchange')).map((a) => Number(lastCall(a, 'grab')?.intent.historyAfter ?? 0));
-  if (since.length === 0) return [];
-  const own = new Set(attempts.map((a) => a.downloadId));
-  const events = (kind: string) => history.filter((h) => h.downloadId !== null && h.eventType.toLowerCase() === kind);
-  const imported = new Set(events('downloadfolderimported').map((h) => h.downloadId));
-  const taken = events('grabbed').filter((h) => h.episodeId !== null && episodeIds.includes(h.episodeId) && h.id > Math.min(...since)).map((h) => h.downloadId!);
-  const there = new Set([...queue.map((q) => q.downloadId), ...jobs.map((j) => j.id)]);
-  return [...new Set(taken)].filter((id) => there.has(id) && !own.has(id) && !imported.has(id));
+  return downloadsOfGrabs(attempts, queue, list, history);
 }
 /**
  * THE RULE FOR TAKING A MARK OFF, for the engine and for staff alike. No download is there; the round of Sonarr's that may have seen one is
@@ -375,9 +361,18 @@ const DOWNLOAD_STOPPED = 'Nothing was downloaded: another copy of this episode w
 const NOT_ONLY_OURS = "Nothing was downloaded: a stuck download in Sonarr's queue may also hold other episodes. A person has to sort it out.";
 const REDOWNLOAD_ON = "Sonarr's own \"Redownload Failed\" is on, so a copy we turn away would make Sonarr search for the spare episode.";
 const NO_MARK = "The best entry of this show's quality profile is a group, or there is none, so the current file cannot be marked, and nothing would keep it safe from the download.";
+/**
+ * Sonarr does not hold these back while an import runs (CommandQueue: only commands that need the disk wait for each other), and each of them
+ * drops the record of a file without an episode, which a file that is being linked is for a moment. So no command is sent when Sonarr
+ * is about to start one by itself. One that is long past its time does not start any more.
+ */
+const BESIDE_AN_IMPORT = new Set(['Housekeeping', 'RefreshSeries', 'RescanSeries']);
+const FIX_TASK_SOON_MS = 2 * 60_000;
+const FIX_TASK_LATE_MS = 10 * 60_000;
+const TASK_SOON = "one of Sonarr's own tasks that is about to start and works on every show's files";
 const FILES_BUSY = "a scan, refresh or import of the show's files";
 /** The staff command that takes a mark off (repair-guide.ts). */
-const UNMARK = (runId: string) => `repair-guide.ts fix-unmark --run ${runId} --apply.`;
+const UNMARK = (runId: string, fileId?: number) => `repair-guide.ts fix-unmark --run ${runId}${fileId === undefined ? '' : ` --file ${fileId}`} --apply.`;
 const NOT_ON_SPARE = 'Sonarr did not record the download on the spare episode, so nothing would have held it back.';
 const finished = (r: ArrQueueRecordBase) => queueRecordState(r) === 'stuck' || (r.status ?? '').toLowerCase() === 'completed';
 
@@ -517,11 +512,11 @@ export function episodeFixNextStep({ run, current: a, attempts }: Pick<EpisodeFi
       return 'remove the copy on the spare episode and its download';
     case 'exchanging':
       return done('exchange')
-        ? 'the exchange is read back, and sent once more if it did not work'
-        : 'THE EXCHANGE: the new file goes to the episode and the old one to the spare episode. No file is deleted';
+        ? 'read what the last command did: then the old file goes to the spare episode, or the command is sent once more. No file is deleted'
+        : 'THE EXCHANGE: the new file goes to the episode, and in the next step the old one to the spare episode. No file is deleted';
     case 'cleaning':
       return a !== null && calls(a, 'delete_old').some((c) => c.result?.gone === true)
-        ? 'rename the new file, look for subtitles and end'
+        ? 'give the new file its own quality back in Sonarr, rename it, look for subtitles and end'
         : 'THE DELETE: scan, read both episodes once more, and delete the old file from the disk';
     default:
       return run.state;
@@ -685,8 +680,8 @@ class Pass {
     return this.now().getTime() - new Date(at).getTime();
   }
   /** `forward`: refused while the switch is off or after a Stop, checked together with saving the intent. */
-  private begin(kind: string, intent: Record<string, unknown>, forward = false) {
-    return beginEpisodeFixCall({ ...this.own(), kind, intent, forward });
+  private begin(kind: string, intent: Record<string, unknown>, forward = false, fresh?: EpisodeFixKeepMark['fresh']) {
+    return beginEpisodeFixCall({ ...this.own(), kind, intent, forward, fresh });
   }
   private settle(callId: string, result: Record<string, unknown>) {
     return settleEpisodeFixCall({ ...this.own(), callId, result });
@@ -728,7 +723,7 @@ class Pass {
           ...(current?.stagedPath ? [`Its copy was put at: ${current.stagedPath} (${current.stagedSize} bytes)`] : []),
           ...leftFolders(rec.attempts),
           ...(run.keepMark && episodeFixIsMarked(run) ? [`Its old file is marked in Sonarr as ${qualityText(run.keepMark.marks.at(-1)!)}, so that nothing is imported over it. Its own quality is ${qualityText(run.keepMark.original)}, and goes back when the run ends.`] : []),
-          ...(current && calls(current, 'exchange').length > 0 ? ['The two files were exchanged, so the old file may be on the spare episode now.'] : []),
+          ...(current && calls(current, 'exchange').length > 0 ? ['The exchange of the two files has begun: the old file can be on the spare episode or without a place in Sonarr now, and the new copy can have the mark too.'] : []),
           '',
           `Run ${run.id}`,
         ].join('\n'),
@@ -810,7 +805,7 @@ class Pass {
       const [id] = held;
       if (!id) return { kind: 'none', file: null };
       const file = files.find((f) => f.id === id);
-      return file ? { kind: 'file', file } : { kind: 'mixed', file: null };
+      return file ? { kind: 'file', file } : { kind: 'dangling', file: null };
     };
     return { title: series.title, episodes, files, e: side(run.episodeIds), p: side(run.stagingEpisodeIds) };
   }
@@ -860,8 +855,9 @@ class Pass {
       if (run.stopRequestedAt) return this.decide('stopped', 'Stopped by a person.', false);
       if (!(OPEN_FIX_STATUSES as readonly string[]).includes(rec.fix.status)) return this.decide('stopped', `The Fix was closed (${rec.fix.status}).`, false);
       if (this.now() >= run.deadlineAt) return this.decide('not_fixed', 'It did not finish in its 24 hours.');
-    } else if (this.since(run.stateAt) > FIX_CLEANING_MS && run.state !== 'cleaning') {
-      return this.decide('needs_staff', 'The two files could not be exchanged or put back in 24 hours.');
+    } else if (this.since(run.stateAt) > FIX_CLEANING_MS && run.state !== 'cleaning' && run.state !== 'exchanging') {
+      // Those two count for themselves: what they find has to be looked at first.
+      return this.decide('needs_staff', "The two files were not exchanged, and the run's own copy could not be taken away in 24 hours.");
     }
     switch (run.state) {
       case 'diagnosing':
@@ -982,6 +978,13 @@ class Pass {
     const waits = waitsAfterRefusal(rec, this.now());
     if (waits) return wait(waits);
 
+    const misnamed = await this.misnamed(this.old(run).path, sides, [run.episodeIds]);
+    if (misnamed) {
+      const e = sides.e.file!;
+      const marked = isKeepMark(e.raw.quality) ? await qualityBeforeMark({ db: this.deps.db, seriesId: run.seriesId, file: { ...e, size: e.size ?? 0 } }) : null;
+      const first = marked ? `First take the mark of an earlier Fix off it: ${UNMARK(marked.runId, e.id)} Then rename it in Sonarr,` : 'First rename it in Sonarr,';
+      return this.decide('not_fixed', `Nothing was downloaded: ${misnamed} It has no place in Sonarr for a moment during the exchange, and a scan could then put it there. ${first} and press Fix again.`);
+    }
     const wanted = await this.markWanted(run);
     if ('why' in wanted) return this.decide('not_fixed', wanted.why);
     const plan = await this.plan(run, true, tried, wanted.mark);
@@ -1701,7 +1704,7 @@ class Pass {
    * in this state, after the last import. A copy that our own delete took away hides nothing.
    */
   private mayHideACopy(a: EpisodeFixAttemptRow, since: Date | string): boolean {
-    const last = a.calls.filter((c) => ['stage', 'exchange', 'undo', 'delete_staged', 'look'].includes(c.kind)).at(-1);
+    const last = a.calls.filter((c) => ['stage', 'exchange', 'park', 'undo', 'delete_staged', 'look'].includes(c.kind)).at(-1);
     if (!last || (last.kind === 'delete_staged' && last.result?.gone === true)) return false;
     return !(last.kind === 'look' && last.result?.status === 'completed' && new Date(last.at) >= new Date(since));
   }
@@ -1724,7 +1727,12 @@ class Pass {
   private async look(run: EpisodeFixRunRow): Promise<Step> {
     const scan = await this.scan(run, 'look');
     if ('wait' in scan) return scan;
-    return scan.status === 'completed' ? GO : wait('Sonarr to look at the folder again');
+    return scan.status === 'completed' ? ((await this.markFound(run, scan.sides)) ?? GO) : wait('Sonarr to look at the folder again');
+  }
+  /** A scan of ours can put the old file back on E without its mark. It is written in the same step, so that no pass ends in between. */
+  private async markFound(run: EpisodeFixRunRow, { e }: Sides): Promise<Step | null> {
+    if (run.ending || e.kind !== 'file' || !same(e.file, this.old(run)) || calls(await this.attempt(), 'exchange').length === 0) return null;
+    return this.markAgain(run, e.file);
   }
   /**
    * One scan of the show, while nothing else works on its files. One that outlasts the pass stays open and is picked up by the
@@ -1936,9 +1944,9 @@ class Pass {
     return on ? 'written' : after ? wait('Sonarr to keep the mark on the current file') : changed();
   }
   /**
-   * The exchange stopped between its two entries, and a scan put the old file back on E: under a new id, and without the mark. From
-   * that moment Sonarr imports any copy of ours over it, so it is marked before anything else is decided, also after a stop or with
-   * the switch off. Null: it has the mark.
+   * E holds the old file again, under a new id and without the mark: E was empty, by somebody's hand or because a scan ran inside a
+   * command of ours, and a scan put it back. From that moment Sonarr imports any copy of ours over it, so it is marked before anything
+   * else is decided, also after a stop or with the switch off. Null: it has the mark.
    */
   private async markAgain(run: EpisodeFixRunRow, file: FileOnDisk): Promise<Step | null> {
     const was = run.keepMark;
@@ -1971,7 +1979,9 @@ class Pass {
     const { files, episodes } = await this.sides(run);
     const at = new Set(episodes.filter((e) => run.episodeIds.includes(e.id) || run.stagingEpisodeIds.includes(e.id)).map((e) => e.episodeFileId));
     const marked = (q: SonarrEpisodeFileRelease['quality']) => run.keepMark?.marks.some((m) => sameFileQuality(m, q)) === true;
-    const again = files.find((f) => same(f, old)) ?? files.find((f) => (f.id === old.id || f.path === old.path || at.has(f.id)) && marked(f.raw.quality));
+    // The new file has the same mark, and is never taken for the old one.
+    const fresh = run.keepMark?.fresh;
+    const again = files.find((f) => same(f, old)) ?? files.find((f) => (f.id === old.id || f.path === old.path || at.has(f.id)) && marked(f.raw.quality) && !(fresh && same(f, fresh)));
     return again ? this.sonarr.findEpisodeFile(again.id) : null;
   }
 
@@ -1998,12 +2008,70 @@ class Pass {
     await this.settleMark(call, { off, ...(after && sameFileQuality(after.quality, own) ? {} : { quality: after?.quality ?? null }), ...sent });
     return off ? null : wait("Sonarr to keep the old file's own quality");
   }
+  /**
+   * The new file gets its own quality at once after the delete: while it has the mark it cannot be renamed, and Plex shows it as the spare
+   * episode. No download of a Fix was left right before the delete, so only a scan that is still running can write the mark back.
+   * `kept`: it could not be written in 24 hours.
+   */
+  private async freshMarkOff(run: EpisodeFixRunRow, f: FileOnDisk, late: boolean): Promise<Step | null | 'kept'> {
+    const last = run.keepMark?.calls.at(-1);
+    const own = run.keepMark?.fresh?.original as ManualImportQuality | undefined;
+    const mine = (q: SonarrEpisodeFileRelease['quality']) => run.keepMark?.marks.some((m) => sameFileQuality(m, q)) === true;
+    if (last && last.result === undefined && !(await this.filesQuiet(run))) return late ? 'kept' : wait(FILES_BUSY);
+    if (last && last.result === undefined) await this.settleMark(last.id, last.kind === 'mark' ? { on: false } : { off: !mine(f.raw.quality) });
+    if (!own || !mine(f.raw.quality)) return null;
+    if (late && last?.kind === 'unmark') return 'kept';
+    if (!(await this.roundOver())) return wait(ROUND_BUSY);
+    if (!(await this.filesQuiet(run))) return wait(FILES_BUSY);
+    const file = await this.sonarr.findEpisodeFile(f.id);
+    if (!file || file.size !== f.size || !mine(file.quality)) return GO;
+    const call = await this.beginMark('unmark', file, own);
+    const sent = await this.sendQuality(file.id, own);
+    if (!(await this.filesQuiet(run))) return wait(FILES_BUSY);
+    const after = await this.sonarr.findEpisodeFile(file.id);
+    const off = after === null || !mine(after.quality);
+    await this.settleMark(call, { off, ...(after && sameFileQuality(after.quality, own) ? {} : { quality: after?.quality ?? null }), ...sent });
+    return off ? GO : wait("Sonarr to keep the new file's own quality");
+  }
+  /**
+   * Copies of a release that a Fix sent for, by the same rule as for the old file's mark. Not a job with that name from before every
+   * such grab: that one is somebody's own, and both files have the mark for as long as the old one is there.
+   */
+  private async copiesOfFixes(run: EpisodeFixRunRow): Promise<string[]> {
+    const left = await downloadsUnderMark(this.unmarkReads(), run);
+    if (left.length === 0) return left;
+    const grabs = (await attemptsOnSameFile({ db: this.deps.db, run })).flatMap((a) => lastCall(a, 'grab') ?? []);
+    return left.filter((id) => !grabs.every((g) => this.wereThere(g).includes(id)));
+  }
   private unmarkReads(): UnmarkReads {
     return { db: this.deps.db, sonarr: this.sonarr, jobs: () => this.clientJobs(), poll: (ready) => this.poll(ready) };
   }
 
-  /** What staff have to know about the mark when the run ends: that it stays, or what a rename or a lost record made of it. */
+  /** What staff have to know about the marks when the run ends. */
   private async markNote(run: EpisodeFixRunRow, sides: Sides): Promise<MarkNote | null> {
+    const old = await this.oldMarkNote(run, sides);
+    const fresh = await this.freshMarkNote(run, sides, old?.kept.old === true);
+    return old && fresh ? { reason: `${old.reason} ${fresh.reason}`, lines: [...fresh.lines, ...old.lines], kept: { old: old.kept.old, fresh: true } } : (fresh ?? old);
+  }
+  private async freshMarkNote(run: EpisodeFixRunRow, sides: Sides, both: boolean): Promise<MarkNote | null> {
+    const fresh = run.keepMark?.fresh;
+    const file = fresh && sides.files.find((f) => same(f, fresh) && run.keepMark!.marks.some((m) => sameFileQuality(m, f.raw.quality)));
+    if (!file) return null;
+    const old = this.old(run);
+    const placed = sides.files.some((f) => same(f, old) && sides.episodes.some((x) => x.episodeFileId === f.id));
+    const loose = !placed && (await this.oldOnDisk(run)) !== 'gone';
+    return {
+      kept: { old: false, fresh: true },
+      reason: `The new copy has the mark in Sonarr${both ? ' as well' : ''}.`,
+      lines: [
+        ...(loose ? [`FIRST give the old file a place in Sonarr: ${old.path} has none, and without the mark on the new copy a scan could put it back on the episode. In the show's Manage Episodes, without a season, set it to the spare episode. Or delete it from the disk.`] : []),
+        `The new copy, marked in Sonarr as ${qualityText(file.raw.quality as Record<string, unknown>)}: ${file.path} (file ${file.id}). Its own quality is ${qualityText(fresh.original)}.`,
+        `${loose ? 'Then take' : 'Take'} the mark off the new copy${both ? ', and off the old file if it stays' : ''}: ${UNMARK(run.id, file.id)} After that, rename the new copy in Sonarr.`,
+      ],
+    };
+  }
+  /** That the old file keeps its mark, or what a rename or a lost record made of it. */
+  private async oldMarkNote(run: EpisodeFixRunRow, sides: Sides): Promise<MarkNote | null> {
     // Read again: the mark may have come off in this very step.
     const was = run.keepMark && (await readEpisodeFixRun({ db: this.deps.db, runId: run.id })).run.keepMark;
     if (!was) return null;
@@ -2011,7 +2079,7 @@ class Pass {
     const own = qualityText(was.original);
     const file = await this.oldFile(run);
     // Another size: found by its mark, now or when that came off a moment ago.
-    const off = was.calls.filter((c) => c.kind === 'unmark').at(-1)?.intent.fileId;
+    const off = was.calls.filter((c) => c.kind === 'unmark' && !(was.fresh && same({ path: String(c.intent.path), size: Number(c.intent.size) }, was.fresh))).at(-1)?.intent.fileId;
     const other = file ? (file.size === old.size ? null : file) : (sides.files.find((f) => f.id === off && f.size !== old.size) ?? null);
     const changed = other && {
       reason: 'Somebody changed the old file during the run, so it is not the file the Fix started with.',
@@ -2020,12 +2088,12 @@ class Pass {
     if (file && this.isMine(run, file)) {
       const left = await downloadsUnderMark(this.unmarkReads(), run);
       return {
-        kept: true,
+        kept: { old: true, fresh: false },
         reason: `${changed ? `${changed.reason} ` : ''}The old file keeps its mark in Sonarr, so that nothing is imported over it${left.length > 0 ? `: the release is still in the download client or in Sonarr's queue (${left.join(', ')})` : ''}.`,
-        lines: [...(changed ? [changed.line] : []), `Marked in Sonarr as ${qualityText(file.quality)}: ${file.path} (file ${file.id}). Its own quality is ${own}.`, `When no download for this episode is left, take the mark off: ${UNMARK(run.id)}`],
+        lines: [...(changed ? [changed.line] : []), `Marked in Sonarr as ${qualityText(file.quality)}: ${file.path} (file ${file.id}). Its own quality is ${own}.`, `When no download for this episode is left, take the mark off: ${UNMARK(run.id, run.keepMark?.fresh ? file.id : undefined)}`],
       };
     }
-    if (changed) return { kept: false, reason: changed.reason, lines: [changed.line] };
+    if (changed) return { kept: { old: false, fresh: false }, reason: changed.reason, lines: [changed.line] };
     // Renaming writes the quality into the name. A record that is made again after that reads it from there.
     const says = (path: string) => keepMarkInName(was, path);
     const named = file && file.path !== old.path ? file : (sides.files.find((f) => f.size === old.size && f.path !== old.path && says(f.path)) ?? null);
@@ -2033,7 +2101,7 @@ class Pass {
     if (!named || !what) return null;
     const right = file !== null && sameFileQuality(file.quality, was.original as ManualImportQuality);
     return {
-      kept: false,
+      kept: { old: false, fresh: false },
       reason: `The old file was renamed while it was marked, so its name now says "${what}", which is false.`,
       lines: [
         `The false name: ${named.path} (file ${named.id}). It was: ${old.path}. Its own quality is ${own}.`,
@@ -2045,86 +2113,128 @@ class Pass {
   // ---- The exchange -------------------------------------------------------------------------------------------------
 
   private holds(side: Side, old: Known, staged: Known): Holds {
-    if (side.kind === 'none') return 'none';
+    if (side.kind === 'none' || side.kind === 'dangling') return 'none';
     if (side.kind !== 'file') return 'other';
     return same(side.file, staged) ? 'new' : same(side.file, old) ? 'old' : 'other';
   }
 
+  /**
+   * THE EPISODE ALWAYS HAS A FILE WITH THE MARK. Two commands, each of one file that is in the show's folder already: `exchange` puts the
+   * new file on E, with the mark as its quality, and `park` then puts the old one on P. The first takes the old file off E in the one
+   * write that puts the new one there. So whatever stops in between, Sonarr imports nothing over the file on E, and no scan puts
+   * another one there. The old file has no place for a moment. It lies on the disk, and nothing of Sonarr's deletes a file it has no record of.
+   */
   private async exchanging(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow): Promise<Step> {
-    if (!(await this.importsQuiet())) return wait('an import that is still running');
+    const sent = calls(a, 'exchange');
+    const parked = calls(a, 'park');
+    const undone = calls(a, 'undo');
     const old = this.old(run);
     const staged = this.staged(a)!;
+    // From the exchange on it has 24 hours, and a second day for what keeps it from looking.
+    const over = (days: number) => sent.length > 0 && this.since(run.stateAt) > days * FIX_CLEANING_MS;
+    const outOfTime = (now: Sides) =>
+      this.holds(now.e, old, staged) === 'old'
+        ? this.decide('not_fixed', 'The two files were not exchanged in 24 hours. The old file is on the episode.')
+        : this.decide('needs_staff', `The exchange was still half done after 24 hours. ${this.placed(run, a, now)} Nothing was deleted.`);
+    // What a command did counts only once nothing works on the show: Sonarr runs a scan beside an import, and says that both worked.
+    if (!(await this.filesQuiet(run))) return over(2) ? outOfTime(await this.sides(run)) : wait(FILES_BUSY);
     const sides = await this.sides(run);
     const e = this.holds(sides.e, old, staged);
     const p = this.holds(sides.p, old, staged);
-    const sent = calls(a, 'exchange');
-    const undone = calls(a, 'undo');
-    for (const c of [...sent, ...undone]) if (c.result === undefined) await this.settle(c.id, { e, p });
+    for (const c of [...sent, ...parked, ...undone]) if (c.result === undefined) await this.settle(c.id, { e, p });
 
     if (e === 'new' && p === 'old') {
-      // Linked to E while that was empty, a file loses only its link to the second entry. Its record is newer than our copy's first one.
-      const third = sides.files.some((f) => f.id > staged.id && !same(f, old) && !same(f, staged) && !sides.episodes.some((x) => x.episodeFileId === f.id));
-      if (third) return this.decide('needs_staff', THIRD_FILE);
       await moveEpisodeFixRun({ ...this.own(), to: 'cleaning' });
       return GO;
     }
     if (e === 'old' && sent.length > 0) {
       const left = await this.markAgain(run, sides.e.file!);
-      if (left) return left;
+      if (left) return typeof left === 'object' && over(2) ? this.decide('needs_staff', `The mark could not be written on the old file again in two days. ${this.placed(run, a, sides)} Nothing was deleted.`) : left;
     }
-    // A person put the old file back, or a scan did, and somebody asked for a stop: then it is not exchanged again.
+    // A person put the old file back, or the exchange never worked, and somebody asked for a stop: then it is not exchanged again.
     if (sent.length > 0 && run.stopRequestedAt && e === 'old' && (p === 'new' || p === 'none')) return this.decide('stopped', 'Stopped by a person. The old file is on the episode.', false);
     if (sent.length === 0) {
       if (!this.unchanged(run, sides.e)) return this.decide('superseded', "The episode's file was replaced another way before the exchange. The old file is gone from it.");
       if (p !== 'new' || sides.p.file!.id !== staged.id) return this.decide('not_fixed', 'The spare episode no longer holds our copy. What it holds now was left alone.');
+      // In the exchange each of the two has no record for a moment, and a scan then goes by the name.
+      const misnamed = (await this.misnamed(old.path, sides, [run.episodeIds])) ?? (await this.misnamed(staged.path, sides, [run.stagingEpisodeIds, run.episodeIds]));
+      if (misnamed) return this.decide('not_fixed', `The two files were not exchanged: ${misnamed} A scan during the exchange could put it there. Rename the file in Sonarr first, then press Fix again.`);
     } else if (e === 'other' || p === 'other') {
-      return this.decide('needs_staff', THIRD_FILE);
+      return this.decide('needs_staff', `${THIRD_FILE} ${this.placed(run, a, sides)}`);
     }
 
-    // Half done, and another download may land on one of the two: the old file goes back, and it is not tried again.
-    const [rival] = sent.length > 0 ? await this.rivalsNow(run, a) : [];
-    if (rival && e === 'old') return this.decide('not_fixed', `${rivalText(rival)} The old file is on the episode.`);
-    if (!rival && sent.length < FIX_EXCHANGE_SENDS) {
-      const { former, fresh } = sent.length > 0 ? this.exchanged(run, sent[0]!) : { former: await this.entry(run, sides.e.file!, run.stagingEpisodeIds), fresh: await this.entry(run, sides.p.file!, run.episodeIds) };
-      return this.link(run, a, 'exchange', [former, fresh], { e, p });
-    }
+    const { former, fresh } = sent.length > 0 ? this.exchanged(run, sent[0]!) : { former: await this.entry(run, sides.e.file!, run.stagingEpisodeIds), fresh: await this.entry(run, sides.p.file!, run.episodeIds) };
+    // The old file gets its place before anything else is looked at, however late it is. The first command is never sent again now.
+    if (e === 'new' && parked.length < FIX_PARK_SENDS && !over(2)) return this.link(run, a, 'park', former, { e, p });
+    if (over(1)) return outOfTime(sides);
+    const [rival] = sent.length > 0 && e === 'old' ? await this.rivalsNow(run, a) : [];
+    if (rival) return this.decide('not_fixed', `${rivalText(rival)} The old file is on the episode.`);
+    if (e !== 'new' && sent.length < FIX_EXCHANGE_SENDS) return this.link(run, a, 'exchange', fresh, { e, p }, former);
     // Everything was sent and the spare episode reads empty: look at the folder before anything is concluded from that.
-    if (p === 'none' && this.mayHideACopy(a, run.stateAt)) return this.look(run);
+    // Not while E is empty: that scan would put the old file there without its mark.
+    if (e !== 'none' && p === 'none' && this.mayHideACopy(a, run.stateAt)) return this.look(run);
     if (e === 'new') {
-      const old = { there: 'The old file is on the disk without a place in Sonarr. Nothing was deleted.', gone: 'The old file is not on the disk any more, and this run did not delete it.', unknown: 'Whether the old file is still on the disk could not be read. Nothing was deleted.' };
-      return this.decide('needs_staff', `The new copy is in place. ${old[await this.oldOnDisk(run)]}`);
+      const where = { there: 'The old file is on the disk without a place in Sonarr. Nothing was deleted.', gone: 'The old file is not on the disk any more, and this run did not delete it.', unknown: 'Whether the old file is still on the disk could not be read. Nothing was deleted.' };
+      return this.decide('needs_staff', `The new copy is in place. ${where[await this.oldOnDisk(run)]}`);
     }
-    // The new file never came. The old one goes back, and what is left of the new one to P, where it can be removed.
+    // The new file never came. What is left of it on P can be removed.
     if (e === 'old') {
       await moveEpisodeFixRun({ ...this.own(), to: 'rejecting', set: { oldFileId: sides.e.file!.id } });
       return GO;
     }
+    // The old file is the only one with a place in Sonarr, and moving it would take that away for a moment.
+    if (p === 'old') return this.decide('needs_staff', `The new copy is gone from the episode, and this run did not take it away. ${this.placed(run, a, sides)} Nothing was deleted.`);
     if (undone.length >= FIX_UNDO_SENDS) {
-      const old = { there: 'It is still on the disk, and nothing was deleted.', gone: 'It is not on the disk any more, and this run did not delete it.', unknown: 'Whether it is still on the disk could not be read. Nothing was deleted.' };
-      return this.decide('needs_staff', `The old file could not be put back on the episode. ${old[await this.oldOnDisk(run)]}`);
+      const where = { there: 'It is still on the disk, and nothing was deleted.', gone: 'It is not on the disk any more, and this run did not delete it.', unknown: 'Whether it is still on the disk could not be read. Nothing was deleted.' };
+      return this.decide('needs_staff', `The old file could not be put back on the episode. ${where[await this.oldOnDisk(run)]}`);
     }
-    const { former, fresh } = this.exchanged(run, sent[0]!);
-    return this.link(run, a, 'undo', [{ ...former, episodeIds: run.episodeIds }, { ...fresh, episodeIds: run.stagingEpisodeIds }], { e, p });
+    return this.link(run, a, 'undo', { ...former, episodeIds: run.episodeIds }, { e, p });
   }
-  /** The two entries as they were first sent. Told apart by their episodes: a run of an older image has the new file first. */
+  /** What each side holds, for a report. */
+  private placed(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, sides: Sides): string {
+    const old = this.old(run);
+    const staged = this.staged(a)!;
+    const on = (side: Side) => ({ old: 'the old file', new: 'the new copy', none: 'no file', other: side.kind === 'mixed' ? 'more than one file' : 'another file' })[this.holds(side, old, staged)];
+    const [e, p] = [on(sides.e), on(sides.p)];
+    return `${e === 'the new copy' ? 'The new copy is in place' : `The episode has ${e}`}, and ${p === 'no file' ? 'the spare episode has no file' : `${p} is on the spare episode`}.`;
+  }
+  /** The two entries as they were first sent. A run of an older image has both in one command: they are told apart by their episodes. */
   private exchanged(run: EpisodeFixRunRow, call: EpisodeFixCall): { former: SonarrManualImportFile; fresh: SonarrManualImportFile } {
-    const files = call.intent.files as SonarrManualImportFile[];
+    const files = [...(call.intent.files as SonarrManualImportFile[]), ...(call.intent.former ? [call.intent.former as SonarrManualImportFile] : [])];
     const toE = (f: SonarrManualImportFile) => f.episodeIds.some((id) => run.episodeIds.includes(id));
     return { former: files.find((f) => !toE(f))!, fresh: files.find(toE)! };
   }
+  /**
+   * Does the name of this file say other episodes than one of these sets? A file without a record goes where its name says when the next
+   * scan comes, over the file of that episode when that is no better, and the next download for it would then delete this one.
+   */
+  private async misnamed(path: string, sides: Sides, allowed: readonly (readonly number[])[]): Promise<string | null> {
+    const { parsedEpisodeInfo: said, episodes } = await this.sonarr.parsePath(path);
+    const at = (season: number, n: number) => sides.episodes.find((x) => x.seasonNumber === season && x.episodeNumber === n)?.id;
+    // The numbers first: a scan of the library takes them as they are. A date or a running number only Sonarr can tell.
+    const numbers = said?.episodeNumbers ?? [];
+    const ids = numbers.length > 0 && said?.seasonNumber != null ? numbers.map((n) => at(said.seasonNumber!, n)) : (episodes ?? []).map((x) => x.id);
+    if (ids.length > 0 && allowed.some((set) => set.length === ids.length && set.every((id) => ids.includes(id)))) return null;
+    const label = sides.episodes.filter((x) => ids.includes(x.id)).map((x) => episodeLabel(x.seasonNumber, x.episodeNumber, '').trim()).join(' + ');
+    return `Sonarr reads ${label ? `another episode (${label})` : 'no episode it knows'} in the name of ${path}.`;
+  }
 
   /**
-   * One command that only rewrites Sonarr's records: every file is already in the series folder. THE OLD FILE ALWAYS GOES FIRST: its
-   * record then moves with its mark, so at no point between the two entries can a scan or a round of Sonarr take it. It names every episode of
-   * both files and never a download id. Sent only while nothing else works on the series' files, and only when a read made
-   * in the same step finds both sides as they were judged.
+   * One command that only rewrites Sonarr's records: the file is already in the series folder. It names every episode of the file and never
+   * a download id. Sent only while nothing else works on the series' files, and only when a read made in the same step finds both sides as
+   * they were judged. Both files get the mark. `former`: the other entry, saved with the first command, because Sonarr lists a file
+   * without a record nowhere.
    */
-  private async link(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, kind: 'exchange' | 'undo', files: SonarrManualImportFile[], judged: { e: Holds; p: Holds }): Promise<Step> {
+  private async link(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow, kind: 'exchange' | 'park' | 'undo', file: SonarrManualImportFile, judged: { e: Holds; p: Holds }, former?: SonarrManualImportFile): Promise<Step> {
     // Nothing is half done while E has the old file and P the new one, so that is a start, a second try included.
     const start = kind === 'exchange' && judged.e === 'old' && judged.p === 'new';
     if (start && !(await this.searchesQuiet(run))) return wait(A_SEARCH);
-    if (!(await this.filesQuiet(run))) return wait("a scan, refresh or import of the show's files");
-    const [again, commands, rivals] = await Promise.all([this.sides(run), this.sonarr.listCommands(), kind === 'exchange' ? this.rivalsNow(run, a) : []]);
+    if (!(await this.filesQuiet(run))) return wait(FILES_BUSY);
+    // The last look. A schedule or a list that cannot be read sends nothing: the read throws, and the next pass looks again.
+    const [again, commands, tasks, rivals, copies] = await Promise.all([this.sides(run), this.sonarr.listCommands(), this.sonarr.listTasks(), start ? this.rivalsNow(run, a) : [], start ? this.copiesOfFixes(run) : []]);
+    const soon = (at: string) => !(this.since(at) <= -FIX_TASK_SOON_MS || this.since(at) >= FIX_TASK_LATE_MS);
+    // With no file on the episode, every minute counts more than that.
+    if (judged.e !== 'none' && tasks.some((t) => BESIDE_AN_IMPORT.has(t.taskName) && soon(t.nextExecution))) return wait(TASK_SOON);
     const old = this.old(run);
     const staged = this.staged(a)!;
     const first = kind === 'exchange' && calls(a, kind).length === 0;
@@ -2133,8 +2243,14 @@ class Pass {
       this.holds(again.p, old, staged) === judged.p &&
       (!first || (again.e.file!.id === old.id && again.p.file!.id === staged.id));
     if (!asJudged || seriesIsBusy(commands, run.seriesId)) return GO;
-    if (rivals[0]) return start ? this.decide('not_fixed', `${rivalText(rivals[0])} The two files were not exchanged.`) : GO;
-    await this.begin(kind, { files, before: judged }, start);
+    if (copies.length > 0) return this.decide('not_fixed', `The two files were not exchanged: a download of a Fix for this episode is still there (${copies.join(', ')}).`);
+    if (rivals[0]) return this.decide('not_fixed', `${rivalText(rivals[0])} The two files were not exchanged.`);
+    const mark = run.keepMark?.marks.at(-1) as ManualImportQuality | undefined;
+    if (!mark) return this.decide('needs_staff', 'The old file has no mark on record, so the two files were not exchanged any further.');
+    const files = [{ ...file, quality: mark }];
+    // The new file's own quality is on record before the mark is written over it.
+    const own = kind === 'exchange' && !isKeepMark(file.quality) ? { original: file.quality as Record<string, unknown>, path: staged.path, size: staged.size } : undefined;
+    await this.begin(kind, { files, before: judged, ...(former ? { former } : {}) }, start, own);
     return this.sendImport(files);
   }
 
@@ -2166,10 +2282,14 @@ class Pass {
     // The id survives a rename; the path does not.
     const file = sides.e.kind === 'file' && sides.e.file.size === staged.size ? sides.e.file : null;
     if (!file) return this.decide('needs_staff', lostIt);
+    // The new file's own quality first: renaming writes the quality into the name.
+    const deleted = new Date(deletes.find((c) => c.result?.gone === true)!.resultAt!);
+    const marked = await this.freshMarkOff(run, file, this.since(deleted) >= FIX_CLEANING_MS);
+    if (marked !== null && marked !== 'kept') return marked;
     let renameFailed = false;
     const season = file.raw.seasonNumber ?? run.seasonNumber;
     const due = async () => (await this.sonarr.listRenamePreview(run.seriesId, season)).some((r) => r.episodeFileId === file.id);
-    if (await due()) {
+    if (marked === null && (await due())) {
       const last = lastCall(a, 'rename');
       const first = calls(a, 'rename')[0];
       renameFailed = !!first && this.since(first.at) >= FIX_CLEANING_MS;
@@ -2224,7 +2344,9 @@ class Pass {
       renameFailed ? 'The new file plays but could not be renamed in 24 hours.' : '',
       run.diagnosis.wrongContent === true ? "Watch marks were left as they are: they may belong to the episode the old file really was." : '',
     ];
-    await this.finish(run, 'completed', notes.filter(Boolean).join(' '), renameFailed || left.record !== null || left.job !== null, end);
+    const mark = await this.markNote(run, end);
+    if (mark) notes.push(mark.reason);
+    await this.finish(run, 'completed', notes.filter(Boolean).join(' '), renameFailed || left.record !== null || left.job !== null || mark !== null, end, false, mark);
     return 'done';
   }
 
@@ -2233,16 +2355,26 @@ class Pass {
     // The 24 hours count from the first try, and are looked at after a try: a run that was paused gets one first.
     // What holds up the first scan can also last for ever, and then they count from the exchange.
     const first = deletes[0] ?? calls(a, 'rescan')[0];
-    const later = (why: string, rival?: Rival): Promise<Step> | Step =>
-      this.since(first?.at ?? run.stateAt) >= FIX_CLEANING_MS ? this.decide('needs_staff', `The new copy is in place, and the old file ${rival ? `was kept for 24 hours. ${rivalText(rival)}` : 'could not be deleted in 24 hours.'}`) : wait(why);
+    const later = async (why: string, rival?: Rival): Promise<Step> => {
+      if (this.since(first?.at ?? run.stateAt) < FIX_CLEANING_MS) return wait(why);
+      return this.decide('needs_staff', `The old file was not deleted in 24 hours. ${this.placed(run, a, await this.sides(run))}${rival ? ` ${rivalText(rival)}` : ''}`);
+    };
     const kept = (rival: Rival): Promise<Step> | Step =>
       rival.onP && rival.placed
         ? this.decide('needs_staff', `The new copy is in place, and the old file is on the spare episode. ${rivalText(rival)} It names both episodes, so Sonarr may replace both files with it when it finishes. Nothing was deleted.`)
         : later(`another download that may be for the episode to go: "${rival.title}" (${rival.id ?? 'no download id'})`, rival);
+    // Before anything waits: both files have to be where the run put them. An old file without a place gets it back first.
+    const before = await this.sides(run);
+    const [e0, p0] = [before.e, before.p].map((s) => this.holds(s, this.old(run), this.staged(a)!));
+    const both = e0 === 'new' && p0 === 'old';
+    if (deletes.length === 0 && e0 === 'new' && p0 === 'none') {
+      await moveEpisodeFixRun({ ...this.own(), to: 'exchanging', note: { found: { e: e0, p: p0 } } });
+      return GO;
+    }
     if (await this.triedJustNow('delete_old')) return later('the next try to delete the old file');
     if (!(await this.searchesQuiet(run))) return later(A_SEARCH);
     // The first scan starts the 24 hours. After that there is no scan on every pass for as long as another download is there.
-    const early = first && !deletes.some((c) => c.result === undefined) ? await this.holdsDelete(run, a) : null;
+    const early = both && first && !deletes.some((c) => c.result === undefined) ? await this.holdsDelete(run, a) : null;
     if (early) return kept(early);
     if (!(await this.filesQuiet(run))) return later("a scan, refresh or import of the show's files");
     // Sonarr reports success also for a scan it skipped, so what counts is what the two episodes hold after it.
@@ -2258,6 +2390,9 @@ class Pass {
     if (e === 'new' && p === 'old') {
       const rival = await this.holdsDelete(run, a);
       if (rival) return kept(rival);
+      // Read last: after the delete the new file loses its mark at once, and then any copy of a Fix would be imported over it.
+      const left = await this.copiesOfFixes(run);
+      if (left.length > 0) return later(`a download of a Fix for this episode to go (${left.join(', ')})`);
       const file = sides.p.file!;
       const call = await this.begin('delete_old', { fileId: file.id, path: file.path, size: file.size, newFile: { id: sides.e.file!.id, size: sides.e.file!.size } }, true);
       return (await this.deleteFile(run, call, file.id)) ? GO : later('the old file to be deleted');
@@ -2274,6 +2409,8 @@ class Pass {
     }
     // A scan can put the old file back on E, or leave E empty. No bytes are lost, and the exchange is judged again.
     if (deletes.length === 0 && e !== 'other' && p !== 'other') {
+      const left = await this.markFound(run, sides);
+      if (left) return left;
       await moveEpisodeFixRun({ ...this.own(), to: 'exchanging', note: { found: { e, p } } });
       return GO;
     }
@@ -2307,7 +2444,7 @@ class Pass {
     // Read again: the clean-up above may just have found out that a download is not ours to remove.
     const grab = current && ending.state !== 'needs_staff' ? lastCall(await this.attempt(), 'grab') : null;
     const left = [
-      grab && (sides.p.kind === 'file' || sides.p.kind === 'mixed') ? 'The spare episode holds a file that was left alone.' : '',
+      grab && (sides.p.kind === 'file' || sides.p.kind === 'mixed' || sides.p.kind === 'dangling') ? 'The spare episode holds a file that was left alone.' : '',
       grab?.result?.notOurs && !ending.reason.includes('download client') ? `The download client has this release (${(grab.result.notOurs as string[]).join(', ')}) and nothing says that it is ours, so it was left alone.${(grab.result.notOurs as string[]).length > 1 ? ` ${EITHER_MAY_REPLACE}` : ''}` : '',
       mark?.reason ?? '',
     ].filter(Boolean);

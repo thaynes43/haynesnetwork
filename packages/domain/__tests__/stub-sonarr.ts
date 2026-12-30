@@ -156,15 +156,29 @@ export class StubSonarr {
   alsoQueued: Array<{ downloadId: string; episodeId?: number; seasonNumber?: number; seriesId?: number }> = [];
   /**
    * What happens once inside the next ManualImport: `cut` stops the copy, `unrecorded` stops it after the copy
-   * and the clean-up of the download, before the file is recorded, and `between` stops after its first entry. `inside` stops in the
-   * first entry, when the file's old record is deleted and the new one is not written yet.
+   * and the clean-up of the download, before the file is recorded. With a file of the library, `inside` stops it when the file's old
+   * record is deleted and the new one is not written yet, and `between` right after it is on its new episode.
    * `unwritten` stops it in the next grab, between its client and its history.
    */
   crash: 'unwritten' | 'cut' | 'unrecorded' | 'between' | 'inside' | null = null;
-  /** Called between the two entries of an exchange. */
+  /**
+   * Where the next ManualImport of a file that is in the library already stops, right before that write. Its four writes: `delete` the
+   * file's record, `clear` the episodes that had it, `insert` the new record, `link` it to its episodes, one by one (`link2`: before the
+   * second one). `dies`: Sonarr stops. Otherwise that write fails and Sonarr goes on as the real one does: an entry breaks off when a
+   * record cannot be written, an episode's id that cannot be written is only logged, and the command reports success all the same.
+   */
+  stopAt: { write: 'delete' | 'clear' | 'insert' | 'link' | 'link2'; dies: boolean } | null = null;
+  /** When Sonarr starts its own tasks next. */
+  tasks: Array<{ taskName: string; nextExecution: string }> = [];
+  /** What Sonarr reads in the name of a file, when not what its numbers say. */
+  reads = new Map<string, number[]>();
+  /** Called before each of these writes, for what another command does at that moment. */
+  beforeWrite: ((write: string) => void) | null = null;
+  /** Called once, after a file of the library got another episode: between the two commands of an exchange. */
   between: (() => void) | null = null;
   /** Deletes of episode files and renames that do nothing. */
-  refuse = new Set<'quality' | 'job' | 'delete' | 'rename' | 'remove' | 'grab' | 'copy' | 'first_entry' | 'scan'>();
+  /** `link:101`: an import of a file of the library onto that episode does nothing, and reports success. */
+  refuse = new Set<'quality' | 'job' | 'delete' | 'rename' | 'remove' | 'grab' | 'copy' | 'scan' | 'tasks' | `link:${number}`>();
   /** Every write that reached Sonarr, in order. */
   sent: Array<{ what: string; body: unknown }> = [];
   /** Each write of a file's quality, with the jobs that were in the client at that moment, and the marked episodes at each grab. */
@@ -416,6 +430,30 @@ export class StubSonarr {
     for (const id of ids) this.ep(id).episodeFileId = r.id;
     return r;
   }
+  /** What a ManualImport does with a file of the library, write by write (ImportApprovedEpisodes, MediaFileService). */
+  private relink(path: string, ids: number[], quality?: Quality): void {
+    const stops = (write: NonNullable<StubSonarr['stopAt']>['write']) => {
+      this.beforeWrite?.(write);
+      if (this.stopAt?.write !== write) return false;
+      this.down = this.stopAt.dies;
+      this.stopAt = null;
+      return true;
+    };
+    for (const old of this.records.filter((r) => r.path === path)) {
+      if (stops('delete')) return;
+      this.records = this.records.filter((r) => r !== old);
+      if (!stops('clear')) for (const e of this.episodes) if (e.episodeFileId === old.id) e.episodeFileId = 0;
+      if (this.down) return;
+    }
+    if (stops('insert')) return;
+    const content = this.disk.get(path)!;
+    const r: Record_ = { id: this.ids++, path, size: content.size, seasonNumber: this.ep(ids[0]!).seasonNumber, what: content, quality: quality ?? this.named(path) ?? Q('WEBDL-1080p') };
+    this.records.push(r);
+    for (const [i, id] of ids.entries()) {
+      if (i < 2 && stops(i === 0 ? 'link' : 'link2')) return;
+      this.ep(id).episodeFileId = r.id;
+    }
+  }
   private deleteFilesOf(ids: number[]): void {
     for (const fileId of new Set(ids.map((id) => this.ep(id).episodeFileId))) {
       const r = this.records.find((x) => x.id === fileId);
@@ -455,34 +493,29 @@ export class StubSonarr {
     if (!this.keepsImported) this.jobs = this.jobs.filter((j) => j !== job);
   }
   private manualImport(entries: Entry[]): void {
-    entries.forEach((e, i) => {
+    for (const e of entries) {
       if (this.down) return;
-      if (i === 0 && entries.length > 1 && this.refuse.has('first_entry')) return;
       if (e.path.startsWith(`${ROOT}/`)) {
-        if (this.disk.has(e.path)) {
+        if (this.disk.has(e.path) && !this.refuse.has(`link:${e.episodeIds[0]!}`)) {
           if (this.crash === 'inside') {
             this.crash = null;
-            for (const r of this.records.filter((x) => x.path === e.path)) this.unlink(r.id);
-            this.down = true;
-            return;
+            this.stopAt = { write: 'insert', dies: true };
           }
           if (e.downloadId) this.deleteFilesOf(e.episodeIds);
-          this.link(e.path, e.episodeIds, e.quality);
+          this.relink(e.path, e.episodeIds, e.quality);
+          if (this.crash === 'between') {
+            this.crash = null;
+            this.down = true;
+          }
+          const f = this.between;
+          this.between = null;
+          f?.();
         }
       } else {
         const job = this.jobs.find((j) => j.file.path === e.path);
         if (job) this.importDownload(job, e.episodeIds, e.quality);
       }
-      if (i === 0 && entries.length > 1) {
-        if (this.crash === 'between') {
-          this.crash = null;
-          this.down = true;
-        }
-        const f = this.between;
-        this.between = null;
-        f?.();
-      }
-    });
+    }
   }
   rescan(): void {
     if (this.refuse.has('scan')) return; // The root folder is not there: Sonarr skips the scan and reports success.
@@ -495,6 +528,7 @@ export class StubSonarr {
       if (!c) this.unlink(r.id);
       else Object.assign(r, { size: c.size, what: c });
     }
+    for (const e of this.episodes) if (!this.records.some((r) => r.id === e.episodeFileId)) e.episodeFileId = 0;
     for (const path of this.disk.keys()) {
       const r = this.records.find((x) => x.path === path);
       if (r && this.episodes.some((e) => e.episodeFileId === r.id)) continue;
@@ -503,6 +537,10 @@ export class StubSonarr {
       const ids = this.namedBy(path);
       if (ids && !this.isWorse(this.named(path) ?? Q('WEBDL-1080p'), ids)) this.link(path, ids);
     }
+  }
+  /** The daily housekeeping drops every record without an episode (CleanupOrphanedEpisodeFiles). It runs beside any other command. */
+  housekeeping(): void {
+    this.records = this.records.filter((r) => this.episodes.some((e) => e.episodeFileId === r.id));
   }
   private proper(r: Record_): string {
     const ids = this.episodes.filter((e) => e.episodeFileId === r.id).map((e) => e.id);
@@ -557,6 +595,18 @@ export class StubSonarr {
       if (path === '/qualityprofile/1') {
         const item = (x: string | string[]): object => (typeof x === 'string' ? { quality: Q(x).quality, items: [], allowed: true } : { id: 1001, name: x.join('/'), items: x.map(item), allowed: true });
         return json({ id: 1, name: 'FHD-UHD', upgradeAllowed: true, items: this.profile.map(item) });
+      }
+      if (path === '/system/task' && this.refuse.has('tasks')) return json({ message: 'no' }, 500);
+      if (path === '/system/task') return json(this.tasks.map((t, i) => ({ id: i + 1, name: t.taskName, interval: 1440, ...t })));
+      if (path === '/parse') {
+        // Sonarr finds the show by the title in the name, and lists the episodes of the numbers it reads there.
+        if (!q.get('title')) return new Response(null, { status: 200 });
+        const name = q.get('path')!;
+        const as = this.reads.get(name)?.map((id) => this.ep(id));
+        if (as) return json({ title: name, parsedEpisodeInfo: { seriesTitle: 'Some Show', seasonNumber: as[0]!.seasonNumber, episodeNumbers: as.map((e) => e.episodeNumber), absoluteEpisodeNumbers: [], fullSeason: false, special: false }, series: show, episodes: as });
+        const m = /S(\d+)((?:E\d+)+)/i.exec(name.split('/').at(-1) ?? '');
+        const parsed = m && { seriesTitle: 'Some Show', seasonNumber: Number(m[1]), episodeNumbers: [...m[2]!.matchAll(/E(\d+)/gi)].map((x) => Number(x[1])), absoluteEpisodeNumbers: [], fullSeason: false, special: false };
+        return json({ title: name, ...(parsed ? { parsedEpisodeInfo: parsed, series: show, episodes: (this.namedBy(name) ?? []).map((id) => this.ep(id)) } : {}) });
       }
       if (path === '/history/series') return json(this.history.map((h) => ({ ...h, quality: Q('WEBDL-1080p') })));
       if (path === '/history') return page(this.history.filter((h) => h.eventType === 'grabbed' && h.episodeId === Number(q.get('episodeId'))).reverse().map((h) => ({ ...h, seriesId: 77, quality: Q('WEBDL-1080p') })));
@@ -639,7 +689,7 @@ export class StubSonarr {
       const text = (q: Quality) => `${q.quality.name} v${q.revision.version} r${q.revision.real}`;
       for (const f of body as unknown as Array<{ id: number; quality: Quality }>) {
         const r = this.records.find((x) => x.id === f.id);
-        this.qualityWrites.push({ from: r ? text(r.quality) : 'no file', to: text(f.quality), jobs: this.jobs.filter((j) => (j.client ?? 1) === 1 && !this.history.some((h) => h.eventType === 'downloadFolderImported' && h.downloadId === j.downloadId)).map((j) => j.title) });
+        this.qualityWrites.push({ from: r ? text(r.quality) : 'no file', to: text(f.quality), jobs: this.jobs.filter((j) => (j.client ?? 1) === 1 && !this.history.some((h) => h.eventType === 'downloadFolderImported' && h.downloadId === j.downloadId)).filter((j) => !(j.agedOut && r && r.what.what !== 'OLD')).map((j) => j.title) });
       }
       if (this.refuse.has('quality')) return json({ message: 'database is locked' }, 500);
       for (const f of body as unknown as Array<{ id: number; quality: Quality }>) {

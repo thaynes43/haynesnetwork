@@ -3,7 +3,7 @@
 // every test: the old file's bytes exist until the new file is in place, and nothing is deleted that the run did not record.
 import { SabnzbdWriteClient } from '@hnet/downloads/write';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { appSettings, episodeFixAttempts, episodeFixRuns, fixRequests, ledgerEvents, notificationOutbox, repairRequests, ticketReplies, tickets, watchCarries } from '@hnet/db';
 import {
   advanceEpisodeFixRuns,
@@ -110,7 +110,7 @@ afterEach(async () => {
   for (const w of s.qualityWrites) if (!w.to.endsWith('v99 r99')) expect(w.jobs.filter((j) => asked.has(j))).toEqual([]);
   // No run ends and leaves a mark behind without saying so.
   const runs = await t.db.select().from(episodeFixRuns);
-  if (!s.showGone && runs.every((r) => r.finishedAt && !/keeps its mark|is the mark of a Fix/.test(r.outcomeReason ?? ''))) expect(s.records.filter((r) => r.quality.revision.version === 99)).toEqual([]);
+  if (!s.showGone && runs.every((r) => r.finishedAt && !/keeps its mark|is the mark of a Fix|has the mark in Sonarr/.test(r.outcomeReason ?? ''))) expect(s.records.filter((r) => r.quality.revision.version === 99)).toEqual([]);
 });
 
 function deps(o: Partial<EpisodeFixEngineDeps> = {}): EpisodeFixEngineDeps {
@@ -179,7 +179,20 @@ const sent = (what: string) => s.sent.filter((x) => x.what.includes(what));
 const besidesTheMark = () => s.sent.filter((x) => x.what !== 'PUT /episodefile/bulk');
 /** Releases whose files read as the best quality of the profile: with an equal score, the one kind that Sonarr imports over a marked file. */
 const readAsBest = () => (s.releases = [1, 2, 3].map((n) => release(n, { content: content(`NEW${n}`, 2_000_000 + n, '25:00', { reads: 'Bluray-2160p Remux' }) })));
-const swaps = () => sent('ManualImport').map((x) => (x.body as { files: Array<{ path: string; episodeIds: number[]; downloadId?: string }> }).files).filter((f) => f.length > 1);
+/** The commands of the exchange: each gives one file of the show's folder other episodes. */
+const swaps = () => sent('ManualImport').map((x) => (x.body as { files: Array<{ path: string; episodeIds: number[]; downloadId?: string }> }).files).filter((f) => f[0]!.path.startsWith('/tv/'));
+const swapped = () => swaps().map((files) => files.map((f) => [f.path, f.episodeIds]));
+/** Something happens once, right after the n-th read of this kind. */
+const afterRead = (path: string, n: number, happens: () => void) => {
+  const real = s.fetch;
+  let seen = 0;
+  s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+    const answer = await real(input as never, init);
+    if ((init.method ?? 'GET') === 'GET' && new URL(String(input)).pathname.endsWith(path) && ++seen === n) happens();
+    return answer;
+  }) as typeof fetch;
+  return () => void (s.fetch = real);
+};
 /** Run until the download is held: finished, with P recorded, and nothing staged yet. */
 async function held(o?: Parameters<typeof press>[0]) {
   const runId = await press(o);
@@ -243,7 +256,7 @@ describe('the normal path', () => {
     expect(s.jobs).toEqual([]);
     expect(s.bazarr).toBe(1);
     expect(attempts.map((a) => [a.outcome, a.calls.map((c) => c.kind)])).toEqual([
-      ['used', ['grab', 'look', 'stage', 'exchange', 'rescan', 'delete_old', 'rename', 'title_check', 'subtitles']],
+      ['used', ['grab', 'look', 'stage', 'exchange', 'park', 'rescan', 'delete_old', 'rename', 'title_check', 'subtitles']],
     ]);
     expect(attempts[0]!.calls.every((c) => c.result !== undefined)).toBe(true);
     // The grab names the spare episode, and never the one being fixed.
@@ -450,8 +463,7 @@ describe('found on the disposable Sonarr', () => {
 
   it('never sends a download id in the exchange', async () => {
     await toEnd(await press());
-    expect(swaps()).toHaveLength(1);
-    expect(swaps()[0]!.map((f) => [f.episodeIds, 'downloadId' in f])).toEqual([[[P], false], [[E], false]]); // The old file first.
+    expect(swaps().map((files) => files.map((f) => [f.path, f.episodeIds, 'downloadId' in f]))).toEqual([[[P_PATH, [E], false]], [[OLD_PATH, [P], false]]]); // The new file first.
   });
 
   it.each([
@@ -480,36 +492,47 @@ describe('found on the disposable Sonarr', () => {
   });
 
   it.each([
-    ['Sonarr died inside the first entry', (): void => void (s.crash = 'inside'), [null, 'NEW1'], [null, 'NEW1']],
-    ['Sonarr died inside the first entry, and a scan put the old file back', (): void => void (s.crash = 'inside'), [null, 'NEW1'], ['OLD', 'NEW1']],
-    ['Sonarr died before the second entry', (): void => void (s.crash = 'between'), [null, 'OLD'], [null, 'OLD']],
-    ['Sonarr died before the second entry, and a scan changed nothing', (): void => void (s.crash = 'between'), [null, 'OLD'], [null, 'OLD']],
-    ['only the first entry failed', (): void => void s.refuse.add('first_entry'), ['NEW1', null], ['NEW1', null]],
-  ] as const)('sends the exchange once more when it was half done: %s', async (what, breaks, half, found) => {
+    ['Sonarr died inside the first command', (): void => void (s.crash = 'inside'), ['OLD', null], ['OLD', null], 3],
+    ['Sonarr died inside the first command, and a scan put the new file back', (): void => void (s.crash = 'inside'), ['OLD', null], ['OLD', 'NEW1'], 3],
+    ['Sonarr died before the second command', (): void => void (s.crash = 'between'), ['NEW1', null], ['NEW1', null], 2],
+    ['Sonarr died before the second command, and a scan changed nothing', (): void => void (s.crash = 'between'), ['NEW1', null], ['NEW1', null], 2],
+    ['the first command did nothing', (): void => void s.refuse.add(`link:${E}`), ['OLD', 'NEW1'], ['OLD', 'NEW1'], 3],
+  ] as const)('goes on from what it finds when the exchange was half done: %s', async (what, breaks, half, found, commands) => {
     const runId = await press();
     await before(runId, 'exchanging');
     breaks();
     await pass({ maxSteps: 1 });
-    s.refuse.delete('first_entry');
+    s.refuse.delete(`link:${E}`);
     s.restart();
     expect([s.holds(E), s.holds(P)]).toEqual(half);
     if (what.includes('a scan')) s.rescan();
     expect([s.holds(E), s.holds(P)]).toEqual(found);
     const { run } = await toEnd(runId);
     expect(run.state).toBe('completed');
-    expect(swaps()).toHaveLength(2);
+    expect(swaps()).toHaveLength(commands);
     expect(s.onDisk('NEW1')).toEqual([OLD_PATH]);
     expect(s.onDisk('OLD')).toEqual([]);
   });
 
-  it('judges the exchange again when a scan after it put the old file back', async () => {
+  it('gives the old file its place back when it has lost it before the delete', async () => {
     const runId = await press();
     await before(runId, 'cleaning');
-    // The scan before the delete finds the old file under E's name, because P lost its link.
     s.ep(P).episodeFileId = 0;
+    s.rescan(); // It has the name of the episode, and is not put there: the new file has the mark.
+    expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', null]);
     expect((await toEnd(runId)).run.state).toBe('completed');
-    expect(swaps()).toHaveLength(2);
+    expect(swapped()).toEqual([[[P_PATH, [E]]], [[OLD_PATH, [P]]], [[OLD_PATH, [P]]]]);
     expect(s.holds(E)).toBe('NEW1');
+  });
+
+  it('gives it back also while a search of Sonarr holds the delete up', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    s.ep(P).episodeFileId = 0;
+    s.commands.push({ id: 9_001, name: 'EpisodeSearch', status: 'started', body: { episodeIds: [E] } });
+    await pass();
+    expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
+    expect((await read(runId)).run.finishedAt).toBeNull();
   });
 
   it('rescans before the delete and keeps an old file whose size changed', async () => {
@@ -537,7 +560,7 @@ describe('found on the disposable Sonarr', () => {
     expect((await read(runId)).run.state).toBe('exchanging');
     s.frozen = false;
     expect((await toEnd(runId)).run.state).toBe('completed');
-    expect(swaps()).toHaveLength(1);
+    expect(swaps()).toHaveLength(2);
   });
 
   it('waits for an import left over from before a restart', async () => {
@@ -558,7 +581,7 @@ describe('found on the disposable Sonarr', () => {
     pair();
     const { run } = await toEnd(await press({ episodeId: 104 }));
     expect(run).toMatchObject({ state: 'completed', episodeIds: [103, 104], stagingEpisodeIds: [105, 106] });
-    expect(swaps()[0]!.map((f) => f.episodeIds)).toEqual([[105, 106], [103, 104]]);
+    expect(swaps().map((files) => files.map((f) => f.episodeIds))).toEqual([[[103, 104]], [[105, 106]]]);
     expect([103, 104, 105, 106].map((id) => s.holds(id))).toEqual(['NEW2', 'NEW2', null, null]);
   });
 
@@ -689,26 +712,30 @@ describe('the general failure table', () => {
     const { run } = await read(runId);
     expect(run.state).toBe('needs_staff');
     expect(['OLD', 'NEW1', 'THIRD'].map((w) => s.onDisk(w).length)).toEqual([1, 1, 1]);
+    expect(run.outcomeReason).toContain('The episode has another file, and the spare episode has no file.');
     expect(run.report).toContain('needs a person');
   });
 
-  it.each([[true], [false]])('goes back to the old file when the second half of the exchange never works, and takes the next release (a scan finds anything: %s)', async (scans) => {
+  it.each([['does nothing', true], ['does nothing', false], ['stops inside', true], ['stops inside', false]])('keeps the old file on the episode when the first command never works, and takes the next release (it %s, a scan finds anything: %s)', async (how, scans) => {
     const runId = await press();
     await before(runId, 'exchanging');
     if (!scans) s.refuse.add('scan');
+    if (how === 'does nothing') s.refuse.add(`link:${E}`);
     for (let i = 0; i < 2; i += 1) {
-      s.crash = 'between';
+      if (how === 'stops inside') s.crash = 'inside';
       await pass({ maxSteps: 1 });
       s.restart();
+      expect([s.holds(E), s.qualityOf(E)]).toEqual(['OLD', 'Bluray-2160p Remux v99 r99']);
     }
-    expect([s.holds(E), s.holds(P)]).toEqual([null, 'OLD']);
+    s.refuse.delete(`link:${E}`);
+    s.refuse.delete('scan');
     const { run, attempts } = await toEnd(runId);
     expect(attempts.map((a) => a.outcome)).toEqual(['failed', 'used']);
     expect(run.state).toBe('completed');
     expect(s.onDisk('NEW1')).toEqual([]);
   });
 
-  it('puts the old file back when the new one never lands on E, and does not block the release', async () => {
+  it('keeps the old file on the episode when the new one is gone from the disk, and does not block the release', async () => {
     const runId = await press();
     await before(runId, 'exchanging');
     // The new file's bytes are gone from the disk; Sonarr's record of it is not.
@@ -717,19 +744,19 @@ describe('the general failure table', () => {
     expect(s.holds(E)).toBe('OLD');
     expect(s.onDisk('OLD')).toEqual([OLD_PATH]);
     const { attempts } = await read(runId);
-    expect(attempts[0]!.calls.map((c) => c.kind).filter((k) => k === 'exchange' || k === 'undo')).toEqual(['exchange', 'exchange', 'undo']);
+    expect(attempts[0]!.calls.map((c) => c.kind).filter((k) => k === 'exchange' || k === 'undo')).toEqual(['exchange', 'exchange']);
     const end = await toEnd(runId);
     expect(end.attempts.map((a) => a.outcome)).toEqual(['failed', 'used']);
     expect(end.run.state).toBe('completed');
     expect(s.blocked).not.toContain(s.releases[0]!.title);
   });
 
-  it('ends needs_staff when the first half never works and a scan changes nothing either, and keeps both files', async () => {
+  it('ends needs_staff when the second command never works, and keeps both files', async () => {
     const runId = await press();
     await before(runId, 'exchanging');
-    s.refuse.add('first_entry');
-    s.refuse.add('scan');
-    const { run } = await toEnd(runId);
+    s.refuse.add(`link:${P}`);
+    const { run, attempts } = await toEnd(runId);
+    expect(attempts[0]!.calls.map((c) => c.kind).filter((k) => /exchange|park|undo/.test(k))).toEqual(['exchange', 'park', 'park']);
     expect(run).toMatchObject({ state: 'needs_staff', outcomeReason: expect.stringContaining('The old file is on the disk without a place in Sonarr. Nothing was deleted.') as string });
     expect(s.holds(E)).toBe('NEW1');
     expect(s.onDisk('OLD')).toEqual([OLD_PATH]);
@@ -738,17 +765,18 @@ describe('the general failure table', () => {
   it('ends needs_staff, with nothing deleted, when the old file cannot be put back either', async () => {
     const runId = await press();
     await before(runId, 'exchanging');
+    s.refuse.add('scan'); // It would find the old file.
     for (let i = 0; i < 2; i += 1) {
-      s.crash = 'between';
+      // Sonarr's housekeeping runs right after the new file's record is written, and drops it. The episode then has the id of nothing.
+      s.beforeWrite = (write) => void (write === 'link' && s.housekeeping());
       await pass({ maxSteps: 1 });
-      s.restart();
     }
-    s.refuse.add('first_entry'); // Of the undo: our copy is on P again, and no episode has the old file.
-    s.refuse.add('scan'); // A scan would find it.
+    s.beforeWrite = null;
+    s.refuse.add(`link:${E}`);
     const { run, attempts } = await toEnd(runId);
     expect(run).toMatchObject({ state: 'needs_staff', outcomeReason: expect.stringContaining('could not be put back') as string });
     expect(attempts[0]!.calls.map((c) => c.kind).filter((k) => /exchange|undo|delete/.test(k))).toEqual(['exchange', 'exchange', 'undo', 'undo']);
-    expect([s.holds(E), s.holds(P)]).toEqual([null, 'NEW1']);
+    expect([s.holds(E), s.holds(P)]).toEqual(['DANGLING', null]);
     expect(s.onDisk('OLD')).toEqual([OLD_PATH]);
     expect(s.onDisk('NEW1')).toHaveLength(1);
   });
@@ -1322,16 +1350,6 @@ describe('the low points of the review', () => {
 
 describe('rules that nothing tested before the review', () => {
   /** Run `happens` once, right after the engine's `n`th read whose address ends in `path`. */
-  const afterRead = (path: string, n: number, happens: () => void) => {
-    const real = s.fetch;
-    let seen = 0;
-    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
-      const answer = await real(input as never, init);
-      if ((init.method ?? 'GET') === 'GET' && new URL(String(input)).pathname.endsWith(path) && ++seen === n) happens();
-      return answer;
-    }) as typeof fetch;
-    return () => void (s.fetch = real);
-  };
   const byHand = (id: number) => {
     const at = s.records.find((r) => r.id === s.ep(id).episodeFileId)!;
     s.disk.delete(at.path);
@@ -1345,7 +1363,7 @@ describe('rules that nothing tested before the review', () => {
     promise = false;
     const runId = await press();
     await before(runId, 'exchanging');
-    const back = afterRead('/command', 2, () => byHand(id)); // The wait for quiet, after both sides were judged.
+    const back = afterRead('/command', 2, () => byHand(id)); // The second wait for quiet, after both sides were judged.
     const { run } = await toEnd(runId);
     back();
     expect(swaps()).toEqual([]);
@@ -1353,17 +1371,21 @@ describe('rules that nothing tested before the review', () => {
     expect(s.holds(id)).toBe('BY HAND');
   });
 
-  it('reads both sides again right before the exchange is sent once more', async () => {
+  it.each(['first', 'second'])('reads both sides again right before the %s command of the exchange is sent once more', async (which) => {
     const runId = await press();
     await before(runId, 'exchanging');
-    s.crash = 'between';
-    await pass();
-    s.restart();
-    expect([s.holds(E), s.holds(P)]).toEqual([null, 'OLD']);
-    // Somebody completes it in the meantime: the new file is on E.
-    const back = afterRead('/command', 2, () => void (s.ep(E).episodeFileId = s.records.find((r) => r.path === P_PATH)!.id));
+    const id = which === 'first' ? E : P;
+    s.refuse.add(`link:${id}`);
+    for (let i = 0; i < (which === 'first' ? 1 : 2); i += 1) await pass({ maxSteps: 1 });
+    s.refuse.delete(`link:${id}`);
+    const n = swaps().length;
+    // Somebody completes it in the meantime.
+    const back = afterRead('/command', 2, () => {
+      s.ep(E).episodeFileId = s.records.find((r) => r.path === P_PATH)!.id;
+      s.ep(P).episodeFileId = s.records.find((r) => r.path === OLD_PATH)!.id;
+    });
     await pass({ maxSteps: 1 });
-    expect(swaps()).toHaveLength(1); // Judged again before anything more is sent.
+    expect(swaps()).toHaveLength(n); // Judged again before anything more is sent.
     back();
     expect((await toEnd(runId)).run.state).toBe('completed');
   });
@@ -3235,11 +3257,11 @@ describe('the low points of the second review', () => {
     s.restart();
     const { run } = await follow(runId);
     expect(run.state).toBe('needs_staff');
-    expect(run.outcomeReason).toContain('The old file is not on the disk any more, and this run did not delete it.');
+    expect(run.outcomeReason).toContain('The new copy is in place. The old file is not on the disk any more, and this run did not delete it.');
     expect(run.outcomeReason).not.toContain('is on the disk without');
   });
 
-  it('lists a run as paused whose exchange was undone by a scan (N5)', async () => {
+  it('lists a run as paused whose first command stopped inside (N5)', async () => {
     const runId = await press();
     await before(runId, 'exchanging');
     s.crash = 'inside';
@@ -3432,27 +3454,32 @@ describe('another download that may land on the episode or the spare one (edge c
     untouched();
   });
 
-  it.each([
-    ['the episode', [E], 'second'],
-    ['the spare one', [P], 'second'],
-    ['the episode', [E], 'first'],
-    ['the spare one', [P], 'first'],
-  ])('on %s, with the exchange half done: the old file goes back, and nothing is exchanged again', async (_, on, missing) => {
+  it.each([['the episode', [E]], ['the spare one', [P]]])('on %s, when the first command has not worked: the old file stays, and nothing is sent again', async (_, on) => {
     const runId = await press();
     await before(runId, 'exchanging');
-    if (missing === 'first') s.refuse.add('first_entry');
-    else s.crash = 'between';
+    s.crash = 'inside';
     await pass({ maxSteps: 1 });
     s.restart();
-    s.refuse.delete('first_entry');
-    expect([s.holds(E), s.holds(P)]).toEqual(missing === 'first' ? ['NEW1', null] : [null, 'OLD']);
+    expect([s.holds(E), s.holds(P)]).toEqual(['OLD', null]);
     send(on);
     const run = await ends(runId);
-    // Without the first entry the old file has no episode, and the scan that is asked for first puts it back.
-    expect((await kinds(runId)).filter((k) => /exchange|undo/.test(k))).toEqual(missing === 'first' ? ['exchange'] : ['exchange', 'undo']);
+    expect((await kinds(runId)).filter((k) => /exchange|park|undo/.test(k))).toEqual(['exchange']);
     expect(run).toMatchObject({ state: 'not_fixed', report: expect.stringContaining(nzo('theirs')) as string });
     onlyTheirs();
     untouched();
+  });
+
+  it('on the episode, between the two commands: the old file gets its place all the same, and stays until that download is gone', async () => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    s.crash = 'between';
+    await pass({ maxSteps: 1 });
+    s.restart();
+    send([E]);
+    for (let i = 0; i < 8; i += 1) await pass();
+    expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
+    s.jobs = s.jobs.filter((j) => j.downloadId !== nzo('theirs'));
+    expect((await toEnd(runId)).run.state).toBe('completed');
   });
 
   it('on the episode, before the delete: the old file stays until that download is gone', async () => {
@@ -3620,7 +3647,7 @@ describe('a supervised run', () => {
     if (at === 'on') await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
     const { run } = await follow(runId, 5);
     expect(run).toMatchObject({ state: 'stopped', report: null });
-    expect(swaps()).toHaveLength(1);
+    expect(swaps()).toHaveLength(2);
     expect(s.jobs).toEqual([]);
     untouched();
   });
@@ -3644,8 +3671,10 @@ describe('a supervised run', () => {
     expect(await next()).toContain('THE EXCHANGE');
     await pass({ maxSteps: 1 });
     expect(swaps()).toHaveLength(1);
+    expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', null]);
+    expect(await next()).toContain('read what the last command did: then the old file goes to the spare episode');
+    await pass({ maxSteps: 1 });
     expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
-    expect(await next()).toContain('read back');
     await pass({ maxSteps: 1 });
     expect(sent('DELETE /episodefile')).toEqual([]);
     expect(await next()).toContain('THE DELETE');
@@ -4737,21 +4766,24 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     }) as typeof fetch;
   };
 
-  it('is on the old file before the grab, on the spare episode after the exchange, and never on the new file', async () => {
+  it('is on the old file before the grab, and on both files from the exchange to the delete', async () => {
     const runId = await press();
     await until(runId, 'downloading');
     expect(s.qualityOf(E)).toBe(MARK);
     expect(s.sent.map((x) => x.what)).toEqual(['PUT /episodefile/bulk', 'POST /release']);
     expect(s.sent[0]!.body).toEqual([{ id: (await read(runId)).run.oldFileId, quality: Q(REMUX, 99, 99) }]);
     await before(runId, 'cleaning');
-    expect([s.qualityOf(E), s.qualityOf(P)]).toEqual([OWN, MARK]);
+    expect([s.qualityOf(E), s.qualityOf(P)]).toEqual([MARK, MARK]);
     const { run } = await toEnd(runId);
     expect(run.state).toBe('completed');
     expect(s.qualityOf(E)).toBe(OWN);
-    // The old file is gone, so there is nothing to take the mark off.
-    expect(run.keepMark!.calls.map((c) => [c.kind, c.result])).toEqual([['mark', { on: true }]]);
-    expect(run.keepMark).toMatchObject({ original: Q('WEBDL-1080p'), marks: [Q(REMUX, 99, 99)], propers: 'doNotPrefer' });
-    expect(writes()).toEqual([[OWN, MARK]]);
+    // The old file is gone, and the new one has its own quality before it is renamed.
+    expect(run.keepMark!.calls.map((c) => [c.kind, c.intent.path, c.result])).toEqual([['mark', OLD_PATH, { on: true }], ['unmark', P_PATH, { off: true }]]);
+    expect(run.keepMark).toMatchObject({ original: Q('WEBDL-1080p'), marks: [Q(REMUX, 99, 99)], propers: 'doNotPrefer', kept: false, fresh: { original: Q('WEBDL-1080p'), path: P_PATH, size: 2_000_001, kept: false } });
+    expect(writes()).toEqual([[OWN, MARK], [MARK, OWN]]);
+    const order = s.sent.map((x) => x.what);
+    expect(order.lastIndexOf('PUT /episodefile/bulk')).toBeGreaterThan(order.findIndex((x) => x.startsWith('DELETE /episodefile')));
+    expect(order.lastIndexOf('PUT /episodefile/bulk')).toBeLessThan(order.findIndex((x) => x.includes('RenameFiles')));
   });
 
   it('comes off at any other end, with every field of the quality as it was, and stays on between two copies', async () => {
@@ -5075,7 +5107,7 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     expect(writes()).toEqual([[OWN, MARK]]);
   });
 
-  it('is set again after a half done exchange, before the next copy is sent for, and the first quality goes back', async () => {
+  it('stays on after an exchange that never worked, until the next copy, and the first quality goes back', async () => {
     s.records.find((r) => r.path === OLD_PATH)!.quality = Q('HDTV-720p'); // Its name says another one.
     s.releases = [release(1), release(2)];
     const runId = await press();
@@ -5085,10 +5117,11 @@ describe('the Keep Mark (D-16, decision 14)', () => {
       await pass({ maxSteps: 1 });
       s.restart();
     }
-    s.rescan(); // The old file is linked again by its name, under a new id.
-    expect([s.holds(E), s.qualityOf(E)]).toEqual(['OLD', OWN]);
+    s.rescan();
+    expect([s.holds(E), s.qualityOf(E)]).toEqual(['OLD', MARK]);
     await until(runId, 'downloading');
     expect(s.qualityOf(E)).toBe(MARK);
+    expect(writes()).toEqual([['HDTV-720p v1 r0', MARK]]);
     await stop(runId);
     expect((await toEnd(runId)).run.state).toBe('stopped');
     expect(s.qualityOf(E)).toBe('HDTV-720p v1 r0');
@@ -5206,12 +5239,19 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     expect(s.sent).toEqual([]);
   });
 
-  it('stays on the old file when that is left on the spare episode, and the report says what to do', async () => {
+  it('stays on both files when the old one is left on the spare episode, and the report says what to do', async () => {
     const runId = await press();
     s.refuse.add('delete');
     const { run } = await toEnd(runId);
     expect(run.state).toBe('needs_staff');
-    expect([s.qualityOf(E), s.qualityOf(P)]).toEqual([OWN, MARK]);
+    expect([s.qualityOf(E), s.qualityOf(P)]).toEqual([MARK, MARK]);
+    expect(run.outcomeReason).toContain('The new copy has the mark in Sonarr as well.');
+    const [fresh, old] = [E, P].map((id) => s.ep(id).episodeFileId);
+    expect(run.report).toContain(`The new copy, marked in Sonarr as Bluray-2160p Remux, version 99, real 99: ${P_PATH} (file ${fresh}). Its own quality is WEBDL-1080p.`);
+    expect(run.report).toContain(`fix-unmark --run ${runId} --file ${fresh} --apply. After that, rename the new copy in Sonarr.`);
+    expect(run.report).toContain(`fix-unmark --run ${runId} --file ${old} --apply.`);
+    expect(run.report).not.toContain('FIRST give');
+    expect(run.keepMark).toMatchObject({ kept: true, fresh: { kept: true } });
     expect(run.outcomeReason).toContain('The old file keeps its mark in Sonarr, so that nothing is imported over it.');
     expect(run.report).toContain(`Marked in Sonarr as Bluray-2160p Remux, version 99, real 99: ${OLD_PATH}`);
   });
@@ -5258,159 +5298,521 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     });
   });
 
-  describe('the exchange sends the old file first', () => {
-    /** Sonarr has died between the two entries and is back: E has no file, and the old one is on P with its mark. */
-    const cut = async () => {
-      const runId = await press();
-      await before(runId, 'exchanging');
-      s.crash = 'between';
-      await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
-      s.restart();
-      onP();
-      return runId;
-    };
-    const onP = () => {
-      expect([s.holds(P), s.qualityOf(P)]).toEqual(['OLD', MARK]);
-      expect(s.onDisk('OLD')).toEqual([OLD_PATH]);
+  describe('the episode has a file with the mark at every moment of the exchange', () => {
+    /** E has one of the two files, whole and with the mark, and the old one is on the disk. */
+    const guarded = () => {
+      const on = s.holds(E);
+      expect(['OLD', 'NEW1']).toContain(on);
+      expect([s.qualityOf(E), s.onDisk('OLD')]).toEqual([MARK, [OLD_PATH]]);
+      expect(s.disk.get(s.records.find((r) => r.id === s.ep(E).episodeFileId)!.path)!.what).toBe(on);
     };
     /** Nobody looks: Sonarr's own rounds, and what it does between them. */
-    const alone = (minutes: number) => {
+    const alone = (minutes: number, check = guarded) => {
       for (let i = 0; i < minutes; i += 1) {
         clock += MIN;
         s.work();
         s.round();
         if (i % 20 === 5) s.rescan();
-        onP();
+        if (i % 60 === 30) s.housekeeping();
+        check();
       }
     };
+    /** A finished copy of the release that nobody of ours sent for. Its name on the disk is the old file's, unless the quality is in the names. */
     const copy = (what = 'NEW1') => s.jobs.push({ queueId: 77, downloadId: nzo('retry9'), title: s.releases[0]!.title, file: { path: '/dl/x/x.mkv', content: { ...s.releases[0]!.content, what } }, sizeLeft: 0, state: 'done' });
-    const passes = async (runId: string) => {
+    const passes = async (runId: string, max = 40) => {
       await lapse();
-      for (let i = 0; i < 40 && !(await read(runId)).run.finishedAt; i += 1) await pass({ maxSteps: 1 });
+      for (let i = 0; i < max && !(await read(runId)).run.finishedAt; i += 1) await pass({ maxSteps: 1 });
       return (await read(runId)).run;
     };
-
-    it('so that it is marked at every moment, and the episode is empty for one', async () => {
+    const commands = async (runId: string) => (await read(runId)).attempts[0]!.calls.map((c) => c.kind).filter((k) => /exchange|park|undo|delete_old/.test(k));
+    type Write = NonNullable<StubSonarr['stopAt']>['write'];
+    /** One command stops right before one of its writes: Sonarr dies there, or only that write fails. */
+    const stopped = async (command: 'exchange' | 'park', write: Write, dies: boolean) => {
       const runId = await press();
       await before(runId, 'exchanging');
-      let seen: unknown;
-      s.between = () => (seen = [s.holds(E), s.holds(P), s.qualityOf(P)]);
-      await pass({ maxSteps: 1 });
-      expect(seen).toEqual([null, 'OLD', MARK]);
+      if (command === 'park') await pass({ maxSteps: 1 });
+      s.stopAt = { write, dies };
+      await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
+      expect(s.stopAt).toBeNull();
+      s.restart();
+      return runId;
+    };
+    /** E is empty for Sonarr, and neither file has a record: its housekeeping ran beside each of the two sends, right after the new file's record was written. */
+    const emptied = async (sends = 2) => {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      s.beforeWrite = (write) => void (write === 'link' && s.housekeeping());
+      for (let i = 0; i < sends; i += 1) await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
+      s.beforeWrite = null;
+      expect([s.holds(E), s.holds(P), s.records.filter((r) => r.path === OLD_PATH).length]).toEqual(['DANGLING', null, 2 - sends]);
+      return runId;
+    };
+
+    it('is sent as two commands: the new file to the episode first, then the old one to the spare episode', async () => {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      const seen: unknown[] = [];
+      s.beforeWrite = (write) => {
+        guarded();
+        seen.push([write, s.holds(E), s.holds(P)]);
+      };
+      await pass();
+      s.beforeWrite = null;
+      expect((await read(runId)).run.state).toBe('completed');
+      expect(swapped()).toEqual([[[P_PATH, [E]]], [[OLD_PATH, [P]]]]);
+      expect(seen).toEqual([
+        ['delete', 'OLD', 'NEW1'],
+        ['clear', 'OLD', 'DANGLING'],
+        ['insert', 'OLD', null],
+        ['link', 'OLD', null],
+        ['delete', 'NEW1', null],
+        ['clear', 'NEW1', null],
+        ['insert', 'NEW1', null],
+        ['link', 'NEW1', null],
+      ]);
+    });
+
+    const WRITES = (['exchange', 'park'] as const).flatMap((command) => (['delete', 'clear', 'insert', 'link'] as const).flatMap((write) => [true, false].map((dies) => [command, write, dies ? 'Sonarr dies there' : 'only that write fails'] as const)));
+    /** The one write whose failure changes nothing: the episode that had the file keeps the id of a record that is gone. */
+    const worked = (write: Write, how: string) => write === 'clear' && !how.startsWith('Sonarr');
+    it.each(WRITES)('%s stops before its %s (%s): nobody looks for 23 hours, with a finished copy there', async (command, write, how) => {
+      const runId = await stopped(command, write, how.startsWith('Sonarr'));
+      copy();
+      alone(23 * 60);
+      const run = await passes(runId);
+      if (command === 'exchange' && !worked(write, how)) {
+        expect(run).toMatchObject({ state: 'not_fixed', keepMark: { kept: true, fresh: { kept: false } }, outcomeReason: expect.stringContaining(nzo('retry9')) as string });
+        nobody(5);
+        untouched();
+        s.jobs = [];
+        expect((await unmark(runId)).done).toBe(true);
+        expect(s.qualityOf(E)).toBe(OWN);
+        return;
+      }
+      // The new file is in place: the old one gets its own, and is deleted when that copy is gone.
+      expect(run.finishedAt).toBeNull();
+      expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
+      guarded();
+      s.jobs = [];
+      expect((await toEnd(runId)).run.state).toBe('completed');
+    });
+    it.each(WRITES)('%s stops before its %s (%s): the next pass goes on from there', async (command, write, how) => {
+      const runId = await stopped(command, write, how.startsWith('Sonarr'));
+      guarded();
+      expect(await passes(runId)).toMatchObject({ state: 'completed' });
+      expect([s.holds(E), s.qualityOf(E), s.onDisk('OLD'), s.onDisk('NEW1').length]).toEqual(['NEW1', OWN, [], 1]);
+      expect(await commands(runId)).toEqual(worked(write, how) ? ['exchange', 'park', 'delete_old'] : command === 'exchange' ? ['exchange', 'exchange', 'park', 'delete_old'] : ['exchange', 'park', 'park', 'delete_old']);
+    });
+    it.each([['the same name', false], ['another name', true]])('between the two commands, with a finished copy that gets %s on the disk: Sonarr takes neither file for it', async (_, other) => {
+      if (other) s.qualityInName = true;
+      const runId = await stopped('park', 'delete', true);
+      copy('COPY');
+      alone(23 * 60);
+      expect(s.onDisk('COPY')).toEqual([]);
+      expect(s.jobs).toHaveLength(1);
+      expect((await read(runId)).run.finishedAt).toBeNull();
+    });
+    it('the record of the old file is gone before the second command: its entry was saved before the first one', async () => {
+      const runId = await stopped('park', 'delete', true);
+      s.housekeeping();
+      s.rescan();
+      expect(s.records.filter((r) => r.path === OLD_PATH)).toEqual([]);
+      expect(await passes(runId)).toMatchObject({ state: 'completed' });
+      expect(swapped().at(-1)).toEqual([[OLD_PATH, [P]]]);
+      expect(s.onDisk('OLD')).toEqual([]);
+    });
+    it('Sonarr works for nobody else while a command is being judged: both sides are read when that is over', async () => {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
+      s.frozen = true;
+      s.commands.push({ id: 1, status: 'started', name: 'Housekeeping', body: {} });
+      await pass({ passMs: 10_000 });
+      const last = (await read(runId)).attempts[0]!.calls.at(-1)!;
+      expect([last.kind, last.result]).toEqual(['exchange', undefined]);
+      s.frozen = false;
+      s.commands = [];
       expect((await toEnd(runId)).run.state).toBe('completed');
     });
 
-    it('nobody looks for 23 hours after Sonarr died in between, with a finished copy whose name on the disk is the old one: the old file goes back, marked', async () => {
-      const runId = await cut();
-      copy();
-      alone(23 * 60);
-      expect(s.holds(E)).toBeNull();
-      const run = await passes(runId);
-      expect(run).toMatchObject({ state: 'not_fixed', keepMark: { kept: true } });
-      expect(run.outcomeReason).toContain(nzo('retry9'));
-      expect([s.holds(E), s.qualityOf(E), s.holds(P)]).toEqual(['OLD', MARK, null]);
-      nobody(5);
-      untouched();
-      s.jobs = [];
-      expect((await unmark(runId)).done).toBe(true);
-      expect(s.qualityOf(E)).toBe(OWN);
+    it.each([['Housekeeping', 60_000], ['RefreshSeries', 90_000], ['RescanSeries', -5 * MIN]])('no command is sent while Sonarr is about to start %s by itself', async (taskName, inMs) => {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      s.tasks = [{ taskName, nextExecution: new Date(clock + inMs).toISOString() }];
+      expect((await advanceEpisodeFixRuns(deps({ passMs: 10_000 }))).passes[0]!.waiting).toContain("one of Sonarr's own tasks that is about to start");
+      expect(swaps()).toEqual([]);
+      s.tasks = [{ taskName, nextExecution: new Date(clock + 60 * MIN).toISOString() }, { taskName: 'RssSync', nextExecution: new Date(clock).toISOString() }];
+      expect((await toEnd(runId)).run.state).toBe('completed');
+    });
+    it('nor while that schedule cannot be read', async () => {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      s.refuse.add('tasks');
+      for (let i = 0; i < 3; i += 1) await advanceEpisodeFixRuns(deps({ passMs: 10_000 }));
+      expect(swaps()).toEqual([]);
+      s.refuse.delete('tasks');
+      expect((await toEnd(runId)).run.state).toBe('completed');
+    });
+    it.each(['a task is due by now', 'a scan has begun', 'a finished copy has come'])('it is the last read before the first command that counts: %s', async (what) => {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      const back = afterRead('/command', 2, () => {
+        if (what.startsWith('a task')) s.tasks = [{ taskName: 'Housekeeping', nextExecution: new Date(clock).toISOString() }];
+        else if (what.startsWith('a scan')) s.commands.push({ id: 1, status: 'started', name: 'RescanSeries', body: { seriesId: 77 } });
+        else s.jobs.push({ queueId: 77, downloadId: nzo('retry9'), title: release(1).title, file: { path: '/dl/x/x.mkv', content: content('COPY', 1_900_000, '25:00') }, sizeLeft: 0, state: 'done', unlisted: true });
+      });
+      await advanceEpisodeFixRuns(deps({ passMs: 10_000, maxSteps: 1 }));
+      back();
+      expect(swaps()).toEqual([]);
+      s.tasks = [];
+      s.commands = [];
+      expect(await passes(runId)).toMatchObject({ state: what.startsWith('a finished') ? 'not_fixed' : 'completed' });
+    });
+    it('the way back does not wait for such a task: the episode has no file', async () => {
+      await emptied();
+      s.tasks = [{ taskName: 'Housekeeping', nextExecution: new Date(clock + 60_000).toISOString() }];
+      await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
+      expect([s.holds(E), s.qualityOf(E)]).toEqual(['OLD', MARK]);
+    });
+    it('a task that is long past its time holds nothing up', async () => {
+      s.tasks = [{ taskName: 'RefreshSeries', nextExecution: new Date(clock - 24 * 60 * MIN).toISOString() }];
+      expect((await toEnd(await press())).run.state).toBe('completed');
     });
 
-    it('the same with a copy that gets another name: Sonarr puts it on the episode, both files stay, and staff are told', async () => {
-      const runId = await cut();
-      s.qualityInName = true;
+    // THE REST (decision 6): a scan, a refresh or the housekeeping in the few milliseconds of a command.
+    it.each(['the housekeeping', 'a scan that has read the episodes before'])('%s inside the first command empties the episode: the same pass puts that right', async (who) => {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      if (who === 'the housekeeping') {
+        s.beforeWrite = (write) => {
+          if (write !== 'link') return;
+          s.housekeeping();
+          s.beforeWrite = null;
+        };
+      } else {
+        s.between = () => {
+          s.records = s.records.filter((r) => r.path !== P_PATH);
+          s.ep(E).episodeFileId = 0;
+        };
+      }
+      await pass();
+      expect((await read(runId)).run.state).toBe('completed');
+      expect(await commands(runId)).toEqual(['exchange', 'exchange', 'park', 'delete_old']);
+    });
+    it('the same, but the worker is dead, a finished copy has the same name, and nobody looks: THE ONE WAY THAT IS LEFT to lose the old file', async () => {
+      promise = false;
+      await emptied(1);
       copy('COPY');
-      alone(60);
-      expect(s.holds(E)).toBe('COPY');
+      alone(60, () => {});
+      expect([s.onDisk('OLD'), s.holds(E)]).toEqual([[], 'COPY']);
+    });
+    it('the episode is still empty after both sends: the old file goes back with its mark before anything looks at the folder', async () => {
+      const runId = await emptied();
+      const scans = sent('RescanSeries').length;
+      await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
+      expect([s.holds(E), s.qualityOf(E), sent('RescanSeries').length]).toEqual(['OLD', MARK, scans]);
+      s.releases = s.releases.slice(0, 1);
+      expect(await passes(runId)).toMatchObject({ state: 'not_fixed' });
+      expect((await commands(runId)).slice(0, 3)).toEqual(['exchange', 'exchange', 'undo']);
+      untouched();
+    });
+    it.each((['insert', 'link'] as const).flatMap((write) => [[write, true], [write, false]] as const))('the way back stops before its %s (Sonarr dies: %s): it is sent once more', async (write, dies) => {
+      const runId = await emptied();
+      s.stopAt = { write, dies };
+      await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
+      expect(s.holds(E)).toBe('DANGLING');
+      s.restart();
+      await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
+      expect([s.holds(E), s.qualityOf(E), s.onDisk('OLD')]).toEqual(['OLD', MARK, [OLD_PATH]]);
+      expect((await commands(runId)).slice(0, 4)).toEqual(['exchange', 'exchange', 'undo', 'undo']);
+    });
+    it('the new file is gone from the disk before the second command: the old file goes back with its mark', async () => {
+      const runId = await stopped('park', 'delete', true);
+      s.disk.delete(P_PATH);
+      s.housekeeping();
+      s.records = s.records.filter((r) => r.path !== P_PATH);
+      s.ep(E).episodeFileId = 0;
+      s.releases = s.releases.slice(0, 1);
+      expect(await passes(runId)).toMatchObject({ state: 'not_fixed' });
+      untouched();
+    });
+    it('the new file is gone after both commands: the old one is the only file with a place, so it is not touched', async () => {
+      const runId = await press();
+      await before(runId, 'cleaning');
+      promise = false;
+      s.disk.delete(P_PATH);
       const run = await passes(runId);
-      expect(run).toMatchObject({ state: 'needs_staff', outcomeReason: expect.stringContaining('A third file appeared during the exchange. This run deleted nothing.') as string, keepMark: { kept: true } });
+      expect(run).toMatchObject({ state: 'needs_staff', keepMark: { kept: true }, outcomeReason: expect.stringContaining('The episode has no file, and the old file is on the spare episode. Nothing was deleted.') as string });
       expect(run.report).toContain(`Marked in Sonarr as Bluray-2160p Remux, version 99, real 99: ${OLD_PATH}`);
-      onP();
-      expect(s.onDisk('COPY')).toHaveLength(1);
+      expect([s.holds(P), s.qualityOf(P), s.onDisk('OLD')]).toEqual(['OLD', MARK, [OLD_PATH]]);
       expect(sent('DELETE /episodefile')).toEqual([]);
     });
 
-    it('nobody looks for 23 hours, and there is no copy: the exchange is finished', async () => {
-      const runId = await cut();
-      alone(23 * 60);
-      expect(await passes(runId)).toMatchObject({ state: 'completed' });
-      expect([s.holds(E), s.onDisk('OLD'), s.onDisk('NEW1').length]).toEqual(['NEW1', [], 1]);
-    });
-
-    it.each([[false], [true]])('nobody looks for longer than the 24 hours of a state (a copy is there: %s): staff are told where the old file is, and it keeps its mark', async (there) => {
-      const runId = await cut();
-      if (there) copy();
-      alone(25 * 60);
-      const run = await passes(runId);
-      expect(run).toMatchObject({ state: 'needs_staff', keepMark: { kept: true } });
-      expect(run.report).toContain(`The spare episode S01E05 now: ${OLD_PATH}`);
-      onP();
-    });
-
-    it('Sonarr fetches another release while the episode is empty: the old file goes back, and keeps its mark while that is there', async () => {
-      const runId = await cut();
-      s.grab('Some.Show.S01E03.1080p.WEB-DL-RSS', content('RSS', 1_350_000, '23:00'), [E], nzo('rss'));
-      const run = await passes(runId);
-      expect(run).toMatchObject({ state: 'not_fixed', keepMark: { kept: true } });
-      expect(run.report).toContain(nzo('rss'));
-      s.finish();
-      nobody(5);
-      untouched();
-      expect(s.qualityOf(E)).toBe(MARK);
-      expect(s.jobs.map((j) => j.downloadId)).toEqual([nzo('rss')]);
-      await expect(unmark(runId)).rejects.toThrow(`still there (${nzo('rss')})`);
-      s.jobs = [];
-      expect((await unmark(runId)).done).toBe(true);
-    });
-
-    it('a download of somebody else that was there before the exchange does not hold the mark', async () => {
+    it.each([['a copy of a release this run sent for', 0], ['a copy that an earlier Fix of the file left', 1]])('is not sent while %s is there: the old file stays on the episode, marked', async (_, earlier) => {
+      if (earlier) {
+        s.releases = [release(9)];
+        await toEnd(await press().then(async (id) => (await until(id, 'downloading'), await stop(id), id)));
+        s.releases = [release(1), release(2), release(3)];
+      }
       const runId = await press();
       await before(runId, 'exchanging');
-      s.grab('Some.Show.S01E03.720p-THEIRS', content('THEIRS', 9_000, '1:00'), [E], nzo('theirs'));
+      s.jobs.push({ queueId: 77, downloadId: nzo('retry9'), title: release(earlier ? 9 : 1).title, file: { path: '/dl/x/x.mkv', content: content('COPY', 1_900_000, '25:00') }, sizeLeft: 0, state: 'done' });
       const run = await passes(runId);
-      expect(run).toMatchObject({ state: 'not_fixed', keepMark: { kept: false } });
-      expect(s.qualityOf(E)).toBe(OWN);
+      expect(run).toMatchObject({ state: 'not_fixed', keepMark: { kept: true }, outcomeReason: expect.stringContaining(`The two files were not exchanged: a download of a Fix for this episode is still there (${nzo('retry9')}).`) as string });
+      expect(swaps()).toEqual([]);
+      alone(60);
+      untouched();
+    });
+    it('nor is the old file deleted while one is there', async () => {
+      const runId = await press();
+      await before(runId, 'cleaning');
+      s.jobs.push({ queueId: 77, downloadId: nzo('retry9'), title: release(1).title, file: { path: '/dl/x/x.mkv', content: content('COPY', 1_900_000, '25:00') }, sizeLeft: 0, state: 'done', unlisted: true });
+      expect((await pass())?.waiting).toContain(nzo('retry9'));
+      expect(sent('DELETE /episodefile')).toEqual([]);
+      guarded();
+      s.jobs = [];
+      expect((await toEnd(runId)).run.state).toBe('completed');
     });
 
-    /** A run of an image from before this order: the same two entries, the new file first. */
-    const olderOrder = async (runId: string) => {
-      const [a] = (await read(runId)).attempts;
-      await t.db.update(episodeFixAttempts).set({ calls: a!.calls.map((c) => (c.kind === 'exchange' ? { ...c, intent: { ...c.intent, files: [...(c.intent.files as unknown[])].reverse() } } : c)) });
-    };
-    it('also when the open run was saved with the new file first: sent once more, the old one goes first', async () => {
-      const runId = await cut();
-      await olderOrder(runId);
-      expect(await passes(runId)).toMatchObject({ state: 'completed' });
-      expect(swaps().map((files) => files.map((f) => [f.path, f.episodeIds]))).toEqual(Array(2).fill([[OLD_PATH, [P]], [P_PATH, [E]]]));
+    describe('the 24 hours of a half done exchange', () => {
+      it('the switch is off for longer than that between the two commands: the old file gets its place first', async () => {
+        const runId = await stopped('park', 'delete', true);
+        await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+        copy();
+        alone(25 * 60);
+        await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
+        await lapse();
+        for (let i = 0; i < 4; i += 1) await pass({ maxSteps: 1 });
+        expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
+        guarded();
+        s.jobs = [];
+        expect((await toEnd(runId)).run.state).toBe('completed');
+      });
+      it('the exchange was complete, and nobody looked for longer than that: the run goes on', async () => {
+        const runId = await press();
+        await before(runId, 'exchanging');
+        for (let i = 0; i < 2; i += 1) await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
+        clock += 25 * 60 * MIN;
+        expect(await passes(runId)).toMatchObject({ state: 'completed' });
+      });
+      it('the first command never worked: the old file is on the episode', async () => {
+        const runId = await stopped('exchange', 'insert', true);
+        alone(25 * 60);
+        const run = await passes(runId);
+        expect(run).toMatchObject({ state: 'not_fixed', keepMark: { kept: false } });
+        expect(run.outcomeReason).toContain('The two files were not exchanged in 24 hours. The old file is on the episode.');
+        untouched();
+      });
+      it.each([[1, false], [2, true]])('something never ends that works on the files: day %i', async (days, ends) => {
+        const runId = await stopped('park', 'delete', true);
+        s.frozen = true;
+        s.commands.push({ id: 1, status: 'started', name: 'RescanSeries', body: { seriesId: 77 } });
+        clock += (days * 24 + 1) * 60 * MIN;
+        await pass({ passMs: 10_000 });
+        const { run } = await read(runId);
+        expect(run.ending !== null || run.finishedAt !== null).toBe(ends);
+        if (!ends) return;
+        expect(run.outcomeReason ?? run.ending!.reason).toContain('The exchange was still half done after 24 hours. The new copy is in place, and the spare episode has no file. Nothing was deleted.');
+        guarded();
+      });
+      it('a search of Sonarr never ends before the delete: the report says what is there', async () => {
+        const runId = await press();
+        await before(runId, 'cleaning');
+        s.frozen = true;
+        s.commands.push({ id: 1, status: 'started', name: 'MissingEpisodeSearch', body: {} });
+        clock += 25 * 60 * MIN;
+        const run = await passes(runId);
+        expect(run).toMatchObject({ state: 'needs_staff', keepMark: { kept: true, fresh: { kept: true } } });
+        expect(run.outcomeReason).toContain('The old file was not deleted in 24 hours. The new copy is in place, and the old file is on the spare episode.');
+      });
     });
-    it('also when that run has to be taken back', async () => {
-      const runId = await cut();
-      await olderOrder(runId);
-      copy();
-      expect(await passes(runId)).toMatchObject({ state: 'not_fixed' });
-      expect(swaps().at(-1)!.map((f) => [f.path, f.episodeIds])).toEqual([[OLD_PATH, [E]], [P_PATH, [P]]]);
-      untouched();
+
+    describe('staff, after an end in between', () => {
+      /** The second command never works. The new file is on E and the old one has no place in Sonarr. */
+      const half = async () => {
+        const runId = await press();
+        await before(runId, 'exchanging');
+        s.refuse.add(`link:${P}`);
+        const { run } = await toEnd(runId);
+        expect(run).toMatchObject({ state: 'needs_staff', keepMark: { kept: false, fresh: { kept: true } } });
+        s.refuse.delete(`link:${P}`);
+        s.housekeeping();
+        return { runId, run };
+      };
+      const open_ = async () => runsThatKeptTheirMark(await listEpisodeFixRuns({ db: t.db })).map((r) => r.id);
+      const FIRST = `The old file has no place in Sonarr: ${OLD_PATH}.`;
+
+      it('are told to give the old file a place first, and cannot take the mark off the new one before that', async () => {
+        const { runId, run } = await half();
+        expect(run.report).toContain(`FIRST give the old file a place in Sonarr: ${OLD_PATH} has none`);
+        expect(run.report).toContain(`Then take the mark off the new copy: repair-guide.ts fix-unmark --run ${runId} --file ${s.ep(E).episodeFileId} --apply.`);
+        expect(await open_()).toEqual([runId]);
+        for (const apply of [false, true]) await expect(unmark(runId, { apply })).rejects.toThrow(FIRST);
+        alone(60);
+        // Manage Episodes.
+        s.put([P], s.disk.get(OLD_PATH)!, OLD_PATH);
+        expect(await unmark(runId)).toMatchObject({ done: true, lines: expect.arrayContaining(['Its name is still that of the spare episode. Rename the file in Sonarr.']) as string[] });
+        expect([s.holds(E), s.qualityOf(E)]).toEqual(['NEW1', OWN]);
+        expect(await open_()).toEqual([]);
+        s.rescan();
+        expect(s.holds(E)).toBe('NEW1');
+      });
+      it('the old file loses its place while the command waits: it is read again right before the write', async () => {
+        const { runId } = await half();
+        s.put([P], s.disk.get(OLD_PATH)!, OLD_PATH);
+        const back = afterRead('/command', 1, () => {
+          s.ep(P).episodeFileId = 0;
+          s.housekeeping();
+        });
+        await expect(unmark(runId)).rejects.toThrow(FIRST);
+        back();
+        expect(s.qualityOf(E)).toBe(MARK);
+      });
+      it('or delete it from the disk', async () => {
+        const { runId } = await half();
+        s.disk.delete(OLD_PATH);
+        expect((await unmark(runId)).done).toBe(true);
+        expect(s.qualityOf(E)).toBe(OWN);
+      });
+      it('it is refused as well when the folder cannot be read', async () => {
+        const { runId } = await half();
+        s.folderGone = true;
+        await expect(unmark(runId)).rejects.toThrow(FIRST);
+      });
+      it('with both files marked, one has to be named, and each is closed for itself', async () => {
+        const runId = await press();
+        s.refuse.add('delete');
+        await toEnd(runId);
+        s.refuse.delete('delete');
+        const [fresh, old] = [E, P].map((id) => s.ep(id).episodeFileId);
+        await expect(unmark(runId)).rejects.toThrow('--file');
+        expect(await unmark(runId, { fileId: fresh })).toMatchObject({ done: true, lines: expect.arrayContaining([`The other file of this run still has its mark: ${OLD_PATH} (file ${old}).`]) as string[] });
+        expect([s.qualityOf(E), s.qualityOf(P)]).toEqual([OWN, MARK]);
+        expect((await read(runId)).run.keepMark).toMatchObject({ kept: true, fresh: { kept: false } });
+        expect(await open_()).toEqual([runId]);
+        expect((await unmark(runId)).done).toBe(true);
+        expect(s.qualityOf(P)).toBe(OWN);
+        expect(await open_()).toEqual([]);
+      });
+      it('a later Fix of the new file says that its mark comes off first, and then its name has to be put right', async () => {
+        const { runId } = await half();
+        s.disk.delete(OLD_PATH);
+        promise = false;
+        const { run } = await toEnd(await press());
+        expect(run).toMatchObject({ state: 'not_fixed', keepMark: null });
+        expect(run.outcomeReason).toContain(`Sonarr reads another episode (S01E05) in the name of ${P_PATH}.`);
+        expect(run.outcomeReason).toContain(`First take the mark of an earlier Fix off it: repair-guide.ts fix-unmark --run ${runId} --file ${s.ep(E).episodeFileId} --apply. Then rename it in Sonarr, and press Fix again.`);
+        expect((await unmark(runId)).done).toBe(true);
+        s.rename([s.ep(E).episodeFileId]);
+        s.releases = [release(7)];
+        expect((await toEnd(await press())).run.state).toBe('completed');
+        expect(s.holds(E)).toBe('NEW7');
+      });
+    });
+
+    describe('a file whose name says another episode', () => {
+      const X = '/tv/Some Show/Season 01/Some Show - S01E04 - The Third Story.mkv';
+      /** The file of E was put there by hand, and never renamed. */
+      const named = (path: string) => {
+        const r = s.records.find((x) => x.path === OLD_PATH)!;
+        s.disk.set(path, s.disk.get(OLD_PATH)!);
+        s.disk.delete(OLD_PATH);
+        r.path = path;
+      };
+      it.each([['which has a file', true], ['which has none', false]])('of an episode %s: nothing is downloaded, and staff read why', async (_, has) => {
+        promise = false;
+        if (!has) {
+          s.disk.delete(s.records.find((r) => r.id === s.ep(104).episodeFileId)!.path);
+          s.rescan();
+        }
+        named(X);
+        const { run } = await toEnd(await press());
+        expect(run).toMatchObject({ state: 'not_fixed', keepMark: null });
+        expect(run.outcomeReason).toContain(`Nothing was downloaded: Sonarr reads another episode (S01E04) in the name of ${X}.`);
+        expect(s.sent).toEqual([]);
+      });
+      it('of no episode: the same', async () => {
+        promise = false;
+        named('/tv/Some Show/Season 01/the third story.mkv');
+        expect((await toEnd(await press())).run.outcomeReason).toContain('Sonarr reads no episode it knows in the name of');
+        expect(s.sent).toEqual([]);
+      });
+      it.each([['of the old file', () => OLD_PATH], ['of the new file', () => P_PATH]])('it is read again right before the exchange: the name %s', async (_, which) => {
+        const runId = await press();
+        await before(runId, 'exchanging');
+        s.reads.set(which(), [104]);
+        const run = await passes(runId);
+        expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('The two files were not exchanged: Sonarr reads another episode (S01E04) in the name of') as string });
+        expect(swaps()).toEqual([]);
+        untouched();
+      });
+    });
+
+    describe('a file of two episodes', () => {
+      it.each([
+        ['exchange', 'link', ['OLD', 'OLD'], [null, null], 'completed'],
+        ['exchange', 'link2', ['NEW2', 'OLD'], [null, null], 'needs_staff'],
+        ['park', 'link', ['NEW2', 'NEW2'], [null, null], 'completed'],
+        ['park', 'link2', ['NEW2', 'NEW2'], ['OLD', null], 'needs_staff'],
+      ] as const)('%s dies before its %s: every episode of the pair keeps a file with the mark, and a half set pair is not touched again', async (command, write, onE, onP, end) => {
+        pair();
+        promise = false;
+        const runId = await press({ episodeId: 104 });
+        await before(runId, 'exchanging');
+        if (command === 'park') await pass({ maxSteps: 1 });
+        s.stopAt = { write, dies: true };
+        await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
+        s.restart();
+        const both = () => {
+          expect([103, 104].map((id) => s.holds(id))).toEqual(onE);
+          // A scan can put the new file back on the spare episodes when the first command did nothing.
+          if (command === 'park' || write === 'link2') expect([105, 106].map((id) => s.holds(id))).toEqual(onP);
+          expect([103, 104].map((id) => s.qualityOf(id))).toEqual([MARK, MARK]);
+          expect([s.onDisk('OLD').length, s.onDisk('NEW2').length]).toEqual([1, 1]);
+        };
+        both();
+        s.jobs.push({ queueId: 77, downloadId: nzo('retry9'), title: s.releases[1]!.title, file: { path: '/dl/x/x.mkv', content: { ...s.releases[1]!.content, what: 'COPY' } }, sizeLeft: 0, state: 'done' });
+        const n = swaps().length;
+        alone(60, both);
+        s.jobs = [];
+        expect(await passes(runId, 60)).toMatchObject({ state: end });
+        if (end === 'completed') return;
+        both();
+        expect(swaps()).toHaveLength(n);
+        expect(sent('DELETE /episodefile')).toEqual([]);
+      });
+    });
+
+    /** A run of an image from before this order: both files in one command, the new one with its own quality. */
+    it.each(['between its two entries', 'inside the first one'])('an open run was saved with both files in one command, which stopped %s', async (where) => {
+      const runId = await stopped(where.startsWith('between') ? 'park' : 'exchange', 'delete', true);
+      const [a] = (await read(runId)).attempts;
+      const { former, files, ...rest } = a!.calls.find((c) => c.kind === 'exchange')!.intent as { former: unknown; files: Array<Record<string, unknown>> };
+      await t.db.update(episodeFixAttempts).set({ calls: a!.calls.filter((c) => c.kind !== 'park').map((c) => (c.kind === 'exchange' ? { ...c, intent: { ...rest, files: [{ ...files[0], quality: Q('WEBDL-1080p') }, former] } } : c)) });
+      const { fresh: _fresh, ...mark_ } = await mark(runId);
+      await t.db.update(episodeFixRuns).set({ keepMark: mark_ });
+      if (where.startsWith('between')) s.records.find((r) => r.path === P_PATH)!.quality = Q('WEBDL-1080p');
+      expect(await passes(runId)).toMatchObject({ state: 'completed' });
+      expect([s.holds(E), s.qualityOf(E), s.onDisk('OLD')]).toEqual(['NEW1', OWN, []]);
     });
   });
 
-  describe('Sonarr dies inside the exchange, and a scan puts the old file back on the episode without its mark', () => {
-    /** One pass sends the exchange, and Sonarr dies inside its first entry, when the old file's record is deleted and not written again yet. A retried copy of the release is there when it is back. */
-    const half = async (copy = true) => {
+  describe('a scan puts the old file back on the episode without its mark', () => {
+    /** Somebody took its record away after the first command had failed. A retried copy of the release is downloading. */
+    const lost = async (own = 'WEBDL-1080p') => {
+      s.records.find((r) => r.path === OLD_PATH)!.quality = Q(own);
       const runId = await press();
       await before(runId, 'exchanging');
-      const job = { queueId: 77, downloadId: nzo('retry9'), title: s.releases[0]!.title, file: { path: '/dl/x/x.mkv', content: s.releases[0]!.content }, sizeLeft: 0, state: 'downloading' } as (typeof s.jobs)[number];
       s.crash = 'inside';
       await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
-      expect([s.holds(E), s.holds(P), s.onDisk('OLD').length]).toEqual([null, 'NEW1', 1]);
       s.restart();
-      s.round();
-      if (copy) {
-        s.rescan();
-        expect([s.holds(E), s.qualityOf(E)]).toEqual(['OLD', OWN]);
-        s.jobs.push(job);
-      }
+      s.records = s.records.filter((r) => r.path !== OLD_PATH);
+      s.ep(E).episodeFileId = 0;
+      s.rescan();
+      expect([s.holds(E), s.qualityOf(E)]).toEqual(['OLD', OWN]);
       return runId;
     };
+    const copy = () => s.jobs.push({ queueId: 77, downloadId: nzo('retry9'), title: s.releases[0]!.title, file: { path: '/dl/x/x.mkv', content: s.releases[0]!.content }, sizeLeft: 0, state: 'downloading' });
     const kept = async (runId: string, state: string, own = 'WEBDL-1080p') => {
       const { run } = await read(runId);
       expect(run).toMatchObject({ state, keepMark: { kept: true, original: Q(own) } });
@@ -5423,34 +5825,34 @@ describe('the Keep Mark (D-16, decision 14)', () => {
       expect((await unmark(runId)).done).toBe(true);
       expect(s.qualityOf(E)).toBe(`${own} v1 r0`);
     };
-
-    it('is marked again before anything is decided, and keeps the mark for as long as a copy is there', async () => {
-      const runId = await half();
+    const follows = async (runId: string) => {
       for (let i = 0; i < 40 && !(await read(runId)).run.finishedAt; i += 1) await pass({ maxSteps: 1 });
-      await kept(runId, 'not_fixed');
-    });
+    };
 
-    it.each(['a stop', 'the switch off', 'both'])('also after %s', async (how) => {
-      const runId = await half();
-      if (how !== 'the switch off') await stop(runId);
-      if (how !== 'a stop') await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
-      for (let i = 0; i < 40 && !(await read(runId)).run.finishedAt; i += 1) await pass({ maxSteps: 1 });
-      await kept(runId, how === 'the switch off' ? 'not_fixed' : 'stopped');
+    it.each(['nothing', 'a stop', 'the switch off', 'both', 'the switch off for 25 hours'])('it is marked again before anything is decided, and keeps the mark while a copy is there, also after %s', async (how) => {
+      const runId = await lost();
+      if (how === 'a stop' || how === 'both') await stop(runId);
+      if (/switch|both/.test(how)) await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
+      if (how.endsWith('hours')) clock += 25 * 60 * MIN;
+      copy();
+      await lapse();
+      await pass({ maxSteps: 1 });
+      expect(s.qualityOf(E)).toBe(MARK);
+      await follows(runId);
+      await kept(runId, how === 'a stop' || how === 'both' ? 'stopped' : 'not_fixed');
     });
-
     it.each([false, true])('also when the worker dies at that write (after it: %s)', async (after) => {
-      const runId = await half();
+      const runId = await lost();
+      copy();
       const dead = s.kill('PUT /episodefile/bulk', after);
       await Promise.race([pass(), dead]);
       await lapse();
-      for (let i = 0; i < 40 && !(await read(runId)).run.finishedAt; i += 1) await pass({ maxSteps: 1 });
+      await follows(runId);
       await kept(runId, 'not_fixed');
     });
-
-    it.each([false, true])('is marked again also when a scan from before that write takes the mark off once more (the worker dies right after it: %s)', async (dies) => {
-      // The name of the file says another quality than its own.
-      s.records.find((r) => r.path === OLD_PATH)!.quality = Q('HDTV-720p');
-      const runId = await half();
+    it.each([false, true])('also when a scan from before that write takes the mark off once more (the worker dies right after it: %s)', async (dies) => {
+      const runId = await lost('HDTV-720p'); // The name of the file says another quality than its own.
+      copy();
       let end: (() => void) | null = null;
       during('PUT /api/v3/episodefile/bulk', () => (end = s.slowScan()));
       if (dies) {
@@ -5462,19 +5864,33 @@ describe('the Keep Mark (D-16, decision 14)', () => {
       expect((await read(runId)).run.ending).toBeNull();
       end!();
       expect(s.qualityOf(E)).toBe(OWN);
-      for (let i = 0; i < 40 && !(await read(runId)).run.finishedAt; i += 1) await pass({ maxSteps: 1 });
+      await follows(runId);
       await kept(runId, 'not_fixed', 'HDTV-720p');
     });
-
-    it.each([false, true])('goes on with the exchange when no copy is there (after a scan by somebody else: %s)', async (scan) => {
-      const runId = await half(false);
-      if (scan) s.rescan();
-      expect([s.holds(E), s.qualityOf(E)]).toEqual(scan ? ['OLD', OWN] : [null, null]);
-      const { run } = await toEnd(runId);
-      expect(run.state).toBe('completed');
-      expect([s.holds(E), s.qualityOf(E), s.onDisk('OLD')]).toEqual(['NEW1', OWN, []]);
-      // Without the scan the exchange itself, sent once more, links the old file with its mark.
-      expect(writes()).toEqual(scan ? [[OWN, MARK], [OWN, MARK]] : [[OWN, MARK]]);
+    it('a scan that never ends keeps the mark off: the run waits a second day for it, and then staff are told', async () => {
+      const runId = await lost();
+      s.frozen = true;
+      s.commands.push({ id: 1, status: 'started', name: 'RescanSeries', body: { seriesId: 77 } });
+      clock += 25 * 60 * MIN;
+      await pass({ passMs: 10_000 });
+      expect((await read(runId)).run.ending).toBeNull();
+      clock += 24 * 60 * MIN;
+      await pass({ passMs: 10_000 });
+      const { run } = await read(runId);
+      expect(run.outcomeReason ?? run.ending!.reason).toContain('The old file is on the episode.');
+    });
+    it('no copy is there: the exchange goes on', async () => {
+      const runId = await lost();
+      expect((await toEnd(runId)).run.state).toBe('completed');
+      expect(writes()).toEqual([[OWN, MARK], [OWN, MARK], [MARK, OWN]]);
+    });
+    it('the scan before the delete does it, because both files had lost their place: the mark is written in the same step', async () => {
+      const runId = await press();
+      await before(runId, 'cleaning');
+      s.records = s.records.filter((r) => ![P_PATH, OLD_PATH].includes(r.path));
+      for (const id of [E, P]) s.ep(id).episodeFileId = 0;
+      await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
+      expect([s.holds(E), s.qualityOf(E)]).toEqual(['OLD', MARK]);
     });
   });
 
@@ -5809,6 +6225,40 @@ describe('the Keep Mark (D-16, decision 14)', () => {
       await expect(unmark(first)).rejects.toThrow(`can be the file of this run or of run ${second}`);
       expect((await unmark(second, { fileId: 9_999 })).done).toBe(true);
       expect(s.qualityOf(104)).toBe('HDTV-720p v1 r0');
+    });
+    /** The file of a run has another path now, and another size when `size` is given. */
+    const moved = (r: (typeof s.records)[number], size = r.size) => {
+      const path = r.path.replace('Some Show - ', 'Moved - ');
+      const what = { ...s.disk.get(r.path)!, size };
+      s.disk.delete(r.path);
+      s.disk.set(path, what);
+      for (const e of s.episodes) if (e.episodeFileId === r.id) e.episodeFileId = r.id + 5_000;
+      Object.assign(r, { id: r.id + 5_000, path, size, what });
+    };
+    it('a run of another show that misses its file does not matter', async () => {
+      const { first, second, four } = await two();
+      s.disk.delete(four.path);
+      s.rescan();
+      await t.db.update(episodeFixRuns).set({ seriesId: 78 }).where(eq(episodeFixRuns.id, second));
+      moved(old(), 1_111_111);
+      expect((await unmark(first)).done).toBe(true);
+      expect(s.qualityOf(E)).toBe(OWN);
+    });
+    it('the size tells it, also while another run misses its file', async () => {
+      const { first, four } = await two();
+      s.disk.delete(four.path);
+      s.rescan();
+      moved(old());
+      expect((await unmark(first)).done).toBe(true);
+      expect(s.qualityOf(E)).toBe(OWN);
+    });
+    it('an earlier run about the same file is named, and the file has another path and size by now', async () => {
+      const first = await left();
+      const second = await left();
+      expect(await open_()).toEqual([second]);
+      moved(old(), 1_111_111);
+      expect((await unmark(first)).done).toBe(true);
+      expect(s.qualityOf(E)).toBe(OWN);
     });
     it('the file is on another episode by now: a download of a Fix for that one refuses it too', async () => {
       const { first, second } = await two();

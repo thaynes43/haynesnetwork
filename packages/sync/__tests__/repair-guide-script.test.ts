@@ -145,6 +145,13 @@ describe('repair-guide.ts arguments', () => {
     expect(code).toBe(0);
     expect(lines.join('\n')).toContain('1 ended run has left a file marked. This does not hold up a rollout.');
     expect(lines.join('\n')).toContain('fix-unmark --run run-2 --apply');
+    // From the exchange on the new copy has the mark as well, and each of the two is named for itself.
+    const fresh = { original: quality('HDTV-720p'), path: '/tv/new.mkv', size: 7 };
+    expect(openFixRunsCheck([{ ...open, keepMark: { ...keepMark, fresh } }], { on: true }).lines.join('\n')).toContain('The new copy has the mark as well until the old file is deleted. Its own quality is HDTV-720p.');
+    const says = (kept: boolean, freshKept: boolean) => openFixRunsCheck([], { on: false }, [{ ...ended, keepMark: { ...keepMark, kept, fresh: { ...fresh, kept: freshKept } } }]).lines.join('\n');
+    expect(says(true, true)).toMatch(/The old file is still .* The new copy \(\/tv\/new.mkv\) is still .* Its own quality is HDTV-720p. Take each mark off/);
+    expect(says(false, true)).not.toContain('The old file is still');
+    expect(says(true, false)).not.toContain('The new copy');
     expect(openFixRunsCheck([], { on: false }, [{ ...ended, keepMark: { ...keepMark, kept: false } }]).lines).toEqual(['No Fix run is open.']);
 
     const m = { series: 'Some Show', seriesId: 1, fileId: 30, path: '/tv/a.mkv', size: 5, quality: 'Bluray-2160p Remux, version 99, real 99' };

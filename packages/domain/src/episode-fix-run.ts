@@ -442,8 +442,9 @@ async function assertGoesForward(tx: Transaction, run: EpisodeFixRunRow, exchang
  * Save what is about to be sent. The returned id names the call in `settleEpisodeFixCall`. `forward`: a call that starts
  * something (a grab, a staging import, the first exchange, the delete of the old file). It is not saved, and so not sent,
  * while the switch is off or, before the exchange, after a Stop. What finishes or takes back a started step is never held.
+ * `fresh`: the new file and its own quality, saved with the call that writes the mark over it.
  */
-export async function beginEpisodeFixCall(input: Owned & { kind: string; intent: Record<string, unknown>; forward?: boolean }): Promise<string> {
+export async function beginEpisodeFixCall(input: Owned & { kind: string; intent: Record<string, unknown>; forward?: boolean; fresh?: EpisodeFixKeepMark['fresh'] }): Promise<string> {
   const now = input.now ?? new Date();
   return inTransaction(input.db, async (tx) => {
     const run = await owned(tx, input);
@@ -455,7 +456,7 @@ export async function beginEpisodeFixCall(input: Owned & { kind: string; intent:
       .update(episodeFixAttempts)
       .set({ calls: [...attempt.calls, call], updatedAt: now })
       .where(eq(episodeFixAttempts.id, attempt.id));
-    await tx.update(episodeFixRuns).set({ leaseUntil: newLease() }).where(eq(episodeFixRuns.id, run.id));
+    await tx.update(episodeFixRuns).set({ leaseUntil: newLease(), ...(input.fresh && run.keepMark ? { keepMark: { ...run.keepMark, fresh: input.fresh } } : {}) }).where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'call', now, { attemptNo: attempt.attemptNo, call: id, intent: input.intent });
     return id;
   });
@@ -480,7 +481,8 @@ export async function settleEpisodeFixCall(input: Owned & { callId: string; resu
 }
 
 async function appendMarkCall(tx: Transaction, run: EpisodeFixRunRow, kind: 'mark' | 'unmark', intent: Record<string, unknown>, now: Date, set?: Omit<EpisodeFixKeepMark, 'calls'>): Promise<string> {
-  const mark = set ?? run.keepMark;
+  // The old file can be marked again after the exchange was sent, and what is saved about the new one stays.
+  const mark = set ? { ...(run.keepMark?.fresh ? { fresh: run.keepMark.fresh } : {}), ...set } : run.keepMark;
   if (!mark) throw new InvalidFixTransitionError(`Fix run ${run.id} has no mark to take off`);
   const calls = run.keepMark?.calls ?? [];
   const id = `${kind}-${calls.length + 1}`;
@@ -489,15 +491,33 @@ async function appendMarkCall(tx: Transaction, run: EpisodeFixRunRow, kind: 'mar
   await audit(tx, run, 'call', now, { call: id, intent });
   return id;
 }
+/** The own quality of one of the run's two files. */
+export const ownQualityOf = (r: Pick<EpisodeFixRunRow, 'keepMark'>, which: MarkedFile): Record<string, unknown> => (which === 'fresh' ? r.keepMark!.fresh!.original : r.keepMark!.original);
 /** Is it the same file: by its size, and its id or its path? */
 export const sameOldFile = (r: Pick<EpisodeFixRunRow, 'oldFileId' | 'oldPath' | 'oldSize'>, f: { id: number | null; path: string | null; size: number | null }) =>
   r.oldSize !== null && r.oldSize === f.size && (r.oldFileId === f.id || r.oldPath === f.path);
+/** The two files a run marks: the one it started with, and the copy it puts in its place. */
+export type MarkedFile = 'old' | 'fresh';
+/** Which of its two files is this one, if either? */
+export function fileOfRun(r: Pick<EpisodeFixRunRow, 'oldFileId' | 'oldPath' | 'oldSize' | 'keepMark'>, f: { id: number | null; path: string | null; size: number | null }): MarkedFile | null {
+  if (sameOldFile(r, f)) return 'old';
+  const fresh = r.keepMark?.fresh;
+  return fresh && fresh.path === f.path && fresh.size === f.size ? 'fresh' : null;
+}
+/** Which of its files still have the mark at its end, as far as this app has written down? */
+function keptMarks(r: Pick<EpisodeFixRunRow, 'finishedAt' | 'keepMark' | 'state'>): MarkedFile[] {
+  if (r.finishedAt === null || r.keepMark === null) return [];
+  // An image from before the mark ends a run without a word about it. A completed run has deleted the old file.
+  return [...((r.keepMark.kept ?? r.state !== 'completed') ? (['old'] as const) : []), ...(r.keepMark.fresh?.kept === true ? (['fresh'] as const) : [])];
+}
+const withKept = (mark: EpisodeFixKeepMark, which: MarkedFile, kept: boolean): EpisodeFixKeepMark => (which === 'old' ? { ...mark, kept } : { ...mark, ...(mark.fresh ? { fresh: { ...mark.fresh, kept } } : {}) });
 /** Ended runs that left their mark on this file have nothing left there: another run has taken it over, or it is off. */
-async function closeKeptMarks(tx: Transaction, run: EpisodeFixRunRow, by: 'taken_over' | 'off', now: Date): Promise<void> {
+async function closeKeptMarks(tx: Transaction, run: EpisodeFixRunRow, by: 'taken_over' | 'off', now: Date, file: { id: number | null; path: string | null; size: number | null } = { id: run.oldFileId, path: run.oldPath, size: run.oldSize }): Promise<void> {
   const rows = await tx.select().from(episodeFixRuns).where(and(eq(episodeFixRuns.seriesId, run.seriesId), isNotNull(episodeFixRuns.keepMark), isNotNull(episodeFixRuns.finishedAt)));
-  const file = { id: run.oldFileId, path: run.oldPath, size: run.oldSize };
-  for (const r of runsThatKeptTheirMark(rows).filter((x) => x.id !== run.id && sameOldFile(x, file))) {
-    await tx.update(episodeFixRuns).set({ keepMark: { ...r.keepMark!, kept: false }, updatedAt: now }).where(eq(episodeFixRuns.id, r.id));
+  for (const r of runsThatKeptTheirMark(rows).filter((x) => x.id !== run.id)) {
+    const which = fileOfRun(r, file);
+    if (!which || !keptMarks(r).includes(which)) continue;
+    await tx.update(episodeFixRuns).set({ keepMark: withKept(r.keepMark!, which, false), updatedAt: now }).where(eq(episodeFixRuns.id, r.id));
     await audit(tx, r, 'mark_closed', now, { by, otherRunId: run.id });
   }
 }
@@ -554,28 +574,28 @@ export async function beginStaffUnmark(input: StaffUnmark & { intent: Record<str
     return appendMarkCall(tx, run, 'unmark', { ...input.intent, by: 'staff' }, input.now ?? new Date());
   });
 }
-export async function settleStaffUnmark(input: StaffUnmark & { callId: string; result: Record<string, unknown> }): Promise<void> {
+export async function settleStaffUnmark(input: StaffUnmark & { callId: string; which: MarkedFile; result: Record<string, unknown> }): Promise<void> {
   await inTransaction(input.db, async (tx) => {
     const run = await endedRun(tx, input.runId);
     const kept = input.result.off !== true;
-    await settleMarkCall(tx, run.keepMark ? { ...run, keepMark: { ...run.keepMark, kept } } : run, input.callId, input.result, input.now ?? new Date());
-    if (!kept) await closeKeptMarks(tx, run, 'off', input.now ?? new Date());
+    await settleMarkCall(tx, run.keepMark ? { ...run, keepMark: withKept(run.keepMark, input.which, kept) } : run, input.callId, input.result, input.now ?? new Date());
+    const fresh = run.keepMark?.fresh;
+    if (!kept) await closeKeptMarks(tx, run, 'off', input.now ?? new Date(), input.which === 'fresh' && fresh ? { id: null, ...fresh } : undefined);
   });
 }
-/** The mark an ended run left is not on its file any more, or the file is gone: nothing is written to Sonarr, and its record is closed. */
-export async function closeStaffMark(input: StaffUnmark & { found: Record<string, unknown> }): Promise<void> {
+/** The mark an ended run left is not on these of its files any more, or they are gone: nothing is written to Sonarr, and its record is closed. */
+export async function closeStaffMark(input: StaffUnmark & { which: readonly MarkedFile[]; found: Record<string, unknown> }): Promise<void> {
   await inTransaction(input.db, async (tx) => {
     const run = await endedRun(tx, input.runId);
     const now = input.now ?? new Date();
-    await tx.update(episodeFixRuns).set({ keepMark: { ...run.keepMark!, kept: false }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
-    await audit(tx, run, 'mark_closed', now, { by: 'staff', found: input.found });
-    await closeKeptMarks(tx, run, 'off', now);
+    await tx.update(episodeFixRuns).set({ keepMark: input.which.reduce((m, which) => withKept(m, which, false), run.keepMark!), updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'mark_closed', now, { by: 'staff', files: input.which, found: input.found });
+    if (input.which.includes('old')) await closeKeptMarks(tx, run, 'off', now);
   });
 }
-/** Ended runs whose old file still has the mark, as far as this app has written down. `fix-marks` reads what Sonarr has. */
+/** Ended runs with a file that still has the mark, as far as this app has written down. `fix-marks` reads what Sonarr has. */
 export function runsThatKeptTheirMark(runs: readonly EpisodeFixRunRow[]): EpisodeFixRunRow[] {
-  // An image from before the mark ends a run without a word about it. A completed run has deleted the file.
-  return runs.filter((r) => r.finishedAt !== null && r.keepMark !== null && (r.keepMark.kept ?? r.state !== 'completed'));
+  return runs.filter((r) => keptMarks(r).length > 0);
 }
 
 /** Every run that has marked a file, the newest first. */
@@ -591,10 +611,13 @@ export async function qualityBeforeMark(input: { db?: DbClient; seriesId: number
   const rows = await resolveDb(input.db)
     .select()
     .from(episodeFixRuns)
-    .where(and(eq(episodeFixRuns.seriesId, input.seriesId), isNotNull(episodeFixRuns.keepMark), eq(episodeFixRuns.oldSize, input.file.size)))
+    .where(and(eq(episodeFixRuns.seriesId, input.seriesId), isNotNull(episodeFixRuns.keepMark)))
     .orderBy(desc(episodeFixRuns.createdAt));
-  const run = rows.find((r) => r.oldFileId === input.file.id || r.oldPath === input.file.path);
-  return run ? { runId: run.id, original: run.keepMark!.original } : null;
+  for (const r of rows) {
+    const which = fileOfRun(r, input.file);
+    if (which) return { runId: r.id, original: ownQualityOf(r, which) };
+  }
+  return null;
 }
 
 export interface SameFile {
@@ -604,8 +627,8 @@ export interface SameFile {
   episodeIds: readonly number[];
 }
 /**
- * What every run about this file or these episodes sent for (`also`: what the file is and where it is now, when that differs), the older ones and the newer ones. A copy that another one left behind
- * is imported over the file just like one of this run.
+ * What every run about this file or these episodes sent for (`also`: what the file is and where it is now, when that differs), the
+ * older ones and the newer ones. A copy that another one left behind is imported over the file just like one of this run.
  */
 export async function attemptsOnSameFile(input: { db?: DbClient; run: EpisodeFixRunRow; also?: SameFile }): Promise<EpisodeFixAttemptRow[]> {
   const { run, also } = input;
@@ -730,8 +753,8 @@ export async function finishEpisodeFixRun(
     reason: string;
     /** What staff should read about this run, when they should read about it. */
     report: EpisodeFixReport | null;
-    /** The old file keeps its Keep Mark (decision 14). */
-    markKept?: boolean;
+    /** Which of its two files keep the Keep Mark (decision 14). */
+    markKept?: { old: boolean; fresh: boolean };
     adminEmail?: string;
   },
 ): Promise<{ ticketId: string | null }> {
@@ -752,7 +775,7 @@ export async function finishEpisodeFixRun(
       .where(and(eq(episodeFixAttempts.runId, run.id), isNull(episodeFixAttempts.outcome)));
     await tx
       .update(episodeFixRuns)
-      .set({ ...(run.keepMark ? { keepMark: { ...run.keepMark, kept: input.markKept === true } } : {}), state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseUntil: null })
+      .set({ ...(run.keepMark ? { keepMark: withKept(withKept(run.keepMark, 'old', input.markKept?.old === true), 'fresh', input.markKept?.fresh === true) } : {}), state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseUntil: null })
       .where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'ended', now, { from: run.state, to: input.state, reason: input.reason, ticketId });
     if ((OPEN_FIX_STATUSES as readonly string[]).includes(fix.status)) {

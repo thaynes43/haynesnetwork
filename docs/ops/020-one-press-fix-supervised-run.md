@@ -182,7 +182,14 @@ minutes a new one then does nothing.
    - Do not import, search, rename or refresh anything for this show in Sonarr.
 3. **When it is finished**, step back to back again: scan, import onto the spare episode, check. The engine removes a finished download it could not stage within 30 minutes.
 4. **`NEXT STEP: THE EXCHANGE`. Stop and look at the copy.** Play the file on the spare episode (`The copy on the spare episode` in `fix-show`), at the start, in the middle and near the end. Is it the right episode, in the right language? If not: stop the run (section 2). The old file has not been touched.
-5. **One step: the exchange.** One more step reads it back, and then `NEXT STEP` says `THE DELETE`. Sonarr shows the new file on the episode and the old one on the spare episode. Both are on the disk.
+5. **The exchange: two steps, back to back.** Before the first one, look once more:
+   - the safe copy of section 1 is there, and its sum is the one you wrote down;
+   - **from now until the old file has its place nobody adds or edits a show, refreshes or scans in Sonarr**, or runs anything under System > Tasks. Such a task inside a few milliseconds of
+     the first step can cost the old file its place (DESIGN-055 D-16 decision 6, "What is left open").
+
+   The first step puts the new file on the episode. It can say that it waits for one of Sonarr's own tasks: take it again later. **Take the next step at once.** It puts the old file on the spare
+   episode. **Stay until `fix-show` says `THE DELETE`.** If a step breaks off here, or the pod dies, start the next one at once: a
+   step that was cut off holds the run for up to 5 minutes, so repeat it until it does something. Then Sonarr shows the new file on the episode and the old one on the spare episode, both with the mark's quality, and both are on the disk.
 6. **`NEXT STEP: THE DELETE`. Stop and play the episode itself**, in Plex. If anything is wrong, go to section 4 and do not take another step.
 7. **One step: the delete.** Then step until `fix-show` says `completed`. Look at the episode in Sonarr and in Plex once more, and check that the spare episode is empty and the job is gone from SABnzbd.
 8. **Switch off** and keep the safe copy for a week (section 4).
@@ -201,8 +208,9 @@ Record per step: the time, what `fix-show` said, and what you saw. A run that wa
    kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts settings --fix-engine off
    ```
 
-2. In Sonarr, open the show, then **Manage Episodes**. Select the two files. Give the old file to the episode and the new one to
-   the spare episode. Import both together, not one after the other.
+2. In Sonarr, open the show, then **Manage Episodes**. **First only the old file:** give it to the episode and import. Look that the episode has it.
+   Then the new file: give it to the spare episode and import. The old file's subtitle files that Sonarr knew are gone after this.
+   When the old file is not in the list, it has no record: open Manage Episodes for the whole show, not for one season.
 3. Check in Sonarr that the episode has the old path and size again, and on the disk that it is the same file. The sum must be
    the one you wrote down:
 
@@ -266,7 +274,7 @@ Record per step: the time, what `fix-show` said, and what you saw. A run that wa
 **Tried on the disposable Sonarr, once each (run 019, 2026-12-29).** The old file was copied away with its checksum. It was put
 back after the exchange and before the delete, and in another run after the delete. Both times Sonarr had it on the episode
 again, at its old path and size, and the checksum was the same as before the run. The first way was sent as the command that
-Manage Episodes sends for both files; nobody clicked through the screen. The second was a delete, a copy, a refresh and a scan.
+Manage Episodes sends for both files at once; nobody clicked through the screen. One file after the other, the old one first, was tried on 2026-12-30 (rig, keep-017 and keep-018, "Way back"), with Sonarr killed inside each. The second was a delete, a copy, a refresh and a scan.
 **On the live file servers, 2026-12-29:** the safe copy was made with the `dd` command of section 1, and size, `sha256sum` and
 `cmp` agreed. The way back uses the same command in the other direction and was not run there, and nothing else of this section
 was tried on the live Sonarr.
@@ -301,10 +309,20 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | `Sonarr did not answer after the grab, so its download was taken out again` | As designed. The engine waits for Sonarr only while the download certainly has some way to go, for 10 minutes at most. It takes the same release again or the next one. |
 | Someone has to roll out or roll back | Stop the run and let it end first (section 1, step 2). |
 | Sonarr shows the episode's file as `Bluray-2160p Remux`, with `Proper` and `REAL` | The Keep Mark: the engine sets it before the grab, so that Sonarr imports nothing over the file. **Do not change it and do not rename the show meanwhile.** `fix-show` prints the file's own quality, which goes back at the end. |
-| `The old file keeps its mark in Sonarr` | A download of the run's release is still there, or the old file is on the spare episode. Follow "Marks that were left" below, in that order. |
+| `The old file keeps its mark in Sonarr`, or `The new copy has the mark in Sonarr` | A download of the run's release is still there, or the exchange ended half done. Follow "Marks that were left" below, in that order. |
+| `The exchange was still half done after 24 hours`, `The old file is on the disk without a place in Sonarr`, or `The new copy is gone from the episode` | "An exchange that ended half done" below. |
+| `Sonarr reads another episode` or `no episode it knows` `in the name of` a file | Nothing was exchanged. A scan could put that file on the episode its name says. Rename it in Sonarr (when the report asks for `fix-unmark`, do that first), check the new name, and press Fix again. |
 | `The old file was renamed while it was marked` | Its name has a false quality. Do what the report says: when it asks for `fix-unmark`, do that first. Then rename that file in Sonarr. |
 | `Somebody changed the old file during the run` | It is another file now, and Sonarr shows the old one's quality for it. Do not trust that. Find out who changed it. |
 | `needs_staff` | Nothing more happens by itself. Read the report: it says what is on the episode and on the spare episode. |
+
+**An exchange that ended half done.** Both files can still be there. Nothing is deleted by the run any more. In this order:
+
+1. Read in the report what the episode and the spare episode have, and look in Sonarr. Then check the old file on the disk, by the sum you wrote down.
+2. **Give the old file its place first**, before any `fix-unmark`. In the show's **Manage Episodes, for the whole show and not for one season**: a file without a record is in no season's list.
+   To keep the new copy, give the old file to the spare episode. To go back, give it to the episode, then the new file to the spare episode.
+3. Then take the marks off, as below, one file at a time with `--file`. `fix-unmark` refuses the new copy while the old file has no place.
+4. Rename the new copy in Sonarr: it still has the spare episode's name. Delete the file you do not want in Sonarr last.
 
 **Marks that were left.** In this order:
 
@@ -332,11 +350,10 @@ kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scrip
 - **A job that is being unpacked and that nothing holds.** SABnzbd ignores the delete until it is done. That holds also for a job that is being unpacked when Sonarr comes back. The engine asks every 6 seconds, but Sonarr imports in its first round after the unpacking. When that round comes in those last seconds, Sonarr wins and the old file is gone. The run then says that it was its own download. This needs a grab that went wrong first.
 - **A worker that dies right after the grab** together with a Sonarr that did not write the grab down. With the Keep Mark Sonarr refuses that import at every round, however long nobody looks. The exception is a file that reads as a Remux inside: Sonarr imports it over the episode, and the run ends as `superseded` and says so. An image from before the mark loses the old file for any release. So the first steps still run back to back, and the safe copy comes first.
 
-- **A Sonarr that stops in the middle of the exchange.** The episode then has no file in Sonarr until the next step, and the old file is on the
-  spare episode with its mark. Nothing is lost, but Sonarr can fetch a release for an episode that has no file. So after a restart of Sonarr in the
-  middle of a run take the next step at once (section 1, step 2). When such a download is there, the run puts the old file back, keeps the mark, and names it. There is a much
-  smaller moment, inside a few writes to Sonarr's database, in which the old file loses its mark. A copy from a pressed Retry can then
-  replace it, so nobody presses Retry on this release during a run.
+- **A Sonarr that stops in the middle of the exchange.** The episode has one of the two files, with the mark, wherever it stops, and no scan or download takes it. The old file can be
+  on the disk without a place in Sonarr until the next step. So after a restart of Sonarr in the middle of a run take the next step at once (section 1, step 2).
+- **A scan, a refresh or Sonarr's housekeeping in the same few milliseconds as the first command of the exchange.** Sonarr runs these beside an import. The engine waits for those that run or are
+  due, but not for one that somebody starts right then. The old file is lost only when the step dies in that moment too, a finished copy comes, and nobody takes a step for some minutes. Hence the rules of section 3, step 5.
 - **A Sonarr whose first round comes within 6 seconds of its start**, after it stopped in the moment it took our download. A step that is running needs that long to see it and take the job out. By itself Sonarr waits 30 seconds. A grab or an import by somebody else right after the start brings the round forward.
 
 ## 7. Before this runs on a schedule, and before the button

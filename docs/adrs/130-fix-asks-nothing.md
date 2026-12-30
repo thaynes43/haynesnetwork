@@ -71,7 +71,7 @@ Staging Episode.
 | C-12 | Neutral: movies, seasons, music and books keep today's Fix. Sonarr's own upgrades, and work done in Sonarr by hand, are not protected by this ADR. |
 | C-13 | Bad: the hold is not a lock. A retry of the job under a new id, a grab of the same release for the episode, or a scan that names only the folder can still make Sonarr import onto the episode and delete the old file unchecked. The run watches for these, keeps the hold short, and says so to staff when it happened. The remaining cases and their costs are listed in D-16. |
 | C-14 | **A Fix downloads only where Sonarr itself would, and only when the app can read that client.** Sonarr has two SABnzbd clients and the app reads one. The tags on the shows are the owner's routing, so the app never sends a download elsewhere. When Sonarr's own choice is certain and is the client the app reads, the grab carries its id. Otherwise nothing is sent and staff get the reason. Bad: a show tagged `mediarequests` gets no one-press Fix for now, 531 of 1,106 shows on 2026-12-29. Reading the second client is a later question for the owner. **The engine may remove its own job in its client.** A job that Sonarr does not list, or cannot be asked about, is removed in SABnzbd by its one id, and only when Sonarr recorded that id for the run's grab, or it is the only job of that name that was not there before the grab (D-16 decision 11). Bad: such a removal leaves the folder of a finished job on the downloads disk, and jobs in the other client stay visible through Sonarr only. |
-| C-15 | **Sonarr itself keeps the current file for as long as nobody looks: the Keep Mark** (D-16 decision 14). Before every grab the app sets the quality of the current file in Sonarr to the best entry of the show's quality profile, so Sonarr refuses every automatic import onto that episode, with or without a worker, also one it holds no record of. A file that loses the mark in the middle of the exchange gets it again at the run's next step. This narrows C-13. The file's own quality is saved first and goes back only when no download of any run about that file is left. Where such a download is still there at the end, or the old file stays on the Staging Episode, the mark stays and staff are told how to take it off. Bad: until then Sonarr shows a false quality for that one file and takes no upgrade for it, and a rename in that time writes the false quality into the file's name; the run reports that. Bad: with "Do Not Prefer" for propers, a file that reads as that best entry (a Remux in the live profile) still passes at an equal or higher score. The run takes no release that is named so; one whose name does not say it stays possible. A show whose best entry is a group gets no one-press repair. |
+| C-15 | **Sonarr itself keeps the current file for as long as nobody looks: the Keep Mark** (D-16 decision 14). Before every grab the app sets the quality of the current file in Sonarr to the best entry of the show's quality profile, so Sonarr refuses every automatic import onto that episode, with or without a worker, also one it holds no record of. From the exchange until the delete the new file has the mark too, so the episode has a protected file at every moment. A file that loses the mark in the middle of the exchange gets it again at the run's next step. This narrows C-13. The file's own quality is saved first and goes back only when no download of any run about that file is left. Where such a download is still there at the end, or the exchange ends half done, the mark stays and staff are told how to take it off. Bad: until then Sonarr shows a false quality for that one file and takes no upgrade for it, and a rename in that time writes the false quality into the file's name; the run reports that. Bad: with "Do Not Prefer" for propers, a file that reads as that best entry (a Remux in the live profile) still passes at an equal or higher score. The run takes no release that is named so; one whose name does not say it stays possible. A show whose best entry is a group gets no one-press repair. |
 
 ### Rule text for the implementing PR
 
@@ -79,7 +79,7 @@ For hard rule 4. CLAUDE.md has it, with the engine's bounds, since the engine la
 
 > **ADR-130 adds the Checked Swap** (DESIGN-055 D-16): one press of Fix on one Sonarr episode may grab one release at a
 > time for a Staging Episode (an episode of the same series with no file), import it there, and exchange it with the
-> current file through one `ManualImport` command that re-links both and never carries a download id. A series with no such
+> current file through `ManualImport` commands that only re-link them and never carry a download id. A series with no such
 > episode goes to staff before anything is downloaded. The staged file must be exactly as large as the download. The current
 > file is deleted (`DELETE /episodefile`) only after a `RescanSeries` has finished and one read shows the new file on the
 > episode and the old one on the Staging Episode, each with its recorded size; a copy that fails is deleted from the
@@ -92,12 +92,14 @@ For hard rule 4. CLAUDE.md has it, with the engine's bounds, since the engine la
 
 For the same paragraph of hard rule 4, with the Keep Mark (C-15). CLAUDE.md does not have it yet; the owner decides:
 
-> **The Keep Mark** (ADR-130 C-15, DESIGN-055 D-16 decision 14): before each such grab the current file's quality in Sonarr
+> **The Keep Mark** (ADR-130 C-15, DESIGN-055 D-16 decisions 6 and 14): before each such grab the current file's quality in Sonarr
 > (`PUT /episodefile/bulk`, that one file id and only its quality) is set to the last entry of the show's quality profile with version 99 and
 > real 99, so that Sonarr imports nothing over it by itself, and once more when a scan puts the file back without it in the middle of the
-> exchange. Its own quality is saved first, and goes back once no download of
-> any run about that file is left; a mark that has to stay is reported to staff, who take it off with `repair-guide.ts fix-unmark`. It changes no
-> file and no profile. Only writer: `episode-fix-run.ts`, through `@hnet/arr/write` from `packages/domain` only.
+> exchange. The exchange is two `ManualImport` commands of one file each, the new file onto the episode first and then the old one onto the
+> Staging Episode, and both carry the mark. Each file's own quality is saved first. The old file's goes back once no download of
+> any run about that file is left, the new one's right after the old file is deleted; a mark that has to stay is reported to staff, who take it off
+> with `repair-guide.ts fix-unmark`. It changes no file and no profile. Only writer: `episode-fix-run.ts`, through `@hnet/arr/write` from
+> `packages/domain` only.
 
 For hard rule 8, after its last sentence. Not in force until viewers get the button (D-16 step 3):
 

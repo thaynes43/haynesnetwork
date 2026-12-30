@@ -132,10 +132,14 @@ import {
   arrCommandStatusSchema,
   radarrManualImportCandidateSchema,
   sonarrManualImportCandidateSchema,
+  sonarrParsedPathSchema,
+  sonarrTaskSchema,
   sonarrRenamePreviewSchema,
   type ArrCommandStatus,
   type RadarrManualImportCandidate,
   type SonarrManualImportCandidate,
+  type SonarrParsedPath,
+  type SonarrTask,
   type SonarrRenamePreview,
 } from './schemas/manual-import';
 import {
@@ -546,6 +550,19 @@ export class SonarrClient extends ArrReadClientBase {
     return this.http.requestJson('GET', 'manualimport', z.array(sonarrManualImportCandidateSchema), {
       query: { seriesId, seasonNumber, filterExistingFiles: false },
     });
+  }
+
+  /** DESIGN-055 D-16 — `GET /system/task`: when Sonarr starts its own scheduled commands next. */
+  listTasks(): Promise<SonarrTask[]> {
+    return this.http.requestJson('GET', 'system/task', z.array(sonarrTaskSchema));
+  }
+
+  /**
+   * DESIGN-055 D-16 — `GET /parse?title=&path=`: the episodes Sonarr reads in this file's name, as its scan of the library does. Without a
+   * title it answers nothing, whatever the path; with both it reads the path.
+   */
+  parsePath(path: string): Promise<SonarrParsedPath> {
+    return this.http.requestJson('GET', 'parse', sonarrParsedPathSchema, { query: { title: path.split(/[/\\]/).at(-1)!, path } });
   }
 
   /**

@@ -1015,8 +1015,11 @@ const inMiB = (n: number | null) => (n === null ? 'size unknown' : `${(n / 1_048
 function keepMarkLine(run: Pick<EpisodeFixRunRow, 'id' | 'state' | 'finishedAt' | 'keepMark' | 'oldPath'>): string | null {
   const m = run.keepMark;
   if (!m || (run.finishedAt ? runsThatKeptTheirMark([run as EpisodeFixRunRow]).length === 0 : !episodeFixIsMarked(run))) return null;
-  const what = `marked in Sonarr as ${qualityText(m.marks.at(-1)!)}, so that nothing is imported over it. Its own quality is ${qualityText(m.original)}`;
-  return run.finishedAt ? `The old file is still ${what}. Take the mark off when no download is left: fix-unmark --run ${run.id} --apply` : `The old file is ${what}, and goes back when the run ends.`;
+  const what = (own: Record<string, unknown>) => `marked in Sonarr as ${qualityText(m.marks.at(-1)!)}, so that nothing is imported over it. Its own quality is ${qualityText(own)}`;
+  if (!run.finishedAt) return `The old file is ${what(m.original)}, and goes back when the run ends.${m.fresh ? ` The new copy has the mark as well until the old file is deleted. Its own quality is ${qualityText(m.fresh.original)}.` : ''}`;
+  const old = (m.kept ?? run.state !== 'completed') ? [`The old file is still ${what(m.original)}.`] : [];
+  const fresh = m.fresh?.kept ? [`The new copy (${m.fresh.path}) is still ${what(m.fresh.original)}.`] : [];
+  return [...old, ...fresh, `Take ${old.length + fresh.length > 1 ? 'each mark' : 'the mark'} off when no download is left: fix-unmark --run ${run.id} --apply`].join(' ');
 }
 
 /**
