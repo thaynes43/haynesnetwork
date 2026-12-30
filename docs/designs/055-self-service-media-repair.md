@@ -2178,6 +2178,9 @@ queue nor its last minutes explain is looked for in **both**. The delete waits w
 `fix-plan` names the client and asks it once, so it shows whether the app's key works. Only the one-press Fix reads the second client: the
 janitor, books and everything else keep the first.
 
+Tests: describe `a show whose downloads go to the second SABnzbd`. With `FIX_TEST_CLIENTS=second` or `=first` every test of the engine runs with
+both clients. The one that was not named then lists a job of the same name for each of ours, and fails the test when it is asked to remove one.
+
 *The two installs* (both read live and read-only, 2026-12-30). They have the same version and the same settings in all that matters here:
 the completed folder, which they share, the folder and script of `sonarrtv`, no duplicates (the second job fails), "abort" when it cannot be
 completed, direct unpacking, and 150 GB that has to stay free. Each has its own incomplete folder, queue, history, and so its own duplicate check and ids.
@@ -2698,6 +2701,18 @@ and does not depend on it.
 | Sonarr dies before it writes our grab down and is back at once. The client unpacks the job for 100 seconds and ignores every delete, by a clock two hours off | 021 | 12 deletes ignored, then the app's own delete worked before Sonarr's next round. The job's folder is named. The next release replaced the file, checked. **Found:** Sonarr still showed the removed job until its round, so the removal was written down as failed and the run waited 10 minutes longer. Fixed after the run: test `waits for the round of Sonarr that drops the job`, not repeated here |
 | A Stop while the client unpacks the held job for 100 seconds | 021 | Asked again until Sonarr's own delete worked, folder included. One pass of 168 seconds, and the current file untouched |
 | The old file put back by hand, before the delete and after it (OPS-020 section 4) | 019 | Both times back on the episode, at its old path, byte for byte |
+
+**With two real SABnzbds (runs 077 to 079, 2026-12-30, OpenProject #1623).** Two of SABnzbd 5.2.0 and the disposable Sonarr 4.0.20.3012. As
+live, the second one has the tag `mediarequests`, a key, a queue and a history of its own, and shares the completed folder with the first.
+21 checks, all passed, on commit fd8d2d42. A guard read the mark on the old file every second: it was there at every grab and as long as a job of the run was.
+
+| Case | Result |
+|---|---|
+| The show has the tag, and the first SABnzbd is down the whole time | The plan names the second one and says that it answers. Completed. Only the second one got a download, and its one job was removed by its id |
+| No tag | Completed through the first one. The app sent the second one no request |
+| The tag, and a job of the same name in the first one. Sonarr is killed before it writes our grab down | The app found and removed its own job in the second one. The other job stayed, and the app sent no removal to the first one. The old file stayed. The run ended for staff, because there was one release only |
+| The second one goes down during the download, and the tag is taken off the show | The run waited, with the old file marked, and did not ask the first one. Completed when the second one was back |
+| A wrong key for the second one, then no key | Wrong key: the plan says `HTTP 403`, nothing was sent, a Stop ended the run and took the mark off. No key: the plan and the start refuse, with the same words as before |
 
 **Failures found on the disposable Sonarr (4.0.20.3012, run 009, 2026-12-29).** Each lost a file, or could have. Each has a
 rule above and a test in `packages/domain/__tests__/episode-fix-engine.test.ts`, against a stub Sonarr (`stub-sonarr.ts`)
