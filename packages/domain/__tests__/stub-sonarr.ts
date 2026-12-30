@@ -81,7 +81,7 @@ export interface Job {
   unlisted?: boolean;
   /** Outside the 60 newest jobs Sonarr reads from its client: never listed. */
   agedOut?: boolean;
-  /** The client it is in; none: the first. */
+  /** The client it is in; none: the one this show's downloads go to. */
   client?: number;
   /** The client verifies, repairs or unpacks it until then: a delete is answered with success and does nothing. */
   busyUntil?: Date;
@@ -113,6 +113,13 @@ export interface Release {
 
 const ROOT = '/tv/Some Show';
 const SAB_URL = 'http://sab.downloads.svc.cluster.local:8080';
+const FAST_URL = 'http://sab-fast.downloads.svc.cluster.local:8080';
+/**
+ * Every test of the engine can also run with two clients (OpenProject #1623): FIX_TEST_CLIENTS=first has the show's downloads in the
+ * first client and =second, with the tag, in the second. The other one then lists a job of the same name for each of ours.
+ */
+export const TWO_CLIENTS = process.env.FIX_TEST_CLIENTS as 'first' | 'second' | undefined;
+const OURS = TWO_CLIENTS === 'second' ? 2 : 1;
 const IDS: Record<string, number> = { 'HDTV-720p': 4, 'WEBDL-720p': 5, 'WEBDL-1080p': 3, 'Bluray-1080p': 7, 'Bluray-1080p Remux': 20, 'WEBDL-2160p': 18, 'Bluray-2160p': 19, 'Bluray-2160p Remux': 21, 'Raw-HD': 10 };
 export const Q = (name: string, version = 1, real = 0): Quality => ({
   quality: { id: IDS[name]!, name, source: name.startsWith('Bluray') ? 'bluray' : name.startsWith('HDTV') ? 'television' : 'web', resolution: Number(/(\d+)p/.exec(name)?.[1] ?? 1080) },
@@ -191,18 +198,20 @@ export class StubSonarr {
   qualityWrites: Array<{ from: string; to: string; jobs: string[] }> = [];
   markedAtGrab: number[][] = [];
   bazarr = 0;
-  /** Sonarr's download clients. The second one is for shows with its tag. This app reads the first. */
+  /** Sonarr's download clients. The second one is for shows with its tag. This app reads the first, and the second when a test says so. */
   clients = [
     { id: 1, name: 'SABnzbd', implementation: 'Sabnzbd', enable: true, protocol: 'usenet', priority: 1, host: 'sab.downloads', port: 8080, tags: [] as number[] },
     { id: 2, name: 'SABnzbd-Fast', implementation: 'Sabnzbd', enable: true, protocol: 'usenet', priority: 1, host: 'sab-fast.downloads', port: 8080, tags: [5] },
   ];
-  showTags: number[] = [];
+  showTags: number[] = OURS === 2 ? [5] : [];
   /** The download client the indexer of every release is set to. 0: none. */
   indexerClient = 0;
   /** Sonarr says that it avoids a client after errors. */
   avoidsAClient = false;
   clientsDown = new Set<number>();
-  /** Sonarr sends the grab to the second client, whatever id it is given. */
+  /** What this app hears from a client instead of an answer: nothing, or that its key is wrong. */
+  appHears = new Map<number, 'nothing' | 'wrong key'>();
+  /** Sonarr sends the grab to the other client, whatever id it is given. */
   ignoresClient = false;
   /** The show's folder is not there: a share that is not mounted. */
   folderGone = false;
@@ -279,7 +288,7 @@ export class StubSonarr {
     for (const j of this.jobs) if (j.state !== 'failed' && (!title || j.title === title)) Object.assign(j, { state: 'done', sizeLeft: 0 });
   }
   private busy = (j: Job) => j.busyUntil !== undefined && this.now() < j.busyUntil;
-  grab(title: string, content: Content, episodeIds: number[], downloadId: string, inner?: string, client = 1): void {
+  grab(title: string, content: Content, episodeIds: number[], downloadId: string, inner?: string, client = OURS): void {
     // The same name: refused after a completed job, paused behind one that is still in the queue.
     const same = this.noDupes ? this.jobs.filter((j) => j.title === title && j.state !== 'failed') : [];
     const refused = this.noDupes && (this.archived.has(title) || same.some((j) => j.state === 'done'));
@@ -287,7 +296,7 @@ export class StubSonarr {
     this.jobs.push({ queueId: this.ids++, downloadId, title, file: { path: `/dl/${downloadId}/${inner ?? title}.mkv`, content }, sizeLeft: content.size, state, client, ...(refused ? { failed: 'Duplicate NZB' } : {}) });
     for (const id of episodeIds) this.event('grabbed', title, downloadId, id, { downloadClient: 'SABnzbd', downloadClientName: this.clientOf(client).name });
   }
-  private clientOf(id = 1) {
+  private clientOf(id = OURS) {
     return this.clients.find((c) => c.id === id)!;
   }
   event(eventType: string, sourceTitle: string, downloadId: string | null, episodeId: number, data: Record<string, string> = {}, at = this.now().getTime()): void {
@@ -300,12 +309,15 @@ export class StubSonarr {
    * takes a comma-separated list or a word such as `all`, and compares ids letter by letter. The history answers an unknown
    * id and a job it is working on with success, and does nothing.
    */
-  private sab = (async (input: unknown) => {
+  private sab = (id: number) => (async (input: unknown) => {
+    const hears = this.appHears.get(id);
+    if (hears === 'nothing') throw new TypeError('fetch failed');
+    if (hears === 'wrong key') return new Response('API Key Incorrect', { status: 403 });
     const q = new URL(String(input)).searchParams;
     const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
     const mode = q.get('mode');
     const fetching = (j: Job) => (j.state === 'downloading' || j.state === 'paused') && !this.busy(j);
-    const own = this.jobs.filter((j) => (j.client ?? 1) === 1 && fetching(j) === (mode === 'queue'));
+    const own = this.jobs.filter((j) => (j.client ?? OURS) === id && fetching(j) === (mode === 'queue'));
     if (q.get('name') === 'delete') {
       const value = q.get('value') ?? '';
       if (mode === 'queue' && !this.refuse.has('job')) this.asked.push(value);
@@ -330,7 +342,10 @@ export class StubSonarr {
     return json({ history: { slots: own.map((j) => ({ nzo_id: j.downloadId, name: j.title, status: status(j), category: 'tv', storage: status(j) === 'Completed' ? j.file.path : status(j) === 'Failed' ? `/incomplete/${j.title}` : '', fail_message: status(j) === 'Failed' ? whyFailed(j) : '', completed: Math.floor(this.now().getTime() / 1000) })) } });
   }) as typeof fetch;
   /** What the download client itself lists. Sonarr's queue is a view of it that can be late. */
-  client = sabnzbdFixClient(new SabnzbdWriteClient({ baseUrl: SAB_URL, apiKey: 'test', fetchImpl: this.sab }), SAB_URL);
+  first = sabnzbdFixClient(new SabnzbdWriteClient({ baseUrl: SAB_URL, apiKey: 'test', fetchImpl: this.sab(1) }), SAB_URL);
+  second = sabnzbdFixClient(new SabnzbdWriteClient({ baseUrl: FAST_URL, apiKey: 'test', fetchImpl: this.sab(2) }), FAST_URL);
+  client = OURS === 2 ? this.second : this.first;
+  api = this.sab(OURS);
   /** Stop the worker at its next matching request: it never hears back. Resolves when that happens. */
   kill(what: string, after: boolean): Promise<void> {
     return new Promise((resolve) => {
@@ -386,7 +401,7 @@ export class StubSonarr {
   }
   private readsAs = (j: Job) => Q(j.file.content.reads ?? 'WEBDL-1080p');
   private lists(j: Job): boolean {
-    return !this.forgets && !j.unlisted && !j.agedOut && !this.clientsDown.has(j.client ?? 1);
+    return !this.forgets && !j.unlisted && !j.agedOut && !this.clientsDown.has(j.client ?? OURS);
   }
   /** Run what is queued. Everything it does looks like a success from outside. */
   work(): void {
@@ -671,7 +686,7 @@ export class StubSonarr {
       }
       if (this.refuse.has('grab')) return json({ message: 'Getting release from indexer failed' }, 409);
       const r = this.releases.find((x) => x.guid === body.guid)!;
-      this.grab(r.title, r.content, this.recordGrabOn ?? (body.episodeIds as number[]), this.idOf(r.guid), r.inner, this.ignoresClient ? 2 : ((body.downloadClientId as number | null) ?? (this.showTags.includes(5) ? 2 : 1)));
+      this.grab(r.title, r.content, this.recordGrabOn ?? (body.episodeIds as number[]), this.idOf(r.guid), r.inner, this.ignoresClient ? 3 - OURS : ((body.downloadClientId as number | null) ?? (this.showTags.includes(5) ? 2 : 1)));
       this.jobs.at(-1)!.unlisted = true;
       if (this.crash === 'unwritten') {
         // Stopped after the client took it and before the grab was written down: nothing holds this download.
@@ -701,7 +716,7 @@ export class StubSonarr {
       const text = (q: Quality) => `${q.quality.name} v${q.revision.version} r${q.revision.real}`;
       for (const f of body as unknown as Array<{ id: number; quality: Quality }>) {
         const r = this.records.find((x) => x.id === f.id);
-        this.qualityWrites.push({ from: r ? text(r.quality) : 'no file', to: text(f.quality), jobs: this.jobs.filter((j) => (j.client ?? 1) === 1 && !this.history.some((h) => h.eventType === 'downloadFolderImported' && h.downloadId === j.downloadId)).filter((j) => !(j.agedOut && r && r.what.what !== 'OLD')).map((j) => j.title) });
+        this.qualityWrites.push({ from: r ? text(r.quality) : 'no file', to: text(f.quality), jobs: this.jobs.filter((j) => (j.client ?? OURS) === OURS && !this.history.some((h) => h.eventType === 'downloadFolderImported' && h.downloadId === j.downloadId)).filter((j) => !(j.agedOut && r && r.what.what !== 'OLD')).map((j) => j.title) });
       }
       if (this.refuse.has('quality')) return json({ message: 'database is locked' }, 500);
       for (const f of body as unknown as Array<{ id: number; quality: Quality }>) {

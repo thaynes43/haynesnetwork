@@ -1,29 +1,34 @@
 // ADR-130 (Proposed) / DESIGN-055 D-16 decision 11 — which download client a one-press Fix may use. The tags on a show are
 // the owner's routing, so the answer is always the client Sonarr would choose by itself, and a run goes on only when that
-// is the one client whose jobs this app can read.
+// is a client whose jobs this app can read.
 import type { ArrDownloadClient } from '@hnet/arr';
 import type { SonarrClient } from '@hnet/arr/read';
-import { SABNZBD_CLUSTER_URL_DEFAULT } from '@hnet/downloads';
+import { SABNZBD_CLUSTER_URL_DEFAULT, sabnzbdFastEnv } from '@hnet/downloads';
 
-/** Where the client is that this app reads: Sonarr's own entry for it is found by this. */
+/** Where a client is that this app reads: Sonarr's own entry for it is found by this. */
 export interface FixClientAddress {
   host: string;
   port: number;
 }
-/** The client a grab may name, or a plain sentence for staff: why nothing may be downloaded. */
-export type FixClient = { id: number; name: string } | { why: string };
+/**
+ * The client a grab may name, or a plain sentence for staff: why nothing may be downloaded. `at` (`fixClientAt`) is saved with the
+ * grab, so that every later look goes to that client, whatever Sonarr's settings or the show's tags say by then.
+ */
+export type FixClient = { id: number; name: string; at: string } | { why: string };
 
 export function fixClientAddress(baseUrl: string): FixClientAddress {
   const url = new URL(baseUrl);
   return { host: url.hostname, port: Number(url.port) || (url.protocol === 'https:' ? 443 : 80) };
 }
-/** The address alone needs no key, so a plan can be made where the key is absent. */
-export function fixClientAddressFromEnv(env: Record<string, string | undefined> = process.env): FixClientAddress {
-  return fixClientAddress(env.SABNZBD_URL?.trim() || SABNZBD_CLUSTER_URL_DEFAULT);
+/** The first client's address needs no key, so a plan can be made where that is absent. The second one is there only with its key. */
+export function fixClientAddressesFromEnv(env: Record<string, string | undefined> = process.env): FixClientAddress[] {
+  const fast = sabnzbdFastEnv(env);
+  return [env.SABNZBD_URL?.trim() || SABNZBD_CLUSTER_URL_DEFAULT, ...(fast ? [fast.baseUrl] : [])].map(fixClientAddress);
 }
 
 /** The app's name for its client and Sonarr's can be the short and the long form of one address in the cluster. */
 const host = (h: string) => h.trim().toLowerCase().replace(/\.$/, '').replace(/\.svc(\.cluster\.local)?$/, '');
+export const fixClientAt = (a: FixClientAddress): string => `${host(a.host)}:${a.port}`;
 
 /**
  * Sonarr's own choice for a Usenet release of a show with these tags (DownloadClientProvider.GetDownloadClient, 4.0.20.3012):
@@ -31,7 +36,7 @@ const host = (h: string) => h.trim().toLowerCase().replace(/\.$/, '').replace(/\
  * no tag; then the lowest priority number. Two with the same number take turns, and one it avoids after errors is passed over
  * for the next, so there the answer is not certain. `avoids`: does Sonarr avoid any client now? Null: that could not be read.
  */
-export function chooseFixClient(o: { clients: readonly ArrDownloadClient[]; tags: readonly number[]; avoids: boolean | null; address: FixClientAddress }): FixClient {
+export function chooseFixClient(o: { clients: readonly ArrDownloadClient[]; tags: readonly number[]; avoids: boolean | null; addresses: readonly FixClientAddress[] }): FixClient {
   const usenet = o.clients.filter((c) => c.enabled && c.protocol.toLowerCase() === 'usenet');
   const tagged = usenet.filter((c) => c.tags.some((t) => o.tags.includes(t)));
   const could = tagged.length > 0 ? tagged : usenet.filter((c) => c.tags.length === 0);
@@ -41,9 +46,9 @@ export function chooseFixClient(o: { clients: readonly ArrDownloadClient[]; tags
   if (equal.length > 0) return { why: `Sonarr could send this show's downloads to more than one client (${[first!, ...equal].map((c) => c.name).join(', ')}), so it is not certain which one would get this one.` };
   if (could.length > 1 && o.avoids === null) return { why: UNREAD };
   if (could.length > 1 && o.avoids) return { why: 'Sonarr is avoiding a download client after errors, so it is not certain which one would get this download.' };
-  const { implementation, port } = first!;
-  const ours = implementation.toLowerCase() === 'sabnzbd' && first!.host !== null && host(first!.host) === host(o.address.host) && port === o.address.port;
-  return ours ? { id: first!.id, name: first!.name } : { why: `Sonarr sends this show's downloads to "${first!.name}", and this app cannot look into that client.` };
+  const { implementation, host: at, port } = first!;
+  const ours = implementation.toLowerCase() === 'sabnzbd' && at !== null && port !== null ? o.addresses.map(fixClientAt).find((a) => a === fixClientAt({ host: at, port })) : undefined;
+  return ours ? { id: first!.id, name: first!.name, at: ours } : { why: `Sonarr sends this show's downloads to "${first!.name}", and this app cannot look into that client.` };
 }
 const UNREAD = 'Which download client Sonarr would use could not be read.';
 
@@ -62,7 +67,7 @@ export async function readFixClient(o: {
   sonarr: Pick<SonarrClient, 'listDownloadClients' | 'listHealth' | 'getIndexerDownloadClient'>;
   tags: readonly number[];
   indexerId?: number;
-  address: FixClientAddress;
+  addresses: readonly FixClientAddress[];
 }): Promise<FixClient> {
   let clients: ArrDownloadClient[];
   let named = 0;
@@ -72,6 +77,6 @@ export async function readFixClient(o: {
   } catch {
     return { why: UNREAD };
   }
-  const choice = chooseFixClient({ clients, tags: o.tags, avoids: await sonarrAvoidsAClient(o.sonarr), address: o.address });
-  return 'id' in choice && named > 0 && named !== choice.id ? { why: "The indexer of this release is set to a download client of its own, and this app does not read that one." } : choice;
+  const choice = chooseFixClient({ clients, tags: o.tags, avoids: await sonarrAvoidsAClient(o.sonarr), addresses: o.addresses });
+  return 'id' in choice && named > 0 && named !== choice.id ? { why: "The indexer of this release is set to a download client of its own, which is not Sonarr's choice for this show." } : choice;
 }

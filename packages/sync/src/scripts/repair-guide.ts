@@ -11,7 +11,7 @@
 //   tsx repair-guide.ts release-grab (--tmdb <id> | --tvdb <id> --episode S01E05) --key <row key from release-list>
 //   tsx repair-guide.ts queue-check
 //   tsx repair-guide.ts fix-plan --tvdb <id> --episode S06E03 [--search] [--json]
-//   tsx repair-guide.ts fix-open [--to v0.135.0]  (before a rollback: may this image run now? OPS-004 section 2)
+//   tsx repair-guide.ts fix-open [--to vX.Y.Z]  (before a rollback: may this image run now? OPS-004 section 2)
 //   tsx repair-guide.ts fix-start --tvdb <id> --episode S06E03   (then the `episode-fix` sync mode does the work)
 //   tsx repair-guide.ts fix-census [--concurrency <1-4>] [--json]
 //   tsx repair-guide.ts fix-marks  (the files that still have a Keep Mark; fix-unmark --run <id> --apply takes one off)
@@ -178,13 +178,13 @@ import {
   leftForAPerson,
   closeEpisodeFixRun,
   compareReleases,
-  EPISODE_FIX_OLDEST_IMAGE,
-  EPISODE_FIX_OLDEST_IMAGE_ENGINE_ON,
+  EPISODE_FIX_LAST_IMAGE_BEFORE,
   takeKeepMarkOff,
   type EpisodeFixLeftover,
   type KeepMarkList,
   leftFolders,
-  fixClientAddressFromEnv,
+  fixClientAddressesFromEnv,
+  fixClientAnswers,
   episodeFixWaitsForSwitch,
   listPausedEpisodeFixRuns,
   listEpisodeFixRuns,
@@ -275,8 +275,8 @@ in and deletes the old file last. It is refused while --fix-engine is off, which
 open run where it is and lists it; fix-stop still ends one and takes its download out. fix-show prints one run, its
 old file, its download client and job, the next step and what it did (docs/ops/020 is the run under supervision), or the last 20 without --run; a staff run files no ticket, so its report is here and on /admin/fixes. fix-stop
 asks a run to stop: before the swap it removes its own download and leaves the current file; after it, it finishes.
-fix-open only reads, and only 0 means go. --to names the older image that you go back to. From ${EPISODE_FIX_OLDEST_IMAGE_ENGINE_ON} on: 0, nothing has to stop
-for it. From ${EPISODE_FIX_OLDEST_IMAGE} on: 0 with the engine off, also while a run is open, and 3 with it on. An older one, or without --to: 2 while a
+fix-open only reads, and only 0 means go. --to names the older image that you go back to. Newer than ${EPISODE_FIX_LAST_IMAGE_BEFORE.release}: 0, nothing has to stop
+for it. An older one, or without --to: 2 while a
 run is open, 3 when there is none but the engine is on, so that one can start. A newer image than this one: 4, because this image cannot
 know. Its release notes decide. It also names the runs whose
 old file is marked in Sonarr (the Keep Mark: its quality reads as the best of the profile, so nothing is imported over it).
@@ -1061,16 +1061,11 @@ export function openFixRunsCheck(
   const open = `${runs.length} Fix ${runs.length === 1 ? 'run is' : 'runs are'} open, and the engine is ${engine.on ? 'on' : 'off'}.`;
   const than = (v: string) => (to === undefined ? -1 : compareReleases(to, v)!);
   // An image that does not know its own release can only speak for the ones it names itself.
-  if (to !== undefined && than(running ?? EPISODE_FIX_OLDEST_IMAGE_ENGINE_ON) > 0) {
+  if (to !== undefined && than(running ?? EPISODE_FIX_LAST_IMAGE_BEFORE.release) > 0) {
     return { code: 4, lines: [`THIS IMAGE CANNOT KNOW: ${to} is newer than ${running ?? 'what this image knows of'}. Its release notes decide. A newer image takes an open Fix run over, unless they say "one-press Fix: switch off first".`, open, ...kept] };
   }
-  if (than(EPISODE_FIX_OLDEST_IMAGE_ENGINE_ON) >= 0) return { code: 0, lines: [`${to} can take over an open Fix run and run with the engine on, so nothing has to stop for it. A job of the image before finishes first.`, open, ...kept] };
-  if (than(EPISODE_FIX_OLDEST_IMAGE) >= 0) {
-    return engine.on
-      ? { code: 3, lines: [`NOT YET: switch the engine off first (settings --fix-engine off), then this check again. ${to} can take an open Fix run over, but it does not end a long job in time and does not say which runs need a person.`, open, ...kept] }
-      : { code: 0, lines: [`${to} can take over an open Fix run. Leave the engine off for as long as that image runs: it does not say which runs need a person.`, open, ...kept] };
-  }
-  const old = to === undefined ? [] : [`${to} is older than ${EPISODE_FIX_OLDEST_IMAGE} and cannot take over a Fix run: none may be open, and none may start.`];
+  if (than(EPISODE_FIX_LAST_IMAGE_BEFORE.release) > 0) return { code: 0, lines: [`${to} can take over an open Fix run and run with the engine on, so nothing has to stop for it. A job of the image before finishes first.`, open, ...kept] };
+  const old = to === undefined ? [] : [`${to} is not newer than ${EPISODE_FIX_LAST_IMAGE_BEFORE.release} and cannot take over a Fix run: none may be open, and none may start.`];
   if (runs.length === 0) {
     return engine.on
       ? { code: 3, lines: [...old, 'No Fix run is open.', 'NOT YET: the engine is on, so one can start at any moment. Before a rollout: settings --fix-engine off, then this check again.', ...kept] }
@@ -1081,7 +1076,7 @@ export function openFixRunsCheck(
     lines: [
       ...old,
       `DO NOT CHANGE THE IMAGE: ${runs.length} Fix ${runs.length === 1 ? 'run is' : 'runs are'} open.`,
-      'An older image does not know that a run holds a download, and can import it over the current file. It does not take a mark off either.',
+      'An older image can look for the download of a run in the wrong SABnzbd, or import it over the current file. It can take the mark off too early, or never.',
       ...runs.flatMap((r) => [`${r.id}  ${r.createdAt.toISOString()}  ${r.state}`, ...(keepMarkLine(r) ? [`  ${keepMarkLine(r)}`] : [])]),
       'End each one first, with the engine on (fix-stop, then the episode-fix mode until fix-show says that it has ended), and run this check again.',
       ...kept,
@@ -1134,7 +1129,8 @@ export function formatKeepMarks(list: KeepMarkList): string {
 }
 
 /** `fix-plan` in plain lines (exported for the test). */
-export function formatFixPlan(plan: EpisodeFixPlan): string {
+/** `answers`: what its download client said when it was asked now. */
+export function formatFixPlan(plan: EpisodeFixPlan, answers?: string): string {
   const d = plan.diagnosis;
   const lines = [`${plan.title}, ${plan.episodes.map((e) => e.label).join(' and ')}. This plan only reads; nothing was changed.`, ''];
   lines.push(
@@ -1147,7 +1143,7 @@ export function formatFixPlan(plan: EpisodeFixPlan): string {
   if (d.wrongContent) lines.push('The new copy must be named for this episode.');
   if (d.needsLanguages.length > 0) lines.push(`The new copy must have one of: ${d.needsLanguages.map(audioLanguageName).join(', ')}`);
   const c = plan.downloadClient;
-  lines.push('why' in c ? `A Fix cannot download for this show. ${c.why} It would go to staff.` : `Downloads with: ${c.name}, Sonarr's own choice for this show, which this app reads`);
+  lines.push('why' in c ? `A Fix cannot download for this show. ${c.why} It would go to staff.` : `Downloads with: ${c.name}, Sonarr's own choice for this show, which this app reads${answers ? `; ${answers}` : ''}`);
   lines.push('', 'Evidence:');
   for (const e of d.evidence) lines.push(`  ${e.source}: ${e.finding}. Shows: ${e.proves}.`);
 
@@ -1364,7 +1360,7 @@ async function main(): Promise<number> {
     const report = await runFixCensus({
       arr: arrClientBundleFromEnv(),
       seerr: seerrIssueReaderFromEnv(),
-      clientAddress: fixClientAddressFromEnv(),
+      clientAddresses: fixClientAddressesFromEnv(),
       concurrency: args.concurrency,
       onProgress: (done, total) => {
         if (done % 100 === 0 || done === total) console.error(`repair-guide: ${done} of ${total} shows read`);
@@ -1447,8 +1443,8 @@ async function main(): Promise<number> {
     return list.failed.length > 0 ? 1 : 0;
   }
   if (args.command === 'fix-unmark') {
-    const { arr, downloadClient } = episodeFixDepsFromEnv();
-    const { done, lines } = await takeKeepMarkOff({ db, arr, downloadClient, runId: args.run!, fileId: args.file, apply: args.apply === true });
+    const { arr, downloadClients } = episodeFixDepsFromEnv();
+    const { done, lines } = await takeKeepMarkOff({ db, arr, downloadClients, runId: args.run!, fileId: args.file, apply: args.apply === true });
     console.log(lines.join('\n'));
     return done || !args.apply ? 0 : 1;
   }
@@ -1823,15 +1819,16 @@ async function main(): Promise<number> {
   }
 
   if (args.command === 'fix-start') {
-    const started = await startEpisodeFix({ db, arr, mediaItemId: item.id, episodeId: scope.targetChildId!, requesterId: null, clientAddress: fixClientAddressFromEnv() });
+    const started = await startEpisodeFix({ db, arr, mediaItemId: item.id, episodeId: scope.targetChildId!, requesterId: null, clientAddresses: fixClientAddressesFromEnv() });
     console.log(`${started.joined ? 'This episode already has an open run' : 'Started'}: ${started.runId}\nNothing has changed yet. The sync mode episode-fix does the work; watch it with fix-show --run ${started.runId}`);
     return 0;
   }
 
   if (args.command === 'fix-plan') {
-    const plan = await planEpisodeFix({ db, arr, seerr: seerrIssueReaderFromEnv(), mediaItemId: item.id, episodeId: scope.targetChildId!, clientAddress: fixClientAddressFromEnv(), search: args.search });
+    const plan = await planEpisodeFix({ db, arr, seerr: seerrIssueReaderFromEnv(), mediaItemId: item.id, episodeId: scope.targetChildId!, clientAddresses: fixClientAddressesFromEnv(), search: args.search });
     // The offer is what a grab would send; its guid can carry an indexer's own link.
-    console.log(args.json ? JSON.stringify(plan, (key, value) => (key === 'offer' ? undefined : value), 2) : formatFixPlan(plan));
+    if (args.json) console.log(JSON.stringify(plan, (key, value) => (key === 'offer' ? undefined : value), 2));
+    else console.log(formatFixPlan(plan, 'why' in plan.downloadClient ? undefined : await fixClientAnswers(plan.downloadClient.at)));
     return 0;
   }
 

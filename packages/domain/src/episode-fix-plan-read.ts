@@ -133,8 +133,8 @@ export interface PlanEpisodeFixInput {
   seerr?: SeerrRequestReader | null;
   mediaItemId: string;
   episodeId: number;
-  /** The download client this app reads. */
-  clientAddress: FixClientAddress;
+  /** The download clients this app reads. */
+  clientAddresses: readonly FixClientAddress[];
   /** The best quality of the show's profile, for a run that marks the current file with it (decision 14). */
   bestQualityId?: number;
   /** Run the live release search (every indexer is asked). Off: the plan says it did not. */
@@ -363,7 +363,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
   if (diagnosis.evidence.some((e) => e.source === 'subtitles')) couldNotTell.push('Whether there is a subtitle file beside the video.');
   if ((errors?.n ?? 0) > 0) couldNotTell.push('Which episode the failed plays were of.');
 
-  let downloadClient = await readFixClient({ sonarr, tags: series.tags, address: input.clientAddress });
+  let downloadClient = await readFixClient({ sonarr, tags: series.tags, addresses: input.clientAddresses });
   let releases: EpisodeFixPlan['releases'] = null;
   let place: FixPlace = { kind: 'not_needed' };
   const sparesLeftOut: EpisodeFixPlan['sparesLeftOut'] = {};
@@ -401,7 +401,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
         searched: listed.length,
       };
       const best = releases.ranked[0];
-      if (best) downloadClient = await readFixClient({ sonarr, tags: series.tags, indexerId: best.offer.indexerId, address: input.clientAddress });
+      if (best) downloadClient = await readFixClient({ sonarr, tags: series.tags, indexerId: best.offer.indexerId, addresses: input.clientAddresses });
     } else {
       couldNotTell.push('Which release it would take: no search was run (it asks every indexer). Run it again with --search.');
     }
@@ -575,8 +575,8 @@ export interface FixCensus {
 
 export interface FixCensusInput {
   arr: Pick<ArrClientBundle, 'read'>;
-  /** The download client this app reads. */
-  clientAddress: FixClientAddress;
+  /** The download clients this app reads. */
+  clientAddresses: readonly FixClientAddress[];
   seerr?: SeerrRequestReader | null;
   /** Shows read at the same time (1 to 4). */
   concurrency?: number;
@@ -606,7 +606,7 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
     connections,
   };
   for (const s of shows) {
-    const c = chooseFixClient({ clients: downloadClients, tags: s.tags, avoids, address: input.clientAddress });
+    const c = chooseFixClient({ clients: downloadClients, tags: s.tags, avoids, addresses: input.clientAddresses });
     const [client, why] = 'why' in c ? [null, c.why] : [c.name, null];
     let row = out.clients.find((r) => r.client === client && r.why === why);
     if (!row) out.clients.push((row = { client, why, shows: 0, files: 0 }));

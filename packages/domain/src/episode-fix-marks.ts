@@ -5,7 +5,7 @@
 import { isKeepMark, sameFileQuality, type ManualImportQuality, type SonarrEpisodeFileRelease } from '@hnet/arr';
 import type { DbClient, EpisodeFixRunRow } from '@hnet/db';
 import type { ArrClientBundle } from './arr-clients';
-import { beforeUnmark, downloadsUnderMark, episodeFixErrorText, EpisodeFixRefusedError, qualityText, seriesIsBusy, type FixDownloadClient, type UnmarkReads } from './episode-fix-engine';
+import { beforeUnmark, downloadsUnderMark, episodeFixErrorText, EpisodeFixRefusedError, jobsOfGrabs, qualityText, seriesIsBusy, type FixDownloadClient, type UnmarkReads } from './episode-fix-engine';
 import { beginStaffUnmark, closeStaffMark, fileOfRun, keepMarkInName, leftForAPerson, listEpisodeFixRuns, listMarkedEpisodeFixRuns, ownQualityOf, readEpisodeFixRun, runsThatKeptTheirMark, sameOldFile, settleStaffUnmark, type MarkedFile } from './episode-fix-run';
 import { guardArrCall } from './media-children';
 
@@ -76,7 +76,7 @@ export async function listKeepMarks(input: { db?: DbClient; arr: ArrClientBundle
 export interface TakeKeepMarkOffInput {
   db?: DbClient;
   arr: ArrClientBundle;
-  downloadClient: FixDownloadClient;
+  downloadClients: readonly FixDownloadClient[];
   runId: string;
   /** Needed only when more than one file could be meant, or nothing but the caller says that this one is. */
   fileId?: number;
@@ -141,7 +141,7 @@ export async function takeKeepMarkOff(input: TakeKeepMarkOffInput): Promise<{ do
   // The episodes the file is on now, which can be others than the run's.
   const episodes = file ? await sonarr.listEpisodes(run.seriesId) : [];
   const on = episodes.filter((e) => e.episodeFileId === file?.id).map((e) => e.id);
-  const reads: UnmarkReads = { db, sonarr, jobs: () => input.downloadClient.jobs(), poll, ...(file ? { also: { fileId: file.id, path: file.path, episodeIds: on } } : {}) };
+  const reads: UnmarkReads = { db, sonarr, jobs: (grabs) => jobsOfGrabs(input.downloadClients, grabs), poll, ...(file ? { also: { fileId: file.id, path: file.path, episodeIds: on } } : {}) };
   const quiet = () => poll(async () => !seriesIsBusy(await sonarr.listCommands(), run.seriesId));
   /**
    * There is nothing to take off: only this app's record of the mark is closed. Not while a scan runs, which can write the mark back, or

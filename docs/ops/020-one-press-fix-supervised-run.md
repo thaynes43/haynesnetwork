@@ -1,6 +1,6 @@
 # OPS-020: One-press Fix, one episode under supervision
 
-- **Status:** In use. Sections 7 and 9 changed on 2026-12-30 (OP1614): the schedule, its alerts and the rule for a rollout. Before that (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added; the copy commands and the needed image corrected after the first live run; `fix-open` and what other downloads do to a run added after that; the conditions for a schedule and for the button in section 7 after that). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). The first live run, on v0.133.1, was stopped before another grab; the old file was not touched. **The first live run was completed on 2026-12-30** with v0.134.0 (Powerless S01E05, section 8).
+- **Status:** In use. The second SABnzbd since 2026-12-30 (OP1623; it needs an image with that change and `SABNZBD_FAST_API_KEY`). Sections 7 and 9 changed on 2026-12-30 (OP1614): the schedule, its alerts and the rule for a rollout. Before that (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added; the copy commands and the needed image corrected after the first live run; `fix-open` and what other downloads do to a run added after that; the conditions for a schedule and for the button in section 7 after that). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). The first live run, on v0.133.1, was stopped before another grab; the old file was not touched. **The first live run was completed on 2026-12-30** with v0.134.0 (Powerless S01E05, section 8).
 - **Scope:** the first live replacements, one episode at a time, with a person watching each step; and since OP1614 what to do when an alert of the schedule comes (section 9). No button uses this yet.
 - **Normative basis:** ADR-130, DESIGN-055 D-16.
 - **Repos:** this app. The Sonarr and SABnzbd settings live in those apps.
@@ -76,11 +76,11 @@ a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5
    difference costs no file. But a Sonarr that is behind makes it miss the end of its own scan, and the record of the run is
    hard to read. More than 10 seconds apart: do not start, find out why.
 5. **Sonarr.** It is version 4.0.20.3012 (System > Status), or the rig has shown the two things of section 7 for the version it has.
-   "Redownload Failed" is off. **Choose a show without the tag `mediarequests`.** Sonarr sends the downloads of a
-   tagged show to `SABnzbd-Fast`, which this app cannot read, so a Fix is refused for now: 531 of 1,106 shows on 2026-12-29.
-   Do not take the tag off, and do not change a client in Sonarr, to get a Fix through. Whether the app may read that client
-   too is a later question for the owner.
-6. **Read the plan.** It searches the indexers and changes nothing. It has to say `Downloads with: SABnzbd`. Stop when it would
+   "Redownload Failed" is off. Sonarr sends the downloads of a show with the tag `mediarequests` to `SABnzbd-Fast` and all others to
+   `SABnzbd`. The app reads both. Do not change a tag or a client in Sonarr to get a Fix through. For a tagged show, compare the clock of
+   `deploy/sabnzbd-fast` in step 4.
+6. **Read the plan.** It searches the indexers and changes nothing. It has to say `Downloads with: SABnzbd`, or `SABnzbd-Fast` for a tagged show,
+   and `it answers`. `it could not be asked: ... 403` means that the app's key for it is wrong. Stop when it would
    go to staff, or when the place to check the copy surprises you.
 
    ```sh
@@ -132,7 +132,8 @@ a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5
 ## 2. The commands
 
 The engine runs in the pods of the site itself: the image has `tsx` and `/sync`, and the deployment's secret holds
-`DATABASE_URL`, `SONARR_API_KEY`, `RADARR_API_KEY`, `LIDARR_API_KEY`, `BAZARR_API_KEY`, `SABNZBD_API_KEY` and `SEERR_API_KEY`.
+`DATABASE_URL`, `SONARR_API_KEY`, `RADARR_API_KEY`, `LIDARR_API_KEY`, `BAZARR_API_KEY`, `SABNZBD_API_KEY`,
+`SABNZBD_FAST_API_KEY` and `SEERR_API_KEY`.
 Those are all that these commands read; the addresses are the ones built into the app. (Read from the image definition and
 haynes-ops on 2026-12-29.) `kubectl exec` picks one of the three pods; which one makes no difference.
 
@@ -299,13 +300,15 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 
 | You see | Do |
 | --- | --- |
-| `Sonarr sends this show's downloads to "...", and this app cannot look into that client` | Nothing was sent. With `SABnzbd-Fast`: the show has the tag, take another show. With `SABnzbd`: compare its host and port in Sonarr with the app's `SABNZBD_URL`. |
+| `Sonarr sends this show's downloads to "...", and this app cannot look into that client` | Nothing was sent. With `SABnzbd-Fast`: the app has no `SABNZBD_FAST_API_KEY`, or its host and port in Sonarr are not those of the app's `SABNZBD_FAST_URL`. With `SABnzbd`: the same with `SABNZBD_URL`. |
 | `more than one client`, or `Sonarr is avoiding a download client after errors` | Nothing was sent, because it is not certain where the download would go. The second one ends by itself when that client works again. Look at Sonarr's health page. |
-| The download is in the other SABnzbd | Leave it. The engine takes it back through Sonarr, and waits while that client is down. |
+| `this app has no key any more for "SABnzbd-Fast"` | The key was taken away while a run had its download there. Both files and the mark stay. Put the key back. |
+| One of the two SABnzbds is down | Runs in the other one go on. A run whose download is in it waits, and goes on by itself. |
+| The download is in another SABnzbd than `fix-show` says | Leave it. The engine takes it back through Sonarr, and waits while that client is down. |
 | `the show's folder: Sonarr does not see it` | Do not scan. Find out why the share is missing. A scan now makes Sonarr forget every file of the show. |
 | The run waits for the download to leave the client | Leave the job. SABnzbd ignores a delete while it verifies, repairs or unpacks, so the engine keeps asking until the job is gone. An hour after the run's 24 hours are over its report names the job once, and the last error when a delete was refused (such as `HTTP 403`: the app's key is wrong). Only then remove it by hand, by that id. |
 | A run stays in `grabbing` and `fix-open` still names it | A removal that is refused every time is repeated for up to 30 minutes, three times, with 10 minutes between: up to about 1 hour 50 minutes. **Do not roll out in that time.** Meanwhile `fix-show` says `grabbing` and `NEXT STEP: send the grab for the spare episode`, with one line `clear_queue` for each try; the step itself says `an earlier download to leave the queue`. No ticket comes. The file stays marked. The run then ends by itself, says that the download `is stuck in Sonarr's queue and could not be removed`, and keeps the mark. |
-| SABnzbd is gone for good | The run cannot end while nobody answers, and the file stays marked. Bring up a SABnzbd, also an empty one, at the app's `SABNZBD_URL` with the app's key. The run finds no job there and ends by itself. |
+| SABnzbd is gone for good | The run cannot end while nobody answers, and the file stays marked. Bring up a SABnzbd, also an empty one, at the address of the one that `fix-show` names (`SABNZBD_URL` or `SABNZBD_FAST_URL`), with the app's key for it. The run finds no job there and ends by itself. |
 | `superseded`, with "this Fix's own download" | Sonarr imported the engine's download before it could be removed. The old file is gone from the episode and nobody checked the new one. Play it. Put the safe copy back when it is wrong (section 4, after the delete). |
 | `Left on the download disk: ...` | The engine removed a finished job in SABnzbd itself, and SABnzbd keeps its folder. The line names the video itself when the folder holds only that. Nothing imports it. A person may delete that one folder later. |
 | A copy failed because `the download client refused the release as a duplicate` | SABnzbd has completed that release before, so it did not download it again. The run took the next one. Sonarr put the release on its blocklist. If it is wanted, a person can take it off there (Activity, Blocklist). It is none of the 3 copies of a run. |
@@ -365,7 +368,7 @@ kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scrip
 
 ## 6. What the engine cannot see
 
-- **The other SABnzbd.** The app has a key for one client. Jobs in the other one show only in Sonarr's queue, about once a minute, and not at all while that client is down or once they fall outside its 60 newest finished jobs. A Retry pressed there can be imported before the engine sees it.
+- **The SABnzbd that the run did not name.** A run looks for its own download only in the client that its grab named (`fix-show` says which). Someone else's jobs in the other one show in Sonarr's queue, about once a minute, and not at all while that client is down or once they fall outside its 60 newest finished jobs. The engine looks there itself only once, right before it deletes the old file, for a grab that Sonarr recorded for this episode. A Retry pressed there can be imported before the engine sees it, unless the Keep Mark holds it off.
 - **A job that is being unpacked and that nothing holds.** SABnzbd ignores the delete until it is done. That holds also for a job that is being unpacked when Sonarr comes back. The engine asks every 6 seconds, but Sonarr imports in its first round after the unpacking. When that round comes in those last seconds, Sonarr wins and the old file is gone. The run then says that it was its own download. This needs a grab that went wrong first.
 - **A worker that dies right after the grab** together with a Sonarr that did not write the grab down. With the Keep Mark Sonarr refuses that import at every round, however long nobody looks. The exception is a file that reads as a Remux inside: Sonarr imports it over the episode, and the run ends as `superseded` and says so. An image from before the mark loses the old file for any release. So the first steps still run back to back, and the safe copy comes first.
 
@@ -392,7 +395,7 @@ and held in the live run of 2026-12-30 (section 8).
 4. **Somebody is alerted** when a run is still open an hour after its deadline (a day, when the switch holds it), ends with the mark still on, or ends so that a person has
    to look; and when the schedule itself does not run. **Built** (section 9). It counts as met when the rules are live in Loki and Prometheus.
 5. A rollout does not have to stop it. **Met:** a newer image takes an open run over, unless its release notes say "switch off first". A rollback is asked about by hand, with
-   `fix-open --to` (OPS-004 section 2); haynes-ops does not run it, and Flux does not wait for it. The engine may be on only with v0.135.0 or later. A run that an image from before v0.134.0
+   `fix-open --to` (OPS-004 section 2); haynes-ops does not run it, and Flux does not wait for it. The engine may be on only with v0.135.0 or later, and with the second SABnzbd's key only with an image that has OP1623. A run that an image from before v0.134.0
    completes can leave a mark behind, so look at `fix-marks` after such a rollback.
 6. The freeze and the hold on downloads are lifted. The owner lifted the freeze for these parts on 2026-12-30 (OP1562 note 16305) and
    allowed a few staff-started repairs on the schedule. His ruling on where a replacement may come from (note 16205) covered the download of one episode only,
@@ -409,7 +412,7 @@ without a safe copy, a wrong copy that passes every check costs the old file. Th
 3. The schedule has completed staff's runs by itself, without a step taken by hand, one of them on each file server.
 4. Step 3 of D-16 is built: the press, its progress, the ticket, the renamed actions and the Feed rule for the spare episode.
 
-Q-16 is not a condition. Shows without a spare episode, and shows tagged `mediarequests`, go to staff before anything is downloaded.
+Q-16 is not a condition. Shows without a spare episode go to staff before anything is downloaded.
 
 **What to know when setting it up:**
 
