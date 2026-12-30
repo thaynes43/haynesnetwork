@@ -173,10 +173,11 @@ test.describe('One-press Fix on an episode (ADR-130, DESIGN-055 D-16 step 3)', (
     await openSeason(page);
     await row(page, 3).getByTestId('fix-chip').click();
     await expect(dialog(page).getByRole('button', { name: 'Stop' })).toBeVisible();
-    await at('/pass', { until: 'exchanging' });
+    await at('/pass', { until: 'checking' });
     await phase(page, 'checking');
-    await at('/pass');
+    await at('/pass', { until: 'exchanging' });
     await phase(page, 'swapping');
+    await at('/pass');
     await expect(dialog(page).getByRole('button', { name: 'Stop' })).toHaveCount(0);
     const end = await at('/pass', { until: 'end' });
     await phase(page, 'completed');
