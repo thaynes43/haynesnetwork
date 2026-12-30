@@ -2,8 +2,19 @@
 // the audited switch, what "Close" means on an open run, and that all of it is absent while the switch is off. The rules of
 // the run itself are proven in packages/domain/__tests__/one-press-fix.test.ts.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { sql } from 'drizzle-orm';
 import * as schema from '@hnet/db/schema';
-import { buildArrClientBundle, setEpisodeFixEngine, setOnePressFix, setRoleLibraries, syncPlexMatches, upsertPlexLibraries } from '@hnet/domain';
+import {
+  buildArrClientBundle,
+  claimEpisodeFixRun,
+  createFixRequest,
+  finishEpisodeFixRun,
+  setEpisodeFixEngine,
+  setOnePressFix,
+  setRoleLibraries,
+  syncPlexMatches,
+  upsertPlexLibraries,
+} from '@hnet/domain';
 import { StubSonarr } from '../../domain/__tests__/stub-sonarr';
 import { bootMigratedDb, caller, createUser, makeCtx, seedMediaItem, sessionUser, type TestDb } from './helpers';
 
@@ -54,7 +65,8 @@ afterAll(async () => {
   await t?.stop();
 });
 beforeEach(async () => {
-  for (const table of [schema.episodeFixAttempts, schema.episodeFixRuns, schema.ledgerEvents, schema.fixRequests, schema.notificationOutbox, schema.tickets, schema.appSettings]) await t.db.delete(table);
+  // Every test starts without a run. Rows inside a test come from the domain's writers.
+  await t.db.execute(sql`TRUNCATE episode_fix_attempts, episode_fix_runs, ledger_events, fix_requests, notification_outbox, tickets, app_settings CASCADE`);
   await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
   await setOnePressFix({ db: t.db, on: true, actorId: null });
   const file = (what: string, size: number) => ({ what, size, runTime: '21:00' });
@@ -113,11 +125,11 @@ describe('fix.onePress*', () => {
   });
 
   it('is in My Fixes and on the title in the words of its dialog, and every other Fix is as it was', async () => {
-    await t.db.insert(schema.fixRequests).values({ mediaItemId: movie, requesterId: viewer.id, targetScope: 'item', reason: 'wont_play_corrupt', status: 'failed' });
-    await press();
-    expect((await as(viewer).myFixes()).map((f) => [f.status, f.runLabel])).toEqual([['actioned', 'Working on it'], ['failed', null]]);
-    await t.db.update(schema.episodeFixRuns).set({ state: 'not_fixed', finishedAt: new Date() });
-    await t.db.update(schema.fixRequests).set({ status: 'failed' });
+    await createFixRequest({ db: t.db, mediaItemId: movie, requesterId: viewer.id, reason: 'wont_play_corrupt' });
+    const { runId } = await press();
+    expect((await as(viewer).myFixes()).map((f) => [f.status, f.runLabel])).toEqual([['actioned', 'Working on it'], ['pending', null]]);
+    expect(await claimEpisodeFixRun({ db: t.db, owner: 'test' })).toBe(runId);
+    await finishEpisodeFixRun({ db: t.db, runId: runId!, owner: 'test', state: 'not_fixed', reason: 'No copy could be used.', report: null });
     expect((await as(viewer).myFixes()).map((f) => f.runLabel)).toEqual(['Not fixed', null]);
     expect((await ledgerAs(viewer).detail({ id: show })).fixes.map((f) => f.runLabel)).toEqual(['Not fixed']);
   });
