@@ -1066,6 +1066,8 @@ export function openFixRunsCheck(
   }
   if (than(EPISODE_FIX_LAST_IMAGE_BEFORE.release) > 0) return { code: 0, lines: [`${to} can take over an open Fix run and run with the engine on, so nothing has to stop for it. A job of the image before finishes first.`, open, ...kept] };
   const old = to === undefined ? [] : [`${to} is not newer than ${EPISODE_FIX_LAST_IMAGE_BEFORE.release} and cannot take over a Fix run: none may be open, and none may start.`];
+  // Before v0.135.0 a job had no end of its own, and no line named a run that needs a person (DESIGN-055 D-16 decision 15).
+  if (than('v0.135.0') < 0 && to !== undefined) old.push(`Leave the engine off for as long as ${to} runs, also when this check answers 0: its jobs have no end of their own, and it tells nobody of a run that needs a person.`);
   if (runs.length === 0) {
     return engine.on
       ? { code: 3, lines: [...old, 'No Fix run is open.', 'NOT YET: the engine is on, so one can start at any moment. Before a rollout: settings --fix-engine off, then this check again.', ...kept] }

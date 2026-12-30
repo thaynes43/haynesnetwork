@@ -2048,7 +2048,7 @@ describe.skipIf(TWO_CLIENTS)('a show whose downloads go to the second SABnzbd', 
     await to(runId, 'downloading');
     s.finish();
     const last = await pass({ downloadClients: [s.first] });
-    expect(last!.waiting).toContain('this app has no key any more for "SABnzbd-Fast"');
+    expect(last!.waiting).toContain('this app has no key for "SABnzbd-Fast", or its address has changed');
     clock += 25 * 60 * MIN;
     await pass({ downloadClients: [s.first] });
     expect((await read(runId)).run.finishedAt).toBeNull();

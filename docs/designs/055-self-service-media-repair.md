@@ -2166,7 +2166,8 @@ look and every removal goes to the client at that address:
 - The next copy of the same run asks Sonarr again, and can go to the other client. The Keep Mark comes off only after every client that a
   grab of a run about this file named has answered.
 - Without `SABNZBD_FAST_API_KEY` there is no second client, and everything is as before. A run that is open when the key is taken away
-  waits, keeps both files and the mark, and says that the app has no key any more for that client.
+  waits, keeps both files and the mark, and says that the app has no key for that client, or that its address has changed. The app
+  cannot tell the two apart: it only sees that none of its clients has the saved address.
 - A grab without `at` is from an image before OP1623, which knew the first client only.
 
 Before the grab, the client that is about to be named is asked for its jobs. When it does not answer, or its key is wrong, nothing is
@@ -2843,17 +2844,20 @@ schedule the engine is on all the time, so that would forbid every rollout. What
   second, and takes the mark off while that one still has it.
 - Older jobs beside the new image for some minutes of that rollout are safe without the switch, because no download can go to the second
   SABnzbd before its key is installed. **The key is installed only when no job and no pod of an older image is left.**
+- **The first Fix of a tagged show then waits for one more thing: every `sync-episode-fix` job that started before the key has ended.** A
+  job has the keys it started with. One of this image without the key can take up such a run, and ends it as "this app cannot look
+  into that client". Nothing is lost by that, but the Fix is.
 
 **The rule: a rollout to a newer image needs nothing. Before a rollback, `fix-open --to <tag>`; 0 means go.** For an image that can take a run over it
 always says 0. An older image needs the engine off and no run open. For a tag newer than the running
 image it says 4: this image cannot know, and the release notes decide. The image knows its own release from `/sync/release.json`, which the
-Dockerfile puts there. After a rollback to v0.135 the engine can be on again. Not with v0.134: it has no end to its jobs, and says of no run
-that it needs a person.
+Dockerfile puts there. After a rollback to v0.135 the engine can be on again. Not with v0.134 or older: it has no end to its jobs, and says of no run
+that it needs a person. `fix-open --to` says so for such a tag, also when it answers 0.
 
 **How the image knows the number.** Which release a change gets is decided later, by what is merged first. So the code names the last release
-*without* the change, which exists: `EPISODE_FIX_LAST_IMAGE_BEFORE` in `episode-fix-worker.ts`, with a word of the change's title. A test reads the
-changelog: the first release after that one has to have the word. When another release comes first, the test fails in the branch as soon as `main` is merged into it,
-which branch protection asks for. When the title lost the word, it fails in the release PR, before there is an image.
+*without* the change, which exists: `EPISODE_FIX_LAST_IMAGE_BEFORE` in `episode-fix-worker.ts`, with a part of the change's title. A test reads the
+changelog: the first release after that one has to have that part. It is long enough that a line about something else, such as its documentation, does not pass. When another release comes first, the test fails in the branch as soon as `main` is merged into it,
+which branch protection asks for. When the title lost that part, it fails in the release PR, before there is an image.
 
 **A release that an older image cannot share a run with.** Whoever changes what is saved on a run so that an older image could not go on with it sets
 that constant in the same change. When older jobs and pods beside the new worker can do harm, its notes say "one-press Fix: switch

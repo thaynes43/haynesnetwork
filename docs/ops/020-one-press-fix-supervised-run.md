@@ -78,7 +78,9 @@ a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5
 5. **Sonarr.** It is version 4.0.20.3012 (System > Status), or the rig has shown the two things of section 7 for the version it has.
    "Redownload Failed" is off. Sonarr sends the downloads of a show with the tag `mediarequests` to `SABnzbd-Fast` and all others to
    `SABnzbd`. The app reads both. Do not change a tag or a client in Sonarr to get a Fix through. For a tagged show, compare the clock of
-   `deploy/sabnzbd-fast` in step 4.
+   `deploy/sabnzbd-fast` in step 4. **Before the first Fix of a tagged show after `SABNZBD_FAST_API_KEY` was installed**, every
+   `sync-episode-fix` job that started before that has to have ended (`kubectl get jobs -n frontend`; a job can take 3.5 hours). One without
+   the key can take up the run and end it as `this app cannot look into that client`.
 6. **Read the plan.** It searches the indexers and changes nothing. It has to say `Downloads with: SABnzbd`, or `SABnzbd-Fast` for a tagged show,
    and `it answers`. `it could not be asked: ... 403` means that the app's key for it is wrong. Stop when it would
    go to staff, or when the place to check the copy surprises you.
@@ -302,7 +304,7 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | --- | --- |
 | `Sonarr sends this show's downloads to "...", and this app cannot look into that client` | Nothing was sent. With `SABnzbd-Fast`: the app has no `SABNZBD_FAST_API_KEY`, or its host and port in Sonarr are not those of the app's `SABNZBD_FAST_URL`. With `SABnzbd`: the same with `SABNZBD_URL`. |
 | `more than one client`, or `Sonarr is avoiding a download client after errors` | Nothing was sent, because it is not certain where the download would go. The second one ends by itself when that client works again. Look at Sonarr's health page. |
-| `this app has no key any more for "SABnzbd-Fast"` | The key was taken away while a run had its download there. Both files and the mark stay. Put the key back. |
+| `this app has no key for "SABnzbd-Fast", or its address has changed` | The run's download is there, and no client of the app has the address that the run saved. Either the key was taken away, or the address was changed (`SABNZBD_FAST_URL`; for `SABnzbd`, `SABNZBD_URL`). Both files and the mark stay. Put the key or the old address back. |
 | One of the two SABnzbds is down | Runs in the other one go on. Only the last check before the old file is deleted can need both, when someone else's download for the episode has to be ruled out. A run whose download is in it waits, and goes on by itself. |
 | The download is in another SABnzbd than `fix-show` says | Leave it. The engine takes it back through Sonarr, and waits while that client is down. |
 | `the show's folder: Sonarr does not see it` | Do not scan. Find out why the share is missing. A scan now makes Sonarr forget every file of the show. |

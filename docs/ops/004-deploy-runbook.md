@@ -166,8 +166,8 @@ Go on only when it ends with exit code 0.
 
 | Going back to | It says |
 | --- | --- |
-| A release whose changelog, or that of an earlier one, has the change with `SABnzbd-Fast` (OP1623) | 0, with the engine on and runs open |
-| An older one | 2 while a run is open, and lists it: end that run first (OPS-020 section 1, step 2). 3 while the engine is on: turn it off and ask again. With v0.135 the engine can go on again afterwards. **With v0.134 or older leave it off for as long as that image runs** |
+| A release whose changelog, or that of an earlier one, has the change "one-press Fix also works for shows on SABnzbd-Fast" (OP1623) | 0, with the engine on and runs open |
+| An older one | 2 while a run is open, and lists it: end that run first (OPS-020 section 1, step 2). 3 while the engine is on: turn it off and ask again. With v0.135 the engine can go on again afterwards. **With v0.134 or older leave it off for as long as that image runs**, also when the answer is 0 |
 | One that is newer than the live image | 4. The live image cannot know. The release notes decide, as above |
 
 When the live image does not know `--to` (before OP1614), use `fix-open` alone;

@@ -156,6 +156,11 @@ describe('repair-guide.ts arguments', () => {
     const old = (runs: (typeof open)[], on: boolean) => openFixRunsCheck(runs, { on }, [], 'v0.133.1');
     expect([old([open], true).code, old([], true).code, old([], false).code]).toEqual([2, 3, 0]);
     expect(old([open], true).lines[0]).toContain('v0.133.1 is not newer than');
+    // An image from before v0.135.0 must not run with the engine on at all, whatever the code is.
+    const stayOff = (to: string) => [at(to, true), at(to, false)].flat().map((x) => x.lines.some((l) => l.startsWith(`Leave the engine off for as long as ${to} runs`)));
+    expect([stayOff('v0.134.9'), stayOff('v0.133.1')].flat()).toEqual(Array(8).fill(true));
+    expect([stayOff('v0.135.0'), stayOff(next)].flat()).toEqual(Array(8).fill(false));
+    expect(openFixRunsCheck([], { on: false }).lines).toEqual(['No Fix run is open.']);
   });
 
   it('says what fix-close ends, where the old file was and that it has not looked, before it writes (D-16 decision 15)', () => {

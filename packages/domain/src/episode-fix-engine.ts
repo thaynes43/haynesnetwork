@@ -368,7 +368,7 @@ const lastCall = (a: EpisodeFixAttemptRow, kind: string): EpisodeFixCall | null 
 function clientOfGrab(clients: readonly FixDownloadClient[], grab: EpisodeFixCall | null): FixDownloadClient {
   const named = grab?.intent.client as { name?: string; at?: string } | undefined;
   const client = named?.at === undefined ? clients[0] : clients.find((c) => fixClientAt(c.address) === named.at);
-  if (!client) throw noAnswer(`this app has no key any more for "${named?.name ?? 'the client'}", where the download of this Fix went`);
+  if (!client) throw noAnswer(`this app has no key for "${named?.name ?? 'the client'}", or its address has changed. The download of this Fix went there`);
   return client;
 }
 /** The jobs of every client that one of these grabs named. All of them have to answer. */

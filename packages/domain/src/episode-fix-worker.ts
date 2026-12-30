@@ -36,14 +36,15 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
 /**
  * The last release that can NOT take over an open Fix Run of this image (DESIGN-055 D-16 decision 15). Every later one can. It names a
  * release that exists, because nobody knows the number of the next one. Set it with every change after which an older image would misread
- * what is saved on a run or an attempt, or would not know a step's state: to the version in the root package.json, with a word of the
- * change's title for the test `the last release that cannot take a run over`. That test fails when a release without the change came first.
+ * what is saved on a run or an attempt, or would not know a step's state: to the version in the root package.json, with a part of the
+ * change's title for the test `the last release that cannot take a run over`, long enough that no other line of a changelog has it. That
+ * test fails when a release without the change came first.
  * The older janitor jobs and web pods run beside the new worker for a while, so say in the PR whether the switch has to be off for that.
  *
  * SABnzbd-Fast (OpenProject #1623): a grab says which of the two SABnzbds it named. An older image looks for every download in the first
  * one, finds none, and takes the mark off while the other one still has it.
  */
-export const EPISODE_FIX_LAST_IMAGE_BEFORE = { release: 'v0.135.0', change: 'SABnzbd-Fast' } as const;
+export const EPISODE_FIX_LAST_IMAGE_BEFORE = { release: 'v0.135.0', change: 'works for shows on SABnzbd-Fast' } as const;
 /** Is release `a` older than (< 0), the same as (0) or newer than (> 0) `b`? Null: one of them is not a release tag. */
 export function compareReleases(a: string, b: string): number | null {
   const parts = (v: string) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(v)?.slice(1).map(Number);
