@@ -211,7 +211,7 @@ export class StubSonarr {
   clientsDown = new Set<number>();
   /** What this app hears from a client instead of an answer: nothing, or that its key is wrong. */
   appHears = new Map<number, 'nothing' | 'wrong key'>();
-  /** Sonarr sends the grab to the other client, whatever id it is given. */
+  /** Sonarr sends the grab to the other client than the one it is told. */
   ignoresClient = false;
   /** The show's folder is not there: a share that is not mounted. */
   folderGone = false;
@@ -296,7 +296,7 @@ export class StubSonarr {
     this.jobs.push({ queueId: this.ids++, downloadId, title, file: { path: `/dl/${downloadId}/${inner ?? title}.mkv`, content }, sizeLeft: content.size, state, client, ...(refused ? { failed: 'Duplicate NZB' } : {}) });
     for (const id of episodeIds) this.event('grabbed', title, downloadId, id, { downloadClient: 'SABnzbd', downloadClientName: this.clientOf(client).name });
   }
-  private clientOf(id = OURS) {
+  clientOf(id = OURS) {
     return this.clients.find((c) => c.id === id)!;
   }
   event(eventType: string, sourceTitle: string, downloadId: string | null, episodeId: number, data: Record<string, string> = {}, at = this.now().getTime()): void {
@@ -686,7 +686,8 @@ export class StubSonarr {
       }
       if (this.refuse.has('grab')) return json({ message: 'Getting release from indexer failed' }, 409);
       const r = this.releases.find((x) => x.guid === body.guid)!;
-      this.grab(r.title, r.content, this.recordGrabOn ?? (body.episodeIds as number[]), this.idOf(r.guid), r.inner, this.ignoresClient ? 3 - OURS : ((body.downloadClientId as number | null) ?? (this.showTags.includes(5) ? 2 : 1)));
+      const told = (body.downloadClientId as number | null) ?? (this.showTags.includes(5) ? 2 : 1);
+      this.grab(r.title, r.content, this.recordGrabOn ?? (body.episodeIds as number[]), this.idOf(r.guid), r.inner, this.ignoresClient ? 3 - told : told);
       this.jobs.at(-1)!.unlisted = true;
       if (this.crash === 'unwritten') {
         // Stopped after the client took it and before the grab was written down: nothing holds this download.

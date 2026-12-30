@@ -43,7 +43,7 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
  * SABnzbd-Fast (OpenProject #1623): a grab says which of the two SABnzbds it named. An older image looks for every download in the first
  * one, finds none, and takes the mark off while the other one still has it.
  */
-export const EPISODE_FIX_LAST_IMAGE_BEFORE = { release: 'v0.134.0', change: 'SABnzbd-Fast' } as const;
+export const EPISODE_FIX_LAST_IMAGE_BEFORE = { release: 'v0.135.0', change: 'SABnzbd-Fast' } as const;
 /** Is release `a` older than (< 0), the same as (0) or newer than (> 0) `b`? Null: one of them is not a release tag. */
 export function compareReleases(a: string, b: string): number | null {
   const parts = (v: string) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(v)?.slice(1).map(Number);

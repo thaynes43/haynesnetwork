@@ -1990,6 +1990,18 @@ describe.skipIf(TWO_CLIENTS)('a show whose downloads go to the second SABnzbd', 
     expect((await end(runId)).run.state).toBe('completed');
   });
 
+  it('takes a download back through Sonarr when Sonarr sent it to the first one all the same', async () => {
+    s.showTags = [5];
+    s.ignoresClient = true;
+    const runId = await start();
+    await to(runId, 'grabbing');
+    const { run } = await end(runId);
+    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('another download client') as string });
+    expect(s.jobs).toEqual([]);
+    // By Sonarr, which knows it. The app asks neither client itself for that.
+    expect(s.asked).toEqual([]);
+  });
+
   it.each(['nothing', 'wrong key'] as const)('asks for no download while that client answers with: %s', async (hears) => {
     s.showTags = [5];
     s.appHears.set(2, hears);
@@ -2120,7 +2132,8 @@ it('reads the second SABnzbd only when it has a key', () => {
   expect(episodeFixDepsFromEnv({ ...keys, SABNZBD_FAST_API_KEY: 'k', SABNZBD_FAST_URL: 'http://fast.x:81' }).downloadClients.map((c) => c.address)).toEqual([expect.anything(), { host: 'fast.x', port: 81 }]);
 });
 
-describe('two download clients (N1)', () => {
+// Written for a show of the first client.
+describe.skipIf(TWO_CLIENTS === 'second')('two download clients (N1)', () => {
   it("names the client Sonarr would choose itself, for a show without the other one's tag", async () => {
     expect((await toEnd(await press())).run.state).toBe('completed');
     expect(sent('POST /release').map((x) => (x.body as { downloadClientId: unknown }).downloadClientId)).toEqual([1]);
@@ -2137,7 +2150,8 @@ describe('two download clients (N1)', () => {
     ['two are equal', () => third({}), /more than one client \(SABnzbd, Third\)/],
     ['Sonarr avoids one and there is a second choice', () => (third({ priority: 2 }), void (s.avoidsAClient = true)), /avoiding a download client/],
   ];
-  it.each(refused)('downloads nothing when %s: at the press, at the start and right before the grab', async (_, change, why) => {
+  // With both clients that first one goes on.
+  it.each(refused.slice(TWO_CLIENTS ? 1 : 0))('downloads nothing when %s: at the press, at the start and right before the grab', async (_, change, why) => {
     const late = await press({ requesterId: viewer });
     await before(late, 'grabbing');
     change();
@@ -4640,7 +4654,7 @@ describe('a download that Sonarr never wrote down, with Sonarr back at once (rig
     await pass({ maxSteps: 1, ...waiting((sec) => {
       if (written || sec < late) return;
       written = true;
-      s.event('grabbed', s.releases[0]!.title, nzo('g1'), P, { downloadClient: 'SABnzbd', downloadClientName: s.clients[0]!.name });
+      s.event('grabbed', s.releases[0]!.title, nzo('g1'), P, { downloadClient: 'SABnzbd', downloadClientName: s.clientOf().name });
     }) });
     s.fetch = real;
     s.recordGrabOn = null;
