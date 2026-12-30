@@ -628,13 +628,21 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
     const plan = await planEpisodeFix({ ...input, arr: s.arr });
     expect(plan).toMatchObject({ downloadClient: { why: expect.stringContaining('"SABnzbd-Fast"') as string }, releases: null });
     expect(s.calls).not.toContain('GET /release');
-    expect((await planEpisodeFix({ ...input, arr: stubSonarr([GHOSTS_SHOW]).arr })).downloadClient).toEqual({ id: 1, name: 'SABnzbd' });
+    expect((await planEpisodeFix({ ...input, arr: stubSonarr([GHOSTS_SHOW]).arr })).downloadClient).toEqual({ id: 1, name: 'SABnzbd', at: 'sab.downloads:8080' });
     const census = await runFixCensus({ arr: stubSonarr([{ ...GHOSTS_SHOW, tags: [5] }, FULL_SHOW, LENDER]).arr, now: NOW, clientAddresses: [SAB] });
     expect(census.clients).toEqual([
       { client: 'SABnzbd', why: null, shows: 2, files: [...FULL_SHOW.episodes, ...LENDER.episodes].filter((e) => e.file).length },
       { client: null, why: expect.stringContaining('"SABnzbd-Fast"') as string, shows: 1, files: GHOSTS_SHOW.episodes.filter((e) => e.file).length },
     ]);
     expect(JSON.stringify([plan, census])).not.toContain('secret');
+    // With the second client's key it plans as for any other show (OpenProject #1623).
+    const both = { clientAddresses: [SAB, { host: 'sab-fast.downloads.svc.cluster.local', port: 8080 }] };
+    const tagged = await planEpisodeFix({ ...input, ...both, arr: s.arr });
+    expect(tagged.downloadClient).toEqual({ id: 2, name: 'SABnzbd-Fast', at: 'sab-fast.downloads:8080' });
+    expect(tagged.releases).not.toBeNull();
+    expect(s.calls).toContain('GET /release');
+    const counted = await runFixCensus({ arr: stubSonarr([{ ...GHOSTS_SHOW, tags: [5] }, FULL_SHOW, LENDER]).arr, now: NOW, ...both });
+    expect(counted.clients.map((c) => [c.client, c.shows])).toEqual([['SABnzbd', 2], ['SABnzbd-Fast', 1]]);
   });
 
   it('sends a show with no spare episode to staff, and never looks at another show', async () => {
