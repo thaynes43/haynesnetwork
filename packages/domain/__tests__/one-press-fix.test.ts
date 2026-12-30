@@ -23,8 +23,10 @@ import {
   setOnePressFix,
   startEpisodeFix,
   stopOnePressFix,
+  transitionTicket,
   upsertMediaItemsBatch,
   type EpisodeFixEngineDeps,
+  type FixDownloadClient,
   type OnePressRun,
   type PressOnePressFixInput,
   type SeerrRequestReader,
@@ -41,6 +43,8 @@ let mediaItemId: string;
 let viewer: string;
 let other: string;
 let s: StubSonarr;
+/** The download clients this app has a key for. */
+let clients: FixDownloadClient[];
 let clock: number;
 
 const content = (what: string, size: number, runTime: string | null, o: Partial<Content> = {}): Content => ({ what, size, runTime, ...o });
@@ -68,6 +72,7 @@ function show(spares: number[]) {
   });
   s.now = () => new Date(clock);
   s.releases = [release(1), release(2), release(3)];
+  clients = [s.client];
 }
 
 beforeAll(async () => {
@@ -104,7 +109,7 @@ const arr = () => {
 const deps = (o: Partial<EpisodeFixEngineDeps> = {}): EpisodeFixEngineDeps => ({
   db: t.db,
   arr: arr(),
-  downloadClient: s.client,
+  downloadClients: clients,
   owner: 'worker',
   lookAgainMs: 2 ** 31 - 1,
   now: () => new Date(clock),
@@ -115,7 +120,7 @@ const deps = (o: Partial<EpisodeFixEngineDeps> = {}): EpisodeFixEngineDeps => ({
   ...o,
 });
 const press = (o: Partial<PressOnePressFixInput> = {}) =>
-  pressOnePressFix({ db: t.db, arr: arr(), seerr, clientAddress: s.client.address, mediaItemId, episodeId: E, requesterId: viewer, now: new Date(clock), ...o });
+  pressOnePressFix({ db: t.db, arr: arr(), seerr, clientAddresses: clients.map((c) => c.address), mediaItemId, episodeId: E, requesterId: viewer, now: new Date(clock), ...o });
 const started = async (o: Partial<PressOnePressFixInput> = {}) => {
   const r = await press(o);
   expect(r.outcome).toBe('started');
@@ -284,6 +289,44 @@ describe('refused at once, with nothing downloaded', () => {
     show([5, 6]);
     expect((await status()).blocked).toBeNull();
     expect(await press()).toMatchObject({ outcome: 'started' });
+  });
+
+  it('a refusal outlives its cause only until staff close the ticket in the Helpdesk: then the next press starts', async () => {
+    // The show's downloads go to the second client, and this app has the first one's key only.
+    s.showTags = [5];
+    clients = [s.first];
+    const refused = await press();
+    expect(refused).toMatchObject({ outcome: 'refused', why: 'cannot' });
+    expect(await allTickets()).toMatchObject([{ status: 'open', body: expect.stringContaining('"SABnzbd-Fast"') as string }]);
+    const [ticket] = await allTickets();
+    expect(ticket!.body).toContain('While this ticket is open, Fix is not offered on this show. Close it once the cause is gone.');
+
+    // The key is there. Nobody has looked at the ticket yet, so the show stays as it is.
+    clients = [s.first, s.second];
+    expect((await status()).blocked).toMatchObject({ why: 'cannot' });
+    expect(await press({ requesterId: other })).toMatchObject({ outcome: 'refused', why: 'cannot', runId: refused.runId });
+
+    await transitionTicket({ db: t.db, ticketId: ticket!.id, actorId: other, toStatus: 'complete', now: new Date(clock) });
+    expect((await status()).blocked).toBeNull();
+    clock += MIN;
+    const runId = await started();
+    await until(runId, 'downloading');
+    expect(s.jobs.map((j) => j.client)).toEqual([2]);
+    expect((await toEnd(runId)).run.state).toBe('completed');
+    expect(s.holds(E)).toBe('NEW1');
+    expect(await allTickets()).toHaveLength(1);
+  });
+
+  it('closed while the cause is still there: the next press asks again, and makes one new ticket', async () => {
+    s.showTags = [5];
+    clients = [s.first];
+    await press();
+    await transitionTicket({ db: t.db, ticketId: (await allTickets())[0]!.id, actorId: other, toStatus: 'rejected', now: new Date(clock) });
+    clock += MIN;
+    expect(await press()).toMatchObject({ outcome: 'refused', why: 'cannot' });
+    expect((await allTickets()).map((x) => x.status).sort()).toEqual(['open', 'rejected']);
+    expect((await status()).blocked).toMatchObject({ why: 'cannot' });
+    expect(s.sent).toEqual([]);
   });
 
   it('two people at once on such a show are one ticket', async () => {
@@ -456,7 +499,7 @@ describe('the end', () => {
 
   it('does not say that staff know when no ticket was filed: a run that staff started', async () => {
     s.releases = [];
-    const { runId } = await startEpisodeFix({ db: t.db, arr: arr(), mediaItemId, episodeId: E, requesterId: null, clientAddress: s.client.address, now: new Date(clock) });
+    const { runId } = await startEpisodeFix({ db: t.db, arr: arr(), mediaItemId, episodeId: E, requesterId: null, clientAddresses: clients.map((c) => c.address), now: new Date(clock) });
     expect(await shown()).toMatchObject({ runId, open: true, canStop: false });
     await toEnd(runId);
     expect(await allTickets()).toEqual([]);

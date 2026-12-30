@@ -17,7 +17,7 @@ import { getPool } from '@hnet/db';
 import {
   advanceEpisodeFixRuns,
   buildArrClientBundle,
-  fixClientAddressFromEnv,
+  fixClientAddressesFromEnv,
   listEpisodeFixRuns,
   setEpisodeFixEngine,
   upsertMediaItemsBatch,
@@ -37,7 +37,9 @@ async function main(): Promise<void> {
   });
   let ahead = 0;
   show.now = () => new Date(Date.now() + ahead);
-  const address = fixClientAddressFromEnv();
+  // The stack has no key for the second SABnzbd, so this is the first one's address alone.
+  const [address] = fixClientAddressesFromEnv();
+  if (!address) throw new Error('the stack names no SABnzbd');
   Object.assign(show.clients[0]!, address);
 
   let next = 0;
@@ -78,7 +80,7 @@ async function main(): Promise<void> {
     }
     const { failed } = await advanceEpisodeFixRuns({
       arr,
-      downloadClient: { address, jobs: (signal) => show.client.jobs(signal), remove: (id) => show.client.remove(id) },
+      downloadClients: [{ address, jobs: (signal) => show.client.jobs(signal), remove: (id) => show.client.remove(id) }],
       owner: 'one-press-show',
       maxSteps: 1,
       lookAgainMs: 2 ** 31 - 1,

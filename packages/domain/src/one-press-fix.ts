@@ -353,7 +353,7 @@ export interface PressOnePressFixInput {
   db?: DbClient;
   arr: Pick<ArrClientBundle, 'read'>;
   seerr: SeerrRequestReader | null;
-  clientAddress: FixClientAddress;
+  clientAddresses: readonly FixClientAddress[];
   mediaItemId: string;
   /** Sonarr's episode id. */
   episodeId: number;
@@ -422,11 +422,11 @@ export async function pressOnePressFix(input: PressOnePressFixInput): Promise<On
           throw err;
         }),
     };
-    const plan = await planEpisodeFix({ db, arr: input.arr, seerr, mediaItemId: input.mediaItemId, episodeId: input.episodeId, clientAddress: input.clientAddress, search: false, now: input.now });
+    const plan = await planEpisodeFix({ db, arr: input.arr, seerr, mediaItemId: input.mediaItemId, episodeId: input.episodeId, clientAddresses: input.clientAddresses, search: false, now: input.now });
     let stop = inTheWayOf(plan, seerrFailed);
     if (stop === null) {
       try {
-        const started = await startEpisodeFix({ db, arr: input.arr, mediaItemId: input.mediaItemId, episodeId: input.episodeId, clientAddress: input.clientAddress, requesterId: input.requesterId, requesterIsAdmin: input.requesterIsAdmin, seerrIssueId: input.seerrIssueId, now: input.now });
+        const started = await startEpisodeFix({ db, arr: input.arr, mediaItemId: input.mediaItemId, episodeId: input.episodeId, clientAddresses: input.clientAddresses, requesterId: input.requesterId, requesterIsAdmin: input.requesterIsAdmin, seerrIssueId: input.seerrIssueId, now: input.now });
         return { outcome: started.joined ? 'joined' : 'started', runId: started.runId };
       } catch (err) {
         if (!(err instanceof EpisodeFixRefusedError)) throw err;

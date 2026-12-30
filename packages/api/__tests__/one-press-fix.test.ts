@@ -78,6 +78,8 @@ beforeEach(async () => {
   ] });
   process.env.SABNZBD_URL = `http://${s.client.address.host}:${s.client.address.port}`;
   delete process.env.SEERR_API_KEY;
+  delete process.env.SABNZBD_FAST_API_KEY;
+  delete process.env.SABNZBD_FAST_URL;
 });
 
 const as = (user: typeof schema.users.$inferSelect) => client(user).fix;
@@ -165,6 +167,20 @@ describe('fix.onePress*', () => {
     expect(r.added).toBe(false);
     expect(await t.db.select().from(schema.tickets)).toMatchObject([{ id: r.ticketId, authorUserId: viewer.id, body: 'The end is cut off.', targetChildId: E }]);
     await expect(as(viewer).reportProblem({ mediaItemId: show, episodeId: E, text: '   ' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('a show on the second SABnzbd is refused without its key; with the key, and its ticket closed in the Helpdesk, a press starts', async () => {
+    s.showTags = [5];
+    expect(await press()).toMatchObject({ outcome: 'refused', why: 'cannot' });
+    process.env.SABNZBD_FAST_API_KEY = 'test';
+    process.env.SABNZBD_FAST_URL = `http://${s.second.address.host}:${s.second.address.port}`;
+    expect(await press(other)).toMatchObject({ outcome: 'refused', why: 'cannot' });
+    const [ticket] = await t.db.select().from(schema.tickets);
+    // The person whose press filed it cannot close it.
+    await expect(client(viewer).communication.tickets.transition({ ticketId: ticket!.id, toStatus: 'complete' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await client(admin).communication.tickets.transition({ ticketId: ticket!.id, toStatus: 'complete' });
+    expect((await as(viewer).onePressStatus({ mediaItemId: show })).blocked).toBeNull();
+    expect(await press()).toMatchObject({ outcome: 'started' });
   });
 
   it('with the switch off nothing of it is there, and nothing in Sonarr is read', async () => {
