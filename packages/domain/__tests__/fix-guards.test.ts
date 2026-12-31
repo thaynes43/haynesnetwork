@@ -10,6 +10,7 @@ import {
   backingDownloads,
   checkReplacement,
   fileHasLanguage,
+  hasUnlabelledTrack,
   isExistingFileRejection,
   latestGrabsByEpisode,
   normalizeReleaseName,
@@ -246,6 +247,13 @@ describe('the language check (DESIGN-055 D-08 rules 1-2)', () => {
     expect(parseAudioLanguages('und / FRA / fre')).toEqual(['fre']);
     expect(parseAudioLanguages('')).toEqual([]);
     expect(parseAudioLanguages(null)).toEqual([]);
+    // Two letters, a region or a kind of Chinese.
+    expect(parseAudioLanguages('en/en-US/ja/pt-BR/pt_PT/no/nb/cmn/yue/zh-Hant')).toEqual(['eng', 'jpn', 'por', 'nor', 'chi']);
+    // One without a name here is still a language.
+    expect(parseAudioLanguages('ml/mal')).toEqual(['ml', 'mal']);
+    expect(parseAudioLanguages("mul/mis/und/'默认'")).toEqual([]);
+    for (const none of ['mul', 'mis', 'und', '', 'eng/', "'默认'"]) expect([none, hasUnlabelledTrack(none)]).toEqual([none, none !== '']);
+    for (const label of ['en', 'en-US', 'cmn', 'ml']) expect([label, hasUnlabelledTrack(label)]).toEqual([label, false]);
   });
 
   it('Case A: English is in the Portuguese-first file', () => {

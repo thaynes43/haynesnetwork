@@ -2505,8 +2505,9 @@ The list is D-09's: Sonarr's own decisions with the current file ignored (P1 dec
 - named for another episode, or ambiguous (Title Evidence). For wrong content the name must agree, not just be silent;
 - in another language only ("The language of a new copy" below).
 
-The rest are ordered by: Dolby Vision only last; a name that says it is an upscale after every genuine copy ("The language of a new copy" below); a name that
-clearly has the language before one that does not say; a name that confirms the episode before one that is silent; another release group before one
+The rest are ordered by: Dolby Vision only last; before it one that Sonarr lists only in the show's own language when that is not enough, and before that an
+upscale (both under "The language of a new copy" below); a name that confirms the episode before one that is silent; one that clearly has the language before one
+that does not say; another release group before one
 without a group in its name (that one is not known, and not another), and that before the current file's own group; then Sonarr's own order. So first a
 confirmed name of another group, then a confirmed name of the same group, then the silent names. The group counts since 2026-12-30: the file of
 Daniel Tiger's Neighborhood S01E01-02 has exactly the right name and holds another show, so its group may have posted that wrongly again. It does not count
@@ -2699,8 +2700,11 @@ S01E01 was then a Swedish dub, which Sonarr itself lists as Swedish. No run had 
 1. The current file is this episode (nothing says it holds something else) and has English: **English**.
 2. It is this episode and has the show's own language, but no English: **English or the show's own language**.
 3. It holds something else, or has neither, or has no labels: **English** when more than half of the show's other files with labels have it, else **English or the
-   show's own language**.
+   show's own language**. Files that match another show of the same name ("Another show of the same name" above) do not count: they are that show's sound.
 4. Nothing is asked when Sonarr does not know the show's own language, unless 1 or 3 say English.
+
+**What rule 1 costs.** A dubbed file with a real fault, such as a picture in Dolby Vision only, keeps it when only the original is posted. The run ends for a person, after up to three
+downloads. The other way round would take the English away from people who watch it.
 
 For an English show all of this is "English". Sonarr has 51 other shows with files (4,022 files, read 2026-12-31). In 25 of them more than half have English (One Piece 834 of
 1,136, Boruto all, and ten that Sonarr lists as German, Dutch, French, Spanish, Swedish or Arabic while all their files are English), so another dub or the original alone does not replace a wrong
@@ -2712,27 +2716,31 @@ writes the show's own language, and for `DUAL` it does too. One Piece's `DUAL` r
 
 | The release | What the choice does |
 |---|---|
-| Sonarr lists a language the file needs | First |
+| Sonarr lists a language the file needs | First, among names that confirm the episode equally well |
 | `MULTI` or `DUAL` in the name (not `MULTI-SUBS`), or Sonarr lists no language | Kept, after those |
-| Sonarr lists the show's own language, and English is needed | Kept, last: the name may only say nothing |
+| Sonarr lists the show's own language, and English is needed | Kept, last, after upscales too: the name may only say nothing, but three such copies would use up the downloads of a press |
 | Sonarr lists only other languages | Dropped |
+
+The name of the episode comes before the language: the check of the copy turns a wrong language away, and it cannot see a wrong episode.
 
 On the 3,439 releases that Sonarr had listed for three English shows (Franklin, Harry Potter and Daniel Tiger's Neighborhood, 2026-12-30) this drops 118. Each of them says German, French, Polish, Spanish or
 Dutch in its name. `GERMAN.DL` stays, because Sonarr lists it as "German, Original".
 
 **The Copy Check decides.** It reads the languages of the tracks in the file itself, so it is the one place that catches a wrong name. A copy with labels on every track and
 none that is needed is turned away and removed, the old file stays, and the next release is tried. When no release is left, or three copies were turned away, the run
-ends `not_fixed`. The ticket says that at least one copy was left out because of its language, and the report which ones. A name with `ENGLISH` right after the episode's number is
+ends `not_fixed`. The ticket says that at least one copy was no use because of its language, and the report which ones. A label may have two letters or a region
+(`en`, `en-US`), and `cmn` and `yue` are Chinese. `und`, `mul` and `mis` are no label. A name with `ENGLISH` right after the episode's number is
 still dropped before all this, because Title Evidence reads it as an episode title that it does not know.
 
 **The files of the runs before this** were read the same day: all 42 episodes that were repaired have the right sound. 38 have a label for English. The four of Franklin have no label at all; Sonarr
 lists their releases as English.
 
-**Going back to an older image.** Nothing has to stop for it. An older image reads the languages that are saved on a run and checks the copy by them; it only saves none itself.
-A copy that is already on its way when this image starts is checked with what was saved then, so at most that one copy has no language check.
+**Going back to an older image.** Nothing has to stop for it. A copy that is already on its way is checked by the languages that this image saved on the run. When an older image
+chooses the next release, it makes its own plan and saves that: it asks for a language only where the sound is missing, so the choice and the check of that copy are as they were before. (With the
+cause "another show of the same name" it keeps what was saved, so only its choice is.) The other way round, a copy that is already on its way when this image starts is checked with what was saved then, so at most that one copy has no language check.
 
-**An upscale is not better.** `1080p … UPSCALED … edge2020` is HDTV-1080p to Sonarr, so under "Any" it came before the genuine 480p copies. A name with `UPSCALE`, `UPSCALED`
-or `UPSCALING` now comes after every genuine copy, and is taken when nothing else is left. Leaving it out altogether would end some repairs without a copy.
+**An upscale is not better.** `1080p … UPSCALED … edge2020` is HDTV-1080p to Sonarr, so under "Any" it came before the genuine 480p copies. A name with `UPSCALE`, `UPSCALED`,
+`Up-Scaled`, `UPSCALING`, `UPSCL` or `AI.Enhanced` now comes after every genuine copy that may have the language. Leaving it out altogether would end some repairs without a copy.
 
 **Left as it was.** An upscale that does not say so. A track with a wrong label: 2 of about 2,455 files of a sample of 74 English shows have only another language on their label. Which track plays first
 in a new copy: a file with Japanese first and English second passes, and the show's Audio Preference in Plex decides.

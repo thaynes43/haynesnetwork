@@ -18,7 +18,7 @@ const WHAT_WAS_WRONG: Readonly<Record<string, string>> = {
 const WRONG_SHOW = 'Nearly all episodes of this show are another show, not only this one.';
 const PUT_SHOW_RIGHT = 'Another copy of one episode would not help. An admin has to put the whole show right.';
 /** Whoever looks for a copy should know that the first ones to turn up may be no use. */
-const OTHER_LANGUAGE = 'Fix left out at least one other copy because it is in a language that people here could not follow.';
+const OTHER_LANGUAGE = 'At least one other copy was no use, because it does not have the language this episode needs.';
 /** Another copy was as far too long as the file, so nobody should take a shorter one before the file was looked at. */
 const MAY_BE_FINE =
   'It is far longer than usual for this show, and so was another copy that Fix tried. So it may be fine and only long. Someone should play it first. If it is the right episode, leave it as it is. Only if it is not, look for a better copy. While this ticket is open, Fix is not offered on this episode.';

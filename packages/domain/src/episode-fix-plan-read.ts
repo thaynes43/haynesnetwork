@@ -414,16 +414,18 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
   };
   const whole = { title: series.title, alternateTitles: (series.alternateTitles ?? []).map((a) => a.title), year: series.year || null, episodes, files };
   let namesake: NamesakeMatch | null = null;
+  let namesakeFiles: ReadonlySet<number> = new Set();
   let diagnosis = diagnoseEpisode({ ...facts, wrongShow: wholeShowIsAnother(whole, new Map()) });
   // The Namesake costs two reads. A run that waits looks again every pass, and what it waits for does not depend on them. Specials have any
   // length, so nothing is compared there.
   if (file && slot[0]!.seasonNumber !== 0 && !DECIDED_BEFORE_THE_FILE.has(diagnosis.cause)) {
     const matches = namesakeMatches(episodes, files, await readNamesakes(db, sonarr, { seriesId, title: series.title }));
     namesake = matches.get(file.id) ?? null;
-    if (matches.size > 0) diagnosis = diagnoseEpisode({ ...facts, wrongShow: wholeShowIsAnother(whole, matches), namesake });
+    namesakeFiles = new Set(matches.keys());
+    if (matches.size > 0) diagnosis = diagnoseEpisode({ ...facts, wrongShow: wholeShowIsAnother(whole, matches), namesake, namesakeFiles });
   }
   if (input.isAnotherShow && file && diagnosis.remedy !== 'staff' && diagnosis.remedy !== 'wait') {
-    diagnosis = { ...diagnosis, cause: 'another_show_of_the_same_name', remedy: 'replace', wrongContent: true, needsLanguages: languagesNeeded({ current: file, wrongContent: true, files, originalLanguage: facts.originalLanguage }) };
+    diagnosis = { ...diagnosis, cause: 'another_show_of_the_same_name', remedy: 'replace', wrongContent: true, needsLanguages: languagesNeeded({ current: file, wrongContent: true, files, originalLanguage: facts.originalLanguage, namesakeFiles }) };
   }
 
   const lengths = lengthOfShow(slot, episodes, files.filter((f) => f.id !== file?.id));

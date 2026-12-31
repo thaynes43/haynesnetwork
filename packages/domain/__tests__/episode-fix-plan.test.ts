@@ -323,6 +323,12 @@ describe('the languages a new copy needs', () => {
       expect([current, need(current, [], { wrongContent })]).toEqual([current, ENG_JPN]);
     }
   });
+  it('does not count the files of another show of the same name', () => {
+    const files = [...Array.from({ length: 7 }, (_, i) => file(1 + i, { audioLanguages: 'eng' })), ...Array.from({ length: 5 }, (_, i) => file(8 + i, { audioLanguages: 'jpn' }))];
+    const input = { current: files[0]!, wrongContent: true, files, originalLanguage: 'jpn' };
+    expect(languagesNeeded(input)).toEqual(['eng']);
+    expect(languagesNeeded({ ...input, namesakeFiles: new Set([1, 2, 3, 4, 5, 6, 7]) })).toEqual(ENG_JPN);
+  });
   it('is English for an English show, and asks nothing where nothing is known', () => {
     expect(need('swe', ['swe', 'swe'], { originalLanguage: 'eng' })).toEqual(['eng']);
     expect(need('swe', ['swe', 'swe'], { originalLanguage: null })).toEqual([]);
@@ -432,8 +438,8 @@ describe('choosing the release', () => {
       const plain = inLanguage('Ghosts.S06E03.1080p.WEB-DL-F', 'English');
       const subs = inLanguage('Ghosts.S06E03.Charlie.Comes.Home.SWEDiSH.MULTi-SUBS.1080p.WEB-DL-G', 'Swedish');
       const c = choose([swedish, multi, unknown, none, both, plain, subs], { needsLanguages: ['eng'] });
-      // Before the name: a copy that fails the check costs a download.
-      expect(c.ranked.map((r) => r.group)).toEqual(['E', 'F', 'B', 'C', 'D']);
+      // After the name: a copy in another language is turned away, and one of another episode may not be.
+      expect(c.ranked.map((r) => r.group)).toEqual(['E', 'B', 'C', 'D', 'F']);
       expect(why(c)).toEqual({ [swedish.title]: 'another_language', [subs.title]: 'another_language' });
       expect(choose([swedish], { needsLanguages: [] }).ranked).toHaveLength(1);
     });
@@ -447,14 +453,20 @@ describe('choosing the release', () => {
       expect(order([plain, dual, swedish, dub], { ...show, needsLanguages: ['eng'] })).toEqual(['DUB', 'DUAL', 'SILENT']);
       // The show's own language will do as well: Sonarr's order stays.
       expect(order([plain, original, dual, swedish, dub], { ...show, needsLanguages: ['eng', 'jpn'] })).toEqual(['SILENT', 'ORIGINAL', 'DUAL', 'DUB']);
+      // That last one comes after an upscale and after a silent name too: three of them would use up the downloads.
+      const upscale = inLanguage('Ghosts.S06E03.1080p.UPSCALED.WEB-DL-UP', 'English');
+      const named = inLanguage('Ghosts.S06E03.Charlie.Comes.Home.1080p.WEB-DL-NAMED', 'Japanese');
+      expect(order([named, upscale, dub], { ...show, needsLanguages: ['eng'] })).toEqual(['DUB', 'UP', 'NAMED']);
+      // Before the group.
+      expect(order([inLanguage('Ghosts.S06E03.DUAL.1080p.WEB-DL-DUAL', 'Japanese'), inLanguage('Ghosts.S06E03.720p.WEB-DL-OLD', 'English')], { ...show, needsLanguages: ['eng'], current: { ...NO_IDENTITY, releaseGroup: 'OLD', qualityName: 'SDTV' } })).toEqual(['OLD', 'DUAL']);
       // The show's own language has no code here, so the name may only say nothing.
       expect(order([inLanguage('Ghosts.S06E03.1080p.WEB-DL-X', 'Malayalam'), swedish, dub], { originalLanguage: null, needsLanguages: ['eng'] })).toEqual(['DUB', 'X']);
     });
   });
 
   it('takes an upscale only after every genuine copy', () => {
-    const titles = ['Ghosts.S06E03.Charlie.Comes.Home.1080p.UPSCALED.DVDRip-A', 'Ghosts.S06E03.Charlie.Comes.Home.1080p.AI-Upscale-B', 'Ghosts.S06E03.1080p.AIUpscaled.x265-C', 'Ghosts.S06E03.480p.WEB-DL-D', 'Ghosts.S06E03.Charlie.Comes.Home.480p.WEB-DL-E'];
-    expect(choose(titles.map((t) => release(t))).ranked.map((r) => r.group)).toEqual(['E', 'D', 'A', 'B', 'C']);
+    const titles = ['Ghosts.S06E03.Charlie.Comes.Home.1080p.UPSCALED.DVDRip-A', 'Ghosts.S06E03.Charlie.Comes.Home.1080p.AI-Upscale-B', 'Ghosts.S06E03.1080p.AIUpscaled.x265-C', 'Ghosts.S06E03.1080p.Up-Scaled.x265-F', 'Ghosts.S06E03.1080p.UPSCL.x265-G', 'Ghosts.S06E03.1080p.AI.Enhanced.x265-H', 'Ghosts.S06E03.480p.WEB-DL-D', 'Ghosts.S06E03.Charlie.Comes.Home.480p.WEB-DL-E'];
+    expect(choose(titles.map((t) => release(t))).ranked.map((r) => r.group)).toEqual(['E', 'D', 'A', 'B', 'C', 'F', 'G', 'H']);
   });
 
   it('uses a release Sonarr turned down only because a file is there, and never an override for an episode with one', () => {
