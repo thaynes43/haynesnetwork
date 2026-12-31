@@ -441,7 +441,7 @@ checks:
     not_before: 2026-10-08T08:00:00Z
     due: 2026-10-08T18:00:00Z
     owner: haynesnetwork coordinator (books)
-    status: pending
+    status: passed
     check: |
       gb_quota_day_closed for quota-day 2026-10-07 shows pairing_calls well under 700 (here: at most 650; the last
       two days read 697 of 700); the late format-pairing run (~23:32Z) shows skippedBudget 0; llRerequestDeferred falls
@@ -474,6 +474,9 @@ checks:
         at: 2026-10-07T23:45:00Z
         query: max(max_over_time({namespace="frontend", container="main", pod=~"haynesnetwork-sync-format-pairing-.*"} |= "sync finished" | json | __error__="" | unwrap formatPairing_llRerequestDeferred [15m]))
         expect: {max: 450}
+    evidence:
+      - "2026-12-31 21:17Z PASSED, read from Loki. gb_quota_day_closed for 2026-10-07: pairing_calls 626 of 700 (asked: at most 650). Late pairing run 2026-10-07 23:32:51Z: skippedBudget 0. llRerequestDeferred 234 (asked: below 450)."
+      - "The runner has reported a fail since its first pass on 2026-10-08 because its query ends at 08:00Z; the line was written at 2026-10-08 10:32:34Z, at the first Google Books call of the new day. A false failure, not a defect."
     links:
       handoff: 2026-10-06 v0.107.10 + v0.107.11 block
       issues: [haynesnetwork#740, haynesnetwork#674]
@@ -485,7 +488,7 @@ checks:
     after: its force-search cooldown ends (log ll_push_skipped_wrong_volume)
     due: 2026-10-10T00:00:00Z
     owner: haynesnetwork coordinator (books)
-    status: pending
+    status: passed
     check: |
       select unroutable_reason from book_requests where id::text like '1cea3e86%' reads wrong_volume (Google Books
       resolved it to "Small Scars"). The three Bridgerton "2nd Epilogue" wants change only if their collections are
@@ -497,6 +500,8 @@ checks:
         query: select unroutable_reason from book_requests where id::text like '1cea3e86%'
         expect: {eq: wrong_volume}
         mismatch: wait
+    evidence:
+      - "2026-12-31 21:17Z PASSED. Parked by the collection force-search at 2026-10-10 12:27:40Z (Loki ll_push_skipped_wrong_volume: want Steel Scars, resolved to Small Scars); the runner has read wrong_volume from the database since 2026-10-10 12:50Z."
     links:
       handoff: 2026-10-06 v0.107.10 + v0.107.11 block
       issues: [haynesnetwork#739]
