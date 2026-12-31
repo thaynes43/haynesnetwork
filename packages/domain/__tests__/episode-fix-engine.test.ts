@@ -893,9 +893,9 @@ describe('the general failure table', () => {
   });
 
   const SEASON = ['Alpha Rising', 'Bravo Falls', 'Search Committee', 'Delta Waters', 'Echo Chamber', 'Foxtrot Dance', 'Golf Trip', 'Hotel Lobby'];
-  /** Six files of 20 to 22 minutes, S01E03's of `runTime`, in a show that has 22 minutes in Sonarr. */
-  const long = (runTime: string) => {
-    s = new StubSonarr({ 1: SEASON.map((title, i) => ({ n: i + 1, title, ...(i < 6 ? { content: content(i === 2 ? 'OLD' : `F${i + 1}`, 1_000_000 + i * 100_000, i === 2 ? runTime : `2${i % 3}:01`) } : {}) })) });
+  /** Six files of 20 to 22 minutes, S01E03's of `runTime`, in a show that has 22 minutes in Sonarr. `others`: other lengths, by number. */
+  const long = (runTime: string, others: Record<number, string> = {}, files = 6) => {
+    s = new StubSonarr({ 1: [...SEASON, ...(files > 6 ? ['India Ink', 'Juliet Moon'] : [])].map((title, i) => ({ n: i + 1, title, ...(i < files ? { content: content(i === 2 ? 'OLD' : `F${i + 1}`, 1_000_000 + i * 100_000, i === 2 ? runTime : (others[i + 1] ?? `2${i % 3}:01`)) } : {}) })) });
     s.now = () => new Date(clock);
     s.minutes = 22;
   };
@@ -925,8 +925,8 @@ describe('the general failure table', () => {
     const NAMESAKE = { arrItemId: 78, tvdbId: 2, title: 'Some Show (2024)', sortTitle: 'some show 2024', year: 2024, monitored: true, qualityProfileId: 1, qualityProfileName: 'Any', rootFolder: '/tv', onDiskFileCount: 3 };
     beforeEach(async () => {
       await upsertMediaItemsBatch({ db: t.db, arrKind: 'sonarr', items: [NAMESAKE] });
-      // 1.8 times this show's length: not far too long by itself.
-      long('39:36');
+      // 1.8 times this show's length: not far too long by itself. S01E01 is the other show too.
+      long('39:36', { 1: '40:10' });
       s.namesake = { id: 78, files: [[1, 1, '40:10'], [1, 2, '38:47'], [1, 3, '39:36']] };
     });
     afterEach(async () => {
@@ -950,6 +950,56 @@ describe('the general failure table', () => {
       stillThere();
     });
 
+    it('is that show again where most files of the show are: four of seven', async () => {
+      long('39:36', { 1: '40:10', 2: '38:47', 4: '39:01' }, 7);
+      s.namesake = { id: 78, files: [[1, 1, '40:10'], [1, 2, '38:47'], [1, 3, '39:36'], [1, 4, '39:01']] };
+      s.releases = [named(1, '39:50')];
+      const { run, attempts } = await toEnd(await press());
+      expect(attempts.map((a) => (a.checks as { failed: Array<{ check: string }> }).failed.map((f) => f.check))).toEqual([['length']]);
+      expect(run).toMatchObject({ state: 'not_fixed', diagnosis: { cause: 'another_show_of_the_same_name' }, ending: { longAfterAll: true } });
+      expect([E, 107, 108, 109, 110].map((id) => s.holds(id))).toEqual(['OLD', 'F7', null, null, null]);
+    });
+
+    it('is not taken from one file: it is this show\'s own long episode as well as the other\'s', async () => {
+      long('39:36');
+      s.releases = [named(1, '39:50')];
+      expect((await toEnd(await press())).run).toMatchObject({ state: 'completed', diagnosis: { cause: 'nothing_found', couldNotTell: expect.arrayContaining([expect.stringContaining('Play it.')]) as string[] } });
+    });
+
+    it('is checked for in the copy of a run that began without this cause, and the run keeps what it had noted', async () => {
+      s.releases = [named(1, '39:50'), named(2, '21:30')];
+      const runId = await press({ requesterId: viewer });
+      await before(runId, 'choosing');
+      const noted = { oldGrabId: 4711, searchAgainAt: '2026-12-29T10:00:00.000Z' };
+      await t.db.update(episodeFixRuns).set({ diagnosis: { ...(await read(runId)).run.diagnosis, ...noted, cause: 'nothing_found', wrongContent: false } }).where(eq(episodeFixRuns.id, runId));
+      const { run, attempts } = await toEnd(runId);
+      expect(attempts.map((a) => (a.checks as { failed: Array<{ check: string }> }).failed.map((f) => f.check))).toEqual([['length']]);
+      expect(run).toMatchObject({ state: 'not_fixed', diagnosis: { ...noted, cause: 'another_show_of_the_same_name', wrongContent: true }, ending: { longAfterAll: true } });
+      stillThere();
+    });
+
+    it('stays known for the file when the other files that showed it are repaired meanwhile', async () => {
+      s.releases = [named(1, '39:50')];
+      const runId = await press();
+      await before(runId, 'choosing');
+      s.namesake = { id: 78, files: [[1, 2, '38:47'], [1, 3, '39:36'], [1, 4, '39:01']] };
+      const { run, attempts } = await toEnd(runId);
+      expect(attempts.map((a) => (a.checks as { failed: Array<{ check: string }> }).failed.map((f) => f.check))).toEqual([['length']]);
+      expect(run).toMatchObject({ state: 'not_fixed', diagnosis: { cause: 'another_show_of_the_same_name' } });
+      stillThere();
+    });
+
+    it('gives way when the whole show turns out to be filed wrong before the next copy is chosen', async () => {
+      s.releases = [named(1, '21:30')];
+      const runId = await press();
+      await before(runId, 'choosing');
+      expect((await read(runId)).run.diagnosis.cause).toBe('another_show_of_the_same_name');
+      for (const e of s.episodes.filter((x) => x.episodeFileId !== 0 && x.id !== E)) s.put([e.id], s.records.find((r) => r.id === e.episodeFileId)!.what, `/tv/Some Show/Season 01/Other Show (1999) - S01E0${e.episodeNumber} - Unrelated Words.mkv`);
+      const { run, attempts } = await toEnd(runId);
+      expect(attempts).toEqual([]);
+      expect(run).toMatchObject({ state: 'not_fixed', diagnosis: { cause: 'show_filed_wrong' } });
+    });
+
     it('is not known when Sonarr no longer has the other show, and that stops nothing', async () => {
       s.namesake!.gone = true;
       s.releases = [named(2, '21:30')];
@@ -957,11 +1007,22 @@ describe('the general failure table', () => {
     });
   });
 
-  it('downloads nothing for a show whose files are nearly all another show', async () => {
+  it.each(['at once', 'while the next copy is chosen'])('downloads nothing for a show whose files are nearly all another show, seen %s', async (when) => {
     long('21:01');
-    for (const e of s.episodes.filter((x) => x.episodeFileId !== 0)) s.put([e.id], s.records.find((r) => r.id === e.episodeFileId)!.what, `/tv/Some Show/Season 01/Other Show (1999) - S01E0${e.episodeNumber} - Unrelated Words.mkv`);
     s.releases = [named(1, '21:30')];
-    const { run, attempts } = await toEnd(await press({ requesterId: viewer }));
+    // The file of the run itself keeps its name in the second case, or the run would end for that.
+    const later = when !== 'at once';
+    const misfiled = () => {
+      for (const e of s.episodes.filter((x) => x.episodeFileId !== 0 && (!later || x.id !== E))) s.put([e.id], s.records.find((r) => r.id === e.episodeFileId)!.what, `/tv/Some Show/Season 01/Other Show (1999) - S01E0${e.episodeNumber} - Unrelated Words.mkv`);
+    };
+    if (!later) misfiled();
+    const runId = await press({ requesterId: viewer });
+    if (later) {
+      await before(runId, 'choosing');
+      expect((await read(runId)).run.diagnosis.cause).toBe('nothing_found');
+      misfiled();
+    }
+    const { run, attempts } = await toEnd(runId);
     expect(attempts).toEqual([]);
     expect(run).toMatchObject({ state: 'not_fixed', diagnosis: { cause: 'show_filed_wrong' }, outcomeReason: expect.stringContaining('put the whole show right') as string, report: expect.stringContaining('Other Show (1999)') as string });
     expect(s.sent).toEqual([]);

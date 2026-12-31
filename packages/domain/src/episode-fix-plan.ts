@@ -207,15 +207,12 @@ export function minutesForSize(on: readonly FixPlanEpisode[], episodes: readonly
   return Math.max(show.expected ?? 0, show.middle * on.length) / 60;
 }
 
-/**
- * How many times too long a file is, by the kinder of the two measures; null when it is not far too long, or that cannot be told.
- * `limit`: from there on, wherever in its season the episode is.
- */
-export function timesTooLong(runtimeSeconds: number | null, on: readonly FixPlanEpisode[], episodes: readonly FixPlanEpisode[], show: LengthOfShow, limit?: number): number | null {
+/** How many times too long a file is, by the kinder of the two measures; null when it is not far too long, or that cannot be told. */
+export function timesTooLong(runtimeSeconds: number | null, on: readonly FixPlanEpisode[], episodes: readonly FixPlanEpisode[], show: LengthOfShow): number | null {
   const rule = lengthRule(on, episodes);
   if (runtimeSeconds === null || show.expected === null || show.middle === null || rule === 'none') return null;
   const times = Math.min(runtimeSeconds / show.expected, runtimeSeconds / (show.middle * on.length));
-  return times > (limit ?? (rule === 'edge' ? LONG_RUNTIME_EDGE_RATIO : LONG_RUNTIME_RATIO)) ? times : null;
+  return times > (rule === 'edge' ? LONG_RUNTIME_EDGE_RATIO : LONG_RUNTIME_RATIO) ? times : null;
 }
 
 /**
@@ -696,7 +693,7 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
     evidence.push({
       source: 'namesake',
       finding: `${n.episodes} of ${n.show} has ${n.apart <= RUNTIME_NEAR_SECONDS ? 'the same length, to the second' : `nearly the same length (${n.seconds} seconds), and other files here have that show's to the second`}`,
-      proves: n.sure ? 'it is very likely that show: it is far too long for this one' : 'one of the two shows very likely has the wrong file; not which one',
+      proves: n.sure ? 'it is very likely that show: it is far too long for this one, and other files here are that show too' : 'one of the two shows very likely has the wrong file; not which one',
     });
     if (n.sure) return done('another_show_of_the_same_name', 'replace', { wrongContent: true });
   }

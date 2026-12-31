@@ -2,11 +2,16 @@
 // and do the show's own files say that they were put in the library as another show? Both are read from numbers and names; nothing here sees
 // a picture. The numbers below were measured on the whole library of 2026-12-30 (66,754 files).
 import { episodeCodeOf, median, NAMESAKE_LONG_RATIO, RUNTIME_NEAR_SECONDS, RUNTIME_VOID_NEIGHBOURS, SHORT_RUNTIME_MIN_FILES, type FixPlanEpisode, type FixPlanFile } from './episode-fix-plan';
-import { normalizeTokens, parseReleaseName, titleSimilarity } from './title-evidence';
+import { normalizeTokens, titleSimilarity } from './title-evidence';
 
-/** Another posting of the same episode can be a little longer. That counts only for a file that is too long, where others of the show match to the second. */
+/** Another posting of the same episode can be a little longer. */
 export const NAMESAKE_CLOSE_SHARE = 0.025;
-export const NAMESAKE_OTHER_MATCHES = 2;
+/**
+ * One file that both shows have can as well be this show's own long pilot, which the other entry has by mistake. So nothing is named before this
+ * many files match to the second, and before they are this share of the files that could: two of eight double stories do so by chance.
+ */
+export const NAMESAKE_MIN_MATCHES = 2;
+export const NAMESAKE_MIN_SHARE = 1 / 3;
 /** From this share of the files on, it is the whole show and not an episode. */
 export const WHOLE_SHOW_SHARE = 0.8;
 export const WHOLE_SHOW_MIN_FILES = 3;
@@ -14,6 +19,10 @@ export const WHOLE_SHOW_MIN_FILES = 3;
 const OTHER_YEAR = 2;
 /** Below this, two episode titles have nothing to do with each other. */
 const OTHER_TITLE = 0.34;
+/** Sonarr's own library name: `Bluey (2018) - S01E01 - Magic Xylophone [WEBDL-2160p]...`. The year is only ever read from the brackets. */
+const LIBRARY_NAME = /^(.+?) \((\d{4})\) - S\d+(?:-?E\d+)+ - (.+?)(?: \[.*|\.\w+)?$/i;
+/** `TBA`, `Episode 3`, `Aflevering 1`, `Season 1 Episode 2`: a number in place of a title. */
+const NO_TITLE = /^(?:tb[acd]|(?:season \d+ )?\p{L}+ \d+)$/u;
 
 type Measured = Pick<FixPlanFile, 'id' | 'runtimeSeconds'>;
 
@@ -33,10 +42,13 @@ export interface NamesakeMatch {
   /** The length of the Namesake's file, and how far this one is from it. */
   seconds: number;
   apart: number;
-  /** It is also far longer than this show's own files and than Sonarr's minutes. Without that nothing says which of the two shows it belongs to. */
+  /**
+   * It is also far longer than this show's own files and than Sonarr's minutes, it has the other show's usual length, and enough other files are so.
+   * Without that nothing says which of the two shows it belongs to.
+   */
   sure: boolean;
-  /** Sonarr's minutes for this show are far from it, whatever the other files have. */
-  offMinutes: boolean;
+  /** Sonarr's minutes fit the other show and are far off for this one, whatever the other files have. */
+  minutesFitOnlyThere: boolean;
 }
 
 const SKIPPED = new Set(['a', 'an', 'the', 'and', 'or', 'of']);
@@ -60,8 +72,14 @@ function byNumbers(episodes: readonly FixPlanEpisode[], files: readonly Measured
   });
 }
 
-const near = (list: ReadonlyArray<{ id: number; seconds: number }>, but: number, seconds: number) =>
-  list.filter((x) => x.id !== but && Math.abs(x.seconds - seconds) <= RUNTIME_NEAR_SECONDS).length;
+type Numbered = ReturnType<typeof byNumbers>[number];
+
+const near = (list: readonly Numbered[], but: number, seconds: number) => list.filter((x) => x.id !== but && Math.abs(x.seconds - seconds) <= RUNTIME_NEAR_SECONDS).length;
+/** How many times Sonarr's minutes a file has; null when it has none for one of its episodes. */
+const timesOfSonarr = ({ on, seconds }: Numbered) => (on.every((e) => e.runtimeMinutes) ? seconds / on.reduce((n, e) => n + e.runtimeMinutes! * 60, 0) : null);
+/** The middle length of the files for each episode in them; null with too few. */
+const middleOf = (files: readonly Numbered[]) => (files.length < SHORT_RUNTIME_MIN_FILES ? null : median(files.map((f) => f.seconds / f.on.length)));
+const usual = (times: number) => Math.max(times, 1 / times) < NAMESAKE_LONG_RATIO;
 
 /**
  * The files of a show that are as long, to the second, as its Namesake's file of the same season and episode. That is how such a file gets here:
@@ -69,28 +87,36 @@ const near = (list: ReadonlyArray<{ id: number; seconds: number }>, but: number,
  */
 export function namesakeMatches(episodes: readonly FixPlanEpisode[], files: readonly Measured[], namesakes: readonly Namesake[]): Map<number, NamesakeMatch> {
   const own = byNumbers(episodes, files);
-  const found = namesakes.flatMap((show) => {
+  const pairs = namesakes.flatMap((show) => {
     const theirs = byNumbers(show.episodes, show.files);
+    const middle = middleOf(theirs);
     return own.flatMap((f) => {
       const same = theirs.find((t) => t.numbers === f.numbers);
       if (!same) return [];
-      const apart = Math.abs(same.seconds - f.seconds);
       const telling = near(theirs, same.id, f.seconds) < RUNTIME_VOID_NEIGHBOURS && near(own, f.id, f.seconds) < RUNTIME_VOID_NEIGHBOURS;
-      return apart <= RUNTIME_NEAR_SECONDS ? (telling ? [{ f, same, show, apart }] : []) : apart <= same.seconds * NAMESAKE_CLOSE_SHARE ? [{ f, same, show, apart }] : [];
+      const there = timesOfSonarr(same) ?? (middle === null ? null : same.seconds / (middle * same.on.length));
+      return [{ f, same, show, telling, apart: Math.abs(same.seconds - f.seconds), fitsThere: there !== null && usual(there) }];
     });
   });
-  const exact = found.filter((x) => x.apart <= RUNTIME_NEAR_SECONDS);
+  const exact = pairs.filter((x) => x.telling && x.apart <= RUNTIME_NEAR_SECONDS);
   // The show's own length, from the files that are not in question.
   const suspects = new Set(exact.map((x) => x.f.id));
-  const rest = own.filter((f) => !suspects.has(f.id)).map((f) => f.seconds / f.on.length);
-  const middle = rest.length < SHORT_RUNTIME_MIN_FILES ? null : median(rest);
-  const times = ({ on, seconds }: (typeof own)[number]) => (on.every((e) => e.runtimeMinutes) ? seconds / on.reduce((n, e) => n + e.runtimeMinutes! * 60, 0) : 1);
-  const tooLong = (f: (typeof own)[number]) => middle !== null && times(f) >= NAMESAKE_LONG_RATIO && f.seconds >= NAMESAKE_LONG_RATIO * middle * f.on.length;
-  const close = found.filter((x) => x.apart > RUNTIME_NEAR_SECONDS && tooLong(x.f) && exact.filter((e) => e.show === x.show && tooLong(e.f)).length >= NAMESAKE_OTHER_MATCHES);
+  const middle = middleOf(own.filter((f) => !suspects.has(f.id)));
+  const tooLong = (f: Numbered) => middle !== null && (timesOfSonarr(f) ?? 1) >= NAMESAKE_LONG_RATIO && f.seconds >= NAMESAKE_LONG_RATIO * middle * f.on.length;
   const out = new Map<number, NamesakeMatch>();
-  for (const x of [...exact, ...close]) {
-    if (out.has(x.f.id)) continue;
-    out.set(x.f.id, { show: nameOf(x.show), episodes: x.f.numbers, seconds: x.same.seconds, apart: x.apart, sure: tooLong(x.f), offMinutes: Math.max(times(x.f), 1 / times(x.f)) >= NAMESAKE_LONG_RATIO });
+  const add = ({ f, same, show, apart, fitsThere }: (typeof pairs)[number], sure: boolean) => {
+    if (out.get(f.id)?.sure || (out.has(f.id) && !sure)) return;
+    const here = timesOfSonarr(f);
+    out.set(f.id, { show: nameOf(show), episodes: f.numbers, seconds: same.seconds, apart, sure, minutesFitOnlyThere: fitsThere && here !== null && !usual(here) });
+  };
+  for (const show of namesakes) {
+    // Every file here that is too long and has a counterpart there. The ones that match to the second say what the rest are.
+    const long = pairs.filter((x) => x.show === show && tooLong(x.f));
+    const match = long.filter((x) => exact.includes(x) && x.fitsThere);
+    const enough = match.length >= NAMESAKE_MIN_MATCHES && match.length >= NAMESAKE_MIN_SHARE * long.length;
+    for (const x of exact) if (x.show === show) add(x, enough && match.includes(x));
+    // Some seconds away, it is the same episode in another posting only where most of them match.
+    if (enough && match.length * 2 > long.length) for (const x of long) if (x.fitsThere && x.apart > RUNTIME_NEAR_SECONDS && x.apart <= x.same.seconds * NAMESAKE_CLOSE_SHARE) add(x, true);
   }
   return out;
 }
@@ -104,40 +130,57 @@ export interface WrongShow {
   of: number;
 }
 
+/** Neither title is a part of the other: `Happy Valley` is not `Valley of the Boom`, but `Daredevil` may be `Marvel's Daredevil`. One in another script can be a translation. */
+function isAnotherTitle(a: string, b: string): boolean {
+  const [x, y] = [titleKey(a), titleKey(b)];
+  if (![x, y].every((t) => /[a-z]/.test(t))) return false;
+  const [p, q] = [new Set(x.split(' ')), new Set(y.split(' '))];
+  return ![...p].every((w) => q.has(w)) && ![...q].every((w) => p.has(w));
+}
+
+/**
+ * The other show that a library name says, `Bluey (2018)`, or null. Its year has to be another one, and not a part of this show's own title. Then the
+ * episode titles decide, where both sides have one. Where one has only `TBA` or `Episode 3`, the show's name does, if it is none of this show's titles.
+ */
+function otherShowInName(name: string, show: { title: string; alternateTitles?: readonly string[]; year: number }, titles: readonly (string | null)[]): string | null {
+  const [, said, year, title] = LIBRARY_NAME.exec(name) ?? [];
+  if (!said || !year || Math.abs(Number(year) - show.year) < OTHER_YEAR || normalizeTokens(show.title).includes(year)) return null;
+  const real = (t: string | null | undefined) => {
+    const words = normalizeTokens(t ?? '');
+    return words.length === 0 || NO_TITLE.test(words.join(' ')) ? [] : [words];
+  };
+  const [theirs] = real(title);
+  const ours = titles.flatMap(real);
+  const other =
+    theirs && ours.length > 0
+      ? [...ours, ours.flat()].every((t) => titleSimilarity(theirs, t) < OTHER_TITLE)
+      : [show.title, ...(show.alternateTitles ?? [])].every((t) => isAnotherTitle(said, t));
+  return other ? `${said} (${year})` : null;
+}
+
 /**
  * Nearly every file of this show belongs to another one. Then the entry in Sonarr is wrong, or everything in it, and one new episode would
- * only mix the two. By lengths only where Sonarr's minutes do not fit either: the right show has the same lengths as the wrong one. Sonarr's own
- * library names tell it: `Bluey (2018) - S01E01 - Magic Xylophone` under the Bluey of 1976, whose S01E01 is "The First Bloody Day". The
- * year alone is not enough, and neither is the title: shows are dated anew and renumbered.
+ * only mix the two. Sonarr's own library names tell it: `Bluey (2018) - S01E01 - Magic Xylophone` under the Bluey of 1976, whose S01E01 is "The
+ * First Bloody Day". The year alone is not enough, and neither is the title: shows are dated anew and renumbered. By lengths only where Sonarr's
+ * minutes fit the other show and not this one: the right show has the same lengths as the wrong one.
  */
 export function wholeShowIsAnother(
-  show: { year: number | null; episodes: readonly FixPlanEpisode[]; files: ReadonlyArray<Pick<FixPlanFile, 'id' | 'runtimeSeconds' | 'identity'>> },
+  show: { title: string; alternateTitles?: readonly string[]; year: number | null; episodes: readonly FixPlanEpisode[]; files: ReadonlyArray<Pick<FixPlanFile, 'id' | 'runtimeSeconds' | 'identity'>> },
   matches: ReadonlyMap<number, NamesakeMatch>,
 ): WrongShow | null {
-  const enough = (n: number, of: number) => n >= WHOLE_SHOW_MIN_FILES && n >= WHOLE_SHOW_SHARE * of;
+  const { year } = show;
   const regular = show.files.filter((f) => show.episodes.some((e) => e.episodeFileId === f.id && e.seasonNumber !== 0));
-
-  const said = new Map<string, number>();
-  let named = 0;
-  for (const f of regular) {
-    const name = f.identity.fileName ?? '';
-    const read = parseReleaseName(name);
-    if (!show.year || read.year === null || read.titleTokens.length === 0 || Math.abs(read.year - show.year) < OTHER_YEAR) continue;
-    const titles = show.episodes.filter((e) => e.episodeFileId === f.id).map((e) => normalizeTokens(e.title ?? ''));
-    if ([...titles, titles.flat()].every((t) => t.length > 0 && titleSimilarity(read.titleTokens, t) < OTHER_TITLE)) {
-      named += 1;
-      const other = /^(.+?) - S\d/i.exec(name)?.[1] ?? String(read.year);
-      said.set(other, (said.get(other) ?? 0) + 1);
-    }
-  }
-  const mostOf = (all: ReadonlyMap<string, number>) => [...all].sort((a, b) => b[1] - a[1])[0];
-  if (enough(named, regular.length)) return { by: 'names', other: mostOf(said)![0], files: named, of: regular.length };
-
-  const byShow = new Map<string, number>();
-  for (const f of regular) {
+  const most = (by: WrongShow['by'], others: ReadonlyArray<string | null | undefined>, together: boolean): WrongShow | null => {
+    const count = new Map<string, number>();
+    for (const o of others) if (o) count.set(o, (count.get(o) ?? 0) + 1);
+    const [first] = [...count].sort((a, b) => b[1] - a[1]);
+    const files = together ? [...count.values()].reduce((a, b) => a + b, 0) : (first?.[1] ?? 0);
+    return first && files >= WHOLE_SHOW_MIN_FILES && files >= WHOLE_SHOW_SHARE * regular.length ? { by, other: first[0], files, of: regular.length } : null;
+  };
+  const named = year ? regular.map((f) => otherShowInName(f.identity.fileName ?? '', { ...show, year }, show.episodes.filter((e) => e.episodeFileId === f.id).map((e) => e.title))) : [];
+  const lengths = regular.map((f) => {
     const m = matches.get(f.id);
-    if (m?.offMinutes) byShow.set(m.show, (byShow.get(m.show) ?? 0) + 1);
-  }
-  const most = mostOf(byShow);
-  return most && enough(most[1], regular.length) ? { by: 'lengths', other: most[0], files: most[1], of: regular.length } : null;
+    return m?.minutesFitOnlyThere ? m.show : null;
+  });
+  return most('names', named, true) ?? most('lengths', lengths, false);
 }

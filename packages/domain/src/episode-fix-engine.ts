@@ -23,6 +23,7 @@
 // Hard rule 4: every Sonarr write goes through `@hnet/arr/write`, and only from here. The one write to the download client,
 // the removal of the run's own job (decision 11), goes through `@hnet/downloads/write` in episode-fix-worker.ts.
 import { ArrHttpError, ArrTimeoutError, isKeepMark, keepMarkFor, sameFileQuality, type ManualImportQuality, type SonarrEpisodeFileRecord, type ArrQueueRecordBase, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrManualImportFile, type SonarrQueueRecord } from '@hnet/arr';
+import { isDeepStrictEqual } from 'node:util';
 import { DownloadsHttpError } from '@hnet/downloads';
 import { episodeFixRuns, mediaItems, type DbClient, type EpisodeFixAttemptRow, type EpisodeFixCall, type EpisodeFixFinalState, type EpisodeFixKeepMark, type EpisodeFixRunRow, type EpisodeFixState } from '@hnet/db';
 import { and, eq, gte, inArray } from 'drizzle-orm';
@@ -1217,6 +1218,12 @@ class Pass {
     const refusal = this.refusal(plan);
     if (refusal === 'wait') return wait(plan.diagnosis.evidence.at(-1)?.finding ?? 'something is already on its way');
     if (refusal && (await this.spareGetsFree(run, plan))) return wait(SPARE_GETS_FREE);
+    // This plan is what the release is chosen by, so the check of the copy and the ticket go by it too. An older image, or a file that came since,
+    // can have left another cause on the run. What the run itself has noted stays. So does the other show of the same name for this very file: it is
+    // known by files that another run may have repaired since, or that have left the other show.
+    const known = !refusal && run.diagnosis.cause === 'another_show_of_the_same_name';
+    const diagnosis = known ? run.diagnosis : { ...run.diagnosis, ...(JSON.parse(JSON.stringify(this.summary(plan))) as Record<string, unknown>) };
+    if (!isDeepStrictEqual(diagnosis, run.diagnosis)) await patchEpisodeFixRun({ ...this.own(), set: { diagnosis } });
     if (refusal) return this.decide('not_fixed', refusal);
     const best = plan.releases?.ranked[0];
     if (!best) {
@@ -1229,7 +1236,7 @@ class Pass {
       if (!refused) return this.decide('not_fixed', `No other release can be used (${found}).${everyCopy}`);
       const until = hourAfter(refused);
       if (searchAgainAt(run) === null && this.now() < until) {
-        await patchEpisodeFixRun({ ...this.own(), set: { diagnosis: { ...run.diagnosis, searchAgainAt: until.toISOString() } } });
+        await patchEpisodeFixRun({ ...this.own(), set: { diagnosis: { ...diagnosis, searchAgainAt: until.toISOString() } } });
         return wait(ONE_MORE_SEARCH(until.toISOString()));
       }
       return this.decide('not_fixed', `Sonarr or the indexer refused the last release that was asked for, and a search after that found no other one that can be used (${found}). A new Fix can ask again when the indexer works.${everyCopy}`);

@@ -41,10 +41,11 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
  * test fails when a release without the change came first.
  * The older janitor jobs and web pods run beside the new worker for a while, so say in the PR whether the switch has to be off for that.
  *
- * SABnzbd-Fast (OpenProject #1623): a grab says which of the two SABnzbds it named. An older image looks for every download in the first
- * one, finds none, and takes the mark off while the other one still has it.
+ * Another show of the same name (OpenProject #1629): an older image does not know this cause. It checks the new copy by the wider limit, so the
+ * other show can come in again. From v0.135.0 back there is more: a grab says which of the two SABnzbds it named (#1623), and such an image looks
+ * for every download in the first one, finds none, and takes the mark off while the other one still has it.
  */
-export const EPISODE_FIX_LAST_IMAGE_BEFORE = { release: 'v0.135.0', change: 'works for shows on SABnzbd-Fast' } as const;
+export const EPISODE_FIX_LAST_IMAGE_BEFORE = { release: 'v0.138.1', change: 'recognise another show of the same name' } as const;
 /**
  * The last release without the Fix button (DESIGN-055 D-16 step 3). It can take a run over, but it does not know that a viewer waits for one: it
  * writes technical text into the ticket, which the whole Helpdesk reads, and ends a run that waits for its turn as not fixed.

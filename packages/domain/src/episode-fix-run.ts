@@ -274,17 +274,6 @@ export async function listEpisodeFixRuns(input: { db?: DbClient; openOnly?: bool
     .limit(input.limit ?? 20);
 }
 
-/** The open runs that a viewer waits for, and not staff. */
-export async function openEpisodeFixRunsOfViewers(db?: DbClient): Promise<string[]> {
-  const rows = await resolveDb(db)
-    .select({ id: episodeFixRuns.id })
-    .from(episodeFixRuns)
-    .innerJoin(fixRequests, eq(fixRequests.id, episodeFixRuns.fixRequestId))
-    .where(and(isNull(episodeFixRuns.finishedAt), isNotNull(fixRequests.requesterId)))
-    .orderBy(asc(episodeFixRuns.createdAt));
-  return rows.map((r) => r.id);
-}
-
 /**
  * End a run that no worker has begun: no release, no mark, nobody holds it, so nothing of it can be anywhere. False: it is not one of those.
  * The row is locked from the look to the end, and a worker that wants it waits for that lock and then finds the run ended.

@@ -28,6 +28,7 @@ import {
   spareEpisodes,
   RUNTIME_VOID_NEIGHBOURS,
   TWIN_SIZE_BYTES,
+  type FixCause,
   type FixDiagnosis,
   type FixPlanEpisode,
   type FixPlanFile,
@@ -35,7 +36,7 @@ import {
   type SpareExclusion,
   type SpareRules,
 } from './episode-fix-plan';
-import { isNamesakeTitle, namesakeMatches, wholeShowIsAnother, type Namesake } from './episode-fix-namesake';
+import { isNamesakeTitle, namesakeMatches, wholeShowIsAnother, type Namesake, type NamesakeMatch } from './episode-fix-namesake';
 import { qualityBeforeMark } from './episode-fix-run';
 import { FixTargetRequiredError, LedgerItemTombstonedError, NotFoundError } from './errors';
 import { languageCodeFromArrName, parseAudioLanguages } from './fix-guards';
@@ -262,6 +263,9 @@ export function seerrRulesFor(
 
 const needsNewFile = (d: FixDiagnosis) => d.remedy === 'replace' || d.remedy === 'get_a_copy';
 
+/** What the show's names, the queue or a search have settled: the length of the file does not change it. */
+const DECIDED_BEFORE_THE_FILE: ReadonlySet<FixCause> = new Set<FixCause>(['show_filed_wrong', 'on_its_way', 'download_stopped', 'download_not_only_ours', 'stuck_download', 'search_running']);
+
 /** The shows with this one's title that have files, read from Sonarr. Seldom more than one, and mostly none. */
 async function readNamesakes(db: DbClient, sonarr: ArrClientBundle['read']['sonarr'], show: { seriesId: number; title: string }): Promise<Namesake[]> {
   const others = await db
@@ -392,22 +396,26 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
       queued.push({ episodeId: null, mayBeThis: false, downloadId: r.downloadId, title: r.title ?? null, state: queueRecordState(r) });
     }
   }
-  // Specials have any length, so nothing is compared there.
-  const namesakes = file && slot[0]!.seasonNumber !== 0 ? await readNamesakes(db, sonarr, { seriesId, title: series.title }) : [];
-  const matches = namesakeMatches(episodes, files, namesakes);
-  const namesake = file ? (matches.get(file.id) ?? null) : null;
-  const diagnosis = diagnoseEpisode({
+  const facts = {
     episodes,
     files,
-    wrongShow: wholeShowIsAnother({ year: series.year || null, episodes, files }, matches),
-    namesake,
     episodeId: input.episodeId,
     queue: queued,
     runningSearches,
     recentFixes: recent.map((r) => ({ reason: r.reason, status: r.status, at: r.createdAt.toISOString(), wholeSeason: r.scope === 'season' })),
     originalLanguage: languageCodeFromArrName(series.originalLanguage?.name),
     playbackErrors: errors?.n ?? 0,
-  });
+  };
+  const whole = { title: series.title, alternateTitles: (series.alternateTitles ?? []).map((a) => a.title), year: series.year || null, episodes, files };
+  let namesake: NamesakeMatch | null = null;
+  let diagnosis = diagnoseEpisode({ ...facts, wrongShow: wholeShowIsAnother(whole, new Map()) });
+  // The Namesake costs two reads. A run that waits looks again every pass, and what it waits for does not depend on them. Specials have any
+  // length, so nothing is compared there.
+  if (file && slot[0]!.seasonNumber !== 0 && !DECIDED_BEFORE_THE_FILE.has(diagnosis.cause)) {
+    const matches = namesakeMatches(episodes, files, await readNamesakes(db, sonarr, { seriesId, title: series.title }));
+    namesake = matches.get(file.id) ?? null;
+    if (matches.size > 0) diagnosis = diagnoseEpisode({ ...facts, wrongShow: wholeShowIsAnother(whole, matches), namesake });
+  }
 
   const lengths = lengthOfShow(slot, episodes, files.filter((f) => f.id !== file?.id));
   const couldNotTell: string[] = [];

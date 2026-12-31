@@ -655,12 +655,12 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
 
   it('reads the other show of the same name from Sonarr, and only when there is one with files', async () => {
     const at = (id: number, title: string, minutes: number, runTimes: string[]): StubShow => ({ id, title, minutes, episodes: [...runTimes.map((runTime, i) => ({ id: id * 100 + i, s: 1, e: i + 1, file: { id: id * 1000 + i, size: id * 1_000_000 + i * 50_000_000, runTime } })), { id: id * 100 + 50, s: 1, e: 50 }] });
-    const old = at(710, 'Twice Told', 25, ['24:01', '44:16', '24:09', '24:19', '30:30', '24:33']);
+    const old = at(710, 'Twice Told', 25, ['24:01', '44:16', '24:09', '45:03', '30:30', '24:33', '24:19']);
     const remake = at(711, 'Twice Told (2019)', 44, ['43:01', '44:16', '43:31', '45:03', '30:30']);
     const row = (x: StubShow, onDiskFileCount: number) => ({ arrItemId: x.id, tvdbId: x.id * 10, title: x.title, sortTitle: x.title.toLowerCase(), year: 2019, monitored: true, qualityProfileId: 1, qualityProfileName: 'Any', rootFolder: '/data/tv', onDiskFileCount });
     const save = (files: number) => upsertMediaItemsBatch({ db: t.db, arrKind: 'sonarr', items: [row(old, 6), row(remake, files)] });
-    const plan = async (episodeId: number, of = old) => {
-      const s = stubSonarr([old, remake]);
+    const plan = async (episodeId: number, of = old, queue: unknown[] = []) => {
+      const s = stubSonarr([old, remake], [], queue);
       const [item] = await t.db.select().from(mediaItems).where(eq(mediaItems.arrItemId, of.id));
       const read = await planEpisodeFix({ db: t.db, arr: s.arr, mediaItemId: item!.id, episodeId, now: NOW, clientAddresses: [SAB] });
       expect(s.onlyReads()).toBe(true);
@@ -674,6 +674,11 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
       // The other show's own file, and an episode without one.
       expect(await plan(71101, remake)).toMatchObject({ diagnosis: { cause: 'nothing_found' }, note: expect.stringContaining('Twice Told (2019)') as string });
       expect(await plan(71050)).toMatchObject({ diagnosis: { cause: 'missing' }, lists: 1 });
+      // A run that waits looks again every pass. What it waits for does not depend on the other show, so that is not read.
+      const coming = { id: 1, seriesId: 710, episodeId: 71001, seasonNumber: 1, downloadId: 'x', title: 'Twice.Told.S01E02', status: 'downloading', trackedDownloadState: 'downloading', trackedDownloadStatus: 'ok' };
+      expect(await plan(71001, old, [coming])).toMatchObject({ diagnosis: { cause: 'on_its_way', remedy: 'wait' }, lists: 1 });
+      // One that only holds an earlier try back does not decide.
+      expect(await plan(71001, old, [{ ...coming, status: 'completed', trackedDownloadState: 'importBlocked', trackedDownloadStatus: 'warning' }])).toMatchObject({ diagnosis: { cause: 'another_show_of_the_same_name' }, lists: 2 });
       await save(0);
       expect(await plan(71001)).toMatchObject({ diagnosis: { cause: 'nothing_found' }, lists: 1 });
     } finally {
