@@ -2845,7 +2845,7 @@ describe('a download that nothing holds (N3)', () => {
     const { run, attempts } = await toEnd(runId);
     expect(run.state).toBe('completed');
     expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([...Array.from({ length: 4 }, () => ['NEW1', 'failed']), ['NEW1', 'used']]);
-    expect(await recentEpisodeFixAttempts({ db: t.db, seriesId: 77, episodeIds: [E], now: new Date(clock) })).toEqual({ titles: [s.releases[0]!.title], guids: ['g1'], downloads: 1 });
+    expect(await recentEpisodeFixAttempts({ db: t.db, seriesId: 77, episodeIds: [E], now: new Date(clock) })).toEqual({ titles: [s.releases[0]!.title], guids: ['g1'], downloads: 1, tooLong: 0 });
   });
 
   it.each([
@@ -4517,7 +4517,7 @@ describe('a job that had finished and stays in the archive of the client', () =>
     expect(s.blocked).toEqual(recorded ? [s.releases[0]!.title] : []);
     // It is no copy, but nobody asks for it again: the client would refuse it again.
     const tried = await recentEpisodeFixAttempts({ db: t.db, seriesId: 77, episodeIds: [E], now: new Date(clock) });
-    expect({ ...tried, titles: tried.titles.sort(), guids: tried.guids.sort() }).toEqual({ titles: [s.releases[0]!.title, s.releases[1]!.title].sort(), guids: ['g1', 'g2'], downloads: 1 }); // the read promises no order
+    expect({ ...tried, titles: tried.titles.sort(), guids: tried.guids.sort() }).toEqual({ titles: [s.releases[0]!.title, s.releases[1]!.title].sort(), guids: ['g1', 'g2'], downloads: 1, tooLong: 0 }); // the read promises no order
   });
 
   it('is not one of the 3 copies of a press, however many are refused, and the reason counts the real ones', async () => {
@@ -4990,7 +4990,7 @@ describe('grabs that Sonarr refuses (D-16, bounds)', () => {
     const runId = await press();
     expect((await toEnd(runId)).run).toMatchObject({ state: 'not_fixed', outcomeReason: REFUSED_LAST(3) });
     expect((await tried(runId)).guids.sort()).toEqual(['g1', 'g2', 'g3']); // the read promises no order
-    expect(await tried()).toEqual({ titles: [s.releases[0]!.title], guids: ['g1'], downloads: 0 });
+    expect(await tried()).toEqual({ titles: [s.releases[0]!.title], guids: ['g1'], downloads: 0, tooLong: 0 });
     fresh();
     const { run, attempts } = await toEnd(await press());
     expect(run.state).toBe('completed');
@@ -5100,7 +5100,7 @@ describe('grabs that Sonarr refuses (D-16, bounds)', () => {
     const { run } = await toEnd(await press());
     expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: '8 releases were tried and none could be used.' });
     expect(seen.grabs).toHaveLength(8);
-    expect(await tried()).toEqual({ titles: [], guids: [], downloads: 0 });
+    expect(await tried()).toEqual({ titles: [], guids: [], downloads: 0, tooLong: 0 });
     untouched();
   });
 
