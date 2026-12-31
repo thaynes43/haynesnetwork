@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.138.1](https://github.com/thaynes43/haynesnetwork/compare/v0.138.0...v0.138.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* tell staff when a show keeps answering "try again later", and the review's last points on one-press Fix ([#1165](https://github.com/thaynes43/haynesnetwork/issues/1165)) ([fdf68a9](https://github.com/thaynes43/haynesnetwork/commit/fdf68a98eb3d0bda48ba92fd85075bb17fc0e79d))
+
 ## [0.138.0](https://github.com/thaynes43/haynesnetwork/compare/v0.137.0...v0.138.0) (2026-12-31)
 
 
