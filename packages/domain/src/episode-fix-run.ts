@@ -995,12 +995,22 @@ const unanswered = (a: Tried) => grabSays(a, (r) => r.unanswered === true);
 export const fixCopyTried = (a: Tried) => a.grabbed && !unanswered(a) && a.checks.duplicate !== true;
 
 /**
+ * The Copy Check found it far too long, whatever else it found: a right copy can also be as long as the last one, or have a picture that
+ * many screens cannot show. Not the current file once more, whose length says nothing new.
+ */
+const fixCopyTooLong = (a: { checks: Record<string, unknown> }) => {
+  const { failed, sameAsCurrent } = a.checks as { failed?: Array<{ check: string }>; sameAsCurrent?: boolean };
+  return sameAsCurrent !== true && (failed ?? []).some((f) => f.check === 'length');
+};
+
+/**
  * Every release tried for these episodes in the last 30 days, by any run, the asking one (`runId`) included. Not one that may
  * be tried again: its download was taken out only because Sonarr did not answer, or Sonarr had forgotten it. One that was
  * refused stays out for the run that asked for it, and no longer: the next press may find the indexer working. One whose grab died
  * with the worker stays out for that run from the second time on.
+ * `tooLong`: the copies that were far too long, without those that were the current file again.
  */
-export async function recentEpisodeFixAttempts(input: { db?: DbClient; seriesId: number; episodeIds: readonly number[]; runId?: string; now?: Date }): Promise<{ titles: string[]; guids: string[]; downloads: number }> {
+export async function recentEpisodeFixAttempts(input: { db?: DbClient; seriesId: number; episodeIds: readonly number[]; runId?: string; now?: Date }): Promise<{ titles: string[]; guids: string[]; downloads: number; tooLong: number }> {
   const since = new Date((input.now ?? new Date()).getTime() - EPISODE_FIX_BOUND_WINDOW_MS);
   const found = await resolveDb(input.db)
     .select({
@@ -1027,5 +1037,5 @@ export async function recentEpisodeFixAttempts(input: { db?: DbClient; seriesId:
   const rows = found.filter((r) => !unanswered(r) && !fixReleaseForgotten(r) && !maySendAgain(r) && (mine(r) || !fixReleaseRefused(r)));
   // A stuck download that was cleared out of the way counts as tried too.
   const cleared = found.flatMap((r) => r.calls.filter((c) => c.kind === 'clear_queue' && typeof c.intent.title === 'string').map((c) => c.intent.title as string));
-  return { titles: [...rows.map((r) => r.title), ...cleared], guids: rows.map((r) => r.guid), downloads: rows.filter(fixCopyTried).length };
+  return { titles: [...rows.map((r) => r.title), ...cleared], guids: rows.map((r) => r.guid), downloads: rows.filter(fixCopyTried).length, tooLong: rows.filter(fixCopyTooLong).length };
 }

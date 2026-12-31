@@ -116,6 +116,9 @@ export const sonarrEpisodeSchema = z.object({
   hasFile: z.boolean(),
   monitored: z.boolean(),
   episodeFileId: z.number().int().optional(),
+  /** DESIGN-055 D-16: the episode's own minutes, absent or 0 when unknown, and `season`, `series` or `midseason` for a finale. */
+  runtime: z.number().nullish().catch(undefined),
+  finaleType: z.string().nullish().catch(undefined),
 });
 export type SonarrEpisode = z.infer<typeof sonarrEpisodeSchema>;
 

@@ -1,7 +1,9 @@
 # DESIGN-005: *arr media ledger, Fix, and failsafe Restore — Phase 2
 
 - **Status:** Accepted
-- **Last updated:** 2026-12-29 (**D-15**, OP1562: a season Fix and a search of a season, show or collection leave out the
+- **Last updated:** 2026-12-31 (**D-26**, OP1615: the fields of an event, a title and the Activity lists that a member
+  gets).
+  Before that 2026-12-29 (**D-15**, OP1562: a season Fix and a search of a season, show or collection leave out the
   episodes that an open one-press Fix holds).
   Before that 2026-12-29 (**D-09/D-15**, OP1572: a Fix on one episode leaves its file's download alone while
   another episode's copy in it is still coming, and searches for the missing episodes too when their copy in it is stuck;
@@ -1248,7 +1250,7 @@ export const ledgerRouter = router({
 
   detail: authedProcedure.input(z.object({ id: z.uuid() }))
     .query(/* full media_item + latest ledger_events page (incl. requested-by displayName
-              when attributed) + open/recent fix_requests for the item */),
+              when attributed) + open/recent fix_requests for the item; a member's fields: D-26 */),
 
   events: authedProcedure.input(z.object({ mediaItemId: z.uuid(),
       cursor: z.string().optional(), limit: z.number().int().min(1).max(100).default(50) }))
@@ -1781,6 +1783,25 @@ ADR-098, DESIGN-046 D-23 rule 5) is not available here: only the queue removal (
 Fix acts on an imported file's grab, which is no longer in the queue. Reading the setting is the only way to get one
 search, and it keeps the Fix right whatever the setting is: Sonarr and Radarr search from the Fix once ADR-098's
 change lands, Lidarr searches from its own handling.
+
+### D-26 The fields a member gets (2026-12-31, OP1615)
+
+A member's answer holds what the pages show. Admins get the whole record. The filter sits in the answer
+(`packages/api/src/member-fields.ts`), and the stored data stays whole, because Fix completion, the Release Block and the
+storage reports read it.
+
+| Answer | A member gets |
+|--------|---------------|
+| `ledger.detail`, `ledger.events`: an event's `payload` | `sourceTitle`, cut to the file name when it is a path, and `message` of our own `fix_failed`. |
+| `ledger.detail`: `rootFolder` | `null`, and the title page has no Root folder line. |
+| `ledger.detail`, `trash.pending`: `arrTags` | The tags that do not stand for a person. Who asked for a title comes from `requesters` and `requestedByDisplayName`. |
+| `trash.activity`: `payload` | `{}`. The page shows the title and the text. |
+| `activity.list`: `downstreamUrl` | `null`, as `activity.failure` already answers. |
+
+- **The payload is an allow-list.** A new payload field reaches members only when it is added to `memberEventPayload`.
+- **`message` is safe to show because every writer uses a fixed sentence:** the four places in `fix-requests.ts` that
+  store one take it from `episode-fix-search.ts`. A writer that stores another service's text needs another field.
+- The release list ("See every release", DESIGN-055 D-06) keeps naming the indexer for everyone who may open it.
 
 ## Alternatives considered
 

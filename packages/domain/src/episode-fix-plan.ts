@@ -36,6 +36,19 @@ export const RUNTIME_VOID_NEIGHBOURS = 2;
 /** Below this share of the season's middle length a file is cut short. */
 export const SHORT_RUNTIME_RATIO = 0.4;
 export const SHORT_RUNTIME_MIN_FILES = 3;
+/**
+ * Above this many times BOTH the length of the show's other files and Sonarr's own minutes, a file is far too long. Files of two episodes
+ * under one number are the big heap at 2, so the line is just above it (2026-12-30: 66,754 files, see D-16).
+ */
+export const LONG_RUNTIME_RATIO = 2.05;
+/** For the first and the last two episodes of a season and any finale: a long one is ordinary there. */
+export const LONG_RUNTIME_EDGE_RATIO = 2.5;
+/**
+ * Megabytes for each minute of the episode, by picture height, above which a RELEASE from the web or from TV is not this episode. A posting is
+ * larger than the file in it: 14% in the middle, 24% for nine in ten (16,273 of Sonarr's own grabs, 2026-12-31). Of 13,010 grabs that were
+ * right, 18 are above these, and 16 of those had been posted at more than 1.3 times their file. A Blu-ray has no such line.
+ */
+export const RELEASE_MB_PER_MINUTE: Readonly<Record<number, number>> = { 2160: 470, 1080: 230, 720: 175, 576: 175, 480: 175 };
 
 const DAY_MS = 86_400_000;
 export const SPARE_AIRED_WITHIN_MS = DAY_MS;
@@ -54,6 +67,10 @@ export interface FixPlanEpisode {
   airDateUtc: string | null;
   /** Null when the episode has no file. */
   episodeFileId: number | null;
+  /** Sonarr's minutes for the episode, else for the show; null when it has neither. */
+  runtimeMinutes?: number | null;
+  /** Sonarr calls it the finale of something. */
+  finale?: boolean;
 }
 
 export interface FixPlanFile {
@@ -64,6 +81,8 @@ export interface FixPlanFile {
   audioStreamCount: number | null;
   /** `"1920x1080"`; `"0x0"` when there is no picture. */
   resolution: string | null;
+  /** `mediaInfo.videoDynamicRangeType`, as Sonarr writes it. */
+  dynamicRange?: string | null;
   /** `mediaInfo.audioLanguages` and `mediaInfo.subtitles`, as Sonarr writes them. */
   audioLanguages: string | null;
   subtitles: string | null;
@@ -132,6 +151,77 @@ export function median(values: readonly number[]): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.floor(sorted.length / 2)]!;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Far too long, and Dolby Vision only
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface LengthOfShow {
+  /** Seconds Sonarr gives for the episodes together; null when it has no minutes for them. */
+  expected: number | null;
+  /** The middle length of the show's other files, for each episode in them; null with fewer than `SHORT_RUNTIME_MIN_FILES`. */
+  middle: number | null;
+  /** How many of those files are longer than `LONG_RUNTIME_RATIO` times Sonarr's minutes, and how many there are. */
+  long: number;
+  of: number;
+}
+
+/** What a file that holds `on` can be compared with. `others`: the show's files without the ones that are judged. Specials never count. */
+export function lengthOfShow(on: readonly FixPlanEpisode[], episodes: readonly FixPlanEpisode[], others: readonly Measured[]): LengthOfShow {
+  const held = new Map<number, FixPlanEpisode[]>();
+  for (const e of episodes) if (e.episodeFileId !== null) held.set(e.episodeFileId, [...(held.get(e.episodeFileId) ?? []), e]);
+  const minutes = (eps: readonly FixPlanEpisode[]) => (eps.length > 0 && eps.every((e) => e.runtimeMinutes) ? eps.reduce((n, e) => n + e.runtimeMinutes! * 60, 0) : null);
+  const regular = others.flatMap((f) => {
+    const eps = held.get(f.id);
+    return f.runtimeSeconds === null || !eps || eps.some((e) => e.seasonNumber === 0) ? [] : [{ each: f.runtimeSeconds / eps.length, times: f.runtimeSeconds / (minutes(eps) ?? Infinity) }];
+  });
+  return {
+    expected: minutes(on),
+    middle: regular.length < SHORT_RUNTIME_MIN_FILES ? null : median(regular.map((r) => r.each)),
+    long: regular.filter((r) => r.times > LONG_RUNTIME_RATIO).length,
+    of: regular.length,
+  };
+}
+
+/** Specials have any length, and a long first or last episode or finale is ordinary. */
+function lengthRule(on: readonly FixPlanEpisode[], episodes: readonly FixPlanEpisode[]): 'none' | 'edge' | 'usual' {
+  if (on.some((e) => e.seasonNumber === 0)) return 'none';
+  const last = (season: number) => Math.max(...episodes.filter((e) => e.seasonNumber === season).map((e) => e.episodeNumber));
+  return on.some((e) => e.finale || e.episodeNumber === 1 || e.episodeNumber >= last(e.seasonNumber) - 1) ? 'edge' : 'usual';
+}
+
+/**
+ * The minutes a release's size is judged by: the longer of Sonarr's and what the show's other files have. Null, and no size is judged, where
+ * a long episode is ordinary, and with too few files to say whether Sonarr's minutes are right.
+ */
+export function minutesForSize(on: readonly FixPlanEpisode[], episodes: readonly FixPlanEpisode[], show: LengthOfShow): number | null {
+  if (show.middle === null || lengthRule(on, episodes) !== 'usual') return null;
+  return Math.max(show.expected ?? 0, show.middle * on.length) / 60;
+}
+
+/** How many times too long a file is, by the kinder of the two measures; null when it is not far too long, or that cannot be told. */
+export function timesTooLong(runtimeSeconds: number | null, on: readonly FixPlanEpisode[], episodes: readonly FixPlanEpisode[], show: LengthOfShow): number | null {
+  const rule = lengthRule(on, episodes);
+  if (runtimeSeconds === null || show.expected === null || show.middle === null || rule === 'none') return null;
+  const times = Math.min(runtimeSeconds / show.expected, runtimeSeconds / (show.middle * on.length));
+  return times > (rule === 'edge' ? LONG_RUNTIME_EDGE_RATIO : LONG_RUNTIME_RATIO) ? times : null;
+}
+
+/**
+ * Nothing but Dolby Vision in the picture (profile 5): a screen or player without it shows green and purple, or nothing. Sonarr says so
+ * itself: `DV`, where a file with something to fall back on is `DV HDR10`, `DV HDR10Plus` and so on.
+ */
+export const isDolbyVisionOnly = (f: Pick<FixPlanFile, 'dynamicRange'>): boolean => f.dynamicRange?.trim().toUpperCase() === 'DV';
+
+/**
+ * A release that very likely is: from the web, Dolby Vision in its name and no HDR beside it. Hulu's have HDR10+ without saying so, and a
+ * disc always has HDR10. Of the 28 such files with a posted name every one reads like this; so do 11 that are not (2026-12-30).
+ */
+export function saysDolbyVisionOnly(name: string): boolean {
+  const at = name.search(/[ ._-]S\d{1,4}[ ._-]?E\d/i);
+  const tags = name.slice(Math.max(at, 0)).replace(/[^a-z0-9]+/gi, ' ').toLowerCase();
+  return /\b(dv|dovi|dolby vision)\b/.test(tags) && /\bweb ?(dl|rip)?\b/.test(tags) && !/\b(hdr\w*|pq|hlg|hulu)\b/.test(tags);
 }
 
 /** What a name says, in words. */
@@ -284,6 +374,10 @@ export type FixCause =
   | 'named_for_another_episode'
   | 'broken_file'
   | 'much_shorter_than_the_others'
+  /** Far longer than the show's other files and than Sonarr's own minutes: another show of the same name, or several episodes in one. */
+  | 'much_longer_than_the_others'
+  /** No fallback for a screen or a player without Dolby Vision. */
+  | 'dolby_vision_only'
   | 'audio_starts_in_another_language'
   | 'audio_missing'
   | 'no_english_subtitles'
@@ -302,7 +396,7 @@ export type FixRemedy =
 
 export interface FixEvidence {
   /** What was read. */
-  source: 'queue' | 'searches' | 'earlier_fixes' | 'file' | 'twin' | 'title' | 'media' | 'audio' | 'subtitles' | 'playback';
+  source: 'queue' | 'searches' | 'earlier_fixes' | 'file' | 'twin' | 'title' | 'media' | 'picture' | 'audio' | 'subtitles' | 'playback';
   finding: string;
   /** What it proves, or that it proves nothing. */
   proves: string;
@@ -557,14 +651,27 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
     middle !== null &&
     seasonFiles.filter((f) => f.runtimeSeconds !== null).length >= SHORT_RUNTIME_MIN_FILES &&
     file.runtimeSeconds < middle * SHORT_RUNTIME_RATIO;
+  const show = lengthOfShow(slot, input.episodes, input.files.filter((f) => f.id !== file.id));
+  const times = timesTooLong(file.runtimeSeconds, slot, input.episodes, show);
+  // This episode's title in the name is no excuse: of the 127 such files 3 have it, and by its length none of those is right (2026-12-30).
+  const long = times !== null;
   const broken = file.audioStreamCount === 0 ? 'no sound' : file.resolution === '0x0' ? 'no picture' : null;
   evidence.push({
     source: 'media',
-    finding: broken ?? (short ? `${file.runtimeSeconds} seconds; the season's middle length is ${middle} seconds` : file.runtimeSeconds === null ? 'Sonarr has no length for the file' : `${file.runtimeSeconds} seconds, ${file.size === null ? 'size unknown' : bytes(file.size)}`),
-    proves: broken ? 'the file is broken' : short ? 'it is much shorter than the others' : 'nothing wrong that can be measured',
+    finding: broken ?? (short ? `${file.runtimeSeconds} seconds; the season's middle length is ${middle} seconds` : long ? `${file.runtimeSeconds} seconds; the show's other files have about ${Math.round(show.middle! * slot.length)}, and Sonarr says ${show.expected}` : file.runtimeSeconds === null ? 'Sonarr has no length for the file' : `${file.runtimeSeconds} seconds, ${file.size === null ? 'size unknown' : bytes(file.size)}`),
+    proves: broken ? 'the file is broken' : short ? 'it is much shorter than the others' : long ? 'it is far too long for this episode: another show may be in it, or several episodes' : 'nothing wrong that can be measured',
   });
   if (broken) return done('broken_file', 'replace');
   if (short) return done('much_shorter_than_the_others', 'replace');
+  if (long) return done('much_longer_than_the_others', 'replace', { wrongContent: true });
+  const dolbyVision = isDolbyVisionOnly(file);
+  if (file.dynamicRange) {
+    evidence.push({
+      source: 'picture',
+      finding: dolbyVision ? 'the picture is Dolby Vision with nothing to fall back on' : `the picture is ${file.dynamicRange}`,
+      proves: dolbyVision ? 'a screen or player without Dolby Vision shows it in green and purple, or not at all' : 'nothing wrong',
+    });
+  }
 
   // 7. Audio
   const audio = parseAudioLanguages(file.audioLanguages);
@@ -587,7 +694,7 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
     });
     // Without the show's own language there is nothing to compare an unfamiliar track with.
     if (carried.length === 0 && original) return done('audio_missing', 'replace', { needsLanguages: wanted });
-    if (carried.length > 0 && !starts && !repeat) return done('audio_starts_in_another_language', 'audio_preference');
+    if (carried.length > 0 && !starts && !repeat && !dolbyVision) return done('audio_starts_in_another_language', 'audio_preference');
   }
 
   // 8. Subtitles
@@ -600,17 +707,20 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
       finding: has ? 'English subtitles are in the file' : unsure ? 'subtitles without a language label are in the file' : 'no English subtitles in the file (subtitle files beside it are not read here)',
       proves: has ? 'nothing wrong' : unsure ? 'nothing: they may be English' : 'someone who does not speak the language cannot follow it, unless there is a subtitle file beside it',
     });
-    if (!has && !unsure && !repeat) return done('no_english_subtitles', 'subtitle_search');
+    if (!has && !unsure && !repeat && !dolbyVision) return done('no_english_subtitles', 'subtitle_search');
   }
 
-  // 9. Playback: supports, never decides
+  // 9. The picture. Only missing sound comes before it: the new copy needs that too, and the Copy Check looks at the picture either way.
+  if (dolbyVision) return done('dolby_vision_only', 'replace');
+
+  // 10. Playback: supports, never decides
   evidence.push({
     source: 'playback',
     finding: input.playbackErrors > 0 ? `${input.playbackErrors} failed play(s) of the show in 48 hours` : 'no failed play of the show in 48 hours',
     proves: 'nothing about this file: the events name the show, and a play can fail on the device or the server',
   });
 
-  // 10.
+  // 11.
   return done('nothing_found', 'replace');
 }
 
@@ -629,7 +739,9 @@ export type ReleaseDrop =
   | 'tried_before'
   | 'named_for_another_episode'
   | 'name_does_not_confirm'
-  | 'language_missing';
+  | 'language_missing'
+  | 'dolby_vision_only'
+  | 'too_big_for_its_length';
 
 export const RELEASE_DROP_TEXT: Record<ReleaseDrop, string> = {
   not_allowed: 'Sonarr or the hard-refusal list would not take it even with no file there',
@@ -643,6 +755,8 @@ export const RELEASE_DROP_TEXT: Record<ReleaseDrop, string> = {
   named_for_another_episode: 'its name says another episode, or cannot be told',
   name_does_not_confirm: 'its name does not confirm the episode, which a wrong-episode repair needs',
   language_missing: 'does not say it has the language that is missing',
+  dolby_vision_only: 'says Dolby Vision and no HDR, so many screens would show it in green and purple or not at all',
+  too_big_for_its_length: 'is too big for an episode of this length, so it is likely another show of the same name',
 };
 
 export interface PlannedRelease {
@@ -661,7 +775,8 @@ export interface PlannedRelease {
 export interface ReleaseChoice {
   /** In the order they would be tried. */
   ranked: PlannedRelease[];
-  dropped: Array<{ title: string; indexer: string | null; why: ReleaseDrop; detail: string | null }>;
+  /** `named`: its name has this episode's title. */
+  dropped: Array<{ title: string; indexer: string | null; why: ReleaseDrop; detail: string | null; named?: true }>;
   /** Releases of the season that are not this episode at all (never listed as dropped). */
   otherEpisodes: number;
 }
@@ -678,9 +793,28 @@ export interface ReleaseChoiceInput {
   bestQualityId?: number;
   wrongContent: boolean;
   needsLanguages: readonly string[];
+  /** What is in the queue for these episodes failed or is stuck, and the run removes it before its grab: it is no reason against a release. */
+  clearsQueue?: boolean;
+  /** Take one that says Dolby Vision only when nothing else is left (`mayBeDolbyVisionOnly`). */
+  dolbyVisionLast?: boolean;
+  /** What is wrong has nothing to do with who posted the file (`GROUP_SAYS_NOTHING`), so its group is as good as another. */
+  anyGroup?: boolean;
+  /** `minutesForSize`. Null: no size is judged. */
+  minutes?: number | null;
 }
 
-/** D-16 "Choosing the release": the drops, then name-confirmed first, another group first, then Sonarr's own order. */
+/** Causes in the encode or the sound. Where another show or episode may be in the file, its group may have posted it wrongly again. */
+export const GROUP_SAYS_NOTHING: ReadonlySet<FixCause> = new Set(['broken_file', 'much_shorter_than_the_others', 'dolby_vision_only', 'audio_missing']);
+
+/**
+ * May a copy be Dolby Vision only, when nothing else is left? Never in place of one that is so itself, and not when the current file may well
+ * be right (nothing was found, or only a Twin File hints at it): that one plays on every screen. Better than a broken file or another show, though.
+ */
+export function mayBeDolbyVisionOnly(d: { cause?: unknown; nameDisagrees: boolean }, current: Pick<FixPlanFile, 'dynamicRange'> | null): boolean {
+  return current === null || (!isDolbyVisionOnly(current) && d.cause !== 'nothing_found' && (d.cause !== 'same_as_another_episode' || d.nameDisagrees));
+}
+
+/** D-16 "Choosing the release": the drops, then what is left in this order: no override, not Dolby Vision only, name-confirmed, another group, then Sonarr's own order. */
 export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
   const slotIds = new Set(input.slot.map((e) => e.id));
   // Judged as if the slot were empty (P4 decision 38).
@@ -688,7 +822,7 @@ export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
     ...input.target,
     seasonEpisodes: input.target.seasonEpisodes.map((e) => (slotIds.has(e.id) ? { ...e, hasFile: false } : e)),
   };
-  const { rows, offers, counts } = classifyReleases(input.releases, target, { replacing: true });
+  const { rows, offers, counts } = classifyReleases(input.releases, target, { replacing: true, clearsQueue: input.clearsQueue });
   const byKey = new Map(input.releases.map((r) => [releaseKey(r), r] as const));
   const offerByKey = new Map(offers.map((o) => [o.key, o] as const));
   const tried = new Set(input.tried.map(normalizeReleaseName));
@@ -718,6 +852,9 @@ export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
     if (verdict === 'ambiguous' || verdict === 'disagrees') return 'named_for_another_episode';
     if (input.wrongContent && verdict !== 'agrees') return 'name_does_not_confirm';
     if (input.needsLanguages.length > 0 && !input.needsLanguages.some((l) => releaseHasLanguage(release, l))) return 'language_missing';
+    if (!input.dolbyVisionLast && saysDolbyVisionOnly(release.title)) return 'dolby_vision_only';
+    const most = release.source?.toLowerCase().startsWith('bluray') ? undefined : RELEASE_MB_PER_MINUTE[release.resolution ?? 0];
+    if (input.minutes && release.size !== null && most !== undefined && release.size / 1e6 > most * input.minutes) return 'too_big_for_its_length';
     return null;
   };
 
@@ -730,12 +867,14 @@ export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
     // Every row that may be taken has its offer; without one there is nothing to send.
     if (drop === null && offerByKey.has(row.key)) kept.push({ row, at });
     else if (drop === null) dropped.push({ title: row.title, indexer: row.indexer, why: 'not_allowed', detail: null });
-    else dropped.push({ title: row.title, indexer: row.indexer, why: drop, detail: drop === 'not_allowed' || drop === 'needs_override' ? row.reasons.map((r) => r.text).join('; ') || null : null });
+    else dropped.push({ title: row.title, indexer: row.indexer, why: drop, detail: drop === 'not_allowed' || drop === 'needs_override' ? row.reasons.map((r) => r.text).join('; ') || null : null, ...(row.evidence?.verdict === 'agrees' ? { named: true as const } : {}) });
   });
   const agrees = (r: ReleasePickRow) => (r.evidence?.verdict === 'agrees' ? 0 : 1);
-  const otherGroup = (r: ReleasePickRow) => (input.current && same(input.current.releaseGroup, r.releaseGroup) ? 1 : 0);
+  // A missing group is not another one: it is not known.
+  const group = (r: ReleasePickRow) => (input.anyGroup || !input.current ? 0 : !input.current.releaseGroup || !r.releaseGroup ? 1 : same(input.current.releaseGroup, r.releaseGroup) ? 2 : 0);
+  const dolbyVision = (r: ReleasePickRow) => (saysDolbyVisionOnly(r.title) ? 1 : 0);
   const overrides = (r: ReleasePickRow) => (r.state === 'override' ? 1 : 0);
-  kept.sort((a, b) => overrides(a.row) - overrides(b.row) || agrees(a.row) - agrees(b.row) || otherGroup(a.row) - otherGroup(b.row) || a.at - b.at);
+  kept.sort((a, b) => overrides(a.row) - overrides(b.row) || dolbyVision(a.row) - dolbyVision(b.row) || agrees(a.row) - agrees(b.row) || group(a.row) - group(b.row) || a.at - b.at);
   return {
     ranked: kept.map(({ row }) => ({
       key: row.key,

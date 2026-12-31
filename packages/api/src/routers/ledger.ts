@@ -42,6 +42,7 @@ import {
   resolveLibraryAccessGate,
   resolvePlexPlayTargets,
 } from '../library-access';
+import { memberEventPayload, memberTags } from '../member-fields';
 // ADR-048 / DESIGN-005 D-22 (PLAN-030) — TV season/episode art from the matched Plex title, served via the
 // signed, item-scoped transcode proxy (buildPlexArtUrl). THE INVARIANT holds: the thumb is READ only after
 // itemAccessById passes, and the minted URL is bound to this accessible item.
@@ -69,11 +70,6 @@ import {
 
 const iso = (d: Date) => d.toISOString();
 const isoOrNull = (d: Date | null) => (d === null ? null : d.toISOString());
-/** An event's payload for the page that every member reads, without the id of a Fix Run: v0.136.0 saved it there. */
-function forMembers(payload: Record<string, unknown>): Record<string, unknown> {
-  const { runId: _, ...rest } = payload;
-  return rest;
-}
 
 export { LIBRARY_SORT_FIELDS };
 
@@ -575,8 +571,9 @@ export const ledgerRouter = router({
         monitored: item.monitored,
         qualityProfileName: item.qualityProfileName,
         metadataProfileName: item.metadataProfileName,
-        rootFolder: item.rootFolder,
-        arrTags: item.arrTags,
+        // D-26 — the folder and the tags that name a person are for admins.
+        rootFolder: ctx.user.role.isAdmin ? item.rootFolder : null,
+        arrTags: ctx.user.role.isAdmin ? item.arrTags : memberTags(item.arrTags),
         onDiskFileCount: item.onDiskFileCount,
         expectedFileCount: item.expectedFileCount,
         sizeOnDisk: item.sizeOnDisk,
@@ -599,7 +596,7 @@ export const ledgerRouter = router({
         eventType: e.eventType,
         source: e.source,
         occurredAt: iso(e.occurredAt),
-        payload: forMembers(e.payload),
+        payload: ctx.user.role.isAdmin ? e.payload : memberEventPayload(e),
         requestedByDisplayName: e.requestedByDisplayName,
       })),
       fixes: fixes.map((f) => ({
@@ -670,7 +667,7 @@ export const ledgerRouter = router({
           eventType: e.eventType,
           source: e.source,
           occurredAt: iso(e.occurredAt),
-          payload: forMembers(e.payload),
+          payload: ctx.user.role.isAdmin ? e.payload : memberEventPayload(e),
           requestedByDisplayName: e.requestedByDisplayName,
         })),
         nextCursor:

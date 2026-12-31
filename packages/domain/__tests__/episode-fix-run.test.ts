@@ -526,7 +526,7 @@ describe('moving on', () => {
     await openEpisodeFixAttempt({ ...own(runId), stagingEpisodeIds: [5], stagingSeasonNumber: 0, release: { ...RELEASE, guid: 'g2', title: 'Other' } });
     await finishEpisodeFixRun({ ...own(runId), state: 'stopped', reason: 'x', report: null });
     const seen = (now: Date) => recentEpisodeFixAttempts({ db: t.db, seriesId: SERIES, episodeIds: [2, 3], now });
-    expect(await seen(NOW)).toEqual({ titles: [RELEASE.title, 'Other'], guids: ['g1', 'g2'], downloads: 1 });
+    expect(await seen(NOW)).toEqual({ titles: [RELEASE.title, 'Other'], guids: ['g1', 'g2'], downloads: 1, tooLong: 0 });
     expect((await seen(later(31 * 86_400_000))).downloads).toBe(0);
   });
 });

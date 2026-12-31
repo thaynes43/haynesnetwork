@@ -1018,6 +1018,8 @@ const FIX_CAUSE_TEXT: Record<FixCause, string> = {
   named_for_another_episode: 'the file is named for another episode',
   broken_file: 'the file is broken',
   much_shorter_than_the_others: 'the file is much shorter than the others of its season',
+  much_longer_than_the_others: 'the file is far too long for this episode: it may be another show of the same name, or several episodes in one',
+  dolby_vision_only: 'the picture is Dolby Vision only: a screen without it shows green and purple, or nothing',
   audio_starts_in_another_language: 'the sound starts in another language',
   audio_missing: "neither English nor the show's own language is in the file",
   no_english_subtitles: 'the sound is not English and the file has no English subtitles',

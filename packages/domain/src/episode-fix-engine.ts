@@ -31,8 +31,8 @@ import type { ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
 import { checkCopy, LIKENESS_CHECKS, type CopyCheckResult } from './episode-fix-checks';
 import { fixClientAt, readFixClient, type FixClientAddress } from './episode-fix-client';
-import { planFileFacts, planEpisodeFix, searchReaches, type EpisodeFixPlan, type SeerrRequestReader } from './episode-fix-plan-read';
-import type { FixDiagnosis } from './episode-fix-plan';
+import { planEpisodeFacts, planFileFacts, planEpisodeFix, searchReaches, type EpisodeFixPlan, type SeerrRequestReader } from './episode-fix-plan-read';
+import type { FixDiagnosis, ReleaseChoice, ReleaseDrop } from './episode-fix-plan';
 import {
   attemptsOnSameFile,
   type SameFile,
@@ -243,6 +243,7 @@ interface FileOnDisk {
 type Side = { kind: 'gone' | 'none' | 'mixed' | 'dangling'; file: null } | { kind: 'file'; file: FileOnDisk };
 interface Sides {
   title: string;
+  show: { runtime?: number };
   episodes: SonarrEpisode[];
   files: FileOnDisk[];
   e: Side;
@@ -391,6 +392,7 @@ export function episodeFixErrorText(e: unknown): string {
 }
 const ENGINE_OFF = 'the engine is off';
 const DOWNLOAD_STOPPED = 'Nothing was downloaded: another copy of this episode was found, and its download has stopped. A person has to get it going again or remove it.';
+const LONG_AFTER_ALL = 'The current file is far too long for this show, and so was another copy that was tried. The episode may really be that long, so no shorter one was put in its place. A person has to look at it.';
 const NOT_ONLY_OURS = "Nothing was downloaded: a stuck download in Sonarr's queue may also hold other episodes. A person has to sort it out.";
 const REDOWNLOAD_ON = "Sonarr's own \"Redownload Failed\" is on, so a copy we turn away would make Sonarr search for the spare episode.";
 const NO_MARK = "The best entry of this show's quality profile is a group, or there is none, so the current file cannot be marked, and nothing would keep it safe from the download.";
@@ -1006,7 +1008,7 @@ class Pass {
       const file = files.find((f) => f.id === id);
       return file ? { kind: 'file', file } : { kind: 'dangling', file: null };
     };
-    return { title: series.title, episodes, files, e: side(run.episodeIds), p: side(run.stagingEpisodeIds) };
+    return { title: series.title, show: series, episodes, files, e: side(run.episodeIds), p: side(run.stagingEpisodeIds) };
   }
 
   private queueOf(records: readonly SonarrQueueRecord[], downloadId: string): SonarrQueueRecord[] {
@@ -1188,6 +1190,9 @@ class Pass {
             ? `${rec.attempts.length} releases were tried and none could be used.`
             : null;
     const everyCopy = allSame ? ' Every copy was the current file again, so the episode may be right already.' : '';
+    // Another copy is far too long as well: the episode may really be that long, and a copy of the usual length only a part of it. Asked before
+    // the limits, so that staff read it after the last copy too.
+    if (run.diagnosis.cause === 'much_longer_than_the_others' && tried.tooLong > 0) return this.decide('not_fixed', LONG_AFTER_ALL);
     if (spent) return this.decide('not_fixed', spent + everyCopy);
     const waits = waitsAfterRefusal(rec, this.now());
     if (waits) return wait(waits);
@@ -1214,8 +1219,7 @@ class Pass {
       // Zero releases can mean that Sonarr has just taken one and waits for its downloader.
       const late = (await this.sonarr.getQueue(run.seriesId)).some((q) => this.isFor(run, q) && queueRecordState(q) === 'on_its_way');
       if (late) return wait('Sonarr has a copy on its way');
-      const tooGood = plan.releases?.dropped.filter((d) => d.why === 'passes_the_mark').length ?? 0;
-      const found = `${plan.releases?.searched ?? 0} were found${tooGood > 0 ? `, of which ${tooGood} ${tooGood === 1 ? 'says' : 'say'} remux or ${tooGood === 1 ? 'has' : 'have'} the best quality of the show's profile, and a Fix never takes those` : ''}`;
+      const found = `${plan.releases?.searched ?? 0} were found${whatIsLeftOut(plan.releases?.dropped ?? [])}`;
       // After a grab that an indexer refused, Sonarr leaves that indexer out of its searches for a while. So an empty one says little.
       const [refused] = refusedInARow(rec.attempts);
       if (!refused) return this.decide('not_fixed', `No other release can be used (${found}).${everyCopy}`);
@@ -2103,7 +2107,7 @@ class Pass {
     if (sides.p.kind !== 'file' || sides.p.file.id !== staged.id || !same(sides.p.file, staged)) {
       return this.decide('not_fixed', 'The spare episode no longer holds our copy. What it holds now was left alone.');
     }
-    const d = run.diagnosis as unknown as Pick<FixDiagnosis, 'nameDisagrees' | 'repeat' | 'needsLanguages' | 'twins'>;
+    const d = run.diagnosis as unknown as Pick<FixDiagnosis, 'cause' | 'nameDisagrees' | 'repeat' | 'needsLanguages' | 'twins'>;
     const linked = new Set(sides.episodes.map((x) => x.episodeFileId));
     const facts = sides.files.filter((f) => linked.has(f.id)).map((f) => planFileFacts(f.raw, history, null));
     const e = sides.e as Extract<Side, { kind: 'file' }>;
@@ -2112,18 +2116,11 @@ class Pass {
       downloadSize: a.downloadSize!,
       current: facts.find((f) => f.id === e.file.id)!,
       files: facts.filter((f) => f.id !== staged.id),
-      episodes: sides.episodes.map((x) => ({
-        id: x.id,
-        seasonNumber: x.seasonNumber,
-        episodeNumber: x.episodeNumber,
-        title: x.title ?? null,
-        monitored: x.monitored ?? false,
-        airDateUtc: x.airDateUtc ?? null,
-        episodeFileId: x.hasFile && x.episodeFileId ? x.episodeFileId : null,
-      })),
+      episodes: sides.episodes.map((x) => planEpisodeFacts(x, sides.show)),
       episodeIds: run.episodeIds,
       releaseTitle: a.releaseTitle,
       innerName: String(lastCall(a, 'stage')?.intent.path ?? '').split(/[/\\]/).at(-1) || null,
+      cause: d.cause,
       nameDisagrees: d.nameDisagrees,
       repeat: d.repeat,
       needsLanguages: d.needsLanguages,
@@ -2893,7 +2890,7 @@ class Pass {
         ? {
             title: `Fix needs a person: ${sides?.title ?? 'a show'} ${rec.fix.targetLabel ?? ''}`.trim(),
             body: [...lost.lines, episodeFixReport(rec, state, reason, sides, own, mark)].join('\n'),
-            ticket: fixEndTicket({ state, settled: !tellStaff, copies: rec.attempts.filter(fixCopyTried).length, downloaded: rec.attempts.some((a) => a.grabbed), hasFile, unchecked: own, oldInDoubt: begun && lost.oldInDoubt, held: mark !== null && (mark.kept.old || mark.kept.fresh), cause: (run.diagnosis as { cause?: string }).cause }),
+            ticket: fixEndTicket({ state, settled: !tellStaff, copies: rec.attempts.filter(fixCopyTried).length, downloaded: rec.attempts.some((a) => a.grabbed), hasFile, unchecked: own, oldInDoubt: begun && lost.oldInDoubt, held: mark !== null && (mark.kept.old || mark.kept.fresh), cause: (run.diagnosis as { cause?: string }).cause, longAfterAll: run.ending?.reason === LONG_AFTER_ALL }),
             season: run.seasonNumber,
             episode: lead?.episodeNumber ?? Number(numbers?.[2] ?? 0),
           }
@@ -2931,6 +2928,19 @@ const ownImport = (id: string) => `Sonarr put the download on the episode by its
 export function leftFolders(attempts: readonly EpisodeFixAttemptRow[]): string[] {
   const folders = attempts.flatMap((a) => calls(a, 'remove_job').flatMap((c) => (c.result?.gone === true && typeof c.result.folder === 'string' ? [c.result.folder] : [])));
   return folders.map((f) => `Left on the download disk: ${f}. The download client keeps the folder of a finished job, and nothing will use it.`);
+}
+
+/** Of the releases that were found, the ones a person may want to know about when none was taken. */
+function whatIsLeftOut(dropped: ReleaseChoice['dropped']): string {
+  const count = (why: ReleaseDrop, named = false) => dropped.filter((d) => d.why === why && (!named || d.named)).length;
+  const say = (n: number, one: string, many: string) => (n === 0 ? [] : [`${n} ${n === 1 ? one : many}`]);
+  const parts = [
+    ...say(count('passes_the_mark'), "says remux or has the best quality of the show's profile, and a Fix never takes those", "say remux or have the best quality of the show's profile, and a Fix never takes those"),
+    ...say(count('dolby_vision_only'), 'says Dolby Vision and no HDR, which many screens cannot show', 'say Dolby Vision and no HDR, which many screens cannot show'),
+    ...say(count('too_big_for_its_length'), 'is too big for an episode of this length', 'are too big for an episode of this length'),
+    ...say(count('needs_override', true), "has this episode's title and a quality, score or number that Sonarr does not take by itself", "have this episode's title and a quality, score or number that Sonarr does not take by itself"),
+  ];
+  return parts.length > 0 ? `, of which ${parts.join('; ')}` : '';
 }
 
 /** What staff read about a run that needs them: the evidence, each copy and why it failed, and what is where now. */

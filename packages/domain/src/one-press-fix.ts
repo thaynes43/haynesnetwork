@@ -8,7 +8,7 @@
 // - an open run belongs to everyone who can see the episode, so its progress has no name in it.
 import type { SonarrQueueRecord } from '@hnet/arr';
 import { episodeFixRuns, fixRequests, mediaItems, ticketReplies, tickets, users, type DbClient, type EpisodeFixAttemptRow } from '@hnet/db';
-import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, arrayOverlaps, asc, desc, eq, gte, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { getAppSetting, setAppSetting } from './app-settings';
 import type { ActionPhase, ActionProgress } from './action-progress';
 import type { ArrClientBundle } from './arr-clients';

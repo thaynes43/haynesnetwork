@@ -8,6 +8,7 @@ const file = (id: number, size: number, runtimeSeconds: number | null, o: Partia
   size,
   runtimeSeconds,
   audioStreamCount: 1,
+  dynamicRange: '',
   resolution: '1920x1080',
   audioLanguages: 'eng',
   subtitles: '',

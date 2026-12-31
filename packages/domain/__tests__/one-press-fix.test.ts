@@ -454,9 +454,19 @@ describe("staff's ticket", () => {
   it('says what was wrong where that helps to look for a better copy, and only about a file that is there', () => {
     const end = (cause: string, hasFile = true, state: 'not_fixed' | 'completed' = 'not_fixed') => fixEndTicket({ state, settled: false, copies: 1, downloaded: true, hasFile, unchecked: false, oldInDoubt: false, held: false, cause });
     expect(end('dolby_vision_only')).toBe('Fix tried another copy of this episode, and it could not be used. The current copy is still there. Its picture is in Dolby Vision only, so many screens show it in green and purple, or not at all. Someone has to look for a better copy, or clear what was in the way. The details are on the Fixes page for admins.');
-    expect(end('much_longer_than_the_others')).toContain('far too long for this episode');
+    expect(end('much_longer_than_the_others')).toContain('It is far longer than usual for this show. It may hold another show of the same name or several episodes, or be fine and only long. Someone has to look for a better copy');
     for (const text of [end('dolby_vision_only', false), end('dolby_vision_only', true, 'completed'), end('nothing_found')]) expect(text).not.toContain('Dolby');
     for (const cause of ['dolby_vision_only', 'much_longer_than_the_others']) expect(end(cause)).not.toMatch(NOT_IN_A_TICKET);
+  });
+
+  it('asks nobody for a better copy first when the file may be right and only long', () => {
+    const end = (copies: number, hasFile: boolean) => fixEndTicket({ state: 'not_fixed', settled: false, copies, downloaded: copies > 0, hasFile, unchecked: false, oldInDoubt: false, held: false, cause: 'much_longer_than_the_others', longAfterAll: true });
+    const fine = 'The current copy is still there. It is far longer than usual for this show, and so was another copy that Fix tried. So it may be fine and only long. Someone should play it first. If it is the right episode, leave it as it is. Only if it is not, look for a better copy. The details are on the Fixes page for admins.';
+    expect(end(1, true)).toBe(`Fix tried another copy of this episode, and it could not be used. ${fine}`);
+    // A second press knows of the copy that the first one tried.
+    expect(end(0, true)).toBe(`Fix could not repair this episode, and nothing was downloaded. ${fine}`);
+    expect(end(1, true)).not.toMatch(NOT_IN_A_TICKET);
+    expect(end(1, false)).toBe('Fix tried another copy of this episode, and it could not be used. The episode has no copy right now. Someone has to look for a better copy, or clear what was in the way. The details are on the Fixes page for admins.');
   });
 });
 
