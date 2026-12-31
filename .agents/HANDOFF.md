@@ -63,6 +63,9 @@
   A rollback to v0.138.1 or older needs the engine off and no open run (`fix-open --to` asks).
   Those 8 shows need a person in Sonarr, and so do very likely Dancing with the Stars (2012), Playmakers (2017), The Corner (2004) and TILT (2020), which are not seen by the rule. By their file names also,
   with the same year and another title: Teenage Mutant Ninja Turtles (2003), Do It Yourself!! (2023), The Hunt (2019), Sunn Mere Dil, Max Steel (2013), Dragon Ball Super Friends. Not judged and worth a look: Frasier (1993) S01E01 to E04, Wallander (2005), Teletubbies (1997) season 1, Sugar, Goosebumps (1995) S02E01.
+- **The language of a new copy (OP1629, draft, not live):** until this is live, a Fix looks at the language only when the old file had no usable sound. A show on the profile "Any" can then get a
+  dub in another language (Are You Afraid of the Dark? S01E01: a Swedish one was the first choice). So start no Fix on a show with that profile before. The 42 episodes repaired up to 2026-12-31 were read: all have the right
+  sound, or no label (Franklin, 4). DESIGN-055 D-16, "The language of a new copy". Upscales now come after genuine copies.
 - Open for the owner: the names in the top bar (OP1564), DESIGN-055 Q-15 (recycle bin) and Q-16 (a staging show for shows
   with no spare episode), and whether the janitor should leave a download alone while a Fix waits for it (OP1574). OP1568
   holds the files that may be copies of each other: candidates only, no repair without him. Next small fix: OP1576, a
