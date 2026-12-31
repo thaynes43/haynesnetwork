@@ -57,10 +57,12 @@
   missed"). Franklin S01 could not be repaired while its profile takes no 480p, 576p or 720p: the owner said yes to moving that one show to the
   existing profile "Any" (2026-12-31; the coordinator makes that change). A run that finds a second copy far too long stops for a person.
 - **A remake under the older show's name (OP1629, PR 1169, draft, not live):** a file that is as long, to the second, as the same episode of the other show of that
-  name, and at least 1.5 times too long here, is replaced (Avatar 15, One Piece 15, Are You Afraid of the Dark? 10 files). A show whose files are nearly all
-  another show's (Bluey (1976) and 11 more by their names) goes to staff and no episode of it is replaced. DESIGN-055 D-16, "Another show of the same name".
-  Repair S01E01 and S02E02 of the last one, and One Piece S01E07 and E08, before the others of their show: they are only known by the others.
-  Those 12 shows need a person in Sonarr. Not judged and worth a look: Frasier (1993) S01E01 to E04, Wallander (2005), Teletubbies (1997) season 1, Sugar, Goosebumps (1995) S02E01.
+  name, and at least 1.5 times too long here, is replaced when two or more files of the show are so (Avatar 15, One Piece 7, Are You Afraid of the Dark? 10 files). A show whose files are nearly all
+  another show's (Bluey (1976) and 7 more by their names) goes to staff and no episode of it is replaced. DESIGN-055 D-16, "Another show of the same name".
+  Repair Avatar S01E02 and E07, and S01E01 and S02E02 of the last one, before the others: they are only known by the others. The last file of the last one, and One Piece S01E07 and E08, need a person.
+  A rollback to v0.138.1 or older needs the engine off and no open run (`fix-open --to` asks).
+  Those 8 shows need a person in Sonarr, and so do very likely Dancing with the Stars (2012), Playmakers (2017), The Corner (2004) and TILT (2020), which are not seen by the rule. By their file names also,
+  with the same year and another title: Teenage Mutant Ninja Turtles (2003), Do It Yourself!! (2023), The Hunt (2019), Sunn Mere Dil, Max Steel (2013), Dragon Ball Super Friends. Not judged and worth a look: Frasier (1993) S01E01 to E04, Wallander (2005), Teletubbies (1997) season 1, Sugar, Goosebumps (1995) S02E01.
 - Open for the owner: the names in the top bar (OP1564), DESIGN-055 Q-15 (recycle bin) and Q-16 (a staging show for shows
   with no spare episode), and whether the janitor should leave a download alone while a Fix waits for it (OP1574). OP1568
   holds the files that may be copies of each other: candidates only, no repair without him. Next small fix: OP1576, a

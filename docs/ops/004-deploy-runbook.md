@@ -164,13 +164,15 @@ kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scrip
 
 Go on only when it ends with exit code 0.
 
-**Back to v0.136.0 or older, turn the button off first** (`/admin/fixes`, "Fix an episode with one press"), then let viewers' runs end with the engine on, or stop them (`fix-stop`). Such an image does not know the button. It writes technical text into the
+**Back to v0.138.1 or older, no run may be open and the engine is off** for the change (OP1629). Start no new run, let the open ones end with the engine on or stop them (`fix-stop`), then `settings --fix-engine off`, and ask again. When no job of the newer image is left, turn the engine on again.
+
+**Back to v0.136.0 or older, turn the button off as well, and first** (`/admin/fixes`, "Fix an episode with one press"). Such an image does not know the button. It writes technical text into the
 tickets of viewers' Fixes, which everybody with the Helpdesk reads, and ends a run that waits for its turn as not fixed. After the way forward again, turn the button on again.
 
 | Going back to | It says |
 | --- | --- |
-| A release whose changelog, or that of an earlier one, has the change "one-press Fix also works for shows on SABnzbd-Fast" (OP1623) | 0, with the engine on and runs open. **v0.136.0: 3 while the button is on, 2 while a viewer's run is open**, as above |
-| An older one | 2 while a run is open, and lists it: end that run first (OPS-020 section 1, step 2). 3 while the engine is on: turn it off and ask again. With v0.135 the engine can go on again afterwards. **With v0.134 or older leave it off for as long as that image runs**, also when the answer is 0 |
+| A release whose changelog, or that of an earlier one, has the change "recognise another show of the same name" (OP1629) | 0, with the engine on and runs open |
+| An older one | 2 while a run is open, and lists it: end that run first (OPS-020 section 1, step 2). 3 while the engine is on: turn it off and ask again. With v0.135 or later the engine can go on again afterwards. **With v0.134 or older leave it off for as long as that image runs**, also when the answer is 0 |
 | One that is newer than the live image | 4. The live image cannot know. The release notes decide, as above |
 
 When the live image does not know `--to` (before OP1614), use `fix-open` alone;
