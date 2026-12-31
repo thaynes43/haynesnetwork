@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.138.2](https://github.com/thaynes43/haynesnetwork/compare/v0.138.1...v0.138.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* recognise another show of the same name, and a show that is filed wrong (OP1629) ([#1169](https://github.com/thaynes43/haynesnetwork/issues/1169)) ([4f17aca](https://github.com/thaynes43/haynesnetwork/commit/4f17aca69a4b3bb1dbdea7184afaed41e00170e2))
+
 ## [0.138.1](https://github.com/thaynes43/haynesnetwork/compare/v0.138.0...v0.138.1) (2026-12-31)
 
 
