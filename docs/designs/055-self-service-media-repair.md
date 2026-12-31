@@ -2717,6 +2717,9 @@ writes the show's own language, and for `DUAL` it does too. One Piece's `DUAL` r
 | Sonarr lists the show's own language, and English is needed | Kept, last: the name may only say nothing |
 | Sonarr lists only other languages | Dropped |
 
+On the 3,439 releases that Sonarr had listed for three English shows (Franklin, Harry Potter and Daniel Tiger's Neighborhood, 2026-12-30) this drops 118. Each of them says German, French, Polish, Spanish or
+Dutch in its name. `GERMAN.DL` stays, because Sonarr lists it as "German, Original".
+
 **The Copy Check decides.** It reads the languages of the tracks in the file itself, so it is the one place that catches a wrong name. A copy with labels on every track and
 none that is needed is turned away and removed, the old file stays, and the next release is tried. When no release is left, or three copies were turned away, the run
 ends `not_fixed`. The ticket says that at least one copy was left out because of its language, and the report which ones. A name with `ENGLISH` right after the episode's number is
