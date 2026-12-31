@@ -250,7 +250,7 @@ describe('trash router — happy paths (ADR-023 D-02/D-04/D-05)', () => {
       db: t.db,
       arrKind: 'radarr',
       items: [
-        { arrItemId: 1, tmdbId: 55001, title: 'Pending Movie', sortTitle: 'pending movie', monitored: true, qualityProfileId: 1, qualityProfileName: 'Any', rootFolder: '/movies' },
+        { arrItemId: 1, tmdbId: 55001, title: 'Pending Movie', sortTitle: 'pending movie', monitored: true, qualityProfileId: 1, qualityProfileName: 'Any', rootFolder: '/movies', arrTags: ['kometa-added', '4242-made-up-name'] },
       ],
     });
     // ADR-119 keeps a ledger title with no Plex match. Date it so Expedite can still delete it.
@@ -275,6 +275,12 @@ describe('trash router — happy paths (ADR-023 D-02/D-04/D-05)', () => {
     expect(res.items[0]!.scheduledDeleteAt).toBe(
       new Date(Date.parse('2026-06-01T00:00:00Z') + 9999 * 86_400_000).toISOString(),
     );
+  });
+
+  it('pending: a member gets the tags that do not stand for a person, an admin all of them (DESIGN-005 D-26)', async () => {
+    const member = caller(makeCtx(t.db, sessionUser(await createUser(t.db), { trash: 'read_only' }), undefined, undefined, stubMaintainerr(state())));
+    expect((await member.trash.pending({ media: 'movie' })).items[0]!.arrTags).toEqual(['kometa-added']);
+    expect((await adminCaller(state()).trash.pending({ media: 'movie' })).items[0]!.arrTags).toEqual(['kometa-added', '4242-made-up-name']);
   });
 
   // DESIGN-010 amendment (2026-07-08) — the Overview aggregate. With NO open batch the per-kind card

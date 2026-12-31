@@ -1195,10 +1195,12 @@ export function ItemDetail({
             <dt>Quality profile</dt>
             <dd>{item.qualityProfileName}</dd>
           </div>
-          <div>
-            <dt>Root folder</dt>
-            <dd className="url-cell">{item.rootFolder}</dd>
-          </div>
+          {item.rootFolder !== null ? (
+            <div>
+              <dt>Root folder</dt>
+              <dd className="url-cell">{item.rootFolder}</dd>
+            </div>
+          ) : null}
           <div>
             <dt>Size on disk</dt>
             <dd>{item.sizeOnDisk > 0 ? formatBytes(item.sizeOnDisk) : '—'}</dd>
