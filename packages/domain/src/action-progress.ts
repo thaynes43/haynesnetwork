@@ -20,6 +20,7 @@ import { and, desc, eq, gte, inArray, ne } from 'drizzle-orm';
 import { resolveDb } from './db-client';
 import { NotFoundError } from './errors';
 import { guardArrCall, listMediaChildren, type MediaChildTarget } from './media-children';
+import { onePressFixProgress } from './one-press-fix';
 import { resolveSearchTarget, type SearchScope } from './action-scope';
 import type { ArrClientBundle } from './arr-clients';
 import { OPEN_FIX_STATUSES } from './fix-requests';
@@ -677,6 +678,12 @@ export async function computeFixProgress(input: ComputeFixProgressInput): Promis
   // Own-fix or admin. Non-owners get NOT_FOUND (never reveal another member's fix exists).
   if (fix.requesterId !== input.requesterId && !input.requesterIsAdmin) {
     throw new NotFoundError(`Fix request ${input.fixRequestId} not found`);
+  }
+
+  // DESIGN-055 D-16 step 3: a one-press Fix's run says where it is itself.
+  if (fix.pathTaken === 'checked_swap') {
+    const run = await onePressFixProgress({ db, arr: input.arr, fixRequestId: fix.id, userId: input.requesterId, userIsAdmin: input.requesterIsAdmin, now: input.asOf });
+    if (run) return run;
   }
 
   // A fix closed to a non-open terminal the projection has no live phase for (timed_out /

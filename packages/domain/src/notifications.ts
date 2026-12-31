@@ -2,6 +2,7 @@ import { notifications, type DbClient, type NotificationSource } from '@hnet/db'
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { resolveDb } from './db-client';
 import { resolveMediaItemId, resolveUserIdByEmail } from './ledger-ingest';
+import { isNewsOfAFixRun } from './one-press-fix';
 
 /**
  * ADR-023 / DESIGN-010 D-07 (addendum c) + ADR-026 / DESIGN-012 D-03 — the single writer for the
@@ -80,6 +81,18 @@ export async function recordNotification(
     if (existing) return { id: existing.id, deduped: true };
   }
   throw new Error('notification insert returned no row');
+}
+
+/**
+ * An inbound webhook's event, unless it is no news: DESIGN-055 D-16, a copy that a Fix Run puts on a spare episode for a
+ * moment. That one is answered like any other and not stored.
+ */
+export async function ingestWebhookNotification(input: RecordNotificationInput): Promise<{ id: string; deduped: boolean } | { dropped: true }> {
+  if (input.source === 'tautulli') {
+    const mediaItemId = await resolveMediaItemId(resolveDb(input.db), { mediaType: input.mediaType ?? null, tmdbId: input.tmdbId ?? null, tvdbId: input.tvdbId ?? null });
+    if (await isNewsOfAFixRun({ db: input.db, type: input.type, title: input.title, mediaType: input.mediaType ?? null, mediaItemId, at: input.occurredAt ?? new Date() })) return { dropped: true };
+  }
+  return recordNotification(input);
 }
 
 export interface NotificationView {

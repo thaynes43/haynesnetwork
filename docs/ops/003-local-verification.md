@@ -124,6 +124,11 @@ under `next dev` (hot reload) where the suite serves a production build (§5, AD
     `seriesId`+`episodeId` / `movieId` / `artistId`+`albumId`. The harness also shortens
     the found-nothing window to 30 s (`ACTION_FOUND_NOTHING_WINDOW_MS`; prod default
     15 min) so the `nothing_found` terminal is reachable while you watch.
+- **One-press Fix on a show that can be repaired** (DESIGN-055 D-16 step 3). The banner prints the command that starts
+  `apps/web/e2e/support/one-press-show.ts`: it adds the show "Some Show", stands in for Sonarr and SABnzbd for it, and is the
+  repair's worker. Switch "Fix an episode with one press" on as admin on `/admin/fixes`, press Fix as `member`, then move
+  the repair on with `POST <show>/pass` (`{"until":"downloading"}`, `{"until":"end"}`, or nothing for one step). The head
+  of the file lists the rest: wrong copies, no spare episode, Sonarr away, the engine off.
 - **Stub Bazarr** (a second HTTP server; `BAZARR_URL` points at it) serves the
   subtitle-state reads and accepts the `search-missing` PATCH, so the **missing-subtitles
   Fix** (ADR-016 / DESIGN-005 D-19) runs end-to-end without a real Bazarr. It records its

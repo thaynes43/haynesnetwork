@@ -6,10 +6,10 @@
 // undeclared/chunked), and that the sanitizing parser is what reaches the single writer.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const recordNotification = vi.hoisted(() => vi.fn());
+const ingestWebhookNotification = vi.hoisted(() => vi.fn());
 const refreshSeerrIssueFromEnv = vi.hoisted(() => vi.fn());
 const runSeerrIssueBridgeFromEnv = vi.hoisted(() => vi.fn());
-vi.mock('@hnet/domain', () => ({ recordNotification, refreshSeerrIssueFromEnv, runSeerrIssueBridgeFromEnv }));
+vi.mock('@hnet/domain', () => ({ ingestWebhookNotification, refreshSeerrIssueFromEnv, runSeerrIssueBridgeFromEnv }));
 // PLAN-077 P7 — `after` runs once the response is sent; here it is captured and run by the test.
 const afterTasks = vi.hoisted(() => [] as Array<() => Promise<void>>);
 vi.mock('next/server', () => ({ after: (fn: () => Promise<void>) => afterTasks.push(fn) }));
@@ -39,8 +39,8 @@ beforeEach(() => {
   vi.stubEnv('SEERR_WEBHOOK_SECRET', SEERR);
   vi.stubEnv('TAUTULLI_WEBHOOK_SECRET', TAUTULLI);
   vi.stubEnv('MAINTAINERR_WEBHOOK_SECRET', MAINTAINERR);
-  recordNotification.mockReset();
-  recordNotification.mockResolvedValue({ id: 'n-1', deduped: false });
+  ingestWebhookNotification.mockReset();
+  ingestWebhookNotification.mockResolvedValue({ id: 'n-1', deduped: false });
   refreshSeerrIssueFromEnv.mockReset();
   refreshSeerrIssueFromEnv.mockResolvedValue({ outcome: 'inserted' });
   runSeerrIssueBridgeFromEnv.mockReset();
@@ -61,7 +61,7 @@ describe('POST /api/webhooks/[source] — source routing', () => {
     vi.unstubAllEnvs();
     const bare = await call('evil');
     expect(bare.status).toBe(404);
-    expect(recordNotification).not.toHaveBeenCalled();
+    expect(ingestWebhookNotification).not.toHaveBeenCalled();
   });
 
   it('each known source resolves (202) under its OWN secret', async () => {
@@ -74,7 +74,7 @@ describe('POST /api/webhooks/[source] — source routing', () => {
       expect(res.status).toBe(202);
       await expect(res.json()).resolves.toMatchObject({ ok: true, id: 'n-1', deduped: false });
     }
-    expect(recordNotification).toHaveBeenCalledTimes(3);
+    expect(ingestWebhookNotification).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -92,13 +92,13 @@ describe('POST /api/webhooks/[source] — per-source secret ISOLATION', () => {
       const res = await call(source, { headers: { 'x-webhook-secret': wrongSecret } });
       expect(res.status, `${wrongSecret} must not open /${source}`).toBe(401);
     }
-    expect(recordNotification).not.toHaveBeenCalled();
+    expect(ingestWebhookNotification).not.toHaveBeenCalled();
   });
 
   it('a missing/empty secret is 401', async () => {
     expect((await call('seerr')).status).toBe(401);
     expect((await call('seerr', { headers: { 'x-webhook-secret': '   ' } })).status).toBe(401);
-    expect(recordNotification).not.toHaveBeenCalled();
+    expect(ingestWebhookNotification).not.toHaveBeenCalled();
   });
 
   it('an UNCONFIGURED source fails closed (503) while its siblings stay up', async () => {
@@ -107,7 +107,7 @@ describe('POST /api/webhooks/[source] — per-source secret ISOLATION', () => {
     expect(down.status).toBe(503);
     const up = await call('seerr', { headers: { 'x-webhook-secret': SEERR } });
     expect(up.status).toBe(202);
-    expect(recordNotification).toHaveBeenCalledTimes(1);
+    expect(ingestWebhookNotification).toHaveBeenCalledTimes(1);
   });
 
   it('accepts the secret via x-webhook-secret, raw Authorization, Bearer, or ?token=', async () => {
@@ -130,7 +130,7 @@ describe('POST /api/webhooks/[source] — body cap + parse rejection', () => {
       body: JSON.stringify({ notification_type: 'X', message: 'B'.repeat(MAX_WEBHOOK_BODY_BYTES) }),
     });
     expect(res.status).toBe(413);
-    expect(recordNotification).not.toHaveBeenCalled();
+    expect(ingestWebhookNotification).not.toHaveBeenCalled();
   });
 
   it('rejects an oversize STREAMED body (no content-length — a lying/chunked sender) with 413', async () => {
@@ -147,7 +147,7 @@ describe('POST /api/webhooks/[source] — body cap + parse rejection', () => {
       duplex: true,
     });
     expect(res.status).toBe(413);
-    expect(recordNotification).not.toHaveBeenCalled();
+    expect(ingestWebhookNotification).not.toHaveBeenCalled();
   });
 
   it('rejects malformed JSON (400) and a non-object body (400)', async () => {
@@ -155,7 +155,7 @@ describe('POST /api/webhooks/[source] — body cap + parse rejection', () => {
     expect(bad.status).toBe(400);
     const scalar = await call('seerr', { headers: { 'x-webhook-secret': SEERR }, body: '42' });
     expect(scalar.status).toBe(400);
-    expect(recordNotification).not.toHaveBeenCalled();
+    expect(ingestWebhookNotification).not.toHaveBeenCalled();
   });
 
   it('persists ONLY the sanitized known-key subset (arbitrary/proto keys never reach the writer)', async () => {
@@ -169,8 +169,8 @@ describe('POST /api/webhooks/[source] — body cap + parse rejection', () => {
         `"arbitrary_dump":"${'x'.repeat(1024)}"}`,
     });
     expect(res.status).toBe(202);
-    expect(recordNotification).toHaveBeenCalledTimes(1);
-    const arg = recordNotification.mock.calls[0]![0] as {
+    expect(ingestWebhookNotification).toHaveBeenCalledTimes(1);
+    const arg = ingestWebhookNotification.mock.calls[0]![0] as {
       source: string;
       payload: Record<string, unknown>;
     };
@@ -199,7 +199,7 @@ describe('POST /api/webhooks/seerr — issue notifications (DESIGN-055 D-10)', (
     }
     expect(refreshSeerrIssueFromEnv).toHaveBeenCalledTimes(4);
     expect(refreshSeerrIssueFromEnv).toHaveBeenCalledWith({ seerrIssueId: 3 });
-    expect(recordNotification).not.toHaveBeenCalled();
+    expect(ingestWebhookNotification).not.toHaveBeenCalled();
   });
 
   it('an unreachable Seerr still answers 202 (the sync catches up)', async () => {
@@ -216,7 +216,7 @@ describe('POST /api/webhooks/seerr — issue notifications (DESIGN-055 D-10)', (
     });
     await call('seerr', { headers: { 'x-webhook-secret': SEERR }, body: issueBody('ISSUE_CREATED', '') });
     expect(refreshSeerrIssueFromEnv).not.toHaveBeenCalled();
-    expect(recordNotification).toHaveBeenCalledTimes(2);
+    expect(ingestWebhookNotification).toHaveBeenCalledTimes(2);
   });
 
   it('the issue read needs the secret like everything else', async () => {

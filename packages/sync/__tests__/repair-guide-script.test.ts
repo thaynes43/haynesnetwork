@@ -677,7 +677,7 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
         dropped,
         ranked: [{ key: 'k', title: 'New.S06E03', group: 'NEW', quality: 'WEBDL-1080p', sizeBytes: 1_048_576, indexer: 'I', titleVerdict: 'agrees', override: false, offer: {} as never }],
       },
-      place: { kind: 'none', why: 'this show has no spare episode a run may use' },
+      place: { kind: 'none', why: 'this show has no spare episode a run may use', because: 'show' },
     });
     expect(text).toContain("would take: New.S06E03 (WEBDL-1080p, 1.0 MiB, I; the name has this episode's title)");
     expect(text).toContain('dropped 4: already tried in the last 30 days');

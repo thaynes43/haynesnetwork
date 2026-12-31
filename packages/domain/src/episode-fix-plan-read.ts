@@ -1,8 +1,8 @@
 // ADR-130 (Proposed) / DESIGN-055 D-16 step 1 — the reads behind the one-press Fix's plan and its library census.
 // READ-ONLY by construction: every *arr call here is a GET on the read client and every database call is a SELECT. The
 // release list is an interactive search (it costs every indexer a hit), so it runs only when the caller asks for it.
-import { and, desc, eq, gte, inArray, ne, or, sql } from 'drizzle-orm';
-import { fixRequests, mediaItems, notifications, repairRequests, titleChecks, type DbClient } from '@hnet/db';
+import { and, desc, eq, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { episodeFixRuns, fixRequests, mediaItems, notifications, repairRequests, titleChecks, type DbClient } from '@hnet/db';
 import { isKeepMark, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrConnection, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrMediaManagement } from '@hnet/arr';
 import type { SeerrClient } from '@hnet/arr/read';
 import type { ArrClientBundle } from './arr-clients';
@@ -108,10 +108,25 @@ export interface PlannedPlace {
 export type FixPlace =
   /** Spare episodes of the same show: one for each episode of the file, all in one season. */
   | { kind: 'spare'; episodes: PlannedPlace[]; alternatives: number; usable: PlannedPlace[] }
-  /** The show has no usable spare episode: staff, before anything is downloaded. Another real show is never borrowed. */
-  | { kind: 'none'; why: string }
+  /** No spare episode can be used now: nothing is downloaded. Another real show is never borrowed. `because`: see `NoPlace`. */
+  | { kind: 'none'; why: string; because: NoPlace }
   /** The remedy needs no new file. */
   | { kind: 'not_needed' };
+
+/**
+ * What an absent place is about. `soon`: another Fix, a download or a request has the spare episode, and lets go of it. `later`: it airs about now,
+ * or someone waits for its season. `setting`: Sonarr would stop monitoring it, which its own setting decides. `file`: there is one, and
+ * not for this file. `show`: there is none at all.
+ */
+export type NoPlace = 'soon' | 'later' | 'setting' | 'file' | 'show';
+const LETS_GO: Partial<Record<SpareExclusion | 'monitored', NoPlace>> = {
+  held_by_a_fix: 'soon',
+  in_queue: 'soon',
+  open_request: 'soon',
+  aired_or_airing_soon: 'later',
+  season_awaited_in_seerr: 'later',
+  monitored: 'setting',
+};
 
 export interface EpisodeFixPlan {
   seriesId: number;
@@ -305,6 +320,10 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
     )
     .orderBy(desc(fixRequests.createdAt));
   const requestedEpisodeIds = await openRequestEpisodes(db, item.id, episodes);
+  const held = await db
+    .select({ on: episodeFixRuns.stagingEpisodeIds })
+    .from(episodeFixRuns)
+    .where(and(eq(episodeFixRuns.seriesId, seriesId), isNull(episodeFixRuns.finishedAt), input.exceptFixRequestId ? ne(episodeFixRuns.fixRequestId, input.exceptFixRequestId) : undefined));
   const [errors] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(notifications)
@@ -434,6 +453,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
       slotIds,
       queuedEpisodeIds: queuedIds,
       requestedEpisodeIds,
+      heldEpisodeIds: new Set(held.flatMap((r) => r.on)),
       namedEpisodeIds: named,
       unmonitoredOnly: settings.unmonitorsDeleted === true,
       ...seerrRules,
@@ -451,6 +471,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
               slot.length > 1 && usable.length > 0
                 ? `this file holds ${slot.length} episodes, and no season of the show has ${slot.length} spare episodes with numbers that follow each other`
                 : 'this show has no spare episode a run may use',
+            because: whyNoPlace(usable, excluded, slot.length),
           };
   }
 
@@ -474,6 +495,17 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
     downloadClient,
     couldNotTell,
   };
+}
+
+/** The first of these that would give the file a place once it is over; else whether there is a spare episode at all. */
+export function whyNoPlace(usable: readonly FixPlanEpisode[], excluded: ReadonlyArray<{ episode: FixPlanEpisode; why: SpareExclusion | 'monitored' }>, count: number): NoPlace {
+  const over: NoPlace[] = [];
+  for (const because of ['soon', 'later', 'setting'] as const) {
+    over.push(because);
+    const free = [...usable, ...excluded.filter((x) => over.includes(LETS_GO[x.why] ?? 'show')).map((x) => x.episode)];
+    if (chooseStagingEpisodes(free.map((e) => ({ episodeId: e.id, seasonNumber: e.seasonNumber, episodeNumber: e.episodeNumber })), count) !== null) return because;
+  }
+  return usable.length > 0 || excluded.some((x) => x.why === 'named_by_a_file' || LETS_GO[x.why]) ? 'file' : 'show';
 }
 
 const placeOf = (e: FixPlanEpisode, now: Date): PlannedPlace => ({

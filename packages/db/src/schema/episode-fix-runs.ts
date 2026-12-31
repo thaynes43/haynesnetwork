@@ -76,12 +76,17 @@ export interface EpisodeFixEnding {
    * has to (`[episode-fix] needs_person`). Also written by `fix-unmark` when a file that had the Keep Mark is gone from the show.
    */
   oldFileInDoubt?: true;
+  /**
+   * Written when the run ends without a new copy: did the episode have a file then? Absent: nobody could look, or v0.136.0 or older
+   * ended it. "Your current copy is still there" needs true.
+   */
+  hasFile?: boolean;
   /** When staff said that they had looked (`repair-guide.ts fix-close`). Nothing asks for a person about it from then on. */
   closedAt?: string;
 }
 
 /**
- * ADR-130 / DESIGN-055 D-16 (migrations 0119, 0120) — a FIX RUN (T-353): one one-press Fix of one episode file, one per Fix
+ * ADR-130 / DESIGN-055 D-16 (migrations 0119 to 0121) — a FIX RUN (T-353): one one-press Fix of one episode file, one per Fix
  * Request. BC-03. Written only by packages/domain/src/episode-fix-run.ts (the no-direct-state-writes guard), each change
  * with its entry in the Fix Request's `actions_taken` in the same transaction.
  *
@@ -131,6 +136,8 @@ export const episodeFixRuns = pgTable(
     ticketId: uuid('ticket_id').references(() => tickets.id, { onDelete: 'set null' }),
     leaseOwner: text('lease_owner'),
     leaseUntil: timestamp('lease_until', { withTimezone: true }),
+    /** When a worker last held this run. It says that the schedule is alive (OpenProject #1615), and nothing about the run's progress. */
+    seenAt: timestamp('seen_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     finishedAt: timestamp('finished_at', { withTimezone: true }),

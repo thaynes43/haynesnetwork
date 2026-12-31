@@ -3597,6 +3597,29 @@ input[aria-invalid='true'] {
 .repair-guide-settings__hint {
   font-size: 12px;
 }
+/* What one-press Fix needs beside its switch. It is read once, when the page loads. The badge column has one width, and a row has room for two lines from the
+   start; no press on this page changes it (hard rule 9). */
+.repair-guide-settings__needs {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+.repair-guide-settings__needs ul {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.repair-guide-settings__needs li {
+  display: grid;
+  grid-template-columns: 5.5em minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  min-height: 3em;
+}
+.repair-guide-settings__needs li > .badge {
+  justify-self: start;
+}
 .repair-guide-settings__status {
   min-height: 1.5em;
 }
@@ -4243,6 +4266,145 @@ input[aria-invalid='true'] {
   .action-slot,
   .action-slot--head {
     min-width: 0;
+  }
+}
+
+/* ---------- ADR-130 / DESIGN-055 D-16 step 3 — the one-press Fix ----------
+   An episode's slot holds Fix + Force Search + More, or the chip of its Fix. Reserved for the wider of the two, so the row
+   never rewraps when one gives way to the other (hard rule 9). Tokens only (hard rule 2). */
+.action-slot--episode {
+  min-width: 16.5rem;
+  min-height: 32px;
+}
+@media (max-width: 480px) {
+  .action-slot--episode {
+    min-width: 0;
+  }
+}
+.action-menu {
+  position: relative;
+  display: inline-flex;
+}
+.action-menu__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.action-menu__list {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  min-width: 210px;
+  max-width: calc(100vw - 32px);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.action-menu__item {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.action-menu__item:hover,
+.action-menu__item:focus-visible {
+  background: var(--color-surface-2);
+}
+.fix-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.fix-chip__more {
+  text-decoration: underline;
+}
+.fix-chip:hover .fix-chip__more {
+  color: var(--color-text);
+}
+.one-press-note {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+/* Two lines of text, or the button, from the start: what stands here changes, and the rows below stay. */
+.one-press-note--kept {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+  line-height: 18px;
+}
+.one-press-note--kept > .btn {
+  flex: none;
+}
+.kept-room {
+  visibility: hidden;
+}
+span.kept-room {
+  display: inline-flex;
+}
+.modal.modal--fix {
+  width: min(480px, 100%);
+}
+.one-press {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.one-press > p {
+  margin: 0;
+}
+.one-press__lead,
+.one-press .muted {
+  font-size: 13px;
+}
+/* The tallest sentence of each has its place from the start, so the dialog keeps its size in every state. */
+.one-press .one-press__text {
+  min-height: 4.5em;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.one-press__close {
+  min-height: 3em;
+  line-height: 1.5;
+}
+.one-press__close--over {
+  visibility: hidden;
+}
+@media (max-width: 480px) {
+  .one-press .one-press__text {
+    min-height: 6em;
+  }
+  .one-press__close {
+    min-height: 4.5em;
+  }
+}
+
+/* My Fixes: a one-press Fix was asked for no reason, so its card has no such line. */
+@media (max-width: 759px) {
+  .admin-table td.my-fixes__no-reason {
+    display: none;
   }
 }
 

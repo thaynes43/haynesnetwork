@@ -7570,7 +7570,7 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     expect((await unmark(runId, { fileId: old.id })).done).toBe(true);
   });
 
-  it('stays, and the ticket of a viewer says so and what to do', async () => {
+  it('stays, and the ticket of a viewer says so, and the report what to do', async () => {
     const runId = await press({ requesterId: viewer });
     await until(runId, 'downloading');
     s.finish();
@@ -7578,7 +7578,9 @@ describe('the Keep Mark (D-16, decision 14)', () => {
     const { run } = await toEnd(runId);
     const [ticket] = await t.db.select().from(tickets);
     expect(ticket!.id).toBe(run.ticketId);
-    expect(`${JSON.stringify(ticket)}${JSON.stringify(await t.db.select().from(ticketReplies))}`).toContain(`fix-unmark --run ${runId} --apply`);
+    expect(ticket!.body).toContain('No new copy can come onto this episode by itself until an admin lets it go.');
+    expect(`${JSON.stringify(ticket)}${JSON.stringify(await t.db.select().from(ticketReplies))}`).not.toMatch(/fix-unmark|Sonarr/);
+    expect(run.report).toContain(`fix-unmark --run ${runId} --apply`);
   });
 
   it('is one mark for a file of two episodes', async () => {

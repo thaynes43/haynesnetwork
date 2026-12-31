@@ -15,15 +15,17 @@
 // FixAlreadyOpenError toast; the buttons re-arm when the live phase lands a
 // terminal. Every slot reserves width (hard rule 9), so button ↔ chip swaps and
 // percent ticks never reflow the row.
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { trpc } from '@/lib/trpc-client';
 import {
   PhaseChip,
   MediaHero,
   MediaActionBar,
+  MediaActionMenu,
   MediaAction,
   ConsumeLink,
   ReservedActionSlot,
+  type MediaActionType,
   type MediaHeroBadge,
 } from '@hnet/ui';
 import { BackLink } from '@/components/back-link';
@@ -62,7 +64,7 @@ import {
   type StaffAbout,
 } from '@/components/action-progress';
 import { FixDialog } from './fix-dialog';
-import type { GuideRemapStart } from './repair-guide';
+import type { GuideNamedAction, GuideRemapStart } from './repair-guide';
 import {
   flagsByEpisode,
   titleFlagClaim,
@@ -71,6 +73,8 @@ import {
 import { ForceSearchDialog } from './force-search-dialog';
 import { describeGuideError } from '@/lib/app-error';
 import { SeerrReportBanner } from './seerr-report-banner';
+import { chipRun, episodeMoreActions, fixIsOffered, namedForReport, reportFor, runKeepingBack } from '@/lib/one-press-fix';
+import { KeptRoom, OnePressChip, OnePressFixDialog, OnePressNote, ReportProblemDialog, useOnePressFix, type OnePressTarget } from './one-press-fix';
 import { guideIntroText, seerrGuideEntry, type SeerrGuideEntry } from '@/lib/seerr-issues';
 import { SeerrIssueLinkContext } from '@/lib/seerr-issue-link-context';
 
@@ -86,6 +90,8 @@ type PendingAction = {
   remap?: GuideRemapStart | null;
   /** PLAN-077 P7 — the Seerr report the guide was opened from; its remedies name it, so the bridge can resolve it. */
   seerrIssueId?: number | null;
+  /** DESIGN-055 D-16 — one of the "More" menu's actions: the guide opens on that alone and asks nothing else. */
+  named?: GuideNamedAction | null;
 };
 
 /** An open fix row as ledger.detail returns it (the lock's data source). */
@@ -262,6 +268,11 @@ function TvSeasonEpisodes({
   );
 }
 
+/** The report is about one episode that has a file: with one-press Fix there is no guide to open for it. */
+const isEpisodeFix = (entry: SeerrGuideEntry) => entry.mode === 'fix' && entry.target?.scope === 'episode';
+/** The same, or the dialog that asks which episode: what its button does is not known before one-press Fix is read. */
+const needsOnePressAnswer = (entry: SeerrGuideEntry) => entry.mode === 'fix' && entry.target?.scope !== 'season';
+
 /** DESIGN-010 D-09 — the caller's Trash access (null when the section is Disabled for them). */
 export type ItemTrashAccess = TrashAccess | null;
 
@@ -373,14 +384,46 @@ export function ItemDetail({
     if (!it) return null;
     return seerrGuideEntry(report, { arrKind: it.arrKind, title: it.title, onDiskFileCount: it.onDiskFileCount }, routedChildren);
   };
+  // ADR-130 / DESIGN-055 D-16 step 3 — with `one_press_fix` on, Fix on an episode that has a file starts the repair itself
+  // and asks nothing. Off, the page is as it was. Not read yet, or not readable: no Fix on an episode at all.
+  const refresh = useCallback(() => {
+    void utils.ledger.detail.invalidate({ id: mediaItemId });
+    void utils.ledger.events.invalidate();
+    void utils.ledger.children.invalidate({ mediaItemId });
+    void utils.fix.myFixes.invalidate();
+    // A row an open request held lets go once that request is closed.
+    void utils.fix.searchProgress.invalidate({ mediaItemId });
+    // DESIGN-055 D-05 — a re-map moves files, so the Title Check flags and the season's re-map view are re-read.
+    void utils.fix.titleFlags.invalidate({ mediaItemId });
+    void utils.fix.remapSeason.invalidate();
+  }, [utils, mediaItemId]);
+  const oneFix = useOnePressFix({ mediaItemId, enabled: arrKind === 'sonarr' && !tombstoned, onChanged: refresh });
+  const onePress = oneFix.mode === 'on';
+  const guide = trpc.fix.guideConfig.useQuery(undefined, { enabled: onePress, staleTime: 60_000 });
+  const [reporting, setReporting] = useState<OnePressTarget | null>(null);
+
+  // D-11 with one press — the link to a report about one episode lands on that episode's row; nothing opens by itself.
+  const [landOn, setLandOn] = useState<number | null>(null);
+  const listReady = oneFix.mode !== 'loading' && children.data !== undefined;
+  useEffect(() => {
+    if (landOn === null || !listReady) return;
+    const row = document.querySelector<HTMLElement>(`[data-episode-row="${landOn}"]`);
+    const season = row?.closest('details');
+    if (season) season.open = true;
+    row?.scrollIntoView({ block: 'center' });
+  }, [landOn, listReady]);
+
   // D-11 — the first visit from the link opens the guide the report points at, once, with its note. Decided while
   // rendering (React's "adjust state while rendering" pattern, guarded so it runs once): no effect sets state.
   const [autoOpen, setAutoOpen] = useState<'pending' | 'done'>(arrivedSeerrIssueId !== null ? 'pending' : 'done');
-  if (autoOpen === 'pending' && reports.data && detail.data) {
+  if (autoOpen === 'pending' && reports.data && detail.data && oneFix.mode !== 'loading') {
     const arrivedReport = reports.data.find((r) => r.seerrIssueId === arrivedId) ?? null;
     const arrivedEntry = arrivedReport !== null ? entryFor(arrivedReport) : null;
     if (arrivedReport === null || detail.data.item.tombstonedAt != null) {
       setAutoOpen('done');
+    } else if (arrivedEntry !== null && ((onePress && isEpisodeFix(arrivedEntry)) || (oneFix.mode === 'unread' && needsOnePressAnswer(arrivedEntry)))) {
+      setAutoOpen('done');
+      setLandOn(arrivedEntry.target?.childId ?? null);
     } else if (arrivedEntry !== null) {
       setAutoOpen('done');
       setAction({
@@ -433,18 +476,6 @@ export function ItemDetail({
   const timeline = events.data?.pages.flatMap((p) => p.events) ?? [];
 
   // Plain closures (not hooks) — they sit below the loading/error early returns.
-  const refresh = () => {
-    void utils.ledger.detail.invalidate({ id: mediaItemId });
-    void utils.ledger.events.invalidate();
-    void utils.ledger.children.invalidate({ mediaItemId });
-    void utils.fix.myFixes.invalidate();
-    // A row an open request held lets go once that request is closed.
-    void utils.fix.searchProgress.invalidate({ mediaItemId });
-    // DESIGN-055 D-05 — a re-map moves files, so the Title Check flags and the season's re-map view are re-read.
-    void utils.fix.titleFlags.invalidate({ mediaItemId });
-    void utils.fix.remapSeason.invalidate();
-  };
-
   const kindName = item.arrKind as ArrKindName;
 
   // D-21 lock plumbing — the open fix matching a grain (subtitle fixes excluded:
@@ -462,7 +493,9 @@ export function ItemDetail({
         f.reason !== 'missing_subtitles' &&
         f.targetScope === scope &&
         (f.targetArrChildId ?? null) === childId &&
-        (f.targetSeason ?? null) === seasonNumber,
+        (f.targetSeason ?? null) === seasonNumber &&
+        // A one-press Fix is shown by its run (`onePressSlot`), which may have ended since this list was read.
+        !(onePress && f.pathTaken === 'checked_swap'),
     ) ?? null;
 
   const registerSearch = ({ input }: LiveSearch) => {
@@ -529,7 +562,7 @@ export function ItemDetail({
   // when the live child list is ready to render.
   const childrenNotReady = tombstoned ? (
     <p className="muted">This item was removed from the manager — nothing to fix.</p>
-  ) : children.isLoading ? (
+  ) : children.isLoading || oneFix.mode === 'loading' ? (
     <p className="muted">Loading {childNoun}s…</p>
   ) : children.error ? (
     <p className="alert" role="alert">
@@ -545,14 +578,14 @@ export function ItemDetail({
   // The action pair rides a reserved ActionSlot (D-21): a live fix/search on this
   // child swaps the buttons for its phase chip without moving anything else.
   const childRow = (
-    child: { arrChildId: number; label: string; hasFile: boolean },
+    child: { arrChildId: number; label: string; hasFile: boolean; seasonNumber?: number | null; episodeNumber?: number | null },
     scope: 'episode' | 'album',
     // PLAN-030 — when the season's Plex art is available (TV only), each episode reserves a 16:9 still box
     // (the shared `shape="still"` reveal, same as the Peloton drill-in). `url` null ⇒ a tinted box (no
     // icon), NOT rendered at all for albums (still === undefined). ADR-015 reflow-free.
     still?: { url: string | null },
   ) => (
-    <li key={child.arrChildId} className={`child-row${scope === 'episode' && child.hasFile && flagByEpisode.has(child.arrChildId) ? ' child-row--flagged' : ''}`}>
+    <li key={child.arrChildId} data-episode-row={scope === 'episode' ? child.arrChildId : undefined} className={`child-row${scope === 'episode' && child.hasFile && flagByEpisode.has(child.arrChildId) ? ' child-row--flagged' : ''}`}>
       {still !== undefined ? (
         <MediaPoster posterUrl={still.url} kind="show" alt="" shape="still" />
       ) : null}
@@ -561,7 +594,7 @@ export function ItemDetail({
         {child.hasFile ? 'On disk' : 'Missing'}
       </span>
       <span className="child-row__actions">
-        {actionSlot({
+        {scope === 'episode' && (onePress || oneFix.mode === 'unread') ? onePressSlot(child) : actionSlot({
           scope,
           childId: child.arrChildId,
           label: child.label,
@@ -580,23 +613,136 @@ export function ItemDetail({
             />
           ) : null,
           searchButton: (
-            <MediaAction
-              action="forceSearch"
-              size="sm"
-              onFire={() =>
-                setAction({
-                  mode: 'search',
-                  target: { scope, childId: child.arrChildId, label: child.label, hasFile: child.hasFile },
-                })
-              }
-            />
+            <>
+              <MediaAction
+                action="forceSearch"
+                size="sm"
+                onFire={() =>
+                  setAction({
+                    mode: 'search',
+                    target: { scope, childId: child.arrChildId, label: child.label, hasFile: child.hasFile },
+                  })
+                }
+              />
+              {oneFix.drawnUnread && child.hasFile ? roomForMore(child.label) : null}
+            </>
           ),
+          className: oneFix.drawnUnread ? 'action-slot--episode' : undefined,
         })}
       </span>
       {scope === 'episode' && child.hasFile ? titleFlagLine(child) : null}
-      {scope === 'episode' ? heldNoteLine(child.arrChildId) : null}
+      {scope === 'episode' ? (fixNoteLine(child.arrChildId) ?? heldNoteLine(child.arrChildId)) : null}
     </li>
   );
+
+  /** "More" is only there with one-press Fix on, so while that is not known it has its room and nothing else. */
+  function roomForMore(label: string): ReactNode {
+    return (
+      <KeptRoom>
+        <MediaActionMenu about={label} items={[{ action: 'reportProblem', onFire: () => undefined }]} />
+      </KeptRoom>
+    );
+  }
+
+  /** An episode's buttons with one-press Fix on: Fix (with a file), Force Search, and "More" for everything else. */
+  function onePressSlot(child: { arrChildId: number; label: string; hasFile: boolean; seasonNumber?: number | null; episodeNumber?: number | null }): ReactNode {
+    const id = child.arrChildId;
+    const answers = (action: MediaActionType) =>
+      reportFor(reports.data ?? [], arrivedId, { arrChildId: id, seasonNumber: child.seasonNumber ?? null, episodeNumber: child.episodeNumber ?? null }, action);
+    const about: OnePressTarget = { episodeId: id, label: child.label, seerrIssueId: answers('fix') };
+    const run = chipRun(oneFix.status, id, oneFix.quiet);
+    if (run !== null) return <OnePressChip run={run} label={child.label} onOpen={() => oneFix.show(about, run.runId)} />;
+    const back = child.hasFile ? null : runKeepingBack(oneFix.status, id);
+    const flag = flagByEpisode.get(id);
+    const target: ActionTarget = { scope: 'episode', childId: id, label: child.label };
+    return actionSlot({
+      scope: 'episode',
+      childId: id,
+      label: child.label,
+      className: 'action-slot--episode',
+      fixButton: !child.hasFile ? null : oneFix.mode === 'unread' ? (
+        <KeptRoom>
+          <MediaAction action="fix" size="sm" onFire={() => undefined} />
+        </KeptRoom>
+      ) : fixIsOffered(oneFix.status, id) ? (
+        <MediaAction action="fix" size="sm" onFire={() => oneFix.press(about)} />
+      ) : null,
+      searchButton: (
+        <>
+          <MediaAction
+            action="forceSearch"
+            size="sm"
+            onFire={() =>
+              back !== null
+                ? oneFix.show({ ...about, label: back.label, lead: `${child.label} isn’t searched while this one is being fixed.` }, back.runId)
+                : setAction({ mode: 'search', target: { ...target, hasFile: child.hasFile }, seerrIssueId: answers('forceSearch') })
+            }
+          />
+          {!child.hasFile ? null : oneFix.mode === 'unread' ? (
+            roomForMore(child.label)
+          ) : (
+            <MediaActionMenu
+              about={child.label}
+              items={episodeMoreActions({ remedies: guide.data?.remedies, remapOn: guide.data?.remapOn === true, movable: flag?.movable ?? true }).map((named) => ({
+                action: named,
+                onFire: () =>
+                  named === 'reportProblem'
+                    ? setReporting(about)
+                    : setAction({ mode: 'fix', target, named: named as GuideNamedAction, seerrIssueId: answers(named) }),
+              }))}
+            />
+          )}
+        </>
+      ),
+    });
+  }
+
+  // DESIGN-055 D-16 step 3 — how the episode's last Fix ended, from the page's own load; it goes invisible, not away, once a
+  // newer one is there.
+  function fixNoteLine(episodeId: number): ReactNode {
+    const note = onePress ? oneFix.notes.get(episodeId) : undefined;
+    if (!note) return null;
+    const newest = oneFix.status?.runs.find((r) => r.episodeIds.includes(episodeId));
+    const over = note.runId !== null && newest !== undefined && newest.runId !== note.runId;
+    return (
+      <span className={`child-row__note${over ? ' child-row__note--over' : ''}`} data-testid="one-press-note">
+        {note.text}
+        {note.again !== null ? <span className={fixIsOffered(oneFix.status, episodeId) ? undefined : 'child-row__note--over'}> {note.again}</span> : null}
+      </span>
+    );
+  }
+
+  /** What a report's button opens; null, "Checking the episodes", also while it is not known which Fix this page has. */
+  function reportEntry(report: NonNullable<typeof reports.data>[number]): SeerrGuideEntry | null {
+    const entry = entryFor(report);
+    return entry !== null && oneFix.mode === 'loading' && needsOnePressAnswer(entry) ? null : entry;
+  }
+
+  /** A report about one episode with a file: how its Fix stands, else what its type asks for, else Fix itself. Undefined: the report opens a guide. */
+  function onePressEntry({ seerrIssueId, issueType }: NonNullable<typeof reports.data>[number], entry: SeerrGuideEntry | null): ReactNode | undefined {
+    if (entry === null || !isEpisodeFix(entry) || entry.target?.childId === undefined) return undefined;
+    const about: OnePressTarget = { episodeId: entry.target.childId, label: entry.target.label, seerrIssueId };
+    const run = chipRun(oneFix.status, about.episodeId, oneFix.quiet);
+    if (run !== null) return <OnePressChip run={run} label={about.label} onOpen={() => oneFix.show(about, run.runId)} />;
+    const named = namedForReport(issueType, guide.data?.remedies);
+    if (named !== null) {
+      return (
+        <MediaAction
+          action={named}
+          scopeLabel={entry.scopeLabel}
+          size="sm"
+          disabled={tombstoned}
+          testId="seerr-report-action"
+          onFire={() => setAction({ mode: 'fix', target: { scope: 'episode', childId: about.episodeId, label: about.label }, named, seerrIssueId })}
+        />
+      );
+    }
+    return fixIsOffered(oneFix.status, about.episodeId) ? (
+      <MediaAction action="fix" scopeLabel={entry.scopeLabel} size="sm" disabled={tombstoned} testId="seerr-report-action" onFire={() => oneFix.press(about)} />
+    ) : (
+      <MediaAction action="reportProblem" size="sm" disabled={tombstoned} testId="seerr-report-action" onFire={() => setReporting(about)} />
+    );
+  }
 
   // DESIGN-055 D-15 — the held episode's sentence, on its own line under the row's chip.
   function heldNoteLine(episodeId: number): ReactNode {
@@ -640,6 +786,8 @@ export function ItemDetail({
               mode: 'fix',
               target: { scope: 'episode', childId: child.arrChildId, label: child.label },
               remap: { seasonNumber: flag.seasonNumber, fromEpisodeId: claim.fromEpisodeId, toEpisodeId: claim.toEpisodeId },
+              // Its way back must not lead into the questions that one-press Fix has done away with.
+              named: oneFix.mode === 'off' ? null : 'moveEpisode',
             })
           }
         />
@@ -741,8 +889,10 @@ export function ItemDetail({
             key={report.seerrIssueId}
             report={report}
             arrived={report.seerrIssueId === arrivedId}
-            entry={entryFor(report)}
+            entry={reportEntry(report)}
+            unread={oneFix.mode === 'unread' && entryFor(report) !== null && needsOnePressAnswer(entryFor(report)!)}
             disabled={tombstoned}
+            onePress={onePress ? onePressEntry(report, entryFor(report)) : undefined}
             onOpen={(entry) =>
               setAction({ mode: entry.mode, target: entry.target, reason: entry.reason, seerrIssueId: report.seerrIssueId })
             }
@@ -902,6 +1052,7 @@ export function ItemDetail({
                 })
               : null}
           </div>
+          {childrenNotReady === null ? <OnePressNote fix={oneFix} /> : null}
           {childrenNotReady ?? (
             <div className="season-list">
               {seasons.map((s) => {
@@ -991,7 +1142,7 @@ export function ItemDetail({
                     open={openSeasons[s.seasonNumber] === true}
                     plexArtAvailable={plexArtAvailable}
                     renderRow={(ep, stillUrl) =>
-                      childRow(ep, 'episode', plexArtAvailable ? { url: stillUrl } : undefined)
+                      childRow({ ...ep, seasonNumber: s.seasonNumber }, 'episode', plexArtAvailable ? { url: stillUrl } : undefined)
                     }
                   />
                 </details>
@@ -1088,10 +1239,11 @@ export function ItemDetail({
             {fixes.map((fix) => (
               <li key={fix.id} className="fix-list__row">
                 <span className={`badge badge--${fixStatusTone(fix.status)}`} title={fix.searchOutcome?.message}>
-                  {fix.searchOutcome?.label ?? FIX_STATUS_LABELS[fix.status] ?? fix.status}
+                  {fix.runLabel ?? fix.searchOutcome?.label ?? FIX_STATUS_LABELS[fix.status] ?? fix.status}
                 </span>
                 <span className="fix-list__what">
-                  {fix.targetLabel ?? 'Whole item'} — {FIX_REASON_LABELS[fix.reason] ?? fix.reason}
+                  {fix.targetLabel ?? 'Whole item'}
+                  {fix.reason === 'auto' ? '' : ` — ${FIX_REASON_LABELS[fix.reason] ?? fix.reason}`}
                   {fix.reasonText ? `: ${fix.reasonText}` : ''}
                 </span>
                 <span className="muted fix-list__when">
@@ -1157,6 +1309,17 @@ export function ItemDetail({
         initialReason={action?.mode === 'fix' ? (action.reason ?? null) : null}
         intro={action?.mode === 'fix' && action.intro ? <GuideIntro text={action.intro} /> : undefined}
         initialRemap={action?.mode === 'fix' ? (action.remap ?? null) : null}
+        named={action?.mode === 'fix' ? (action.named ?? null) : null}
+        onFixEpisode={
+          onePress
+            ? (episode) => {
+                const seerrIssueId = action?.seerrIssueId ?? null;
+                setAction(null);
+                oneFix.press({ episodeId: episode.childId!, label: episode.label, seerrIssueId });
+              }
+            : undefined
+        }
+        fixOffered={(episodeId) => fixIsOffered(oneFix.status, episodeId)}
         onForceSearch={(t) => setAction({ mode: 'search', target: t, seerrIssueId: action?.seerrIssueId ?? null })}
       />
       <ForceSearchDialog
@@ -1168,6 +1331,18 @@ export function ItemDetail({
         intro={action?.mode === 'search' && action.intro ? <GuideIntro text={action.intro} /> : undefined}
       />
       </SeerrIssueLinkContext.Provider>
+      <OnePressFixDialog
+        mediaItemId={mediaItemId}
+        title={item.title}
+        fix={oneFix}
+        onReport={(target) => {
+          oneFix.close();
+          setReporting(target);
+        }}
+      />
+      {reporting !== null ? (
+        <ReportProblemDialog mediaItemId={mediaItemId} title={item.title} target={reporting} onClose={() => setReporting(null)} />
+      ) : null}
     </>
   );
 }

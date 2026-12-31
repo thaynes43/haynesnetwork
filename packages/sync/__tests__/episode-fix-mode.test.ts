@@ -3,7 +3,7 @@
 // @hnet/domain (episode-fix-engine.test.ts).
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { syncRuns } from '@hnet/db';
-import { buildArrClientBundle, claimEpisodeFixRun, finishEpisodeFixRun, readEpisodeFixRun, closeEpisodeFixRun, requestEpisodeFixStop, setEpisodeFixEngine, startEpisodeFixRun, upsertMediaItemsBatch } from '@hnet/domain';
+import { buildArrClientBundle, claimEpisodeFixRun, finishEpisodeFixRun, readEpisodeFixRun, closeEpisodeFixRun, releaseEpisodeFixLease, requestEpisodeFixStop, setEpisodeFixEngine, startEpisodeFixRun, upsertMediaItemsBatch } from '@hnet/domain';
 import { createConsoleLogger } from '../src/logger';
 import { runSync } from '../src/orchestrator';
 import { formatFixRun } from '../src/scripts/repair-guide';
@@ -78,7 +78,10 @@ describe('runSync, episode-fix mode', () => {
 
 it('shows a run in plain lines', async () => {
   expect(formatFixRun(await readEpisodeFixRun({ db: t.db, runId }), false)).toContain('PAUSED: the engine is off');
+  // With a worker on it, the stop is the worker's to carry out.
+  expect(await claimEpisodeFixRun({ db: t.db, owner: 'test' })).toBe(runId);
   await requestEpisodeFixStop({ db: t.db, runId, actorId: null });
+  await releaseEpisodeFixLease({ db: t.db, runId, owner: 'test' });
   const text = formatFixRun(await readEpisodeFixRun({ db: t.db, runId }), false);
   expect(text).toContain('S01E03 · Three: diagnosing');
   expect(text).toContain('The engine is off. This run still goes on');

@@ -978,6 +978,9 @@ export const APP_SETTING_KEYS = [
   // ADR-130 / DESIGN-055 D-16 (OpenProject #1562) — the Checked Swap's engine (boolean). Absent ⇒ off: no run starts, and
   // the `episode-fix` mode writes nothing to Sonarr, open runs included. migration 0119.
   'episode_fix_engine',
+  // ADR-130 / DESIGN-055 D-16 step 3 (OpenProject #1615) — one press of Fix on a TV episode that has a file starts a Fix Run,
+  // with no question (boolean). Absent ⇒ off: Fix opens today's dialog. It needs the engine on too. migration 0121.
+  'one_press_fix',
 ] as const;
 export type AppSettingKey = (typeof APP_SETTING_KEYS)[number];
 

@@ -21,7 +21,12 @@ export type MediaActionType =
   | 'checkImportDownload'
   | 'moveFile'
   | 'pickRelease'
-  | 'grabRelease';
+  | 'grabRelease'
+  | 'playbackHelp'
+  | 'audioLanguage'
+  | 'findSubtitles'
+  | 'moveEpisode'
+  | 'reportProblem';
 
 /** The two canonical looks: `primary` = green accent pill (`.btn.primary`); `outline` = neutral
  *  surface pill (`.btn`). Owner rule (ADR-071): Fix is ALWAYS the green pill; Force Search is
@@ -68,6 +73,9 @@ export interface MediaActionSpec {
  * - `grabRelease`: DESIGN-055 D-01, D-06: "Grab this release", the Release Pick's confirm. Shown only on the guide's
  *   explanatory confirm step (hard rule 8), which says what it found and what it will do; it downloads one release and
  *   deletes or blocks nothing, so it is not destructive. A green primary, like "Import it".
+ * - `playbackHelp`, `audioLanguage`, `findSubtitles`, `moveEpisode`, `reportProblem`: ADR-130 / DESIGN-055 D-16, "Where
+ *   the old choices go". What the Fix dialog used to ask on an episode, each under its own name in the row's "More" menu
+ *   (`MediaActionMenu`), because Fix itself asks nothing. Each opens its own Modal, and none is started by Fix.
  */
 export const MEDIA_ACTIONS: Record<MediaActionType, MediaActionSpec> = {
   fix: { type: 'fix', label: 'Fix', variant: 'primary', destructive: false },
@@ -91,6 +99,11 @@ export const MEDIA_ACTIONS: Record<MediaActionType, MediaActionSpec> = {
   moveFile: { type: 'moveFile', label: 'Move it', variant: 'outline', destructive: false },
   pickRelease: { type: 'pickRelease', label: 'See every release', variant: 'outline', destructive: false },
   grabRelease: { type: 'grabRelease', label: 'Grab this release', variant: 'primary', destructive: false },
+  playbackHelp: { type: 'playbackHelp', label: 'Playback help', variant: 'outline', destructive: false },
+  audioLanguage: { type: 'audioLanguage', label: 'Audio language', variant: 'outline', destructive: false },
+  findSubtitles: { type: 'findSubtitles', label: 'Find subtitles', variant: 'outline', destructive: false },
+  moveEpisode: { type: 'moveEpisode', label: 'Move to another episode', variant: 'outline', destructive: false },
+  reportProblem: { type: 'reportProblem', label: 'Report a problem', variant: 'outline', destructive: false },
 };
 
 /** The action types (registry keys) — for exhaustive iteration in guards/tests. */

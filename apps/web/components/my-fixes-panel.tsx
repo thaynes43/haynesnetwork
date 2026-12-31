@@ -62,12 +62,9 @@ export function MyFixesPanel() {
     OPEN_FIX_STATUSES.has(row.status) &&
     row.pathTaken !== 'bazarr_subtitle' &&
     row.reason !== 'missing_subtitles';
-  const liveIds = new Set(
-    rows
-      .filter(isLiveRow)
-      .slice(0, MAX_LIVE_ROWS)
-      .map((row) => row.id),
-  );
+  const liveRows = rows.filter(isLiveRow);
+  // A one-press Fix (ADR-130) is always live: how it stands is only in its run.
+  const liveIds = new Set([...liveRows.slice(0, MAX_LIVE_ROWS), ...liveRows.filter((row) => row.runLabel !== null)].map((row) => row.id));
 
   return (
     <table className="admin-table">
@@ -92,8 +89,9 @@ export function MyFixesPanel() {
               </span>
             </td>
             <td data-label="Target">{fix.targetLabel ?? '—'}</td>
-            <td data-label="Reason">
-              {FIX_REASON_LABELS[fix.reason] ?? fix.reason}
+            <td data-label="Reason" className={fix.reason === 'auto' ? 'my-fixes__no-reason' : undefined}>
+              {/* A one-press Fix asks for none. */}
+              {fix.reason === 'auto' ? null : (FIX_REASON_LABELS[fix.reason] ?? fix.reason)}
               {fix.reasonText ? <span className="muted"> — {fix.reasonText}</span> : null}
             </td>
             <td data-label="Status" className="status-col">
@@ -101,7 +99,7 @@ export function MyFixesPanel() {
                 <LiveStatusCell fixRequestId={fix.id} />
               ) : (
                 <span className={`badge badge--${fixStatusTone(fix.status)}`} title={fix.searchOutcome?.message}>
-                  {fix.searchOutcome?.label ?? FIX_STATUS_LABELS[fix.status] ?? fix.status}
+                  {fix.runLabel ?? fix.searchOutcome?.label ?? FIX_STATUS_LABELS[fix.status] ?? fix.status}
                 </span>
               )}
             </td>

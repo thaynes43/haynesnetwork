@@ -242,6 +242,8 @@ export function fileTitleVerdict(
 
 export type SpareExclusion =
   | 'has_file'
+  /** An open Fix of the show has a copy on it for the moment. The other files of the show are not listed. */
+  | 'held_by_a_fix'
   | 'being_fixed'
   | 'aired_or_airing_soon'
   | 'in_queue'
@@ -258,6 +260,8 @@ export interface SpareRules {
   slotIds?: ReadonlySet<number>;
   queuedEpisodeIds?: ReadonlySet<number>;
   requestedEpisodeIds?: ReadonlySet<number>;
+  /** The spare episodes that open Fixes of the show have chosen. */
+  heldEpisodeIds?: ReadonlySet<number>;
   /** Episodes the current file or the chosen release is named after. */
   namedEpisodeIds?: ReadonlySet<number>;
   /** Sonarr unmonitors an episode whose file is deleted: only an unmonitored one is unharmed. */
@@ -288,7 +292,10 @@ export function spareEpisodes(
   const usable: FixPlanEpisode[] = [];
   const excluded: Array<{ episode: FixPlanEpisode; why: SpareExclusion | 'monitored' }> = [];
   for (const e of episodes) {
-    if (e.episodeFileId !== null) continue;
+    if (e.episodeFileId !== null) {
+      if (rules.heldEpisodeIds?.has(e.id)) excluded.push({ episode: e, why: 'held_by_a_fix' });
+      continue;
+    }
     const why: SpareExclusion | 'monitored' | null = rules.slotIds?.has(e.id)
       ? 'being_fixed'
       : !isPlainSpare(e, rules.now)

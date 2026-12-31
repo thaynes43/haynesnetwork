@@ -1,0 +1,5 @@
+-- OpenProject #1615 (DESIGN-055 D-16 step 3) - the switch `one_press_fix`, and when a worker last held a Fix Run (null: not since this
+-- column is there). Additive: the CHECK only gets one more key, and an older image neither reads nor writes the column.
+ALTER TABLE "app_settings" DROP CONSTRAINT "app_settings_key_enum";--> statement-breakpoint
+ALTER TABLE "app_settings" ADD CONSTRAINT "app_settings_key_enum" CHECK ("app_settings"."key" = ANY (ARRAY['trash_skip_admin_gate','trash_default_window_days','trash_relink_enabled','motd','space_targets','space_policy','notify_window','pool_refresh_after_save','final_warning','upload_capacity_mbps','download_capacity_mbps','authentik_owned_groups','authentik_group_map','collection_size_cap','mam_governor_config','arr_queue_cleanup_config','seerr_watchlist_enroll','repair_guide_remedies','playback_known_issue_servers','seerr_issue_bridge','seerr_issue_bridge_smoke','age_guard_ignore_library_fill','episode_fix_engine','one_press_fix']));--> statement-breakpoint
+ALTER TABLE "episode_fix_runs" ADD COLUMN "seen_at" timestamp with time zone;

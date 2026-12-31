@@ -25,7 +25,7 @@
 // the owner's rules: plain, friendly, no em-dashes, no names, links where there is somewhere to go.
 import Link from 'next/link';
 import { Fragment, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ConsumeLink } from '@hnet/ui';
+import { ConsumeLink, MEDIA_ACTIONS, MediaAction, type MediaActionType } from '@hnet/ui';
 import { trpc, type RouterOutputs } from '@/lib/trpc-client';
 import { ticketComposeHref } from '@/lib/ticket-compose-link';
 import { appCodeOf, canTryAgain, copyInQueue, describeGuideError } from '@/lib/app-error';
@@ -96,6 +96,18 @@ export interface GuideRemapStart {
   toEpisodeId: number;
 }
 
+/**
+ * ADR-130 / DESIGN-055 D-16, "Where the old choices go" — with one-press Fix on, what this guide used to ask on an episode is
+ * an action of its own in the row's "More" menu. Each opens the guide on its one step and never leads into the questions.
+ */
+export type GuideNamedAction = Extract<MediaActionType, 'playbackHelp' | 'audioLanguage' | 'findSubtitles' | 'moveEpisode'>;
+const NAMED: Record<GuideNamedAction, { step: GuideStep; reason: FixReasonName }> = {
+  playbackHelp: { step: 'playback', reason: 'wont_play_corrupt' },
+  audioLanguage: { step: 'language', reason: 'wrong_language' },
+  findSubtitles: { step: 'confirm', reason: 'missing_subtitles' },
+  moveEpisode: { step: 'remap', reason: 'wrong_content' },
+};
+
 export interface GuidePlayTarget {
   label: string;
   url: string;
@@ -128,6 +140,12 @@ export interface RepairGuideProps {
   releasePickOn?: boolean;
   /** Closes the guide and opens Force Search for one episode (the Release Pick's way to add a download). */
   onForceSearch?: (target: ActionTarget) => void;
+  /** One of the "More" menu's actions (needs a target). */
+  named?: GuideNamedAction | null;
+  /** One-press Fix is on: starts it on an episode, in place of this dialog. */
+  onFixEpisode?: (target: ActionTarget) => void;
+  /** Whether Fix is offered on that episode now. */
+  fixOffered?: (episodeId: number) => boolean;
 }
 
 interface DoneState {
@@ -235,24 +253,33 @@ export function RepairGuide({
   initialRemap = null,
   releasePickOn = false,
   onForceSearch,
+  named = null,
+  onFixEpisode,
+  fixOffered,
 }: RepairGuideProps) {
   const seerrLink = useSeerrIssueLink();
   const isTv = item.arrKind === 'sonarr';
   const planning = remedies.replacement_preview || remedies.season_guard;
   const remapStart = remapOn && initialRemap !== null && target?.scope === 'episode';
-  const firstStep = firstGuideStep({
-    isTv,
-    hasTarget: target !== null,
-    isSeason: target?.scope === 'season',
-    remedies,
-    remapStart,
-  });
+  const firstStep = named
+    ? NAMED[named].step
+    : firstGuideStep({
+        isTv,
+        hasTarget: target !== null,
+        isSeason: target?.scope === 'season',
+        remedies,
+        remapStart,
+      });
 
   const [step, setStep] = useState<GuideStep>(firstStep);
   const [pickedChild, setPickedChild] = useState<number | ''>('');
   const [chosen, setChosen] = useState<ReadonlySet<number>>(() => new Set());
   const [reason, setReason] = useState<FixReasonName>(
-    initialReason && fixReasonsForKind(item.arrKind).includes(initialReason) ? initialReason : 'wont_play_corrupt',
+    named
+      ? NAMED[named].reason
+      : initialReason && fixReasonsForKind(item.arrKind).includes(initialReason)
+        ? initialReason
+        : 'wont_play_corrupt',
   );
   const [reasonText, setReasonText] = useState('');
   const [wanted, setWanted] = useState<string>('eng');
@@ -507,7 +534,8 @@ export function RepairGuide({
   const reasons = fixReasonsForKind(item.arrKind);
   const targetLine = effectiveTarget ? (
     <p className="fix-target">
-      Fixing <strong>{effectiveTarget.label}</strong>
+      {named ? null : 'Fixing '}
+      <strong>{effectiveTarget.label}</strong>
     </p>
   ) : null;
 
@@ -522,6 +550,12 @@ export function RepairGuide({
     ) : (
       <p className="muted">This title isn&rsquo;t on a Plex library you can open.</p>
     );
+
+  /** Playback help's way on: Fix itself, where it is offered. Nothing for the guide of a movie or a season. */
+  const fixInstead =
+    named && effectiveTarget?.childId !== undefined && onFixEpisode && fixOffered?.(effectiveTarget.childId) ? (
+      <MediaAction action="fix" onFire={() => onFixEpisode(effectiveTarget)} />
+    ) : null;
 
   const ev = evidence.data;
   const reachedNames = ev ? joinServerNames(ev.servers, ev.serverNames) : '';
@@ -555,14 +589,22 @@ export function RepairGuide({
               </label>
             )}
             <div className="form-actions">
-              <button
-                type="button"
-                className="btn primary"
-                disabled={pickedChild === ''}
-                onClick={() => go('reason')}
-              >
-                Next
-              </button>
+              {onFixEpisode ? (
+                <MediaAction
+                  action="fix"
+                  disabled={effectiveTarget?.childId === undefined || fixOffered?.(effectiveTarget.childId) === false}
+                  onFire={() => effectiveTarget && onFixEpisode(effectiveTarget)}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={pickedChild === ''}
+                  onClick={() => go('reason')}
+                >
+                  Next
+                </button>
+              )}
             </div>
           </div>
         );
@@ -797,13 +839,19 @@ export function RepairGuide({
             ) : evidence.error ? (
               <>
                 <p className="status-note status-note--warn">
-                  We couldn&rsquo;t check your plays, so we&rsquo;ll go straight to the fix.
+                  {named
+                    ? 'We couldn’t check your plays just now. Try our copy from one of these links:'
+                    : 'We couldn’t check your plays, so we’ll go straight to the fix.'}
                 </p>
-                <div className="form-actions">
-                  <button type="button" className="btn primary" onClick={afterTriage}>
-                    Continue
-                  </button>
-                </div>
+                {named ? (
+                  <PlaybackHelpEnd links={watchLinks} fix={fixInstead} onDone={close} />
+                ) : (
+                  <div className="form-actions">
+                    <button type="button" className="btn primary" onClick={afterTriage}>
+                      Continue
+                    </button>
+                  </div>
+                )}
               </>
             ) : evidence.data?.verdict === 'no_play' ? (
               <>
@@ -812,16 +860,20 @@ export function RepairGuide({
                   Plex also lists its own free copies of some titles, and those don&rsquo;t come from us. Open our
                   copy from one of these links, then try again:
                 </p>
-                {watchLinks}
-                <p className="muted">The copy to pick is the one that names our server.</p>
-                <div className="form-actions">
-                  <button type="button" className="btn" onClick={afterTriage}>
-                    I played our copy and it still won&rsquo;t play
-                  </button>
-                  <button type="button" className="btn primary" onClick={close}>
-                    Done
-                  </button>
-                </div>
+                {named ? null : watchLinks}
+                {named ? null : <p className="muted">The copy to pick is the one that names our server.</p>}
+                {named ? (
+                  <PlaybackHelpEnd links={watchLinks} note="The copy to pick is the one that names our server." fix={fixInstead} onDone={close} />
+                ) : (
+                  <div className="form-actions">
+                    <button type="button" className="btn" onClick={afterTriage}>
+                      I played our copy and it still won&rsquo;t play
+                    </button>
+                    <button type="button" className="btn primary" onClick={close}>
+                      Done
+                    </button>
+                  </div>
+                )}
               </>
             ) : evidence.data?.verdict === 'known_issue_server' ? (
               <>
@@ -831,28 +883,38 @@ export function RepairGuide({
                   problem converting some videos for playback. The file itself is usually fine. Try it from
                   another server:
                 </p>
-                {watchLinks}
-                <div className="form-actions">
-                  <button type="button" className="btn" onClick={afterTriage}>
-                    It still won&rsquo;t play
-                  </button>
-                  <button type="button" className="btn primary" onClick={close}>
-                    Done
-                  </button>
-                </div>
+                {named ? (
+                  <PlaybackHelpEnd links={watchLinks} fix={fixInstead} onDone={close} />
+                ) : (
+                  <>
+                    {watchLinks}
+                    <div className="form-actions">
+                      <button type="button" className="btn" onClick={afterTriage}>
+                        It still won&rsquo;t play
+                      </button>
+                      <button type="button" className="btn primary" onClick={close}>
+                        Done
+                      </button>
+                    </div>
+                  </>
+                )}
               </>
             ) : (
               <>
                 <h3 className="repair-guide__question">We can see your play.</h3>
                 <p>
-                  Your play reached {reachedNames !== '' ? reachedNames : 'our servers'}, so the next step is to
-                  look at the file.
+                  Your play reached {reachedNames !== '' ? reachedNames : 'our servers'}
+                  {named ? '. If it stops or stutters, another device or another server may play it:' : ', so the next step is to look at the file.'}
                 </p>
-                <div className="form-actions">
-                  <button type="button" className="btn primary" onClick={afterTriage}>
-                    Continue
-                  </button>
-                </div>
+                {named ? (
+                  <PlaybackHelpEnd links={watchLinks} fix={fixInstead} onDone={close} />
+                ) : (
+                  <div className="form-actions">
+                    <button type="button" className="btn primary" onClick={afterTriage}>
+                      Continue
+                    </button>
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -989,9 +1051,11 @@ export function RepairGuide({
             ) : null}
             <TrackHelp name={name} wanted={wanted} preview={ap} />
             <div className="form-actions">
-              <button type="button" className="btn" onClick={() => go('reason')}>
-                Something else is wrong
-              </button>
+              {named ? null : (
+                <button type="button" className="btn" onClick={() => go('reason')}>
+                  Something else is wrong
+                </button>
+              )}
               <button type="button" className="btn primary" onClick={close}>
                 Done
               </button>
@@ -1170,7 +1234,7 @@ export function RepairGuide({
             </p>
             <div className="form-actions">
               <button type="button" className="btn primary" disabled={create.isPending} onClick={() => submit()}>
-                {create.isPending ? 'Submitting…' : 'Submit fix'}
+                {create.isPending ? 'Submitting…' : named ? MEDIA_ACTIONS[named].label : 'Submit fix'}
               </button>
             </div>
           </div>
@@ -1185,7 +1249,8 @@ export function RepairGuide({
             fromEpisodeId={remapKind === 'single' ? effectiveTarget.childId : undefined}
             targetLabel={effectiveTarget.label}
             initialToEpisodeId={remapStart && remapBack === firstStep ? (initialRemap?.toEpisodeId ?? null) : null}
-            onBack={() => go(remapStart && remapBack === 'remap' ? 'reason' : remapBack)}
+            alone={named !== null}
+            onBack={named ? close : () => go(remapStart && remapBack === 'remap' ? 'reason' : remapBack)}
             onClose={close}
             onChanged={onSubmitted}
             setError={setError}
@@ -1256,7 +1321,7 @@ export function RepairGuide({
   return (
     <Modal
       open={open}
-      title={`Fix ${item.title}`}
+      title={named ? `${MEDIA_ACTIONS[named].label}: ${item.title}` : `Fix ${item.title}`}
       onClose={close}
       className="modal--guide"
       banner={
@@ -1279,6 +1344,22 @@ export function RepairGuide({
   );
 }
 
+/** How each answer of Playback help ends: the places to play it, then Fix for a file that really does not play. */
+function PlaybackHelpEnd({ links, note, fix, onDone }: { links: ReactNode; note?: string; fix: ReactNode; onDone: () => void }) {
+  return (
+    <>
+      {links}
+      {note ? <p className="muted">{note}</p> : null}
+      {fix ? <p>If our copy still won&rsquo;t play, press Fix and we look for a better one.</p> : null}
+      <div className="form-actions">
+        {fix}
+        <button type="button" className={fix ? 'btn' : 'btn primary'} onClick={onDone}>
+          Done
+        </button>
+      </div>
+    </>
+  );
+}
 
 function PlanView({
   mediaItemId,

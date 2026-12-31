@@ -1090,7 +1090,7 @@ describe('fix.myFixes / fix.adminList (R-46)', () => {
       label: 'S01E01',
     });
     await claimEpisodeFixRun({ db: tdb.db, owner: 'w' });
-    await finishEpisodeFixRun({ db: tdb.db, runId, owner: 'w', state: 'not_fixed', reason: 'No other release.', report: { title: 'T', body: 'What was tried.', season: 1, episode: 1 } });
+    await finishEpisodeFixRun({ db: tdb.db, runId, owner: 'w', state: 'not_fixed', reason: 'No other release.', report: { title: 'T', body: 'What was tried.', ticket: 'It could not be fixed.', season: 1, episode: 1 } });
     const api = caller(makeCtx(tdb.db, sessionUser(admin), stubArrBundle([]).bundle));
     const row = (await api.fix.adminList({})).items.find((f) => f.id === fixRequestId)!;
     expect(row).toMatchObject({ requester: null, reason: 'auto', run: { state: 'not_fixed', reason: 'No other release.', report: expect.stringContaining('What was tried.') } });

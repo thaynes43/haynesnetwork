@@ -416,6 +416,9 @@ without a safe copy, a wrong copy that passes every check costs the old file. Th
 2. Q-15 is answered, whichever way.
 3. The schedule has completed staff's runs by itself, without a step taken by hand, one of them on each file server.
 4. Step 3 of D-16 is built: the press, its progress, the ticket, the renamed actions and the Feed rule for the spare episode.
+5. All of these are on at the same time. The Repair Guide card on `/admin/fixes` shows each one: the engine, the schedule (the time it last worked on a run), the keys of both
+   SABnzbds, and no setting of Sonarr's in the way. **The web pod needs `SABNZBD_FAST_API_KEY` too**, not only the job: the press reads both clients. The card shows the web pod's keys. For
+   the job's own, look at the job. The card cannot show whether the schedule runs while no Fix is open.
 
 Q-16 is not a condition. Shows without a spare episode go to staff before anything is downloaded.
 
