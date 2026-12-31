@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.138.3](https://github.com/thaynes43/haynesnetwork/compare/v0.138.2...v0.138.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* a new copy of an episode has sound people here can follow ([#1171](https://github.com/thaynes43/haynesnetwork/issues/1171)) ([d3817a4](https://github.com/thaynes43/haynesnetwork/commit/d3817a492500628c763b291e11f11872fc129cfc))
+
 ## [0.138.2](https://github.com/thaynes43/haynesnetwork/compare/v0.138.1...v0.138.2) (2026-12-31)
 
 
