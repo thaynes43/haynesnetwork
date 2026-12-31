@@ -52,20 +52,31 @@
   Repair Guide card on `/admin/fixes` shows each.
 - After an update of Sonarr the cases of the exchange run on the rig again before the engine goes on; Sonarr offers 5.0.0 today.
 - `CLAUDE.md`'s copy of the e2e path list still needs `redact` added (PR 1144 is merged; the script has it). The owner's file.
-- **Two causes the plan missed (OP1625, PR 1163, not live yet):** a picture with only Dolby Vision (30 files), and a file far too long for its show, such as another
+- **Two causes the plan missed (OP1625, PR 1163, live since v0.138.0):** a picture with only Dolby Vision (30 files), and a file far too long for its show, such as another
   show of the same name (127 files, about 18 of them right). The choice and the Copy Check follow (DESIGN-055 D-16, "Two causes that were
   missed"). Franklin S01 could not be repaired while its profile takes no 480p, 576p or 720p: the owner said yes to moving that one show to the
   existing profile "Any" (2026-12-31; the coordinator makes that change). A run that finds a second copy far too long stops for a person.
-- **A remake under the older show's name (OP1629, PR 1169, draft, not live):** a file that is as long, to the second, as the same episode of the other show of that
-  name, and at least 1.5 times too long here, is replaced when two or more files of the show are so (Avatar 15, One Piece 7, Are You Afraid of the Dark? 10 files). A show whose files are nearly all
-  another show's (Bluey (1976) and 7 more by their names) goes to staff and no episode of it is replaced. DESIGN-055 D-16, "Another show of the same name".
-  Repair Avatar S01E02 and E07, and S01E01 and S02E02 of the last one, before the others: they are only known by the others. The last file of the last one, and One Piece S01E07 and E08, need a person.
-  A rollback to v0.138.1 or older needs the engine off and no open run (`fix-open --to` asks).
-  Those 8 shows need a person in Sonarr, and so do very likely Dancing with the Stars (2012), Playmakers (2017), The Corner (2004) and TILT (2020), which are not seen by the rule. By their file names also,
-  with the same year and another title: Teenage Mutant Ninja Turtles (2003), Do It Yourself!! (2023), The Hunt (2019), Sunn Mere Dil, Max Steel (2013), Dragon Ball Super Friends. Not judged and worth a look: Frasier (1993) S01E01 to E04, Wallander (2005), Teletubbies (1997) season 1, Sugar, Goosebumps (1995) S02E01.
-- **The language of a new copy (OP1629, draft, not live):** until this is live, a Fix looks at the language only when the old file had no usable sound. A show on the profile "Any" can then get a
-  dub in another language (Are You Afraid of the Dark? S01E01: a Swedish one was the first choice). So start no Fix on a show with that profile before. The 42 episodes repaired up to 2026-12-31 were read: all have the right
-  sound, or no label (Franklin, 4). DESIGN-055 D-16, "The language of a new copy". Upscales now come after genuine copies.
+- **A remake under the older show's name (OP1629, PR 1169, live since v0.138.2):** a file that is as long, to the second, as the same episode of the other show of
+  that name, and at least 1.5 times too long here, is replaced when two or more files of the show are so. A show whose files are nearly all another show's goes to
+  staff. DESIGN-055 D-16, "Another show of the same name". A rollback to v0.138.1 or older needs the engine off and no open run (`fix-open --to` asks).
+- **Repairs done by the schedule, 2026-12-31 (OP1629), one at a time, each with a proven safe copy:** 40 of 41 remake files (Goosebumps S02E01, Avatar 15, One Piece
+  15, Are You Afraid of the Dark? 9) and 14 of 27 files with Dolby Vision only. Left: Are You Afraid of the Dark? (1992) S03E01-02, one joined file (the engine finds no release with exactly
+  those two; `replace-plan --episode S03E01 --also 2` has a good one for each, but that tool clears watch marks, so it needs the owner's yes), and 13 files with Dolby Vision only whose shows have no spare
+  episode to test a copy on (Our Flag Means Death 7, Eyes of Wakanda 3, Criminal Minds 2, Parasyte 1). Safe copies are in
+  `/data/cephfs-hdd/backup/haynesnetwork-fix/<name>/`; for One Piece S01E02 and S02E06 the good one is `old-file-2.mkv`.
+- **The language of a new copy (OP1629, PR 1171, live since v0.138.3):** the first choice for one episode was a Swedish dub. Every replacement now needs English or the show's own language.
+  Start no Fix on a show with the profile "Any" (Franklin, Are You Afraid of the Dark?) on an older image. A file without
+  a language label passes; the five so far (Franklin 4, Are You Afraid of the Dark? S01E01) were listened to with a speech recognizer: all English.
+  The engine is off when no repair is planned.
+- **Never make safe copies inside Sonarr's container.** Two at once, next to release searches, most likely caused its out-of-memory restart on 2026-12-31 05:53Z.
+  Use a Job of its own in `media`, one file at a time (OPS-020).
+- **Owner rulings 2026-12-31:** Franklin and Are You Afraid of the Dark? use the profile "Any" (before: 9); Franklin's episode order in Plex follows its files (undo:
+  `carry-revert` of 46ebbbe2-bf79-42c0-883a-b36f808ba37f); the 17 shows below are corrected in Sonarr.
+- **17 shows that Sonarr had under a wrong title are corrected (OP1630, 2026-12-31):** wrong entry removed without its files, right show added on the same folder, no search.
+  Ids 1121 to 1137, listed on OP1630. All files are still there. The app's ledger follows at the full sync (04:30 ET). Out There (2013) sits in the folder "Our Queen (2013)".
+  Dragon Ball Super Friends (710) is unclear and was not touched. Frasier (1993) S01E01 to E04 are repaired. Not judged: Wallander (2005), Teletubbies (1997) season 1, Sugar.
+- **Before viewers get the button:** one press by staff on each SABnzbd with one Stop, one real alert to the owner's phone (tell him first), then his yes. ADR-130 stays Proposed until then.
+- Scrubs is merged in Plex (OP1626) and needs the owner's word. One Piece S02E02 has only German and Japanese sound; no repair knows that cause for a file with labels.
 - Open for the owner: the names in the top bar (OP1564), DESIGN-055 Q-15 (recycle bin) and Q-16 (a staging show for shows
   with no spare episode), and whether the janitor should leave a download alone while a Fix waits for it (OP1574). OP1568
   holds the files that may be copies of each other: candidates only, no repair without him. Next small fix: OP1576, a
