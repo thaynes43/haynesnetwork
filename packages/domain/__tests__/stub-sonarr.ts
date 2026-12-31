@@ -32,8 +32,8 @@ export interface Content {
   audio?: string;
   audioStreams?: number;
   resolution?: string;
-  /** Sonarr's word for the range of the picture (`DV`, `DV HDR10`); none: SDR. */
-  range?: string;
+  /** Sonarr's word for the range of the picture (`DV`, `DV HDR10`); none: SDR; null: it did not read it. */
+  range?: string | null;
   /** The quality Sonarr reads from the finished file: its name, its title, its picture. None: that of its release. */
   reads?: string;
   /** The size it should have: a copy that was cut off keeps the length and the sound of the whole. */
@@ -48,6 +48,9 @@ interface Episode {
   monitored: boolean;
   airDateUtc: string;
   episodeFileId: number;
+  /** Its own minutes, before those of the show. */
+  runtime?: number;
+  finaleType?: string;
 }
 interface Record_ {
   id: number;
@@ -763,7 +766,7 @@ export class StubSonarr {
       size: r.size,
       quality: r.quality,
       releaseGroup: 'GRP',
-      mediaInfo: c.runTime === null ? null : { runTime: c.runTime, audioLanguages: c.audio ?? 'eng', subtitles: '', audioStreamCount: c.audioStreams ?? 1, resolution: c.resolution ?? '1920x1080', videoDynamicRangeType: c.range ?? '' },
+      mediaInfo: c.runTime === null ? null : { runTime: c.runTime, audioLanguages: c.audio ?? 'eng', subtitles: '', audioStreamCount: c.audioStreams ?? 1, resolution: c.resolution ?? '1920x1080', videoDynamicRangeType: c.range === undefined ? '' : c.range },
     };
   }
   /** Listed under the episode its name says, whatever the grab named. */

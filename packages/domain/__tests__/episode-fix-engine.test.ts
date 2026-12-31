@@ -850,13 +850,26 @@ describe('the general failure table', () => {
   it('replaces a file with a Dolby Vision picture only by one with a fallback, and asks for none that says it has none', async () => {
     s = new StubSonarr({ 1: [1, 2, 3, 4, 5, 6].map((n) => ({ n, title: `The Story ${n}`, ...(n < 5 ? { content: content(n === 3 ? 'OLD' : `F${n}`, 1_000_000 + n * 100_000, `2${n}:01`, n === 3 ? { range: 'DV' } : {}) } : {}) })) });
     s.now = () => new Date(clock);
-    const named = (n: number, tags: string, range: string) => release(n, { title: `Some.Show.S01E03.1080p.WEB-DL.${tags}.H.265-NEW${n}`, content: content(`NEW${n}`, 2_000_000 + n, '25:00', { range }) });
-    s.releases = [named(1, 'DV', 'DV'), named(2, 'DV.HDR', 'DV'), named(3, 'DV.HDR', 'DV HDR10')];
+    const named = (n: number, tags: string, range: string | null) => release(n, { title: `Some.Show.S01E03.1080p.WEB-DL.${tags}.H.265-NEW${n}`, content: content(`NEW${n}`, 2_000_000 + n, '25:00', { range }) });
+    s.releases = [named(1, 'DV', 'DV'), named(2, 'DV.HDR', 'DV'), named(3, 'DV.HDR', null), named(4, 'DV.HDR', 'DV HDR10')];
     const { run, attempts } = await toEnd(await press());
     expect(run).toMatchObject({ state: 'completed', diagnosis: { cause: 'dolby_vision_only' } });
-    expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([['NEW2', 'rejected'], ['NEW3', 'used']]);
-    expect(attempts[0]!.checks).toMatchObject({ failed: [{ check: 'picture' }] });
-    expect(s.blocked).toEqual([s.releases[1]!.title]);
+    expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([['NEW2', 'rejected'], ['NEW3', 'rejected'], ['NEW4', 'used']]);
+    // Sonarr could not read the picture of the second: for this cause that is not good enough.
+    for (const a of attempts.slice(0, 2)) expect(a.checks).toMatchObject({ failed: [{ check: 'picture' }] });
+    expect(s.blocked).toEqual([1, 2].map((i) => s.releases[i]!.title));
+  });
+
+  it('takes a release of the same group first when Sonarr lists it first and only the Dolby Vision picture is wrong, and last otherwise', async () => {
+    for (const [range, first] of [['DV', 'NEW1'], ['', 'NEW2']] as const) {
+      for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets]) await t.db.delete(table);
+      fresh();
+      Object.assign(s.disk.get(OLD_PATH)!, { range });
+      s.releases = [release(1, { group: 'GRP', quality: 'WEBDL-720p' }), release(2)];
+      const { run, attempts } = await toEnd(await press());
+      expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([[first, 'used']]);
+      expect(run.state).toBe('completed');
+    }
   });
 
   it('keeps the old file and says why when every release has a Dolby Vision picture only', async () => {
@@ -876,6 +889,63 @@ describe('the general failure table', () => {
     expect(run).toMatchObject({ state: 'not_fixed', report: expect.stringContaining('It is far too long: 3566 seconds') as string });
     expect(s.blocked).toEqual([]);
     untouched();
+  });
+
+  const SEASON = ['Alpha Rising', 'Bravo Falls', 'Search Committee', 'Delta Waters', 'Echo Chamber', 'Foxtrot Dance', 'Golf Trip', 'Hotel Lobby'];
+  /** Six files of 20 to 22 minutes, S01E03's of `runTime`, in a show that has 22 minutes in Sonarr. */
+  const long = (runTime: string) => {
+    s = new StubSonarr({ 1: SEASON.map((title, i) => ({ n: i + 1, title, ...(i < 6 ? { content: content(i === 2 ? 'OLD' : `F${i + 1}`, 1_000_000 + i * 100_000, i === 2 ? runTime : `2${i % 3}:01`) } : {}) })) });
+    s.now = () => new Date(clock);
+    s.minutes = 22;
+  };
+  const named = (n: number, runTime: string) => release(n, { title: `Some.Show.S01E03.Search.Committee.1080p.WEB-DL-NEW${n}`, content: content(`NEW${n}`, 2_000_000 + n, runTime) });
+
+  const stillThere = () => {
+    expect(s.holds(E)).toBe('OLD');
+    expect([107, 108].map((id) => s.holds(id))).toEqual([null, null]);
+  };
+
+  it('puts no half of a long episode in its place: when a copy is far too long as well, the old file stays and a person looks', async () => {
+    long('50:30');
+    s.releases = [named(1, '50:29'), named(2, '21:30')];
+    const { run, attempts } = await toEnd(await press());
+    expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([['NEW1', 'rejected']]);
+    expect(run).toMatchObject({ state: 'not_fixed', diagnosis: { cause: 'much_longer_than_the_others' }, outcomeReason: expect.stringContaining('may really be that long') as string });
+    expect(s.blocked).toEqual([]);
+    stillThere();
+    // A second press within 30 days knows of that copy, and downloads nothing.
+    const again = await toEnd(await press());
+    expect(again).toMatchObject({ attempts: [], run: { state: 'not_fixed', outcomeReason: expect.stringContaining('may really be that long') as string } });
+    stillThere();
+  });
+
+  it('replaces a file that is far too long when the first copy has the usual length', async () => {
+    long('59:26');
+    s.releases = [named(1, '21:30'), named(2, '59:27')];
+    const { run, attempts } = await toEnd(await press());
+    expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([['NEW1', 'used']]);
+    expect(run.state).toBe('completed');
+  });
+
+  it("goes by the episode's own minutes and by Sonarr's word for a finale, for the file and for a copy", async () => {
+    for (const own of [{ runtime: 50 }, { finaleType: 'midseason' }]) {
+      for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets]) await t.db.delete(table);
+      long('50:30');
+      Object.assign(s.ep(E), own);
+      s.releases = [named(1, '50:29')];
+      const { run, attempts } = await toEnd(await press());
+      expect(attempts.map((a) => a.outcome)).toEqual(['used']);
+      expect(run).toMatchObject({ state: 'completed', diagnosis: { cause: 'nothing_found' } });
+    }
+  });
+
+  it('asks for no release that is too big for the length, and says so', async () => {
+    long('22:01');
+    s.releases = [{ ...named(1, '22:00'), content: content('NEW1', 6_000_000_000, '22:00') }];
+    const { run, attempts } = await toEnd(await press());
+    expect(attempts).toEqual([]);
+    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: 'No other release can be used (1 were found, of which 1 is too big for an episode of this length).' });
+    stillThere();
   });
 
   it('says that the episode may be right already when every copy is the current file again', async () => {

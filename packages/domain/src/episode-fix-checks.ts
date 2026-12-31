@@ -127,8 +127,12 @@ export function checkCopy(input: CopyCheckInput): CopyCheckResult {
   if (isDolbyVisionOnly(copy)) {
     const text = 'Its picture is Dolby Vision with nothing to fall back on, which many screens show in green and purple or not at all';
     // One whose name says so was only asked for because nothing else was left.
-    if (mayBeDolbyVisionOnly(input.cause, current) && saysDolbyVisionOnly(input.releaseTitle)) notes.push(`${text}. Nothing else was left, and the current file is worse.`);
+    if (mayBeDolbyVisionOnly(input, current) && saysDolbyVisionOnly(input.releaseTitle)) notes.push(`${text}. Nothing else was left, and the current file is worse.`);
     else fail('picture', `${text}${isDolbyVisionOnly(current) ? ', the same as the current file' : ''}.`);
+  } else if (copy.dynamicRange == null) {
+    // Sonarr writes '' for a plain picture, so this one was not read. All but 1 of 66,754 files have it, so another release will too.
+    if (input.cause === 'dolby_vision_only') fail('picture', 'Sonarr could not read what kind of picture it has, and that is what is wrong with the current file.');
+    else notes.push('What kind of picture it has could not be told: Sonarr did not read it.');
   }
 
   if (input.needsLanguages.length > 0) {

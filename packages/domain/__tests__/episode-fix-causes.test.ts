@@ -8,7 +8,9 @@ import {
   chooseReplacement,
   diagnoseEpisode,
   lengthOfShow,
+  GROUP_SAYS_NOTHING,
   mayBeDolbyVisionOnly,
+  minutesForSize,
   parseRuntimeSeconds,
   saysDolbyVisionOnly,
   timesTooLong,
@@ -126,9 +128,28 @@ describe('Harry Potter S01E01: a picture with nothing but Dolby Vision', () => {
   it('takes one that says Dolby Vision only last, and only for a file that is worse', () => {
     expect(titles(choose(HARRY_POTTER, [101], list([]), { tried: [FAILED], dolbyVisionLast: true }))).toEqual([NTB, NTB_DV]);
     const [bad, good] = HARRY_POTTER.files;
-    expect(mayBeDolbyVisionOnly('broken_file', good!)).toBe(true);
-    expect(mayBeDolbyVisionOnly('nothing_found', good!)).toBe(false);
-    expect(mayBeDolbyVisionOnly('broken_file', bad!)).toBe(false);
+    const may = (cause: string, current: FixPlanFile, nameDisagrees = false) => mayBeDolbyVisionOnly({ cause, nameDisagrees }, current);
+    expect(may('broken_file', good!)).toBe(true);
+    expect(may('nothing_found', good!)).toBe(false);
+    expect(may('broken_file', bad!)).toBe(false);
+    // Looking like the file of another episode is a hint. With the file's own name against it, it is more.
+    expect(may('same_as_another_episode', good!)).toBe(false);
+    expect(may('same_as_another_episode', good!, true)).toBe(true);
+  });
+
+  it('gives its group no say in the choice: a copy of the same group with HDR is as good', () => {
+    expect(GROUP_SAYS_NOTHING.has(diagnose(HARRY_POTTER, 101).cause)).toBe(true);
+    const own = KITSUNE.replace('2160p.AMZN', '1080p.AMZN').replace('.DV', '.DV.HDR');
+    const other = 'Harry.Potter.S01E01.1080p.AMZN.WEB-DL.H.264-FLUX';
+    const listed = [release(other, 4_000_000_000, 'WEBDL-1080p', [1]), release(own, 4_000_000_000, 'WEBDL-1080p', [1])];
+    expect(titles(choose(HARRY_POTTER, [101], listed, { anyGroup: true }))).toEqual([own, other]);
+  });
+
+  it('does not take a copy whose picture Sonarr could not read for this cause, and says so for any other', () => {
+    const copy = file(9, 9_000_000_000, '1:01:29', { dynamicRange: null });
+    expect(check(HARRY_POTTER, [101], copy, { cause: 'dolby_vision_only', releaseTitle: NTB })).toMatchObject({ failed: [{ check: 'picture', text: expect.stringContaining('could not read what kind of picture') as string }] });
+    expect(check(HARRY_POTTER, [102], copy, { cause: 'broken_file' })).toMatchObject({ failed: [], notes: [expect.stringContaining('could not be told') as string] });
+    expect(check(HARRY_POTTER, [102], { ...copy, dynamicRange: '' }, { cause: 'broken_file' }).notes).toEqual([]);
   });
 
   it('turns a copy away that is Dolby Vision only, unless it was asked for as such for a worse file', () => {
@@ -189,13 +210,29 @@ describe('Franklin S01: another show of the same name', () => {
   });
 
   it('takes no release that is too big for an episode of this length, also when nothing is known to be wrong', () => {
-    const big = release('Franklin.S01E08.2160p.WEB-DL-A', 9_111_804_779, 'WEBDL-2160p', [8]);
+    const big = release('Franklin.S01E08.2160p.WEB-DL-A', 10_900_000_000, 'WEBDL-2160p', [8]);
     const disc = release('Franklin.S01E08.2160p.BluRay-B', 12_000_000_000, 'Bluray-2160p', [8]);
     const fits = release('Franklin.S01E08.2160p.WEB-DL-C', 8_000_000_000, 'WEBDL-2160p', [8]);
     const c = choose(FRANKLIN, [108], [big, disc, fits], { minutes: 23 });
     expect(titles(c)).toEqual([disc.title, fits.title]);
     expect(why(c)).toEqual({ [big.title]: 'too_big_for_its_length' });
     expect(titles(choose(FRANKLIN, [108], [big], { minutes: null }))).toEqual([big.title]);
+  });
+
+  it('judges a size only where a long episode would be odd, and where the show can be measured', () => {
+    const minutes = (show: Show, ...ids: number[]) => {
+      const on = show.episodes.filter((e) => ids.includes(e.id));
+      return minutesForSize(on, show.episodes, lengthOfShow(on, show.episodes, show.files.filter((f) => f.id !== on[0]!.episodeFileId)));
+    };
+    expect(minutes(FRANKLIN, 108)).toBe(23);
+    // First, last but one, last and finale; then a finale in the middle, and a special.
+    for (const id of [101, 112, 113, 201, 212]) expect(minutes(FRANKLIN, id)).toBeNull();
+    const as = (o: Partial<FixPlanEpisode>) => ({ ...FRANKLIN, episodes: FRANKLIN.episodes.map((e) => (e.id === 108 ? { ...e, ...o } : e)) });
+    expect(minutes(as({ finale: true }), 108)).toBeNull();
+    expect(minutes(as({ seasonNumber: 0 }), 108)).toBeNull();
+    // Sonarr says 5 minutes, the other files have 22:45 in the middle: that counts. With two files nobody can tell.
+    expect(minutes(as({ runtimeMinutes: 5 }), 108)).toBe(22.75);
+    expect(minutes({ ...as({ runtimeMinutes: 5 }), files: FRANKLIN.files.slice(5, 8) }, 108)).toBeNull();
   });
 
   it('turns the drama away as a copy, and lets a whole episode of the cartoon through', () => {
@@ -236,6 +273,10 @@ describe('what "far too long" leaves alone', () => {
     const show = season(11, Array<string>(8).fill('45:00'));
     expect(cause(show, 4)).toBe('nothing_found');
     expect(lengthOfShow([show.episodes[3]!], show.episodes, show.files.slice(4))).toMatchObject({ long: 4, of: 4 });
+    // Exactly half: the longer half counts as the middle, so nothing is called too long.
+    const half = season(12, ['50:00', '50:00', '50:00', '12:00', '12:00']);
+    expect(lengthOfShow([half.episodes[2]!], half.episodes, half.files.filter((f) => f.id !== 3))).toMatchObject({ middle: 3000, long: 2, of: 4 });
+    expect(cause(half, 3)).toBe('nothing_found');
   });
 
   it('counts the episodes in a file, on both sides', () => {
@@ -258,7 +299,7 @@ describe("Daniel Tiger's Neighborhood S01E01-02: another show under the right na
     files: [current, file(63268, 1_927_460_907, '26:28'), file(63269, 1_902_432_163, '26:28'), file(63270, 1_920_100_504, '26:28')],
   };
 
-  it('takes another group before the same one, whatever the name says, and never the same release', () => {
+  it('takes the confirmed name of another group first, then one of the same group, then a silent one, and never the same release', () => {
     const AJP = 'Daniel.Tigers.Neighborhood.S01E01E02.Daniels.Birthday.and.Daniels.Picnic.1080p.AMZN.WEB-DL.DD+2.0.x264-AJP69';
     const SILENT = 'Daniel.Tigers.Neighborhood.S01E01E02.1080p.AMZN.WEB-DL.DD2.0.x264-AJP69';
     const REPOST = 'Daniel.Tigers.Neighborhood.S01E01E02.Daniels.Birthday.Daniels.Picnic.1080p.AMZN.WEB-DL.DDP2.0.x264-AndreMor';
@@ -268,7 +309,7 @@ describe("Daniel Tiger's Neighborhood S01E01-02: another show under the right na
       release(ANDREMOR, 1_335_000_000, 'WEBDL-1080p', [1, 2]), release(REPOST, 1_335_000_000, 'WEBDL-1080p', [1, 2]), release(SMALLER, 400_000_000, 'WEBDL-480p', [1, 2]),
       release(SILENT, 2_068_000_000, 'WEBDL-1080p', [1, 2]), release(AJP, 2_146_000_000, 'WEBDL-1080p', [1, 2]),
     ], { minutes: 26 });
-    expect(titles(c)).toEqual([AJP, SILENT, SMALLER]);
+    expect(titles(c)).toEqual([AJP, SMALLER, SILENT]);
     expect(why(c)).toEqual({ [ANDREMOR]: 'same_release', [REPOST]: 'same_group_and_quality' });
   });
 });

@@ -372,12 +372,15 @@ describe('choosing the release', () => {
     });
   });
 
-  it('puts another group first, then a confirmed name, then the order Sonarr gave', () => {
-    const sameGroup = release('Ghosts.S06E03.Charlie.Comes.Home.720p.WEB-DL-OLD', {
-      quality: { quality: { id: 5, name: 'WEBDL-720p', source: 'web', resolution: 720 }, revision: { version: 1 } },
-    });
-    const c = choose([release(silent), sameGroup, release(agrees)]);
-    expect(c.ranked.map((r) => r.title)).toEqual([agrees, silent, sameGroup.title]);
+  it('puts a confirmed name first, then another group, then one without a group, then the order Sonarr gave', () => {
+    const HD = { quality: { quality: { id: 5, name: 'WEBDL-720p', source: 'web', resolution: 720 }, revision: { version: 1 } } };
+    const named = 'Ghosts.S06E03.Charlie.Comes.Home.720p.WEB-DL-OLD';
+    const nameless = 'Ghosts.S06E03.Charlie.Comes.Home.720p.WEB-DL';
+    const sameSilent = 'Ghosts.S06E03.720p.WEB-DL-OLD';
+    const list = [release(sameSilent, HD), release(silent), release(named, HD), release(nameless, { ...HD, releaseGroup: undefined }), release(agrees)];
+    expect(choose(list).ranked.map((r) => r.title)).toEqual([agrees, nameless, named, silent, sameSilent]);
+    // A fault of the encode or the sound says nothing about the group.
+    expect(choose(list, { anyGroup: true }).ranked.map((r) => r.title)).toEqual([named, nameless, agrees, sameSilent, silent]);
   });
 
   it('takes only a confirmed name for wrong content, and only a release with the missing language', () => {
@@ -640,8 +643,11 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
     const input = { db: t.db, mediaItemId: itemIds.get(700)!, episodeId: 602, now: NOW, clientAddresses: [SAB] };
     const plan = await planEpisodeFix({ ...input, arr: stubSonarr([{ ...GHOSTS_SHOW, minutes: 10 }]).arr });
     expect(plan.diagnosis.cause).toBe('nothing_found');
-    expect(plan.couldNotTell).toContain("Whether the file is too long: Sonarr says 10 minutes and it has 21, but 3 of the 3 other files are as far off. Either Sonarr's minutes are wrong, or most files of this show are.");
+    expect(plan.couldNotTell).toContain("Whether the file is too long: Sonarr says 10 minutes and it has 21, but 3 of the 3 other files are as far off. Either Sonarr's minutes are wrong, or many files of this show are.");
     expect((await planEpisodeFix({ ...input, arr: stubSonarr([{ ...GHOSTS_SHOW, minutes: 21 }]).arr })).couldNotTell.join(' ')).not.toContain('too long');
+    // Exactly half of the others: that is no answer either.
+    const half = { ...GHOSTS_SHOW, minutes: 12, episodes: ['50:00', '50:01', '50:02', '12:00', '12:01'].map((runTime, i) => ({ id: 601 + i, s: 6, e: i + 1, file: { id: 9001 + i, size: 500_000_000 + i * 50_000_000, runTime } })) };
+    expect((await planEpisodeFix({ ...input, arr: stubSonarr([half]).arr })).couldNotTell.join(' ')).toContain('but 2 of the 4 other files are as far off');
   });
 
   it('leaves a whole season alone when a queued download names only the season', async () => {

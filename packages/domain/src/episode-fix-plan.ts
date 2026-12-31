@@ -44,10 +44,11 @@ export const LONG_RUNTIME_RATIO = 2.05;
 /** For the first and the last two episodes of a season and any finale: a long one is ordinary there. */
 export const LONG_RUNTIME_EDGE_RATIO = 2.5;
 /**
- * Megabytes for each minute of the episode, by picture height, above which a release from the web or from TV is not this episode. In the
- * library: 181 at most at 1080p, and 278 at 2160p for all but one file in a thousand (2026-12-30). A Blu-ray has no such line.
+ * Megabytes for each minute of the episode, by picture height, above which a RELEASE from the web or from TV is not this episode. A posting is
+ * larger than the file in it: 14% in the middle, 24% for nine in ten (16,273 of Sonarr's own grabs, 2026-12-31). Of 13,010 grabs that were
+ * right, 18 are above these, and 16 of those had been posted at more than 1.3 times their file. A Blu-ray has no such line.
  */
-export const RELEASE_MB_PER_MINUTE: Readonly<Record<number, number>> = { 2160: 375, 1080: 185, 720: 140, 576: 140, 480: 140 };
+export const RELEASE_MB_PER_MINUTE: Readonly<Record<number, number>> = { 2160: 470, 1080: 230, 720: 175, 576: 175, 480: 175 };
 
 const DAY_MS = 86_400_000;
 export const SPARE_AIRED_WITHIN_MS = DAY_MS;
@@ -183,13 +184,28 @@ export function lengthOfShow(on: readonly FixPlanEpisode[], episodes: readonly F
   };
 }
 
+/** Specials have any length, and a long first or last episode or finale is ordinary. */
+function lengthRule(on: readonly FixPlanEpisode[], episodes: readonly FixPlanEpisode[]): 'none' | 'edge' | 'usual' {
+  if (on.some((e) => e.seasonNumber === 0)) return 'none';
+  const last = (season: number) => Math.max(...episodes.filter((e) => e.seasonNumber === season).map((e) => e.episodeNumber));
+  return on.some((e) => e.finale || e.episodeNumber === 1 || e.episodeNumber >= last(e.seasonNumber) - 1) ? 'edge' : 'usual';
+}
+
+/**
+ * The minutes a release's size is judged by: the longer of Sonarr's and what the show's other files have. Null, and no size is judged, where
+ * a long episode is ordinary, and with too few files to say whether Sonarr's minutes are right.
+ */
+export function minutesForSize(on: readonly FixPlanEpisode[], episodes: readonly FixPlanEpisode[], show: LengthOfShow): number | null {
+  if (show.middle === null || lengthRule(on, episodes) !== 'usual') return null;
+  return Math.max(show.expected ?? 0, show.middle * on.length) / 60;
+}
+
 /** How many times too long a file is, by the kinder of the two measures; null when it is not far too long, or that cannot be told. */
 export function timesTooLong(runtimeSeconds: number | null, on: readonly FixPlanEpisode[], episodes: readonly FixPlanEpisode[], show: LengthOfShow): number | null {
-  if (runtimeSeconds === null || show.expected === null || show.middle === null || on.some((e) => e.seasonNumber === 0)) return null;
-  const last = (season: number) => Math.max(...episodes.filter((e) => e.seasonNumber === season).map((e) => e.episodeNumber));
-  const edge = on.some((e) => e.finale || e.episodeNumber === 1 || e.episodeNumber >= last(e.seasonNumber) - 1);
+  const rule = lengthRule(on, episodes);
+  if (runtimeSeconds === null || show.expected === null || show.middle === null || rule === 'none') return null;
   const times = Math.min(runtimeSeconds / show.expected, runtimeSeconds / (show.middle * on.length));
-  return times > (edge ? LONG_RUNTIME_EDGE_RATIO : LONG_RUNTIME_RATIO) ? times : null;
+  return times > (rule === 'edge' ? LONG_RUNTIME_EDGE_RATIO : LONG_RUNTIME_RATIO) ? times : null;
 }
 
 /**
@@ -781,19 +797,24 @@ export interface ReleaseChoiceInput {
   clearsQueue?: boolean;
   /** Take one that says Dolby Vision only when nothing else is left (`mayBeDolbyVisionOnly`). */
   dolbyVisionLast?: boolean;
-  /** Minutes the slot can have: the longer of Sonarr's and what the show's other files have. Null: no size is judged. */
+  /** What is wrong has nothing to do with who posted the file (`GROUP_SAYS_NOTHING`), so its group is as good as another. */
+  anyGroup?: boolean;
+  /** `minutesForSize`. Null: no size is judged. */
   minutes?: number | null;
 }
 
+/** Causes in the encode or the sound. Where another show or episode may be in the file, its group may have posted it wrongly again. */
+export const GROUP_SAYS_NOTHING: ReadonlySet<FixCause> = new Set(['broken_file', 'much_shorter_than_the_others', 'dolby_vision_only', 'audio_missing']);
+
 /**
- * May a copy be Dolby Vision only, when nothing else is left? Never in place of one that is so itself, and not when nothing is known to be
- * wrong with the current file: that one plays on every screen. Better than a broken file or another show, though.
+ * May a copy be Dolby Vision only, when nothing else is left? Never in place of one that is so itself, and not when the current file may well
+ * be right (nothing was found, or only a Twin File hints at it): that one plays on every screen. Better than a broken file or another show, though.
  */
-export function mayBeDolbyVisionOnly(cause: unknown, current: Pick<FixPlanFile, 'dynamicRange'> | null): boolean {
-  return current === null || (!isDolbyVisionOnly(current) && cause !== 'nothing_found');
+export function mayBeDolbyVisionOnly(d: { cause?: unknown; nameDisagrees: boolean }, current: Pick<FixPlanFile, 'dynamicRange'> | null): boolean {
+  return current === null || (!isDolbyVisionOnly(current) && d.cause !== 'nothing_found' && (d.cause !== 'same_as_another_episode' || d.nameDisagrees));
 }
 
-/** D-16 "Choosing the release": the drops, then what is left in this order: no override, not Dolby Vision only, another group, name-confirmed, then Sonarr's own order. */
+/** D-16 "Choosing the release": the drops, then what is left in this order: no override, not Dolby Vision only, name-confirmed, another group, then Sonarr's own order. */
 export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
   const slotIds = new Set(input.slot.map((e) => e.id));
   // Judged as if the slot were empty (P4 decision 38).
@@ -849,10 +870,11 @@ export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
     else dropped.push({ title: row.title, indexer: row.indexer, why: drop, detail: drop === 'not_allowed' || drop === 'needs_override' ? row.reasons.map((r) => r.text).join('; ') || null : null, ...(row.evidence?.verdict === 'agrees' ? { named: true as const } : {}) });
   });
   const agrees = (r: ReleasePickRow) => (r.evidence?.verdict === 'agrees' ? 0 : 1);
-  const otherGroup = (r: ReleasePickRow) => (input.current && same(input.current.releaseGroup, r.releaseGroup) ? 1 : 0);
+  // A missing group is not another one: it is not known.
+  const group = (r: ReleasePickRow) => (input.anyGroup || !input.current ? 0 : !input.current.releaseGroup || !r.releaseGroup ? 1 : same(input.current.releaseGroup, r.releaseGroup) ? 2 : 0);
   const dolbyVision = (r: ReleasePickRow) => (saysDolbyVisionOnly(r.title) ? 1 : 0);
   const overrides = (r: ReleasePickRow) => (r.state === 'override' ? 1 : 0);
-  kept.sort((a, b) => overrides(a.row) - overrides(b.row) || dolbyVision(a.row) - dolbyVision(b.row) || otherGroup(a.row) - otherGroup(b.row) || agrees(a.row) - agrees(b.row) || a.at - b.at);
+  kept.sort((a, b) => overrides(a.row) - overrides(b.row) || dolbyVision(a.row) - dolbyVision(b.row) || agrees(a.row) - agrees(b.row) || group(a.row) - group(b.row) || a.at - b.at);
   return {
     ranked: kept.map(({ row }) => ({
       key: row.key,

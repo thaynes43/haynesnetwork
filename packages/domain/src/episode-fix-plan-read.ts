@@ -15,11 +15,13 @@ import {
   episodeCodeOf,
   episodesNamedBy,
   fixSlot,
+  GROUP_SAYS_NOTHING,
   isPlainSpare,
   isTwin,
   lengthOfShow,
   LONG_RUNTIME_RATIO,
   mayBeDolbyVisionOnly,
+  minutesForSize,
   parseRuntimeSeconds,
   runtimeNeighbours,
   twinFiles,
@@ -374,8 +376,8 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
   if (file) couldNotTell.push('Whether the picture is the right episode. Nothing here can see it; only a person can.');
   if (file && file.runtimeSeconds === null) couldNotTell.push("The file's length: Sonarr has no media info for it, so a copy of another episode cannot be found.");
   if (file) {
-    if (file.runtimeSeconds !== null && lengths.expected !== null && lengths.long * 2 > lengths.of && file.runtimeSeconds > lengths.expected * LONG_RUNTIME_RATIO) {
-      couldNotTell.push(`Whether the file is too long: Sonarr says ${Math.round(lengths.expected / 60)} minutes and it has ${Math.round(file.runtimeSeconds / 60)}, but ${lengths.long} of the ${lengths.of} other files are as far off. Either Sonarr's minutes are wrong, or most files of this show are.`);
+    if (file.runtimeSeconds !== null && lengths.expected !== null && lengths.long > 0 && lengths.long * 2 >= lengths.of && file.runtimeSeconds > lengths.expected * LONG_RUNTIME_RATIO) {
+      couldNotTell.push(`Whether the file is too long: Sonarr says ${Math.round(lengths.expected / 60)} minutes and it has ${Math.round(file.runtimeSeconds / 60)}, but ${lengths.long} of the ${lengths.of} other files are as far off. Either Sonarr's minutes are wrong, or many files of this show are.`);
     }
     const unmeasured = files.filter((f) => f.id !== file.id && (f.runtimeSeconds === null || !f.size)).length;
     if (unmeasured > 0) couldNotTell.push(`Whether ${unmeasured} other file(s) of the show hold the same content: Sonarr has no length or size for them.`);
@@ -428,8 +430,9 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
           wrongContent: diagnosis.wrongContent,
           needsLanguages: diagnosis.needsLanguages,
           clearsQueue: diagnosis.before.length > 0,
-          dolbyVisionLast: mayBeDolbyVisionOnly(diagnosis.cause, file),
-          minutes: Math.max(lengths.expected ?? 0, (lengths.middle ?? 0) * slot.length) / 60 || null,
+          dolbyVisionLast: mayBeDolbyVisionOnly(diagnosis, file),
+          anyGroup: GROUP_SAYS_NOTHING.has(diagnosis.cause),
+          minutes: minutesForSize(slot, episodes, lengths),
         }),
         searched: listed.length,
       };
