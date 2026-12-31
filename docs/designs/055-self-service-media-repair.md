@@ -2591,8 +2591,8 @@ Peaks file of 12 hours). **About 18 are likely right and only long** (Survivor 3
 **Another show under the right name.** Daniel Tiger's Neighborhood S01E01-02 is Wild Kratts. Nothing that Sonarr knows shows it, so it stays
 "nothing found". What helps is the choice: a confirmed name of another group first, never the same release, never that group's same quality.
 
-**Going back to an older image.** v0.136.0 can take over a run of this one. If that happens while a copy that is far too long is being turned away,
-it blocks that one release for the show in Sonarr, because it does not know this check as a hint, and it goes on with the next release. Take the release
+**Going back to an older image.** v0.136.0 and v0.137.0 can take over a run of this one. If that happens while a copy that is far too long is being turned away,
+they block that one release for the show in Sonarr, because they do not know this check as a hint, and they go on with the next release. Take the release
 off Sonarr's blocklist if it was right. Better: let the open runs end first (`fix-open` lists them).
 
 **Left as it was.** A release of a show with a similar name that the indexer files under this one ("Frankly" for Franklin) is only stopped by
