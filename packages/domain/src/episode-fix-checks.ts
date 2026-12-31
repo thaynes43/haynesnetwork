@@ -7,6 +7,7 @@ import {
   isTwin,
   lengthOfShow,
   mayBeDolbyVisionOnly,
+  NAMESAKE_LONG_RATIO,
   RUNTIME_NEAR_SECONDS,
   RUNTIME_VOID_NEIGHBOURS,
   runtimeNeighbours,
@@ -109,19 +110,21 @@ export function checkCopy(input: CopyCheckInput): CopyCheckResult {
   // Specials have any length: they are not compared, and nothing is compared with them.
   const special = new Set(input.episodes.filter((e) => e.seasonNumber === 0).map((e) => e.episodeFileId));
   const lengths = season.has(0) ? [] : others.flatMap((f) => (f.runtimeSeconds === null || special.has(f.id) ? [] : [f.runtimeSeconds]));
+  const on = input.episodes.filter((e) => input.episodeIds.includes(e.id));
+  const show = lengthOfShow(on, input.episodes, others);
+  // In place of another show of the same name. The other files may be mostly that show too, so Sonarr's minutes count where they are less.
+  const least = input.cause === 'another_show_of_the_same_name' ? Math.min(show.middle === null ? Infinity : show.middle * on.length, show.expected ?? Infinity) : Infinity;
   const middle = median(lengths);
   if (copy.runtimeSeconds === null) fail('media', 'Sonarr could not read its length.');
   else if (copy.audioStreamCount === 0) fail('media', 'It has no sound.');
   else if (copy.resolution === '0x0') fail('media', 'It has no picture.');
-  else if (middle !== null && lengths.length >= SHORT_RUNTIME_MIN_FILES && copy.runtimeSeconds < middle * SHORT_RUNTIME_RATIO) {
+  else if (middle !== null && lengths.length >= SHORT_RUNTIME_MIN_FILES && copy.runtimeSeconds < Math.min(middle, least) * SHORT_RUNTIME_RATIO) {
     fail('media', `It is much shorter than the others: ${copy.runtimeSeconds} seconds, where this show's middle length is ${middle}.`);
   }
 
-  const on = input.episodes.filter((e) => input.episodeIds.includes(e.id));
-  const show = lengthOfShow(on, input.episodes, others);
-  const times = timesTooLong(copy.runtimeSeconds, on, input.episodes, show);
-  if (times !== null) {
-    fail('length', `It is far too long: ${copy.runtimeSeconds} seconds, where the show's other files have about ${Math.round(show.middle! * on.length)} and Sonarr says ${show.expected}. Another show may be in it, or several episodes.`);
+  const theSameAgain = copy.runtimeSeconds !== null && copy.runtimeSeconds >= NAMESAKE_LONG_RATIO * least;
+  if (theSameAgain || timesTooLong(copy.runtimeSeconds, on, input.episodes, show) !== null) {
+    fail('length', `It is far too long: ${copy.runtimeSeconds} seconds, where ${show.middle === null ? '' : `the show's other files have about ${Math.round(show.middle * on.length)} and `}Sonarr says ${show.expected}. Another show may be in it, or several episodes.`);
   }
 
   if (isDolbyVisionOnly(copy)) {

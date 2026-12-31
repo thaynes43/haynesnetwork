@@ -90,8 +90,8 @@ a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5
    ```
 
 7. **Switch on and start** (section 2). This only records the run. Nothing changes before the first step.
-8. **Copy the old file away before the first step.** `fix-show` prints its exact path and size after `The old file:`. Only the
-   Sonarr pod has the TV library. The copy goes to another storage system, `/data/cephfs-hdd/backup/haynesnetwork-fix/`: outside
+8. **Copy the old file away before the first step.** `fix-show` prints its exact path and size after `The old file:`. A
+   Job copies it, with the two file shares that the Sonarr pod has; this app's own pods have neither. The copy goes to another storage system, `/data/cephfs-hdd/backup/haynesnetwork-fix/`: outside
    Sonarr's root folder, and outside the `data` folder that the Plex pods mount, so no scan finds it.
 
    Put the path between single quotes. Spaces, brackets and `$` are safe in them. An apostrophe in a name is written as
@@ -99,37 +99,117 @@ a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5
 
    ```sh
    OLD='/data/haynestower/Media/TV Shows/Some Show/Season 06/Some Show - S06E03 - The Title.mkv'
+   SIZE='1234567890'
    RUN='00000000-0000-0000-0000-000000000000'
    SAFE="/data/cephfs-hdd/backup/haynesnetwork-fix/$RUN/old-file.mkv"
-   printf '%s\n' "$OLD" "$SAFE"
+   printf '%s\n' "$OLD" "$SIZE" "$SAFE"
    ```
 
-   The first line printed must be the path from `fix-show`, letter for letter. `RUN` is the id of the run. Keep the file's own
+   The first two lines printed must be the path and the size from `fix-show`, letter for letter; the size is the number of bytes without commas. `RUN` is the id of the run. Keep the file's own
    ending in `SAFE` when it is not `.mkv`.
 
-   **If any of the next commands fails, take no step of the run:** without a proven copy there is no run. A failed `dd` may be
-   tried once more under a new name (below). If that fails too, end the run: nothing has changed yet, so `fix-stop` and one step
-   do it (section 2).
+   **A safe copy is never made inside Sonarr's container.** On 2026-12-31 Sonarr ran out of memory and was killed, most likely by such a copy. So a Job
+   of its own does it, with its own memory limit, one file at a time. **Nothing here is typed inside a container:** the commands that run
+   there are the ones under `args`, and all the rest is typed in your terminal. This block only teaches the terminal the command `copy_job`; it starts nothing:
 
    ```sh
-   kubectl exec -n media deploy/sonarr -c app -- stat -c '%s bytes  %n' "$OLD"
-   kubectl exec -n media deploy/sonarr -c app -- df -h /data/cephfs-hdd/backup
-   kubectl exec -n media deploy/sonarr -c app -- mkdir -p "/data/cephfs-hdd/backup/haynesnetwork-fix/$RUN"
-   kubectl exec -n media deploy/sonarr -c app -- dd if="$OLD" of="$SAFE" bs=4M conv=excl,fsync
-   kubectl exec -n media deploy/sonarr -c app -- sha256sum "$OLD" "$SAFE"
-   kubectl exec -n media deploy/sonarr -c app -- cmp "$OLD" "$SAFE" && echo 'the copy is the same'
+   # copy_job NAME FROM TO: reads FROM, checks its size, copies it to TO and compares the two. With an empty TO it only reads.
+   copy_job() {
+     kubectl create -f - <<EOF
+   apiVersion: batch/v1
+   kind: Job
+   metadata:
+     name: "$1"
+     namespace: media
+   spec:
+     backoffLimit: 0
+     activeDeadlineSeconds: 14400
+     ttlSecondsAfterFinished: 86400
+     template:
+       spec:
+         restartPolicy: Never
+         automountServiceAccountToken: false
+         enableServiceLinks: false
+         securityContext:
+           runAsUser: 1000
+           runAsGroup: 1000
+           fsGroup: 1000
+           fsGroupChangePolicy: OnRootMismatch
+           runAsNonRoot: true
+           seccompProfile: { type: RuntimeDefault }
+         containers:
+           - name: copy
+             image: $IMAGE
+             command: ["/bin/sh", "-c"]
+             args:
+               - |
+                 set -eu
+                 stat -c '%s bytes  %n' "\$FROM"
+                 [ "\$(stat -c %s "\$FROM")" = "\$SIZE" ] || { echo 'NOT PROVEN: the size is another one'; exit 1; }
+                 sha256sum "\$FROM"
+                 [ -n "\$TO" ] || exit 0
+                 mkdir -p "\$(dirname "\$TO")"
+                 df -h "\$(dirname "\$TO")"
+                 dd if="\$FROM" of="\$TO" bs=4M conv=excl,fsync
+                 sha256sum "\$TO"
+                 cmp "\$FROM" "\$TO" || { echo 'NOT PROVEN: the copy differs'; exit 1; }
+                 echo 'the copy is the same'
+             env:
+               - { name: FROM, value: "$2" }
+               - { name: TO, value: "$3" }
+               - { name: SIZE, value: "$SIZE" }
+             securityContext:
+               allowPrivilegeEscalation: false
+               readOnlyRootFilesystem: true
+               capabilities: { drop: ["ALL"] }
+             resources:
+               requests: { cpu: 100m, memory: 512Mi }
+               limits: { cpu: "1", memory: 4Gi }
+             volumeMounts:
+               - { name: data-proxmox, mountPath: /data/cephfs-hdd }
+               - { name: data-tower, mountPath: /data/haynestower }
+         volumes:
+           - name: data-proxmox
+             nfs: { server: gasha01.haynesnetwork, path: /hdd-nfs-repl }
+           - name: data-tower
+             nfs: { server: haynestower.haynesnetwork, path: /mnt/user/data }
+   EOF
+   }
    ```
+
+   When you copy it from the source of this page, take the three spaces before every line away: the word `EOF` at the end has to begin its line. A path with a double quote, a backslash or `$(` in it does not work here: ask.
+
+   Image, user and shares are those of the Sonarr deployment. This prints its image, and the two shares to compare with the block:
+
+   ```sh
+   IMAGE="$(kubectl get deploy sonarr -n media -o jsonpath='{.spec.template.spec.containers[?(@.name=="app")].image}')"
+   echo "$IMAGE"
+   kubectl get deploy sonarr -n media -o jsonpath='{range .spec.template.spec.volumes[*]}{.name}{" "}{.nfs.server}{" "}{.nfs.path}{"\n"}{end}'
+   ```
+
+   Then make the copy, and read what it says until it ends. When it says `AlreadyExists`, nothing was started and no log is shown: a Job of that name is there from before. Give `JOB=` another name, and never
+   read the log of the earlier one as the proof of this copy.
+
+   ```sh
+   JOB="fix-safe-copy-${RUN%%-*}"
+   copy_job "$JOB" "$OLD" "$SAFE" &&
+     kubectl logs -n media -f "job/$JOB" --pod-running-timeout=5m
+   ```
+
+   **If the last line is not `the copy is the same`, take no step of the run:** without a proven copy there is no run. A failed copy may be
+   tried once more under new names (below). If that fails too, end the run: nothing has changed yet, so `fix-stop` and one step
+   do it (section 2).
 
    Use `dd` as it stands, not `cp`: between these two file servers `cp --no-clobber` failed on 2026-12-29 with `No error
    information` and left an empty file. `conv=excl` refuses to write over a file that is there, and `fsync` waits until the
    copy is on the disk.
 
    **A copy that failed leaves an empty or partial file behind**, and `dd` then refuses that name with `File exists`. Take a new
-   name, `old-file-2.mkv`, in the line `SAFE=`, and run the block again. Leave the failed file; it is outside the library.
+   name, `old-file-2.mkv`, in the line `SAFE=`, and `fix-safe-copy-2-` in the line `JOB=`, and run both blocks again. Leave the failed file; it is outside the library.
 
    Go on only when the size is the one in `fix-show`, both sums are the same **and** the last line says
    `the copy is the same`. Write down the sum, `OLD` and `SAFE` with the run's id. Without the sum nobody can prove later that
-   the right file came back. If the terminal is lost, set the three names again from those notes.
+   the right file came back. If the terminal is lost, set the names again from those notes, and give it the blocks of `copy_job` and `IMAGE` again.
 
 ## 2. The commands
 
@@ -188,7 +268,14 @@ minutes a new one then does nothing.
 3. **When it is finished**, step back to back again: scan, import onto the spare episode, check. The engine removes a finished download it could not stage within 30 minutes.
 4. **`NEXT STEP: THE EXCHANGE`. Stop and look at the copy.** Play the file on the spare episode (`The copy on the spare episode` in `fix-show`), at the start, in the middle and near the end. Is it the right episode, in the right language? If not: stop the run (section 2). The old file has not been touched.
 5. **The exchange: two steps, back to back.** Before the first one, look once more:
-   - the safe copy of section 1 is there, and its sum is the one you wrote down;
+   - the safe copy of section 1 is there, and its sum is the one you wrote down. This only reads it, and shows its size and sum. It says `NOT PROVEN` when the size is another one. For a second look, take another name:
+
+     ```sh
+     JOB="fix-look-safe-${RUN%%-*}"
+     copy_job "$JOB" "$SAFE" '' &&
+       kubectl logs -n media -f "job/$JOB" --pod-running-timeout=5m
+     ```
+
    - **from now until `fix-show` says `THE DELETE`, nobody does any of these in Sonarr**, by hand or with a tool that has its key. Each of them inside a few milliseconds of the first step can cost the old file
      its place (DESIGN-055 D-16 decision 6, "What is left open"):
      - System > Tasks: Housekeeping, Refresh Series (Update All), or any other;
@@ -230,7 +317,9 @@ Record per step: the time, what `fix-show` said, and what you saw. A run that wa
    the one you wrote down:
 
    ```sh
-   kubectl exec -n media deploy/sonarr -c app -- sha256sum "$OLD"
+   JOB="fix-look-${RUN%%-*}"
+   copy_job "$JOB" "$OLD" '' &&
+     kubectl logs -n media -f "job/$JOB" --pod-running-timeout=5m
    ```
 
 4. `fix-stop`, then one step at a time until `fix-show` says `stopped` (section 2). The engine sees the old file on the episode,
@@ -246,29 +335,21 @@ Record per step: the time, what `fix-show` said, and what you saw. A run that wa
    kubectl exec -n media deploy/sonarr -c app -- stat -c '%s bytes  %n' "$OLD"
    ```
 
-3. Check the safe copy against the sum you wrote down, copy it back, and check it there:
+3. Copy it back, with the same `copy_job` the other way round. Both sums have to be the one you wrote down, and the last line has to be `the copy is the same`:
 
    ```sh
-   kubectl exec -n media deploy/sonarr -c app -- sha256sum "$SAFE"
-   kubectl exec -n media deploy/sonarr -c app -- dd if="$SAFE" of="$OLD" bs=4M conv=excl,fsync
-   kubectl exec -n media deploy/sonarr -c app -- sha256sum "$OLD"
-   kubectl exec -n media deploy/sonarr -c app -- cmp "$SAFE" "$OLD" && echo 'the old file is back'
+   JOB="fix-way-back-${RUN%%-*}"
+   copy_job "$JOB" "$SAFE" "$OLD" &&
+     kubectl logs -n media -f "job/$JOB" --pod-running-timeout=5m
    ```
 
-   If any of these fails, stop and leave the safe copy where it is. Three failures have an answer here; for any other, ask.
+   If it fails, stop and leave the safe copy where it is. Two failures have an answer here; for any other, ask. The season folder that Sonarr may have removed is made again by the Job.
 
    **`dd` says `File exists` on the first try:** something else came to that path after the check in step 2. It is not a failed
    copy. Stop and delete nothing: find out what it is first.
 
-   **`dd` says `No such file or directory` for the new file:** Sonarr removed the empty season folder. Make it, then copy again:
-
-   ```sh
-   FOLDER='/data/haynestower/Media/TV Shows/Some Show/Season 06'
-   kubectl exec -n media deploy/sonarr -c app -- mkdir -p "$FOLDER"
-   ```
-
    **`dd` broke off, or the sums or `cmp` differ:** a bad copy is now at the old path, inside the library. Do not scan the show: Sonarr
-   would take that file for the episode. Take a new name in the same folder, with ` - 2` before the ending, and run the block of
+   would take that file for the episode. Take a new name in the same folder, with ` - 2` before the ending, and `fix-way-back-2-` in the line `JOB=`, and run the block of
    this step again with it:
 
    ```sh
@@ -292,7 +373,8 @@ again, at its old path and size, and the checksum was the same as before the run
 Manage Episodes sends for both files at once; nobody clicked through the screen. One file after the other, the old one first, was tried on 2026-12-30 (rig, keep-017 and keep-018, "Way back"), with Sonarr killed inside each. The second was a delete, a copy, a refresh and a scan.
 **On the live file servers, 2026-12-29:** the safe copy was made with the `dd` command of section 1, and size, `sha256sum` and
 `cmp` agreed. The way back uses the same command in the other direction and was not run there, and nothing else of this section
-was tried on the live Sonarr.
+was tried on the live Sonarr. **The Job, 2026-12-31:** one with this image, user, limits and shares copied 41 files with the same `dd` and `cmp`, and all were proven. `copy_job` is
+that Job for one file: the cluster accepted it in a dry run, and its commands were run on files of a test folder. It has not copied a file of the library yet.
 
 After the exchange, `fix-stop` alone does not put the old file back. With the switch on, the run then goes on to the delete.
 
@@ -314,6 +396,8 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | `superseded`, with "this Fix's own download" | Sonarr imported the engine's download before it could be removed. The old file is gone from the episode and nobody checked the new one. Play it. Put the safe copy back when it is wrong (section 4, after the delete). |
 | `Left on the download disk: ...` | The engine removed a finished job in SABnzbd itself, and SABnzbd keeps its folder. The line names the video itself when the folder holds only that. Nothing imports it. A person may delete that one folder later. |
 | `No other release can be used (...)`, with `... have this episode's title and a quality, score or number that Sonarr does not take by itself` | The right release is there, and the show's quality profile does not take it. Change the show's profile in Sonarr and press Fix again, or take one by hand. |
+| `nearly every file of this show belongs to another show` | Nothing was downloaded, and no Fix of an episode helps. `fix-plan` names the other show. Either Sonarr has the wrong show for these files, or the files are in the wrong folder. Play one, then an admin puts the show right in Sonarr. Then close the ticket. |
+| `the file is very likely the same episode of another show of the same name` | As designed: the run looks for a copy whose name confirms the episode. The other show keeps its own file. |
 | A copy failed because `It is far too long` | Another show of the same name may be in it, or several episodes. When the file was already named as far too long, the run ends at the first such copy and keeps the old file, because the episode may really be that long. A copy whose name says another episode, or that is exactly a file the show has, does not count. Watch it: right and long, leave it (or take another by hand); another show, take the right one by hand. |
 | A copy failed because `Its picture is Dolby Vision with nothing to fall back on` | As designed. Screens without Dolby Vision show such a file in green and purple. The run takes the next release. |
 | A copy failed because `the download client refused the release as a duplicate` | SABnzbd has completed that release before, so it did not download it again. The run took the next one. Sonarr put the release on its blocklist. If it is wanted, a person can take it off there (Activity, Blocklist). It is none of the 3 copies of a run. |
@@ -333,7 +417,7 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | The run waits at `THE DELETE` for `another download that may be for the episode to go` | Both files are safe. That download may still replace the new copy, so the old file is kept, for at most 24 hours. Remove that download in Sonarr if it is not wanted, or wait for `needs_staff`. |
 | After a stop the run waits for `our download to leave the queue`, and the download is in neither Sonarr nor SABnzbd | It ends by itself: after a minute of looks when Sonarr had recorded the grab, otherwise after 10 minutes. |
 | `Sonarr did not answer after the grab, so its download was taken out again` | As designed. The engine waits for Sonarr only while the download certainly has some way to go, for 10 minutes at most. It takes the same release again or the next one. |
-| Someone has to roll out or roll back | OPS-004 section 2: a newer image needs nothing. Before a rollback, `fix-open --to <tag>`; back to v0.136.0 or older the button goes off first, and viewers' runs end or are stopped. In a run that a person steps through, wait for its end anyway. |
+| Someone has to roll out or roll back | OPS-004 section 2: a newer image needs nothing. Before a rollback, `fix-open --to <tag>`; to v0.138.1 or older the engine goes off and no run may be open; to v0.136.0 or older the button goes off too. In a run that a person steps through, wait for its end anyway. |
 | Sonarr shows the episode's file as `Bluray-2160p Remux`, with `Proper` and `REAL` | The Keep Mark: the engine sets it before the grab, so that Sonarr imports nothing over the file. **Do not change it and do not rename the show meanwhile.** `fix-show` prints the file's own quality, which goes back at the end. |
 | `The old file has the mark in Sonarr, but it is on no episode, and nothing protects it` | Give it its place now: "An exchange that ended half done" below. |
 | `The old file keeps its mark in Sonarr`, or `The new copy has the mark in Sonarr` | A download of the run's release is still there, or the exchange ended half done. Follow "Marks that were left" below, in that order. |
@@ -400,7 +484,7 @@ and held in the live run of 2026-12-30 (section 8).
 4. **Somebody is alerted** when a run is still open an hour after its deadline (a day, when the switch holds it), ends with the mark still on, or ends so that a person has
    to look; and when the schedule itself does not run. **Built** (section 9). It counts as met when the rules are live in Loki and Prometheus.
 5. A rollout does not have to stop it. **Met:** a newer image takes an open run over, unless its release notes say "switch off first". A rollback is asked about by hand, with
-   `fix-open --to` (OPS-004 section 2), which also asks for the Fix button to be off for v0.136.0 or older; haynes-ops does not run it, and Flux does not wait for it. The engine may be on only with v0.135.0 or later, and with the second SABnzbd's key only with an image that has OP1623. A run that an image from before v0.134.0
+   `fix-open --to` (OPS-004 section 2), which asks for the engine to be off and no run to be open for v0.138.1 or older, and for the Fix button to be off for v0.136.0 or older; haynes-ops does not run it, and Flux does not wait for it. The engine may be on only with v0.135.0 or later, and with the second SABnzbd's key only with an image that has OP1623. A run that an image from before v0.134.0
    completes can leave a mark behind, so look at `fix-marks` after such a rollback.
 6. The freeze and the hold on downloads are lifted. The owner lifted the freeze for these parts on 2026-12-30 (OP1562 note 16305) and
    allowed a few staff-started repairs on the schedule. His ruling on where a replacement may come from (note 16205) covered the download of one episode only,

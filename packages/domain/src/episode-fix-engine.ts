@@ -23,6 +23,7 @@
 // Hard rule 4: every Sonarr write goes through `@hnet/arr/write`, and only from here. The one write to the download client,
 // the removal of the run's own job (decision 11), goes through `@hnet/downloads/write` in episode-fix-worker.ts.
 import { ArrHttpError, ArrTimeoutError, isKeepMark, keepMarkFor, sameFileQuality, type ManualImportQuality, type SonarrEpisodeFileRecord, type ArrQueueRecordBase, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrManualImportFile, type SonarrQueueRecord } from '@hnet/arr';
+import { isDeepStrictEqual } from 'node:util';
 import { DownloadsHttpError } from '@hnet/downloads';
 import { episodeFixRuns, mediaItems, type DbClient, type EpisodeFixAttemptRow, type EpisodeFixCall, type EpisodeFixFinalState, type EpisodeFixKeepMark, type EpisodeFixRunRow, type EpisodeFixState } from '@hnet/db';
 import { and, eq, gte, inArray } from 'drizzle-orm';
@@ -393,6 +394,9 @@ export function episodeFixErrorText(e: unknown): string {
 const ENGINE_OFF = 'the engine is off';
 const DOWNLOAD_STOPPED = 'Nothing was downloaded: another copy of this episode was found, and its download has stopped. A person has to get it going again or remove it.';
 const LONG_AFTER_ALL = 'The current file is far too long for this show, and so was another copy that was tried. The episode may really be that long, so no shorter one was put in its place. A person has to look at it.';
+const WRONG_SHOW = 'Nothing was downloaded: nearly every file of this show belongs to another show, so one new episode would only mix the two. A person has to put the whole show right.';
+/** The file is far too long, and only a person can say that the episode is not. */
+const TOO_LONG: ReadonlySet<unknown> = new Set<FixDiagnosis['cause']>(['much_longer_than_the_others', 'another_show_of_the_same_name']);
 const NOT_ONLY_OURS = "Nothing was downloaded: a stuck download in Sonarr's queue may also hold other episodes. A person has to sort it out.";
 const REDOWNLOAD_ON = "Sonarr's own \"Redownload Failed\" is on, so a copy we turn away would make Sonarr search for the spare episode.";
 const NO_MARK = "The best entry of this show's quality profile is a group, or there is none, so the current file cannot be marked, and nothing would keep it safe from the download.";
@@ -1118,7 +1122,7 @@ class Pass {
   }
 
   private plan(run: EpisodeFixRunRow, search: boolean, tried?: { titles: string[]; guids: string[] }, mark?: ManualImportQuality): Promise<EpisodeFixPlan> {
-    return planEpisodeFix({ bestQualityId: mark?.quality.id, db: this.deps.db, arr: this.deps.arr, seerr: this.deps.seerr, mediaItemId: run.mediaItemId, episodeId: run.leadEpisodeId, search, tried, clientAddresses: this.deps.downloadClients.map((c) => c.address), exceptFixRequestId: run.fixRequestId, now: this.now() });
+    return planEpisodeFix({ isAnotherShow: run.diagnosis.cause === 'another_show_of_the_same_name', bestQualityId: mark?.quality.id, db: this.deps.db, arr: this.deps.arr, seerr: this.deps.seerr, mediaItemId: run.mediaItemId, episodeId: run.leadEpisodeId, search, tried, clientAddresses: this.deps.downloadClients.map((c) => c.address), exceptFixRequestId: run.fixRequestId, now: this.now() });
   }
 
   private summary({ diagnosis: d, couldNotTell }: EpisodeFixPlan): Record<string, unknown> {
@@ -1137,6 +1141,7 @@ class Pass {
         subtitle_search: 'what is missing is subtitles, so a new file is not what it needs',
         staff: 'the current file may be the only copy of another episode',
       };
+      if (d.cause === 'show_filed_wrong') return WRONG_SHOW;
       if (d.cause === 'download_stopped') return DOWNLOAD_STOPPED;
       if (d.cause === 'download_not_only_ours') return NOT_ONLY_OURS;
       return `Nothing was downloaded: ${what[d.remedy]}.`;
@@ -1192,7 +1197,7 @@ class Pass {
     const everyCopy = allSame ? ' Every copy was the current file again, so the episode may be right already.' : '';
     // Another copy is far too long as well: the episode may really be that long, and a copy of the usual length only a part of it. Asked before
     // the limits, so that staff read it after the last copy too.
-    if (run.diagnosis.cause === 'much_longer_than_the_others' && tried.tooLong > 0) return this.decide('not_fixed', LONG_AFTER_ALL, true, { longAfterAll: true });
+    if (TOO_LONG.has(run.diagnosis.cause) && tried.tooLong > 0) return this.decide('not_fixed', LONG_AFTER_ALL, true, { longAfterAll: true });
     if (spent) return this.decide('not_fixed', spent + everyCopy);
     const waits = waitsAfterRefusal(rec, this.now());
     if (waits) return wait(waits);
@@ -1213,6 +1218,12 @@ class Pass {
     const refusal = this.refusal(plan);
     if (refusal === 'wait') return wait(plan.diagnosis.evidence.at(-1)?.finding ?? 'something is already on its way');
     if (refusal && (await this.spareGetsFree(run, plan))) return wait(SPARE_GETS_FREE);
+    // This plan is what the release is chosen by, so the check of the copy and the ticket go by it too. An older image, or a file that came since,
+    // can have left another cause on the run. What the run itself has noted stays. So does what it read about the other show of the same name, when
+    // the plan has kept that cause.
+    const known = [run.diagnosis.cause, plan.diagnosis.cause].every((c) => c === 'another_show_of_the_same_name');
+    const diagnosis = known ? run.diagnosis : { ...run.diagnosis, ...(JSON.parse(JSON.stringify(this.summary(plan))) as Record<string, unknown>) };
+    if (!isDeepStrictEqual(diagnosis, run.diagnosis)) await patchEpisodeFixRun({ ...this.own(), set: { diagnosis } });
     if (refusal) return this.decide('not_fixed', refusal);
     const best = plan.releases?.ranked[0];
     if (!best) {
@@ -1225,7 +1236,7 @@ class Pass {
       if (!refused) return this.decide('not_fixed', `No other release can be used (${found}).${everyCopy}`);
       const until = hourAfter(refused);
       if (searchAgainAt(run) === null && this.now() < until) {
-        await patchEpisodeFixRun({ ...this.own(), set: { diagnosis: { ...run.diagnosis, searchAgainAt: until.toISOString() } } });
+        await patchEpisodeFixRun({ ...this.own(), set: { diagnosis: { ...diagnosis, searchAgainAt: until.toISOString() } } });
         return wait(ONE_MORE_SEARCH(until.toISOString()));
       }
       return this.decide('not_fixed', `Sonarr or the indexer refused the last release that was asked for, and a search after that found no other one that can be used (${found}). A new Fix can ask again when the indexer works.${everyCopy}`);

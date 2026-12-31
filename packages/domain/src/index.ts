@@ -340,6 +340,7 @@ export * from './episode-fix-engine';
 export * from './episode-fix-marks';
 export * from './episode-fix-worker';
 export * from './episode-fix-plan';
+export * from './episode-fix-namesake';
 export * from './episode-fix-plan-read';
 export * from './episode-fix-ticket';
 export * from './one-press-fix';

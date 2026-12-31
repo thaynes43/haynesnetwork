@@ -3,6 +3,7 @@
 // checked before anything happens to the current one. It decides nothing by itself and writes nothing: the reads live in
 // `episode-fix-plan-read.ts`, staff see it through `repair-guide.ts fix-plan`, and no engine runs it yet.
 import type { ArrRelease } from '@hnet/arr';
+import type { NamesakeMatch, WrongShow } from './episode-fix-namesake';
 import {
   audioLanguageName,
   fileHasLanguage,
@@ -98,6 +99,12 @@ export function parseRuntimeSeconds(value: string | null | undefined): number | 
   const seconds = Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]);
   return seconds > 0 ? seconds : null;
 }
+
+/**
+ * As long as the Namesake's same episode, and this many times this show's own length: it is the Namesake's. The equal length says so already, so
+ * this is lower than `LONG_RUNTIME_RATIO`. The 40 such files of 2026-12-30 have 1.75 and more; the ones that are both shows' alike have about 1.
+ */
+export const NAMESAKE_LONG_RATIO = 1.5;
 
 export const episodeCodeOf = (e: { seasonNumber: number; episodeNumber: number }): string =>
   `S${String(e.seasonNumber).padStart(2, '0')}E${String(e.episodeNumber).padStart(2, '0')}`;
@@ -363,6 +370,8 @@ export function chooseStagingEpisodes(usable: ReadonlyArray<{ episodeId: number;
 // ---------------------------------------------------------------------------------------------------------------------
 
 export type FixCause =
+  /** Nearly every file of the show belongs to another one: the show is a person's to put right, and no single episode of it is replaced. */
+  | 'show_filed_wrong'
   | 'on_its_way'
   | 'download_stopped'
   | 'search_running'
@@ -374,6 +383,8 @@ export type FixCause =
   | 'named_for_another_episode'
   | 'broken_file'
   | 'much_shorter_than_the_others'
+  /** As long as the same episode of its Namesake, and far too long for this show. */
+  | 'another_show_of_the_same_name'
   /** Far longer than the show's other files and than Sonarr's own minutes: another show of the same name, or several episodes in one. */
   | 'much_longer_than_the_others'
   /** No fallback for a screen or a player without Dolby Vision. */
@@ -396,7 +407,7 @@ export type FixRemedy =
 
 export interface FixEvidence {
   /** What was read. */
-  source: 'queue' | 'searches' | 'earlier_fixes' | 'file' | 'twin' | 'title' | 'media' | 'picture' | 'audio' | 'subtitles' | 'playback';
+  source: 'show' | 'queue' | 'searches' | 'earlier_fixes' | 'file' | 'twin' | 'title' | 'media' | 'namesake' | 'picture' | 'audio' | 'subtitles' | 'playback';
   finding: string;
   /** What it proves, or that it proves nothing. */
   proves: string;
@@ -442,6 +453,9 @@ export interface FixDiagnosisInput {
   /** Fix Requests on this episode or its whole season in the last 30 days, newest first. */
   recentFixes: ReadonlyArray<{ reason: string; status: string; at: string; wholeSeason?: boolean }>;
   originalLanguage: string | null;
+  /** `wholeShowIsAnother`, and the target file's entry in `namesakeMatches`. */
+  wrongShow?: WrongShow | null;
+  namesake?: NamesakeMatch | null;
   /** Failed plays of the SHOW in the last 48 hours (the stored events do not name the episode). */
   playbackErrors: number;
 }
@@ -509,6 +523,17 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
     twins,
     ...extra,
   });
+
+  // 0. The whole show
+  if (input.wrongShow) {
+    const w = input.wrongShow;
+    evidence.push({
+      source: 'show',
+      finding: w.by === 'names' ? `${w.files} of the show's ${w.of} files are named for another show and its episodes: ${w.other}` : `${w.files} of the show's ${w.of} files are as long, to the second, as the same episodes of ${w.other}, and Sonarr's minutes for this show do not fit them`,
+      proves: 'the files and the show in Sonarr do not belong together; one new episode would only mix the two',
+    });
+    return done('show_filed_wrong', 'staff');
+  }
 
   // 1. The queue
   const isOurs = (id: number | null) => id !== null && slotIds.has(id);
@@ -659,10 +684,19 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
   evidence.push({
     source: 'media',
     finding: broken ?? (short ? `${file.runtimeSeconds} seconds; the season's middle length is ${middle} seconds` : long ? `${file.runtimeSeconds} seconds; the show's other files have about ${Math.round(show.middle! * slot.length)}, and Sonarr says ${show.expected}` : file.runtimeSeconds === null ? 'Sonarr has no length for the file' : `${file.runtimeSeconds} seconds, ${file.size === null ? 'size unknown' : bytes(file.size)}`),
-    proves: broken ? 'the file is broken' : short ? 'it is much shorter than the others' : long ? 'it is far too long for this episode: another show may be in it, or several episodes' : 'nothing wrong that can be measured',
+    proves: broken ? 'the file is broken' : short ? 'it is much shorter than the others' : long ? 'it is far too long for this episode: another show may be in it, or several episodes' : input.namesake?.sure ? 'it is longer than this show usually is' : 'nothing wrong that can be measured',
   });
   if (broken) return done('broken_file', 'replace');
   if (short) return done('much_shorter_than_the_others', 'replace');
+  if (input.namesake) {
+    const n = input.namesake;
+    evidence.push({
+      source: 'namesake',
+      finding: `${n.episodes} of ${n.show} has ${n.apart <= RUNTIME_NEAR_SECONDS ? 'the same length, to the second' : `nearly the same length (${n.seconds} seconds), and other files here have that show's to the second`}`,
+      proves: n.sure ? 'it is very likely that show: it is far too long for this one, and other files here are that show too' : 'one of the two shows very likely has the wrong file; not which one',
+    });
+    if (n.sure) return done('another_show_of_the_same_name', 'replace', { wrongContent: true });
+  }
   if (long) return done('much_longer_than_the_others', 'replace', { wrongContent: true });
   const dolbyVision = isDolbyVisionOnly(file);
   if (file.dynamicRange) {

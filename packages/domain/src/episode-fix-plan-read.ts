@@ -1,9 +1,9 @@
 // ADR-130 (Proposed) / DESIGN-055 D-16 step 1 — the reads behind the one-press Fix's plan and its library census.
 // READ-ONLY by construction: every *arr call here is a GET on the read client and every database call is a SELECT. The
 // release list is an interactive search (it costs every indexer a hit), so it runs only when the caller asks for it.
-import { and, desc, eq, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { episodeFixRuns, fixRequests, mediaItems, notifications, repairRequests, titleChecks, type DbClient } from '@hnet/db';
-import { isKeepMark, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrConnection, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrMediaManagement } from '@hnet/arr';
+import { ArrHttpError, isKeepMark, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrConnection, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrMediaManagement } from '@hnet/arr';
 import type { SeerrClient } from '@hnet/arr/read';
 import type { ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
@@ -28,6 +28,7 @@ import {
   spareEpisodes,
   RUNTIME_VOID_NEIGHBOURS,
   TWIN_SIZE_BYTES,
+  type FixCause,
   type FixDiagnosis,
   type FixPlanEpisode,
   type FixPlanFile,
@@ -35,6 +36,7 @@ import {
   type SpareExclusion,
   type SpareRules,
 } from './episode-fix-plan';
+import { isNamesakeTitle, namesakeMatches, wholeShowIsAnother, type Namesake, type NamesakeMatch } from './episode-fix-namesake';
 import { qualityBeforeMark } from './episode-fix-run';
 import { FixTargetRequiredError, LedgerItemTombstonedError, NotFoundError } from './errors';
 import { languageCodeFromArrName, parseAudioLanguages } from './fix-guards';
@@ -169,6 +171,11 @@ export interface PlanEpisodeFixInput {
   search?: boolean;
   /** Releases earlier Fix Runs tried: their grabs name the spare episode, so this episode's history does not show them. */
   tried?: { titles: readonly string[]; guids: readonly string[] };
+  /**
+   * The run that asks has already found the current file to be another show of the same name, and the file is unchanged. That was known by files that
+   * may be repaired by now, or gone from the other show, so this plan keeps it, unless it leaves the episode to a person or waits.
+   */
+  isAnotherShow?: boolean;
   /** The Fix Request of the run that asks: it is not an earlier Fix. */
   exceptFixRequestId?: string;
   now?: Date;
@@ -260,6 +267,29 @@ export function seerrRulesFor(
 }
 
 const needsNewFile = (d: FixDiagnosis) => d.remedy === 'replace' || d.remedy === 'get_a_copy';
+
+/** What the show's names, the queue or a search have settled: the length of the file does not change it. */
+const DECIDED_BEFORE_THE_FILE: ReadonlySet<FixCause> = new Set<FixCause>(['show_filed_wrong', 'on_its_way', 'download_stopped', 'download_not_only_ours', 'stuck_download', 'search_running']);
+
+/** The shows with this one's title that have files, read from Sonarr. Seldom more than one, and mostly none. */
+async function readNamesakes(db: DbClient, sonarr: ArrClientBundle['read']['sonarr'], show: { seriesId: number; title: string }): Promise<Namesake[]> {
+  const others = await db
+    .select({ id: mediaItems.arrItemId, title: mediaItems.title, year: mediaItems.year })
+    .from(mediaItems)
+    .where(and(eq(mediaItems.arrKind, 'sonarr'), ne(mediaItems.arrItemId, show.seriesId), isNull(mediaItems.deletedFromArrAt), gt(mediaItems.onDiskFileCount, 0)));
+  const out: Namesake[] = [];
+  for (const o of others.filter((x) => isNamesakeTitle(x.title, show.title))) {
+    const read = await guardArrCall(`sonarr reads for series ${o.id}`, () =>
+      Promise.all([sonarr.listEpisodes(o.id), sonarr.listEpisodeFileReleases(o.id)]).catch((err: unknown) => {
+        // Gone from Sonarr since the last sync.
+        if (err instanceof ArrHttpError && err.status === 404) return null;
+        throw err;
+      }),
+    );
+    if (read) out.push({ title: o.title, year: o.year, episodes: read[0].map((e) => planEpisodeFacts(e, {})), files: read[1].map((f) => ({ id: f.id, runtimeSeconds: parseRuntimeSeconds(f.mediaInfo?.runTime) })) });
+  }
+  return out;
+}
 
 /** D-16 step 1 — what one press of Fix on this episode would do. Reads only. */
 export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<EpisodeFixPlan> {
@@ -371,7 +401,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
       queued.push({ episodeId: null, mayBeThis: false, downloadId: r.downloadId, title: r.title ?? null, state: queueRecordState(r) });
     }
   }
-  const diagnosis = diagnoseEpisode({
+  const facts = {
     episodes,
     files,
     episodeId: input.episodeId,
@@ -380,7 +410,20 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
     recentFixes: recent.map((r) => ({ reason: r.reason, status: r.status, at: r.createdAt.toISOString(), wholeSeason: r.scope === 'season' })),
     originalLanguage: languageCodeFromArrName(series.originalLanguage?.name),
     playbackErrors: errors?.n ?? 0,
-  });
+  };
+  const whole = { title: series.title, alternateTitles: (series.alternateTitles ?? []).map((a) => a.title), year: series.year || null, episodes, files };
+  let namesake: NamesakeMatch | null = null;
+  let diagnosis = diagnoseEpisode({ ...facts, wrongShow: wholeShowIsAnother(whole, new Map()) });
+  // The Namesake costs two reads. A run that waits looks again every pass, and what it waits for does not depend on them. Specials have any
+  // length, so nothing is compared there.
+  if (file && slot[0]!.seasonNumber !== 0 && !DECIDED_BEFORE_THE_FILE.has(diagnosis.cause)) {
+    const matches = namesakeMatches(episodes, files, await readNamesakes(db, sonarr, { seriesId, title: series.title }));
+    namesake = matches.get(file.id) ?? null;
+    if (matches.size > 0) diagnosis = diagnoseEpisode({ ...facts, wrongShow: wholeShowIsAnother(whole, matches), namesake });
+  }
+  if (input.isAnotherShow && file && diagnosis.remedy !== 'staff' && diagnosis.remedy !== 'wait') {
+    diagnosis = { ...diagnosis, cause: 'another_show_of_the_same_name', remedy: 'replace', wrongContent: true, needsLanguages: [] };
+  }
 
   const lengths = lengthOfShow(slot, episodes, files.filter((f) => f.id !== file?.id));
   const couldNotTell: string[] = [];
@@ -399,6 +442,9 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
     const near = runtimeNeighbours(file, seasonFiles.filter((f) => !twinIds.has(f.id)));
     if (near >= RUNTIME_VOID_NEIGHBOURS) {
       couldNotTell.push(`Which episode a new copy is, from its length: ${near} other file(s) of the season are within a second of this one. Only a copy of nearly the same size would be caught.`);
+    }
+    if (namesake && !namesake.sure && diagnosis.cause !== 'show_filed_wrong') {
+      couldNotTell.push(`Whether the file is this show or ${namesake.show}: ${namesake.episodes} has the same length in both, to the second, so one of the two very likely has the wrong file. Play it.`);
     }
     if (parseAudioLanguages(file.audioLanguages).length > 1) couldNotTell.push('Which sound track a player starts with: Sonarr gives the order of the tracks, not the one marked as default.');
     if (file.names.length === 0) couldNotTell.push('What the file was posted as: no release name is known for it.');

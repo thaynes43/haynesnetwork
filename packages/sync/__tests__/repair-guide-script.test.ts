@@ -145,8 +145,8 @@ describe('repair-guide.ts arguments', () => {
     const at = (to: string, on: boolean, running: string | null = now) => [[], [open]].map((runs) => openFixRunsCheck(runs, { on }, [], to, running));
     const codes = (to: string, running?: string | null) => [true, false].map((on) => at(to, on, running).map((x) => x.code));
     for (const to of [next, `v${major}.${minor + 1}.0`, now]) expect(codes(to)).toEqual([[0, 0], [0, 0]]);
-    // It would look for a download of the second SABnzbd in the first one (OpenProject #1623).
-    for (const to of [last, 'v0.133.9']) expect(codes(to)).toEqual([[3, 2], [0, 2]]);
+    // It does not know the cause of #1629, and before v0.136.0 it looked for a download of the second SABnzbd in the first one (#1623).
+    for (const to of [last, 'v0.138.0', 'v0.133.9']) expect(codes(to)).toEqual([[3, 2], [0, 2]]);
     // This image cannot know what a newer one needs.
     for (const to of [`v${major}.${minor + 2}.1`, `v${major + 1}.0.0`]) expect(codes(to)).toEqual([[4, 4], [4, 4]]);
     expect(at(`v${major + 1}.0.0`, true)[1]!.lines[0]).toContain(`CANNOT KNOW: v${major + 1}.0.0 is newer than ${now}. Its release notes decide.`);
@@ -163,18 +163,14 @@ describe('repair-guide.ts arguments', () => {
     expect(openFixRunsCheck([], { on: false }).lines).toEqual(['No Fix run is open.']);
   });
 
-  it('goes back to an image from before the button only once the button is off and no viewer waits for a run', () => {
+  it('says for an image from before the button that it has to be off too, as long as a run can be open', () => {
     const open = { id: 'run-1', state: 'downloading' as const, createdAt: new Date('2026-12-29T12:00:00Z'), finishedAt: null, keepMark: null, oldPath: '/tv/a.mkv' };
+    const at = (to: string, runs: (typeof open)[], engine: boolean, on = true) => openFixRunsCheck(runs, { on: engine }, [], to, 'v0.139.0', { on });
+    const said = (r: ReturnType<typeof at>) => [r.code, r.lines.some((l) => l.startsWith('Turn one-press Fix off first') && l.includes('technical text'))];
     const { release: last } = ONE_PRESS_LAST_IMAGE_BEFORE;
-    const at = (to: string, on: boolean, viewers: string[], runs = [open], engine = true) => openFixRunsCheck(runs, { on: engine }, [], to, 'v0.139.0', { on, runs: viewers });
-    expect([at(last, true, []).code, at(last, true, ['run-1']).code, at(last, false, ['run-1']).code, at(last, false, []).code]).toEqual([3, 3, 2, 0]);
-    expect(at(last, true, ['run-1']).lines.join('\n')).toMatch(/technical text[^]*\/admin\/fixes[^]*1 open run is a viewer's\. Let each end[^]*run-1/);
-    // A later one knows the button.
-    expect(at('v0.137.0', true, ['run-1']).code).toBe(0);
-    // An older one than that needs the engine off anyway, and is told of the button too.
-    const older = (runs: (typeof open)[], engine: boolean) => at(EPISODE_FIX_LAST_IMAGE_BEFORE.release, true, [], runs, engine);
-    expect([older([open], true).code, older([], true).code, older([], false).code]).toEqual([2, 3, 0]);
-    expect([older([open], true), older([], true), older([], false)].map((x) => x.lines.some((l) => l.startsWith('Turn one-press Fix off first')))).toEqual([true, true, false]);
+    for (const to of [last, 'v0.135.0']) expect([at(to, [open], true), at(to, [], true), at(to, [], false), at(to, [open], true, false)].map(said)).toEqual([[2, true], [3, true], [0, false], [2, false]]);
+    // A later one knows the button, and still cannot take a run over.
+    expect(said(at('v0.137.0', [open], true))).toEqual([2, false]);
   });
 
   it('says what fix-close ends, where the old file was and that it has not looked, before it writes (D-16 decision 15)', () => {
