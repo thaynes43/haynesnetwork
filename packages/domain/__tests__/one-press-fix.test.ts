@@ -475,6 +475,9 @@ describe("staff's ticket", () => {
     expect(end('much_longer_than_the_others')).toContain('It is far longer than usual for this show. It may hold another show of the same name or several episodes, or be fine and only long. Someone has to look for a better copy');
     for (const text of [end('dolby_vision_only', false), end('dolby_vision_only', true, 'completed'), end('nothing_found')]) expect(text).not.toContain('Dolby');
     expect(end('another_show_of_the_same_name')).toContain('as long as the same episode of another show with the same name. So it is very likely that show. Someone has to look for a better copy');
+    const foreign = fixEndTicket({ state: 'not_fixed', settled: false, copies: 0, downloaded: false, hasFile: true, unchecked: false, oldInDoubt: false, held: false, cause: 'nothing_found', otherLanguage: true });
+    expect(foreign).toBe('Fix could not repair this episode, and nothing was downloaded. The current copy is still there. At least one other copy was no use, because it does not have the language this episode needs. Someone has to look for a better copy, or clear what was in the way. The details are on the Fixes page for admins.');
+    expect(foreign).not.toMatch(NOT_IN_A_TICKET);
     for (const cause of ['dolby_vision_only', 'much_longer_than_the_others', 'another_show_of_the_same_name']) expect(end(cause)).not.toMatch(NOT_IN_A_TICKET);
   });
 

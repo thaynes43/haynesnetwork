@@ -507,12 +507,14 @@ const CODE_ALIASES: Readonly<Record<string, string>> = {
   slk: 'slo',
   nob: 'nor',
   nno: 'nor',
+  cmn: 'chi',
+  yue: 'chi',
 };
 
-/** The canonical lowercase code for a language code (`FRA` → `fre`). */
+/** The canonical lowercase code for a language code, without its region (`FRA` → `fre`, `en-US` → `eng`, `yue` → `chi`). */
 export function canonicalLanguageCode(code: string): string {
-  const c = code.trim().toLowerCase();
-  return CODE_ALIASES[c] ?? c;
+  const c = code.trim().toLowerCase().split(/[-_]/)[0]!;
+  return CODE_ALIASES[c] ?? languageOfPlexLocale(c) ?? c;
 }
 
 /** A language's display name; an unknown code is shown in capitals. */
@@ -523,22 +525,24 @@ export function audioLanguageName(code: string): string {
 
 /**
  * The distinct audio languages of a file from its `mediaInfo.audioLanguages` (`"por/eng"`, `"eng/eng/eng"`), in track
- * order. Empty, `und` (undetermined) and `zxx` (no speech) carry no language.
+ * order. Empty, `und` (undetermined), `mul` (several), `mis` (one without a code), `zxx` (no speech) and a word that is no code (`'默认'`, seen on two files) carry no language.
  */
 export function parseAudioLanguages(value: string | null | undefined): string[] {
   if (!value) return [];
   const out: string[] = [];
   for (const part of value.split(/[/,]/)) {
     const code = canonicalLanguageCode(part);
-    if (code === '' || code === 'und' || code === 'zxx' || out.includes(code)) continue;
+    if (isNoLabel(code) || code === 'zxx' || out.includes(code)) continue;
     out.push(code);
   }
   return out;
 }
 
-/** Does a track carry no language label (`und`, or an empty place in the list)? What it is cannot be told then. */
+const isNoLabel = (code: string) => ['und', 'mul', 'mis'].includes(code) || !/^[a-z]{2,3}$/.test(code);
+
+/** Does a track carry no language label (`und`, `mul`, `mis`, an empty place in the list, or no code at all)? What it is cannot be told then. */
 export function hasUnlabelledTrack(value: string | null | undefined): boolean {
-  return !!value && value.split(/[/,]/).some((part) => ['', 'und'].includes(canonicalLanguageCode(part)));
+  return !!value && value.split(/[/,]/).some((part) => isNoLabel(canonicalLanguageCode(part)));
 }
 
 /** D-08 rule 3's test: the wanted language is among the file's audio tracks. */

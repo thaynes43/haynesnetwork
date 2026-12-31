@@ -8,9 +8,9 @@ import {
   audioLanguageName,
   fileHasLanguage,
   hasUnlabelledTrack,
+  languageCodeFromArrName,
   normalizeReleaseName,
   parseAudioLanguages,
-  releaseHasLanguage,
   sameReleaseBasis,
   type CurrentFileIdentity,
 } from './fix-guards';
@@ -231,6 +231,11 @@ export function saysDolbyVisionOnly(name: string): boolean {
   return /\b(dv|dovi|dolby vision)\b/.test(tags) && /\bweb ?(dl|rip)?\b/.test(tags) && !/\b(hdr\w*|pq|hlg|hulu)\b/.test(tags);
 }
 
+/** Sonarr reads the resolution of an upscale as if it were real, so it would come before every genuine copy of a lower one. */
+export function saysUpscaled(name: string): boolean {
+  return /(?:^|[^a-z])(?:(?:ai)?up(?:[ ._-]?scal(?:e|ing)|scl)|ai[ ._-]?enhanced)/i.test(name);
+}
+
 /** What a name says, in words. */
 export const NAME_SAYS: Record<TitleVerdict, string> = {
   agrees: "the name has this episode's title",
@@ -423,7 +428,7 @@ export interface FixDiagnosis {
    * its release blocked: a Twin File alone is a hint.
    */
   nameDisagrees: boolean;
-  /** A language the new copy must carry (one of them), when the current file lacks them. */
+  /** `languagesNeeded`: the new copy must carry one of them. Empty: nothing is asked. */
   needsLanguages: string[];
   /** A Fix finished here in the last 30 days and did not settle it. */
   repeat: boolean;
@@ -456,6 +461,8 @@ export interface FixDiagnosisInput {
   /** `wholeShowIsAnother`, and the target file's entry in `namesakeMatches`. */
   wrongShow?: WrongShow | null;
   namesake?: NamesakeMatch | null;
+  /** The ids of every file in `namesakeMatches`. */
+  namesakeFiles?: ReadonlySet<number>;
   /** Failed plays of the SHOW in the last 48 hours (the stored events do not name the episode). */
   playbackErrors: number;
 }
@@ -501,6 +508,22 @@ function otherNumbers(name: string | null, slot: readonly FixPlanEpisode[]): str
 const labelOf = (eps: readonly FixPlanEpisode[]) => eps.map(episodeCodeOf).join(' + ');
 const bytes = (n: number) => `${n.toLocaleString('en-US')} bytes`;
 
+/**
+ * D-16 "The language of a new copy": it must have sound in one of these. What the current file has counts when it is this episode; else what most
+ * of the show's other files have, without those that match another show of the same name (`namesakeFiles`): they say nothing about this one. Empty: Sonarr does not know the show's own language, and nothing else says English.
+ */
+export function languagesNeeded(input: { current: FixPlanFile | null; wrongContent: boolean; files: readonly FixPlanFile[]; originalLanguage: string | null; namesakeFiles?: ReadonlySet<number> }): string[] {
+  const { current, originalLanguage: original } = input;
+  const either = [...new Set(['eng', ...(original ? [original] : [])])];
+  const has = current && !input.wrongContent ? parseAudioLanguages(current.audioLanguages) : [];
+  if (has.includes('eng')) return ['eng'];
+  if (!either.some((l) => has.includes(l))) {
+    const labelled = input.files.filter((f) => f.id !== current?.id && !input.namesakeFiles?.has(f.id)).map((f) => parseAudioLanguages(f.audioLanguages)).filter((l) => l.length > 0);
+    if (labelled.filter((l) => l.includes('eng')).length * 2 > labelled.length) return ['eng'];
+  }
+  return original ? either : [];
+}
+
 /** D-16's diagnosis table, first match wins. Every row that was read leaves its evidence, matched or not. */
 export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
   const slot = fixSlot(input.episodes, input.episodeId);
@@ -516,7 +539,7 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
     remedy,
     wrongContent: false,
     nameDisagrees: own?.verdict === 'disagrees',
-    needsLanguages: [],
+    needsLanguages: remedy === 'replace' || remedy === 'get_a_copy' ? languagesNeeded({ current: file, wrongContent: extra.wrongContent ?? false, files: input.files, originalLanguage: input.originalLanguage, namesakeFiles: input.namesakeFiles }) : [],
     repeat,
     before,
     evidence,
@@ -727,7 +750,7 @@ export function diagnoseEpisode(input: FixDiagnosisInput): FixDiagnosis {
       proves: carried.length === 0 ? "neither English nor the show's own language is there" : starts ? 'nothing wrong' : `it starts in ${audioLanguageName(audio[0]!)}`,
     });
     // Without the show's own language there is nothing to compare an unfamiliar track with.
-    if (carried.length === 0 && original) return done('audio_missing', 'replace', { needsLanguages: wanted });
+    if (carried.length === 0 && original) return done('audio_missing', 'replace');
     if (carried.length > 0 && !starts && !repeat && !dolbyVision) return done('audio_starts_in_another_language', 'audio_preference');
   }
 
@@ -773,7 +796,7 @@ export type ReleaseDrop =
   | 'tried_before'
   | 'named_for_another_episode'
   | 'name_does_not_confirm'
-  | 'language_missing'
+  | 'another_language'
   | 'dolby_vision_only'
   | 'too_big_for_its_length';
 
@@ -788,7 +811,7 @@ export const RELEASE_DROP_TEXT: Record<ReleaseDrop, string> = {
   tried_before: 'already tried in the last 30 days',
   named_for_another_episode: 'its name says another episode, or cannot be told',
   name_does_not_confirm: 'its name does not confirm the episode, which a wrong-episode repair needs',
-  language_missing: 'does not say it has the language that is missing',
+  another_language: 'is only in a language that people here could not follow, by what Sonarr says',
   dolby_vision_only: 'says Dolby Vision and no HDR, so many screens would show it in green and purple or not at all',
   too_big_for_its_length: 'is too big for an episode of this length, so it is likely another show of the same name',
 };
@@ -827,6 +850,8 @@ export interface ReleaseChoiceInput {
   bestQualityId?: number;
   wrongContent: boolean;
   needsLanguages: readonly string[];
+  /** The show's own, which Sonarr also gives a release whose name says nothing. */
+  originalLanguage: string | null;
   /** What is in the queue for these episodes failed or is stuck, and the run removes it before its grab: it is no reason against a release. */
   clearsQueue?: boolean;
   /** Take one that says Dolby Vision only when nothing else is left (`mayBeDolbyVisionOnly`). */
@@ -848,7 +873,19 @@ export function mayBeDolbyVisionOnly(d: { cause?: unknown; nameDisagrees: boolea
   return current === null || (!isDolbyVisionOnly(current) && d.cause !== 'nothing_found' && (d.cause !== 'same_as_another_episode' || d.nameDisagrees));
 }
 
-/** D-16 "Choosing the release": the drops, then what is left in this order: no override, not Dolby Vision only, name-confirmed, another group, then Sonarr's own order. */
+/**
+ * How clearly a release has the sound that is needed: 0, Sonarr lists it; 1, the name says more than one language or Sonarr lists none; 2, Sonarr
+ * lists the show's own, as it also does when the name says nothing (and for `DUAL`). Null: only another language.
+ */
+function soundOf(release: Pick<ArrRelease, 'title' | 'languages'>, needs: readonly string[], original: string | null): 0 | 1 | 2 | null {
+  const listed = release.languages.filter((name) => name.toLowerCase() !== 'unknown').map((name) => (name.toLowerCase() === 'original' ? original : languageCodeFromArrName(name)));
+  if (needs.length === 0 || listed.some((l) => l !== null && needs.includes(l))) return 0;
+  if (listed.length === 0 || /(?:^|[^a-z0-9])(?:multi|dual)(?![a-z0-9]|[ ._-]*subs?(?![a-z]))/i.test(release.title)) return 1;
+  // Null is in both when the show's own language has no code here.
+  return listed.includes(original) ? 2 : null;
+}
+
+/** D-16 "Choosing the release": the drops, then what is left in this order: no override, not Dolby Vision only, more than the show's own language when that is not enough, no upscale, name-confirmed, clearly the language, another group, then Sonarr's own order. */
 export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
   const slotIds = new Set(input.slot.map((e) => e.id));
   // Judged as if the slot were empty (P4 decision 38).
@@ -885,7 +922,7 @@ export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
     const verdict = row.evidence?.verdict ?? 'silent';
     if (verdict === 'ambiguous' || verdict === 'disagrees') return 'named_for_another_episode';
     if (input.wrongContent && verdict !== 'agrees') return 'name_does_not_confirm';
-    if (input.needsLanguages.length > 0 && !input.needsLanguages.some((l) => releaseHasLanguage(release, l))) return 'language_missing';
+    if (soundOf(release, input.needsLanguages, input.originalLanguage) === null) return 'another_language';
     if (!input.dolbyVisionLast && saysDolbyVisionOnly(release.title)) return 'dolby_vision_only';
     const most = release.source?.toLowerCase().startsWith('bluray') ? undefined : RELEASE_MB_PER_MINUTE[release.resolution ?? 0];
     if (input.minutes && release.size !== null && most !== undefined && release.size / 1e6 > most * input.minutes) return 'too_big_for_its_length';
@@ -908,7 +945,11 @@ export function chooseReplacement(input: ReleaseChoiceInput): ReleaseChoice {
   const group = (r: ReleasePickRow) => (input.anyGroup || !input.current ? 0 : !input.current.releaseGroup || !r.releaseGroup ? 1 : same(input.current.releaseGroup, r.releaseGroup) ? 2 : 0);
   const dolbyVision = (r: ReleasePickRow) => (saysDolbyVisionOnly(r.title) ? 1 : 0);
   const overrides = (r: ReleasePickRow) => (r.state === 'override' ? 1 : 0);
-  kept.sort((a, b) => overrides(a.row) - overrides(b.row) || dolbyVision(a.row) - dolbyVision(b.row) || agrees(a.row) - agrees(b.row) || group(a.row) - group(b.row) || a.at - b.at);
+  const upscaled = (r: ReleasePickRow) => (saysUpscaled(r.title) ? 1 : 0);
+  // One that is listed in the show's own language only seldom passes the check, and three such downloads end the run.
+  const hopeless = (r: ReleasePickRow) => (sound(r) === 2 ? 1 : 0);
+  const sound = (r: ReleasePickRow) => soundOf(byKey.get(r.key)!, input.needsLanguages, input.originalLanguage) ?? 3;
+  kept.sort((a, b) => overrides(a.row) - overrides(b.row) || dolbyVision(a.row) - dolbyVision(b.row) || hopeless(a.row) - hopeless(b.row) || upscaled(a.row) - upscaled(b.row) || agrees(a.row) - agrees(b.row) || sound(a.row) - sound(b.row) || group(a.row) - group(b.row) || a.at - b.at);
   return {
     ranked: kept.map(({ row }) => ({
       key: row.key,

@@ -12,6 +12,7 @@ import {
   RELEASE_DROP_TEXT,
   diagnoseEpisode,
   isTwin,
+  languagesNeeded,
   parseRuntimeSeconds,
   planEpisodeFix,
   runFixCensus,
@@ -238,7 +239,7 @@ describe('the diagnosis, in order', () => {
   it('never says that a language is not there, or that the sound starts in one, when a track has no label', () => {
     for (const audioLanguages of ['und', 'ita/und', 'und/eng', 'ita/eng/und', 'ita//eng']) {
       const d = diagnoseEpisode(diagnosisInput({ files: withFile({ audioLanguages, subtitles: '' }) }));
-      expect([audioLanguages, d.cause, d.needsLanguages]).toEqual([audioLanguages, 'nothing_found', []]);
+      expect([audioLanguages, d.cause, d.needsLanguages]).toEqual([audioLanguages, 'nothing_found', ['eng']]);
       expect(d.evidence.find((e) => e.source === 'audio')!.finding).toMatch(/a sound track has no language label/);
     }
     // The same for subtitles.
@@ -305,6 +306,42 @@ const rawRelease = (title: string, over: Record<string, unknown> = {}) => {
 };
 const release = (title: string, over: Record<string, unknown> = {}): ArrRelease => arrReleaseSchema.parse(rawRelease(title, over));
 
+describe('the languages a new copy needs', () => {
+  const ENG_JPN = ['eng', 'jpn'];
+  const need = (current: string | null, others: Array<string | null>, o: { wrongContent?: boolean; originalLanguage?: string | null } = {}) =>
+    languagesNeeded({ current: file(50, { audioLanguages: current }), wrongContent: false, originalLanguage: 'jpn', files: [file(50, { audioLanguages: current }), ...others.map((audioLanguages, i) => file(51 + i, { audioLanguages }))], ...o });
+
+  it('goes by the current file when it is this episode', () => {
+    expect(need('eng/jpn', ['jpn', 'jpn'])).toEqual(['eng']);
+    expect(need('jpn', ['eng', 'eng'])).toEqual(ENG_JPN);
+    expect(need('jpn/und', ['eng', 'eng'])).toEqual(ENG_JPN);
+  });
+  it("goes by most of the show's other files when it is not, or when it says nothing", () => {
+    for (const [current, wrongContent] of [['eng', true], ['jpn', true], ['ger', false], ['und', false], [null, false]] as const) {
+      expect([current, need(current, ['eng/jpn', 'eng', 'jpn', 'und', null], { wrongContent })]).toEqual([current, ['eng']]);
+      expect([current, need(current, ['eng/jpn', 'jpn'], { wrongContent })]).toEqual([current, ENG_JPN]);
+      expect([current, need(current, [], { wrongContent })]).toEqual([current, ENG_JPN]);
+    }
+  });
+  it('does not count the files of another show of the same name', () => {
+    const files = [...Array.from({ length: 7 }, (_, i) => file(1 + i, { audioLanguages: 'eng' })), ...Array.from({ length: 5 }, (_, i) => file(8 + i, { audioLanguages: 'jpn' }))];
+    const input = { current: files[0]!, wrongContent: true, files, originalLanguage: 'jpn' };
+    expect(languagesNeeded(input)).toEqual(['eng']);
+    expect(languagesNeeded({ ...input, namesakeFiles: new Set([1, 2, 3, 4, 5, 6, 7]) })).toEqual(ENG_JPN);
+  });
+  it('is English for an English show, and asks nothing where nothing is known', () => {
+    expect(need('swe', ['swe', 'swe'], { originalLanguage: 'eng' })).toEqual(['eng']);
+    expect(need('swe', ['swe', 'swe'], { originalLanguage: null })).toEqual([]);
+    expect(need('swe', ['eng', 'eng'], { originalLanguage: null })).toEqual(['eng']);
+    expect(languagesNeeded({ current: null, wrongContent: false, files: [file(51, { audioLanguages: 'eng' })], originalLanguage: 'jpn' })).toEqual(['eng']);
+  });
+  it('is asked for by every cause that replaces, and by no other', () => {
+    expect(diagnoseEpisode(diagnosisInput({ files: withFile({ dynamicRange: 'DV' }) })).needsLanguages).toEqual(['eng']);
+    expect(diagnoseEpisode(diagnosisInput({ files: withFile({ audioStreamCount: 0 }) })).needsLanguages).toEqual(['eng']);
+    expect(diagnoseEpisode(diagnosisInput({ files: withFile({ audioLanguages: 'ita/eng' }) })).needsLanguages).toEqual([]);
+  });
+});
+
 describe('choosing the release', () => {
   const titled = ghostsEpisodes.map((e) => ({ ...e, title: ['Alpha Runner Returns', 'Bravo Night Falls', 'Charlie Comes Home', 'Delta Force Five'][e.episodeNumber - 1]! }));
   const choose = (releases: ArrRelease[], over: Partial<Parameters<typeof chooseReplacement>[0]> = {}) =>
@@ -325,6 +362,7 @@ describe('choosing the release', () => {
       tried: [],
       wrongContent: false,
       needsLanguages: [],
+      originalLanguage: 'eng',
       ...over,
     });
   const why = (c: ReturnType<typeof choose>) => Object.fromEntries(c.dropped.map((d) => [d.title, d.why]));
@@ -383,10 +421,52 @@ describe('choosing the release', () => {
     expect(choose(list, { anyGroup: true }).ranked.map((r) => r.title)).toEqual([named, nameless, agrees, sameSilent, silent]);
   });
 
-  it('takes only a confirmed name for wrong content, and only a release with the missing language', () => {
+  it('takes only a confirmed name for wrong content', () => {
     expect(why(choose([release(silent), release(agrees)], { wrongContent: true }))).toEqual({ [silent]: 'name_does_not_confirm' });
-    const italian = release('Ghosts.S06E03.iTALiAN.1080p.WEB-DL-ITA', { languages: [{ id: 5, name: 'Italian' }] });
-    expect(why(choose([italian, release(silent)], { needsLanguages: ['eng'] }))).toEqual({ [italian.title]: 'language_missing' });
+  });
+
+  describe('the language', () => {
+    const inLanguage = (title: string, ...languages: string[]) => release(title, { languages: languages.map((name, id) => ({ id, name })) });
+    const swedish = inLanguage('Ghosts.S06E03.Charlie.Comes.Home.SWEDiSH.1080p.WEB-DL-A', 'Swedish');
+    const order = (list: ArrRelease[], over: Parameters<typeof choose>[1]) => choose(list, over).ranked.map((r) => r.group);
+
+    it('drops one that is only in another language, and ranks one that does not say after a clear one', () => {
+      const multi = inLanguage('Ghosts.S06E03.Charlie.Comes.Home.MULTi.1080p.WEB-DL-B', 'Swedish');
+      const unknown = inLanguage('Ghosts.S06E03.Charlie.Comes.Home.1080p.WEB-DL-C', 'Unknown');
+      const none = inLanguage('Ghosts.S06E03.Charlie.Comes.Home.1080p.WEB-DL-D');
+      const both = inLanguage('Ghosts.S06E03.Charlie.Comes.Home.SWEDiSH.1080p.WEB-DL-E', 'Swedish', 'English');
+      const plain = inLanguage('Ghosts.S06E03.1080p.WEB-DL-F', 'English');
+      const subs = inLanguage('Ghosts.S06E03.Charlie.Comes.Home.SWEDiSH.MULTi-SUBS.1080p.WEB-DL-G', 'Swedish');
+      const c = choose([swedish, multi, unknown, none, both, plain, subs], { needsLanguages: ['eng'] });
+      // After the name: a copy in another language is turned away, and one of another episode may not be.
+      expect(c.ranked.map((r) => r.group)).toEqual(['E', 'B', 'C', 'D', 'F']);
+      expect(why(c)).toEqual({ [swedish.title]: 'another_language', [subs.title]: 'another_language' });
+      expect(choose([swedish], { needsLanguages: [] }).ranked).toHaveLength(1);
+    });
+
+    it('takes the English of a dubbed show first, then DUAL, and last a name that may say nothing', () => {
+      const plain = inLanguage('Ghosts.S06E03.1080p.WEB-DL-SILENT', 'Japanese');
+      const dual = inLanguage('Ghosts.S06E03.DUAL.1080p.WEB-DL-DUAL', 'Japanese');
+      const dub = inLanguage('Ghosts.S06E03.1080p.WEB-DL.English.Dub-DUB', 'English');
+      const original = inLanguage('Ghosts.S06E03.1080p.WEB-DL-ORIGINAL', 'Original');
+      const show = { originalLanguage: 'jpn' };
+      expect(order([plain, dual, swedish, dub], { ...show, needsLanguages: ['eng'] })).toEqual(['DUB', 'DUAL', 'SILENT']);
+      // The show's own language will do as well: Sonarr's order stays.
+      expect(order([plain, original, dual, swedish, dub], { ...show, needsLanguages: ['eng', 'jpn'] })).toEqual(['SILENT', 'ORIGINAL', 'DUAL', 'DUB']);
+      // That last one comes after an upscale and after a silent name too: three of them would use up the downloads.
+      const upscale = inLanguage('Ghosts.S06E03.1080p.UPSCALED.WEB-DL-UP', 'English');
+      const named = inLanguage('Ghosts.S06E03.Charlie.Comes.Home.1080p.WEB-DL-NAMED', 'Japanese');
+      expect(order([named, upscale, dub], { ...show, needsLanguages: ['eng'] })).toEqual(['DUB', 'UP', 'NAMED']);
+      // Before the group.
+      expect(order([inLanguage('Ghosts.S06E03.DUAL.1080p.WEB-DL-DUAL', 'Japanese'), inLanguage('Ghosts.S06E03.720p.WEB-DL-OLD', 'English')], { ...show, needsLanguages: ['eng'], current: { ...NO_IDENTITY, releaseGroup: 'OLD', qualityName: 'SDTV' } })).toEqual(['OLD', 'DUAL']);
+      // The show's own language has no code here, so the name may only say nothing.
+      expect(order([inLanguage('Ghosts.S06E03.1080p.WEB-DL-X', 'Malayalam'), swedish, dub], { originalLanguage: null, needsLanguages: ['eng'] })).toEqual(['DUB', 'X']);
+    });
+  });
+
+  it('takes an upscale only after every genuine copy', () => {
+    const titles = ['Ghosts.S06E03.Charlie.Comes.Home.1080p.UPSCALED.DVDRip-A', 'Ghosts.S06E03.Charlie.Comes.Home.1080p.AI-Upscale-B', 'Ghosts.S06E03.1080p.AIUpscaled.x265-C', 'Ghosts.S06E03.1080p.Up-Scaled.x265-F', 'Ghosts.S06E03.1080p.UPSCL.x265-G', 'Ghosts.S06E03.1080p.AI.Enhanced.x265-H', 'Ghosts.S06E03.480p.WEB-DL-D', 'Ghosts.S06E03.Charlie.Comes.Home.480p.WEB-DL-E'];
+    expect(choose(titles.map((t) => release(t))).ranked.map((r) => r.group)).toEqual(['E', 'D', 'A', 'B', 'C', 'F', 'G', 'H']);
   });
 
   it('uses a release Sonarr turned down only because a file is there, and never an override for an episode with one', () => {

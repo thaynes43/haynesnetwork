@@ -921,6 +921,94 @@ describe('the general failure table', () => {
     stillThere();
   });
 
+  describe('the language of the new copy', () => {
+    /** `languages`: what Sonarr reads from the name. `audio`: the tracks in the file. */
+    const spoken = (n: number, languages: string[], audio: string, tag = '') => release(n, { title: `Some.Show.S01E03.The.Third.Story.${tag}1080p.WEB-DL-NEW${n}`, languages, content: content(`NEW${n}`, 2_000_000 + n, '25:00', { audio }) });
+    const heard = (audio: string) => {
+      for (const f of s.disk.values()) f.audio = audio;
+    };
+    const ends = (attempts: Array<{ releaseTitle: string; outcome: string | null }>) => attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome]);
+
+    it('is never Swedish for an English show: the run ends with the old file and says why', async () => {
+      s.releases = [spoken(1, ['Swedish'], 'swe', 'SWEDiSH.')];
+      const { run, attempts } = await toEnd(await press({ requesterId: viewer }));
+      expect(attempts).toEqual([]);
+      expect(run).toMatchObject({ state: 'not_fixed', diagnosis: { cause: 'nothing_found', needsLanguages: ['eng'] }, outcomeReason: 'No other release can be used (1 were found, of which 1 is only in a language that people here could not follow).' });
+      expect((await t.db.select().from(tickets)).map((x) => x.body)).toEqual([expect.stringContaining('At least one other copy was no use, because it does not have the language this episode needs.')]);
+      untouched();
+    });
+
+    it('is read from the tracks of the copy, whatever the name says, and a track without a label is only noted', async () => {
+      s.releases = [spoken(1, ['English'], 'swe'), spoken(2, ['English'], 'swe/und'), spoken(3, ['English'], 'eng')];
+      const { run, attempts } = await toEnd(await press());
+      expect(ends(attempts)).toEqual([['NEW1', 'rejected'], ['NEW2', 'used']]);
+      expect(attempts[0]!.checks).toMatchObject({ failed: [{ check: 'language', text: 'Its sound is in Swedish, not in English.' }] });
+      expect(attempts[1]!.checks).toMatchObject({ failed: [], notes: [expect.stringContaining('no language label')] });
+      expect(run.state).toBe('completed');
+      expect(s.blocked).toEqual([s.releases[0]!.title]);
+    });
+
+    it('stays English for a dubbed show: DUAL before a name that says nothing, which Sonarr calls Japanese as well', async () => {
+      s.originalLanguage = 'Japanese';
+      heard('eng/jpn');
+      s.releases = [spoken(1, ['Japanese'], 'jpn'), spoken(2, ['Swedish'], 'swe'), spoken(3, ['Japanese'], 'jpn/eng', 'DUAL.')];
+      const { run, attempts } = await toEnd(await press());
+      expect(ends(attempts)).toEqual([['NEW3', 'used']]);
+      expect(run).toMatchObject({ state: 'completed', diagnosis: { needsLanguages: ['eng'] } });
+    });
+
+    it('keeps the English file when only the Japanese is left, and tells staff', async () => {
+      s.originalLanguage = 'Japanese';
+      heard('eng/jpn');
+      s.releases = [spoken(1, ['Japanese'], 'jpn')];
+      const { run, attempts } = await toEnd(await press({ requesterId: viewer }));
+      expect(ends(attempts)).toEqual([['NEW1', 'rejected']]);
+      expect(run).toMatchObject({ state: 'not_fixed', report: expect.stringContaining('Its sound is in Japanese, not in English.') as string });
+      expect((await t.db.select().from(tickets)).map((x) => x.body)).toEqual([expect.stringContaining('At least one other copy was no use, because it does not have the language this episode needs.')]);
+      untouched();
+    });
+
+    it('takes copies whose English is labelled in two letters or with a region', async () => {
+      for (const audio of ['en', 'en-US']) {
+        for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets]) await t.db.delete(table);
+        fresh();
+        s.releases = [spoken(1, ['English'], audio)];
+        const { run, attempts } = await toEnd(await press());
+        expect([audio, run.state, ends(attempts), s.blocked]).toEqual([audio, 'completed', [['NEW1', 'used']], []]);
+      }
+    });
+
+    it('does not spend its three downloads on names that say nothing while one says English, an upscale included', async () => {
+      s.originalLanguage = 'Japanese';
+      heard('jpn/eng');
+      s.releases = [...[1, 2, 3].map((n) => spoken(n, ['Japanese'], 'jpn')), spoken(4, ['English'], 'eng', 'UPSCALED.')];
+      const { run, attempts } = await toEnd(await press());
+      expect(ends(attempts)).toEqual([['NEW4', 'used']]);
+      expect(run.state).toBe('completed');
+    });
+
+    it("takes the show's own language where the file has that", async () => {
+      s.originalLanguage = 'Japanese';
+      heard('jpn');
+      for (const f of s.disk.values()) f.range = 'DV';
+      s.releases = [spoken(1, ['Japanese'], 'jpn')];
+      const { run, attempts } = await toEnd(await press());
+      expect(ends(attempts)).toEqual([['NEW1', 'used']]);
+      expect(run).toMatchObject({ state: 'completed', diagnosis: { cause: 'dolby_vision_only', needsLanguages: ['eng', 'jpn'] } });
+    });
+
+    it('is English in place of another show, when that is what the other files have, whatever language Sonarr gives the show', async () => {
+      long('50:30');
+      s.originalLanguage = 'German';
+      s.disk.get(OLD_PATH)!.audio = 'ger';
+      s.releases = [1, 2].map((n) => ({ ...named(n, '21:30'), languages: ['German'] }));
+      s.releases[0]!.content.audio = 'ger';
+      const { run, attempts } = await toEnd(await press());
+      expect(ends(attempts)).toEqual([['NEW1', 'rejected'], ['NEW2', 'used']]);
+      expect(run).toMatchObject({ state: 'completed', diagnosis: { cause: 'much_longer_than_the_others', needsLanguages: ['eng'] } });
+    });
+  });
+
   describe('another show of the same name', () => {
     const NAMESAKE = { arrItemId: 78, tvdbId: 2, title: 'Some Show (2024)', sortTitle: 'some show 2024', year: 2024, monitored: true, qualityProfileId: 1, qualityProfileName: 'Any', rootFolder: '/tv', onDiskFileCount: 3 };
     beforeEach(async () => {
@@ -978,6 +1066,38 @@ describe('the general failure table', () => {
       stillThere();
     });
 
+    it('does not let the files of the other show say which language this one needs', async () => {
+      for (const others of [[[1, 1, '40:10'], [1, 2, '38:47'], [1, 3, '39:36'], [1, 4, '39:01'], [1, 5, '41:17']], [[1, 1, '40:10'], [1, 2, '38:47'], [1, 4, '39:01'], [1, 5, '41:17']]] as Array<Array<[number, number, string]>>) {
+        for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets]) await t.db.delete(table);
+        // Five of eight files are the English show; the three right ones are Japanese.
+        long('39:36', { 1: '40:10', 2: '38:47', 4: '39:01', 5: '41:17' }, 8);
+        s.originalLanguage = 'Japanese';
+        for (const f of s.disk.values()) if (['F6', 'F7', 'F8'].includes(f.what)) f.audio = 'jpn';
+        s.namesake = { id: 78, files: [[1, 1, '40:10'], [1, 2, '38:47'], [1, 3, '39:36'], [1, 4, '39:01'], [1, 5, '41:17']] };
+        s.releases = [{ ...named(1, '21:30'), languages: ['Japanese'] }];
+        s.releases[0]!.content.audio = 'jpn';
+        const runId = await press();
+        await before(runId, 'choosing');
+        expect((await read(runId)).run.diagnosis).toMatchObject({ cause: 'another_show_of_the_same_name', needsLanguages: ['eng', 'jpn'] });
+        // The second time this file has lost its counterpart, so the cause is only known from the run.
+        s.namesake.files = others;
+        const { run, attempts } = await toEnd(runId);
+        expect(run).toMatchObject({ state: 'completed', diagnosis: { cause: 'another_show_of_the_same_name', needsLanguages: ['eng', 'jpn'] } });
+        expect(attempts.map((x) => x.outcome)).toEqual(['used']);
+      }
+    });
+
+    it('gets the language check in a run that an older image began, which saved none', async () => {
+      s.releases = [named(1, '21:30'), named(2, '21:31')];
+      s.releases[0]!.content.audio = 'swe';
+      const runId = await press();
+      await before(runId, 'choosing');
+      await t.db.update(episodeFixRuns).set({ diagnosis: { ...(await read(runId)).run.diagnosis, needsLanguages: [] } }).where(eq(episodeFixRuns.id, runId));
+      const { run, attempts } = await toEnd(runId);
+      expect(attempts.map((a) => (a.checks as { failed: Array<{ check: string }> }).failed.map((f) => f.check))).toEqual([['language'], []]);
+      expect(run).toMatchObject({ state: 'completed', diagnosis: { cause: 'another_show_of_the_same_name', needsLanguages: ['eng'] } });
+    });
+
     it('stays known for the file when the other files that showed it are repaired meanwhile', async () => {
       s.releases = [named(1, '39:50')];
       const runId = await press();
@@ -985,7 +1105,8 @@ describe('the general failure table', () => {
       s.namesake = { id: 78, files: [[1, 2, '38:47'], [1, 3, '39:36'], [1, 4, '39:01']] };
       const { run, attempts } = await toEnd(runId);
       expect(attempts.map((a) => (a.checks as { failed: Array<{ check: string }> }).failed.map((f) => f.check))).toEqual([['length']]);
-      expect(run).toMatchObject({ state: 'not_fixed', diagnosis: { cause: 'another_show_of_the_same_name' } });
+      // The plan did not find the other show by itself any more, and still says which language the copy needs.
+      expect(run).toMatchObject({ state: 'not_fixed', diagnosis: { cause: 'another_show_of_the_same_name', needsLanguages: ['eng'] } });
       stillThere();
     });
 
