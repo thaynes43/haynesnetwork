@@ -1158,6 +1158,11 @@ only — now universal, so **books gain an on-disk Force Search**. Scope is a co
 Structure only — every color is an app.css token (hard rule 2), the `PhaseChip`/`ConfirmButton`
 precedent.
 
+**Added 2026-12-30 (proposed ADR-130, DESIGN-055 D-16 step 3):** `MediaActionMenu`, a row's "More" menu. It takes action TYPES like
+`MediaAction`, so each label stays in the registry, and its list lies over the page, so opening it moves nothing. The registry
+gained `playbackHelp`, `audioLanguage`, `findSubtitles`, `moveEpisode` and `reportProblem`, all outline and not destructive. The slot of an
+episode's row is `.action-slot--episode`: Fix, Force Search and More, or the chip of its Fix.
+
 **Gating (ADR-071):** `canFix` / `canForceSearch` unify onto ONE server-side per-role grant helper
 (the collections `role_*_action_grants` model) for ALL media types, replacing the split (movies:
 any authed; books: Admin-only). On-disk state is an input, not a parallel rule; mutations keep the

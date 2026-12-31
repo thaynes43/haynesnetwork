@@ -11,7 +11,7 @@ import { MislabelBlockCard, TitleCheckCard } from './title-check-cards';
 import {
   ARR_KIND_LABELS,
   FIX_REASON_LABELS,
-  FIX_RUN_LABELS,
+  fixRunLine,
   FIX_STATUS_LABELS,
   fixPathText,
   fixStatusTone,
@@ -125,10 +125,7 @@ export default function AdminFixesPage() {
                     </span>
                   ) : null}
                   {fix.run ? (
-                    <div className="muted">
-                      {FIX_RUN_LABELS[fix.run.state] ?? fix.run.state}
-                      {fix.run.reason ? `: ${fix.run.reason}` : null}
-                    </div>
+                    <div className="muted">{fixRunLine(fix.run)}</div>
                   ) : null}
                   {fix.run?.report ? (
                     <details className="actions-details">

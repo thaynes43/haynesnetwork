@@ -20,6 +20,7 @@ import {
   spareEpisodes,
   chooseStagingEpisodes,
   upsertMediaItemsBatch,
+  whyNoPlace,
   type ArrClientBundle,
   type CurrentFileIdentity,
   type FixDiagnosisInput,
@@ -452,6 +453,29 @@ describe('spare episodes', () => {
     expect(part.usable.map((e) => e.id)).toEqual([2, 5]);
   });
 
+  it('knows a show without any from one whose spare is only taken, waits for something or does not fit the file', () => {
+    const because = (episodes: FixPlanEpisode[], over: Partial<Parameters<typeof spareEpisodes>[1]> = {}, count = 1) => {
+      const { usable, excluded } = spareEpisodes([full, ...episodes], { ...rules, awaitedSeasons: new Set(), ...over });
+      return whyNoPlace(usable, excluded, count);
+    };
+    const spare = episode(8, 2, 8);
+    // Another open Fix has its copy there. The other files of the show say nothing.
+    const taken = episode(8, 2, 8, { episodeFileId: 88 });
+    expect(because([taken], { heldEpisodeIds: new Set([8]) })).toBe('soon');
+    expect(because([taken])).toBe('show');
+    expect(because([spare], { queuedEpisodeIds: new Set([8]) })).toBe('soon');
+    expect(because([spare], { requestedEpisodeIds: new Set([8]) })).toBe('soon');
+    expect(because([episode(8, 2, 8, { airDateUtc: '2026-12-29T02:00:00Z' })])).toBe('later');
+    expect(because([spare], { awaitedSeasons: new Set([2]) })).toBe('later');
+    expect(because([spare], { unmonitoredOnly: true })).toBe('setting');
+    // Two in the way: free only when both are over, so it says the later of the two.
+    expect(because([spare, episode(9, 2, 9, { airDateUtc: '2026-12-29T02:00:00Z' })], { queuedEpisodeIds: new Set([8]) }, 2)).toBe('later');
+    // It is this file: two episodes and one spare, or a spare that has this file's name.
+    expect(because([spare], {}, 2)).toBe('file');
+    expect(because([spare], { namedEpisodeIds: new Set([8]) })).toBe('file');
+    expect(because([])).toBe('show');
+  });
+
   it('needs one for each episode of the file, all in one season', () => {
     const place = (id: number, seasonNumber: number) => ({ episodeId: id, seasonNumber, episodeNumber: id, label: '', monitored: true, aired: true });
     expect(chooseStagingEpisodes([place(1, 2), place(2, 3), place(3, 3)], 2)).toEqual([2, 3]);
@@ -648,7 +672,7 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
   it('sends a show with no spare episode to staff, and never looks at another show', async () => {
     const s = stubSonarr([FULL_SHOW, LENDER]);
     const plan = await planEpisodeFix({ db: t.db, arr: s.arr, mediaItemId: itemIds.get(701)!, episodeId: 801, now: NOW, clientAddresses: [SAB] });
-    expect(plan.place).toEqual({ kind: 'none', why: 'this show has no spare episode a run may use' });
+    expect(plan.place).toEqual({ kind: 'none', why: 'this show has no spare episode a run may use', because: 'show' });
     expect(s.calls).not.toContain('GET /series');
     expect(s.calls.filter((c) => c === 'GET /episode')).toHaveLength(1);
     expect(s.onlyReads()).toBe(true);

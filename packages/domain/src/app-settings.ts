@@ -355,6 +355,8 @@ export interface AppSettingValueMap {
   age_guard_ignore_library_fill: boolean;
   // ADR-130 / DESIGN-055 D-16 (OpenProject #1562) — the Checked Swap's engine, staff only for now.
   episode_fix_engine: boolean;
+  // ADR-130 / DESIGN-055 D-16 step 3 (OpenProject #1615) — Fix on an episode with a file asks nothing.
+  one_press_fix: boolean;
 }
 
 /** DESIGN-055 P7 decision 11: durable staff-test ownership, checkpoints and the recoverable external-call intent. */
@@ -474,6 +476,8 @@ export const APP_SETTING_DEFAULTS: AppSettingValueMap = {
   age_guard_ignore_library_fill: false,
   // ADR-130 — off until the owner has seen it work on a live episode.
   episode_fix_engine: false,
+  // ADR-130 — off until the owner is asked.
+  one_press_fix: false,
 };
 
 /**

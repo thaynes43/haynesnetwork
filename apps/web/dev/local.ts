@@ -110,6 +110,10 @@ async function main(): Promise<void> {
   Seerr reports (ADR-111): the stack ran --mode=seerr-issues once at boot. Try ${stack.appUrl}/r/seerr/901
              signed out (the onboarding card), /admin/seerr as admin, and Breaking Prod's page.
 
+  One-press Fix (ADR-130, DESIGN-055 D-16): run the stand-in show "Some Show" and its repair worker with
+             DATABASE_URL=${stack.env.DATABASE_URL} STUB_ARR_URL=${stack.env.STUB_ARR_URL} SABNZBD_URL=${stack.env.SABNZBD_URL} pnpm --filter web exec tsx e2e/support/one-press-show.ts
+             then switch it on as admin on /admin/fixes. The script's header lists its controls.
+
   Connectors (ADR-091, the public OAuth path — POST ${stack.appUrl}/mcp takes only OAuth tokens):
              metadata: ${stack.appUrl}/.well-known/oauth-authorization-server
              register: POST ${stack.appUrl}/oauth/register, then send the browser to /oauth/authorize

@@ -126,6 +126,13 @@ export const FIX_RUN_LABELS: Record<string, string> = {
   needs_staff: 'Needs a person',
 };
 
+/** A run's state and its reason in one line. Some reasons say the state themselves: "Stopped by a person." */
+export function fixRunLine(run: { state: string; reason: string | null }): string {
+  const label = FIX_RUN_LABELS[run.state] ?? run.state;
+  if (!run.reason) return label;
+  return run.reason.startsWith(label) ? run.reason : `${label}: ${run.reason}`;
+}
+
 /** The full R-45 reason taxonomy, in display order (mirrors @hnet/db FIX_REASONS). */
 export const FIX_REASONS = [
   'wont_play_corrupt',

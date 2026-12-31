@@ -5,7 +5,7 @@
 // services can't hold a session) but PER-SOURCE SHARED-SECRET-REQUIRED: the request must carry that
 // source's secret (via the `x-webhook-secret` header, an `Authorization` header — raw or Bearer —,
 // OR a `?token=` query param), matched constant-time against the source's env secret. The parsed +
-// sanitized event is persisted through the @hnet/domain `recordNotification` single-writer (so the
+// sanitized event is persisted through the @hnet/domain `ingestWebhookNotification` single-writer (so the
 // no-direct-state-writes guard passes); the Bulletin Feed + Trash Activity read it back.
 //
 // ADR-111 C-01 / DESIGN-055 D-10 (PLAN-077 P3) — a Seerr ISSUE notification is not a Feed event: it only triggers a
@@ -17,7 +17,7 @@
 // 10-minute sync. The pass is the domain single writer; it writes nothing unless the audited setting turns it on, and
 // the bridge's own comment coming back as a webhook finds its write row done and posts nothing.
 import { after } from 'next/server';
-import { recordNotification, refreshSeerrIssueFromEnv, runSeerrIssueBridgeFromEnv } from '@hnet/domain';
+import { ingestWebhookNotification, refreshSeerrIssueFromEnv, runSeerrIssueBridgeFromEnv } from '@hnet/domain';
 import {
   WEBHOOK_SECRET_ENV,
   WEBHOOK_SOURCES,
@@ -99,6 +99,5 @@ export async function POST(
   const parsed = parserForSource(source)(json);
   if (!parsed) return new Response('bad request', { status: 400 });
 
-  const { id, deduped } = await recordNotification({ source, ...parsed });
-  return Response.json({ ok: true, id, deduped }, { status: 202 });
+  return Response.json({ ok: true, ...(await ingestWebhookNotification({ source, ...parsed })) }, { status: 202 });
 }

@@ -72,6 +72,8 @@ export interface EpisodeRemapProps {
   initialToEpisodeId?: number | null;
   /** Back to the guide's previous question. */
   onBack: () => void;
+  /** Opened by its own name (ADR-130): it is no Fix, and there is no question before it. */
+  alone?: boolean;
   onClose: () => void;
   /** The title changed (files moved, a search started): refresh what the page shows. */
   onChanged: () => void;
@@ -95,6 +97,7 @@ export function EpisodeRemap({
   targetLabel,
   initialToEpisodeId = null,
   onBack,
+  alone = false,
   onClose,
   onChanged,
   setError,
@@ -157,7 +160,8 @@ export function EpisodeRemap({
 
   const targetLine = (
     <p className="fix-target">
-      Fixing <strong>{targetLabel}</strong>
+      {alone ? null : 'Fixing '}
+      <strong>{targetLabel}</strong>
     </p>
   );
 
@@ -179,7 +183,7 @@ export function EpisodeRemap({
     const failure = seasonNumber === null ? (children.error ?? null) : (season.error ?? null);
     const backButton = (
       <button type="button" className="btn" onClick={onBack}>
-        Back
+        {alone ? 'Cancel' : 'Back'}
       </button>
     );
     if (loading || (!data && !failure && seasonNumber !== null)) {

@@ -24,8 +24,8 @@
 // the removal of the run's own job (decision 11), goes through `@hnet/downloads/write` in episode-fix-worker.ts.
 import { ArrHttpError, ArrTimeoutError, isKeepMark, keepMarkFor, sameFileQuality, type ManualImportQuality, type SonarrEpisodeFileRecord, type ArrQueueRecordBase, type ArrCommandStatus, type ArrReleaseHistoryRecord, type SonarrEpisode, type SonarrEpisodeFileRelease, type SonarrManualImportFile, type SonarrQueueRecord } from '@hnet/arr';
 import { DownloadsHttpError } from '@hnet/downloads';
-import { mediaItems, type DbClient, type EpisodeFixAttemptRow, type EpisodeFixCall, type EpisodeFixFinalState, type EpisodeFixKeepMark, type EpisodeFixRunRow, type EpisodeFixState } from '@hnet/db';
-import { eq, inArray } from 'drizzle-orm';
+import { episodeFixRuns, mediaItems, type DbClient, type EpisodeFixAttemptRow, type EpisodeFixCall, type EpisodeFixFinalState, type EpisodeFixKeepMark, type EpisodeFixRunRow, type EpisodeFixState } from '@hnet/db';
+import { and, eq, gte, inArray } from 'drizzle-orm';
 import { getAppSetting, setAppSetting } from './app-settings';
 import type { ArrClientBundle } from './arr-clients';
 import { resolveDb } from './db-client';
@@ -68,11 +68,13 @@ import {
   settleEpisodeFixCall,
   settleEpisodeFixMarkCall,
   tellStaffOfOpenEpisodeFixRun,
+  endUntouchedEpisodeFixRun,
   type EpisodeFixAttemptPatch,
   type EpisodeFixLeftover,
   type EpisodeFixRunRecord,
   type FixGrabError,
 } from './episode-fix-run';
+import { fixEndTicket, fixNeverBeganTicket, fixOverdueTicket } from './episode-fix-ticket';
 import { FixAlreadyOpenError, NotFoundError } from './errors';
 import { normalizeReleaseName } from './fix-guards';
 import { OPEN_FIX_STATUSES } from './fix-requests';
@@ -406,6 +408,7 @@ const TASK_SOON = "one of Sonarr's own tasks that is about to start and works on
 const FILES_BUSY = "a scan, refresh or import of the show's files";
 /** The staff command that takes a mark off (repair-guide.ts). */
 const UNMARK = (runId: string, fileId?: number) => `repair-guide.ts fix-unmark --run ${runId}${fileId === undefined ? '' : ` --file ${fileId}`} --apply.`;
+const SPARE_GETS_FREE = 'the spare episode, which another Fix of this show has just used';
 const NOT_ON_SPARE = 'Sonarr did not record the download on the spare episode, so nothing would have held it back.';
 const finished = (r: ArrQueueRecordBase) => queueRecordState(r) === 'stuck' || (r.status ?? '').toLowerCase() === 'completed';
 
@@ -741,13 +744,14 @@ export async function advanceEpisodeFixRuns(deps: EpisodeFixEngineDeps): Promise
   let telling = Promise.resolve();
   const again = setInterval(() => void (telling = telling.then(() => tell(undefined, true))), deps.tellAgainMs ?? FIX_TELL_AGAIN_MS);
   try {
+    for (const f of await endRunsThatNeverBegan(deps)) failed.set(f.runId, f);
     // The ended ones first, because a pass can take long. An open one gets its pass before that, which may be the one that ends it.
     await tell((r) => !r.why.includes('overdue'));
     for (;;) {
       while (active.size < FIX_RUNS_AT_ONCE && mayBegin()) {
         const repeat = active.size > 0 && mayRepeat();
         const resting = [...rested].filter(([, at]) => !repeat || Date.now() - at < lookAgainMs).map(([id]) => id);
-        const runId = await claimEpisodeFixRun({ db: deps.db, owner: deps.owner, except: new Set([...active.keys(), ...resting]) });
+        const runId = await claimEpisodeFixRun({ db: deps.db, owner: deps.owner, except: new Set([...active.keys(), ...resting]), now: deps.now?.() });
         if (runId === null) break;
         active.set(runId, work(runId));
       }
@@ -766,6 +770,64 @@ export async function advanceEpisodeFixRuns(deps: EpisodeFixEngineDeps): Promise
   await tell();
   return { off, passes: [...passes.values()], failed: [...failed.values()], tellError, paused: await listPausedEpisodeFixRuns(deps.db, deps.now?.()) };
 }
+
+/**
+ * A run behind another one of its show gets no pass, so its own end is looked for here: a Stop, or its 24 hours. Without this it would wait for as
+ * long as the other one does. An error with one of them does not keep the passes from beginning.
+ */
+async function endRunsThatNeverBegan(deps: EpisodeFixEngineDeps): Promise<EpisodeFixWorkerResult['failed']> {
+  const now = deps.now?.() ?? new Date();
+  const failed: EpisodeFixWorkerResult['failed'] = [];
+  const first = new Map<number, string>();
+  const open = (await listEpisodeFixRuns({ db: deps.db, openOnly: true, limit: 1000 })).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1));
+  for (const run of open) {
+    const before = first.get(run.seriesId);
+    if (before === undefined) {
+      first.set(run.seriesId, run.id);
+      continue;
+    }
+    if (run.stopRequestedAt === null && now < run.deadlineAt) continue;
+    try {
+      if (run.stopRequestedAt !== null) {
+        await endUntouchedEpisodeFixRun({ db: deps.db, runId: run.id, now, state: 'stopped', reason: 'Stopped by a person before it had begun.', report: null });
+        continue;
+      }
+      const { fix } = await readEpisodeFixRun({ db: deps.db, runId: run.id });
+      const [item] = await resolveDb(deps.db).select({ title: mediaItems.title }).from(mediaItems).where(eq(mediaItems.id, run.mediaItemId));
+      const episode = await deps.arr.read.sonarr.listEpisodes(run.seriesId).then(
+        (all) => all.find((e) => e.id === run.leadEpisodeId) ?? null,
+        (err: unknown) => {
+          if (!isUpstream(err)) throw err;
+          return undefined;
+        },
+      );
+      const hasFile = episode === undefined ? undefined : episode !== null && episode.hasFile;
+      const changed = hasFile !== undefined && !(hasFile && episode!.episodeFileId === run.oldFileId);
+      const reason = `It waited for 24 hours for another Fix of the show (run ${before}) and never began. Nothing was downloaded.${changed ? ' The episode does not have the file any more that the Fix was to replace.' : ''}`;
+      await endUntouchedEpisodeFixRun({
+        db: deps.db,
+        runId: run.id,
+        now,
+        state: changed ? 'superseded' : 'not_fixed',
+        reason,
+        hasFile,
+        report: {
+          title: `Fix needs a person: ${item?.title ?? 'a show'} ${fix.targetLabel ?? ''}`.trim(),
+          body: [reason, '', `Started with: ${run.oldPath ?? 'no file'}${run.oldSize === null ? '' : ` (${run.oldSize} bytes)`}`, `Run ${run.id}`].join('\n'),
+          ticket: fixNeverBeganTicket({ hasFile: changed ? undefined : hasFile }),
+          season: run.seasonNumber,
+          episode: Number(/S(\d+)E(\d+)/.exec(fix.targetLabel ?? '')?.[2] ?? 0),
+        },
+      });
+    } catch (err) {
+      failed.push({ runId: run.id, error: episodeFixErrorText(err) });
+    }
+  }
+  return failed;
+}
+
+/** So long after another Fix of the show has ended, Sonarr may still list its download for the spare episode. */
+export const FIX_SPARE_FREES_MS = 30 * MINUTE;
 
 class Pass {
   private readonly sonarr;
@@ -848,6 +910,7 @@ class Pass {
           '',
           `Run ${run.id}`,
         ].join('\n'),
+        ticket: fixOverdueTicket({ swapping: current !== null && calls(current, 'exchange').length > 0 }),
         season: run.seasonNumber,
         episode: Number(numbers?.[2] ?? 0),
       },
@@ -1042,6 +1105,7 @@ class Pass {
     const plan = await this.plan(run, false);
     const refusal = this.refusal(plan);
     if (refusal === 'wait') return wait(plan.diagnosis.evidence.at(-1)?.finding ?? 'something is already on its way');
+    if (refusal && (await this.spareGetsFree(run, plan))) return wait(SPARE_GETS_FREE);
     const diagnosis = { ...this.summary(plan), oldGrabId: await this.oldGrab(run) };
     if (refusal) {
       await patchEpisodeFixRun({ ...this.own(), set: { diagnosis } });
@@ -1082,6 +1146,17 @@ class Pass {
       return 'Nothing was downloaded: this show has no spare episode where a new copy could be checked first.';
     }
     return null;
+  }
+
+  /** Is the only thing in the way that the spare episode was the last Fix's a moment ago? */
+  private async spareGetsFree(run: EpisodeFixRunRow, plan: EpisodeFixPlan): Promise<boolean> {
+    if (plan.diagnosis.remedy !== 'replace' || 'why' in plan.downloadClient || plan.place.kind !== 'none' || plan.place.because !== 'soon') return false;
+    const [last] = await resolveDb(this.deps.db)
+      .select({ at: episodeFixRuns.finishedAt })
+      .from(episodeFixRuns)
+      .where(and(eq(episodeFixRuns.seriesId, run.seriesId), gte(episodeFixRuns.finishedAt, new Date(this.now().getTime() - FIX_SPARE_FREES_MS))))
+      .limit(1);
+    return last !== undefined;
   }
 
   /** The grab the old file came from, when it was for exactly these episodes: the only kind that may be blocked. */
@@ -1132,6 +1207,7 @@ class Pass {
     const plan = await this.plan(run, true, tried, wanted.mark);
     const refusal = this.refusal(plan);
     if (refusal === 'wait') return wait(plan.diagnosis.evidence.at(-1)?.finding ?? 'something is already on its way');
+    if (refusal && (await this.spareGetsFree(run, plan))) return wait(SPARE_GETS_FREE);
     if (refusal) return this.decide('not_fixed', refusal);
     const best = plan.releases?.ranked[0];
     if (!best) {
@@ -2805,16 +2881,19 @@ class Pass {
     const lost = sides ? await this.lostFiles(rec.run, rec.attempts, state, sides) : { lines: [], oldInDoubt: true };
     // A run that had asked for nothing yet cannot have lost the file: then someone else replaced it, as on any other day.
     const begun = rec.run.keepMark !== null || rec.attempts.some((a) => a.calls.length > 0);
+    const hasFile = sides && state !== 'completed' ? sides.e.kind === 'file' : undefined;
     await finishEpisodeFixRun({
       ...this.own(),
       state,
       reason,
       markKept: mark?.kept,
       oldFileInDoubt: begun && lost.oldInDoubt,
+      hasFile,
       report: tell
         ? {
             title: `Fix needs a person: ${sides?.title ?? 'a show'} ${rec.fix.targetLabel ?? ''}`.trim(),
             body: [...lost.lines, episodeFixReport(rec, state, reason, sides, own, mark)].join('\n'),
+            ticket: fixEndTicket({ state, settled: !tellStaff, copies: rec.attempts.filter(fixCopyTried).length, downloaded: rec.attempts.some((a) => a.grabbed), hasFile, unchecked: own, oldInDoubt: begun && lost.oldInDoubt, held: mark !== null && (mark.kept.old || mark.kept.fresh) }),
             season: run.seasonNumber,
             episode: lead?.episodeNumber ?? Number(numbers?.[2] ?? 0),
           }
@@ -2895,6 +2974,10 @@ function episodeFixReport(rec: EpisodeFixRunRecord, state: EpisodeFixFinalState,
 /** Fix cannot start here. The message is for the person who pressed it. */
 export class EpisodeFixRefusedError extends Error {
   readonly code = 'EPISODE_FIX_REFUSED' as const;
+  /** `episode`: another episode of the show may well be repaired. `setting`: no show can, until a setting of Sonarr's is changed. */
+  constructor(message: string, readonly about: 'show' | 'episode' | 'setting' = 'show') {
+    super(message);
+  }
 }
 
 export interface StartEpisodeFixInput {
@@ -2908,6 +2991,7 @@ export interface StartEpisodeFixInput {
   /** Null: staff, from the in-cluster tool. */
   requesterId: string | null;
   requesterIsAdmin?: boolean;
+  seerrIssueId?: number | null;
   now?: Date;
 }
 
@@ -2922,7 +3006,7 @@ export async function startEpisodeFix(input: StartEpisodeFixInput): Promise<{ ru
   const [series, episodes, files, downloads] = await guardArrCall(`sonarr reads for series ${seriesId}`, () =>
     Promise.all([sonarr.getSeriesById(seriesId), sonarr.listEpisodes(seriesId), sonarr.listEpisodeFileReleases(seriesId), sonarr.getDownloadClientConfig()]),
   );
-  if (downloads.autoRedownloadFailed) throw new EpisodeFixRefusedError(`This repair cannot start. ${REDOWNLOAD_ON}`);
+  if (downloads.autoRedownloadFailed) throw new EpisodeFixRefusedError(`This repair cannot start. ${REDOWNLOAD_ON}`, 'setting');
   const client = await readFixClient({ sonarr, tags: series.tags, addresses: input.clientAddresses });
   if ('why' in client) throw new EpisodeFixRefusedError(`This repair cannot start. ${client.why}`);
   const ladder = await guardArrCall('sonarr quality profile', () => sonarr.getQualityLadder(series.qualityProfileId));
@@ -2931,8 +3015,8 @@ export async function startEpisodeFix(input: StartEpisodeFixInput): Promise<{ ru
   if (!target) throw new NotFoundError(`sonarr episode ${input.episodeId} not found on series ${seriesId}`);
   const file = target.hasFile ? files.find((f) => f.id === target.episodeFileId) : undefined;
   // D-16 step 4: a missing episode keeps Force Search until then.
-  if (!file) throw new EpisodeFixRefusedError('This episode has no file. This repair only replaces one.');
-  if (!file.size || !file.relativePath) throw new EpisodeFixRefusedError('Sonarr does not know the size of this file, so it could not be replaced safely.');
+  if (!file) throw new EpisodeFixRefusedError('This episode has no file. This repair only replaces one.', 'episode');
+  if (!file.size || !file.relativePath) throw new EpisodeFixRefusedError('Sonarr does not know the size of this file, so it could not be replaced safely.', 'episode');
   const slot = episodes
     .filter((e) => e.hasFile && e.episodeFileId === file.id)
     .sort((a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber);
@@ -2941,6 +3025,7 @@ export async function startEpisodeFix(input: StartEpisodeFixInput): Promise<{ ru
     mediaItemId: item.id,
     requesterId: input.requesterId,
     requesterIsAdmin: input.requesterIsAdmin,
+    seerrIssueId: input.seerrIssueId,
     seriesId,
     seasonNumber: target.seasonNumber,
     episodeId: target.id,

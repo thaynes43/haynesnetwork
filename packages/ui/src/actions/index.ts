@@ -16,6 +16,9 @@ export type {
 export { MediaAction } from './MediaAction';
 export type { MediaActionProps } from './MediaAction';
 
+export { MediaActionMenu } from './MediaActionMenu';
+export type { MediaActionMenuProps, MediaActionMenuItem } from './MediaActionMenu';
+
 export { MediaActionBar } from './MediaActionBar';
 export type { MediaActionBarProps } from './MediaActionBar';
 

@@ -52,6 +52,7 @@ import {
   BookFixRateLimitError,
   BookFixUnroutableError,
   GovernorConfigInvalidError,
+  InvalidFixTransitionError,
   InvalidTicketTargetError,
   InvalidTicketTransitionError,
   MediaActionBudgetRangeError,
@@ -824,6 +825,9 @@ export async function mapDomainErrors<T>(fn: () => Promise<T>): Promise<T> {
     }
     if (err instanceof KapowarrUpstreamError) {
       throw new TRPCError({ code: 'BAD_GATEWAY', message: err.message, cause: err });
+    }
+    if (err instanceof InvalidFixTransitionError) {
+      throw new TRPCError({ code: 'CONFLICT', message: err.message, cause: err });
     }
     if (err instanceof NotFoundError) {
       throw new TRPCError({ code: 'NOT_FOUND', message: err.message, cause: err });

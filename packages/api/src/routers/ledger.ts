@@ -20,6 +20,7 @@ import {
   isMediaItemAccessible,
   listAlbumTracks,
   listMediaChildren,
+  onePressFixLabels,
   provenanceDisplayName,
   savedEpisodeFixSearchEnd,
 } from '@hnet/domain';
@@ -557,6 +558,7 @@ export const ledgerRouter = router({
       .where(eq(fixRequests.mediaItemId, input.id))
       .orderBy(desc(fixRequests.createdAt))
       .limit(10);
+    const runs = await onePressFixLabels({ db: ctx.db, fixRequestIds: fixes.filter((f) => f.pathTaken === 'checked_swap').map((f) => f.id) });
 
     return {
       item: {
@@ -597,6 +599,7 @@ export const ledgerRouter = router({
       })),
       fixes: fixes.map((f) => ({
         id: f.id,
+        runLabel: runs.get(f.id) ?? null,
         status: f.status,
         reason: f.reason,
         reasonText: f.reasonText,

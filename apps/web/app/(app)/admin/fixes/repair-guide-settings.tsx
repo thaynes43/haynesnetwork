@@ -3,10 +3,11 @@
 // ADR-109 / DESIGN-055 D-01, D-04, D-06, D-07, D-08, D-09 (PLAN-077 P1, P2, P4, P5, P6) — the Repair Guide's settings on /admin/fixes: the per-remedy kill
 // switch (`repair_guide_remedies`) and the Known-Issue Servers (T-314). One form, one Save, audited
 // (`update_app_setting`). Every remedy ships off; staff turn each on after its live check. With every remedy off, Fix
-// opens today's dialog. Reflow-safe (hard rule 9): the save-status slot is reserved, toggles only change their own box.
+// opens today's dialog. `one_press_fix` (ADR-130) is saved here too. Reflow-safe (hard rule 9): the save-status slot is reserved, toggles only change their own box.
 import { useState } from 'react';
 import { trpc } from '@/lib/trpc-client';
 import { describeMutationError } from '@/lib/app-error';
+import { formatWhen } from '@/lib/media';
 
 type Remedy =
   | 'replacement_preview'
@@ -73,20 +74,62 @@ const REMEDIES: ReadonlyArray<{ key: Remedy; label: string; hint: string }> = [
   },
 ];
 
+/**
+ * Everything one-press Fix needs beside its switch, each as it is now. All of it has to be there together: without the schedule, for one, a
+ * press starts a Fix that nobody works on. Read once, with room for two lines a row from the start.
+ */
+function OnePressNeeds() {
+  const needs = trpc.fix.onePressNeeds.useQuery(undefined, { trpc: { context: { skipBatch: true } } });
+  const d = needs.data;
+  const rows: Array<{ what: string; ok: boolean | null; says: string }> = [
+    { what: 'The repair engine', ok: d ? d.engineOn : null, says: d?.engineOn ? 'On.' : 'Off, so Fix only says that it isn’t available. Its switch: repair-guide.ts settings --fix-engine on.' },
+    {
+      what: 'The schedule (sync-episode-fix)',
+      ok: d ? d.workerSeenAt !== null : null,
+      says: d?.workerSeenAt ? `Last worked on a Fix ${formatWhen(d.workerSeenAt)}. This can’t show whether it runs while there is nothing to fix.` : 'Has not worked on any Fix yet. Without it a Fix starts and never moves.',
+    },
+    { what: 'The key for SABnzbd', ok: d ? d.keys.sabnzbd : null, says: d?.keys.sabnzbd ? 'There.' : 'Missing (SABNZBD_API_KEY).' },
+    { what: 'The key for SABnzbd-Fast', ok: d ? d.keys.sabnzbdFast : null, says: d?.keys.sabnzbdFast ? 'There.' : 'Missing (SABNZBD_FAST_API_KEY). Shows whose downloads go there are refused, each with a ticket.' },
+    {
+      what: 'Sonarr’s settings',
+      ok: d ? d.settings !== null && d.settings.length === 0 : null,
+      says: d?.settings === null ? 'Sonarr didn’t answer, so they could not be read.' : d && d.settings.length > 0 ? d.settings.map((s) => s.why).join(' ') : 'Nothing is in the way.',
+    },
+  ];
+  return (
+    <div className="repair-guide-settings__needs">
+      <p>It needs all of these at the same time, here and in the schedule’s own job:</p>
+      <ul data-testid="one-press-needs">
+        {rows.map((r) => (
+          <li key={r.what}>
+            <span className={`badge badge--${r.ok === null ? 'muted' : r.ok ? 'ok' : 'warn'}`}>{r.ok === null ? (needs.isError ? 'Unknown' : '…') : r.ok ? 'OK' : 'Look'}</span>
+            <span>
+              <strong>{r.what}.</strong> {r.ok === null ? '' : r.says}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function RepairGuideSettings() {
   const utils = trpc.useUtils();
   const settings = trpc.fix.guideSettings.useQuery();
   // Unsaved edits; null means "show what is stored".
   const [draftRemedies, setRemedies] = useState<Record<Remedy, boolean> | null>(null);
+  const [draftOnePress, setOnePress] = useState<boolean | null>(null);
   const [draftServers, setServers] = useState<ReadonlySet<string> | null>(null);
   const [status, setStatus] = useState<string>('');
   const remedies = draftRemedies ?? settings.data?.remedies ?? null;
+  const onePress = draftOnePress ?? settings.data?.onePressFix ?? false;
   const servers = draftServers ?? new Set(settings.data?.knownIssueServers ?? []);
 
   const save = trpc.fix.setGuideSettings.useMutation({
     onSuccess: () => {
       setRemedies(null);
       setServers(null);
+      setOnePress(null);
       setStatus('Saved.');
       void utils.fix.guideConfig.invalidate();
       void utils.fix.guideSettings.invalidate();
@@ -116,7 +159,7 @@ export function RepairGuideSettings() {
         onSubmit={(e) => {
           e.preventDefault();
           setStatus('');
-          save.mutate({ remedies, knownIssueServers: [...servers] });
+          save.mutate({ remedies, knownIssueServers: [...servers], onePressFix: onePress });
         }}
       >
         <ul className="check-list">
@@ -136,6 +179,26 @@ export function RepairGuideSettings() {
             </li>
           ))}
         </ul>
+        {/* ADR-130 / DESIGN-055 D-16 step 3. */}
+        <fieldset className="field">
+          <legend>Fix on an episode</legend>
+          <p className="repair-guide-settings__wait">
+            <strong>Leave this off until the owner has said yes to it.</strong> ADR-130 is still Proposed and hard rule 8 still
+            asks for a confirm. From the moment this is saved, every viewer who can use Fix has it.
+          </p>
+          <OnePressNeeds />
+          <label className="check-row repair-guide-settings__row">
+            <input type="checkbox" checked={onePress} onChange={(e) => setOnePress(e.target.checked)} />
+            <span>
+              <strong>Fix an episode with one press</strong>
+              <span className="muted repair-guide-settings__hint">
+                Fix on an episode that has a file asks nothing. The app finds out what is wrong, gets another copy, checks
+                it and swaps it in, and saves a ticket when it can&rsquo;t. What Fix used to ask is in the row&rsquo;s
+                &ldquo;More&rdquo; menu. Movies, seasons and missing episodes keep the Fix they have.
+              </span>
+            </span>
+          </label>
+        </fieldset>
         <fieldset className="field">
           <legend>Servers with a known playback problem</legend>
           <p className="muted repair-guide-settings__hint">
