@@ -56,6 +56,10 @@
   show of the same name (127 files, about 18 of them right). The choice and the Copy Check follow (DESIGN-055 D-16, "Two causes that were
   missed"). Franklin S01 could not be repaired while its profile takes no 480p, 576p or 720p: the owner said yes to moving that one show to the
   existing profile "Any" (2026-12-31; the coordinator makes that change). A run that finds a second copy far too long stops for a person.
+- **A remake under the older show's name (OP1629, draft PR, not live):** a file that is as long, to the second, as the same episode of the other show of that
+  name, and at least 1.5 times too long here, is replaced (Avatar 15, One Piece 15, Are You Afraid of the Dark? 10 files). A show whose files are nearly all
+  another show's (Bluey (1976) and 11 more by their names) goes to staff and no episode of it is replaced. DESIGN-055 D-16, "Another show of the same name".
+  Those 12 shows need a person in Sonarr. Not judged and worth a look: Frasier (1993) S01E01 to E04, Wallander (2005), Teletubbies (1997) season 1, Sugar, Goosebumps (1995) S02E01.
 - Open for the owner: the names in the top bar (OP1564), DESIGN-055 Q-15 (recycle bin) and Q-16 (a staging show for shows
   with no spare episode), and whether the janitor should leave a download alone while a Fix waits for it (OP1574). OP1568
   holds the files that may be copies of each other: candidates only, no repair without him. Next small fix: OP1576, a

@@ -107,6 +107,10 @@ a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5
    The first line printed must be the path from `fix-show`, letter for letter. `RUN` is the id of the run. Keep the file's own
    ending in `SAFE` when it is not `.mkv`.
 
+   **A safe copy is never made inside Sonarr's container.** Use a Job of its own with its own memory limit and the same two NFS mounts, one file at a
+   time. On 2026-12-31 Sonarr ran out of memory and was killed, most likely by such a copy. So every `dd`, `sha256sum` and `cmp` in this file runs in that Job, with
+   `OLD` and `SAFE` set there; only the commands that begin with `kubectl exec` run from outside.
+
    **If any of the next commands fails, take no step of the run:** without a proven copy there is no run. A failed `dd` may be
    tried once more under a new name (below). If that fails too, end the run: nothing has changed yet, so `fix-stop` and one step
    do it (section 2).
@@ -115,9 +119,9 @@ a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5
    kubectl exec -n media deploy/sonarr -c app -- stat -c '%s bytes  %n' "$OLD"
    kubectl exec -n media deploy/sonarr -c app -- df -h /data/cephfs-hdd/backup
    kubectl exec -n media deploy/sonarr -c app -- mkdir -p "/data/cephfs-hdd/backup/haynesnetwork-fix/$RUN"
-   kubectl exec -n media deploy/sonarr -c app -- dd if="$OLD" of="$SAFE" bs=4M conv=excl,fsync
-   kubectl exec -n media deploy/sonarr -c app -- sha256sum "$OLD" "$SAFE"
-   kubectl exec -n media deploy/sonarr -c app -- cmp "$OLD" "$SAFE" && echo 'the copy is the same'
+   dd if="$OLD" of="$SAFE" bs=4M conv=excl,fsync
+   sha256sum "$OLD" "$SAFE"
+   cmp "$OLD" "$SAFE" && echo 'the copy is the same'
    ```
 
    Use `dd` as it stands, not `cp`: between these two file servers `cp --no-clobber` failed on 2026-12-29 with `No error
@@ -230,7 +234,7 @@ Record per step: the time, what `fix-show` said, and what you saw. A run that wa
    the one you wrote down:
 
    ```sh
-   kubectl exec -n media deploy/sonarr -c app -- sha256sum "$OLD"
+   sha256sum "$OLD"
    ```
 
 4. `fix-stop`, then one step at a time until `fix-show` says `stopped` (section 2). The engine sees the old file on the episode,
@@ -249,10 +253,10 @@ Record per step: the time, what `fix-show` said, and what you saw. A run that wa
 3. Check the safe copy against the sum you wrote down, copy it back, and check it there:
 
    ```sh
-   kubectl exec -n media deploy/sonarr -c app -- sha256sum "$SAFE"
-   kubectl exec -n media deploy/sonarr -c app -- dd if="$SAFE" of="$OLD" bs=4M conv=excl,fsync
-   kubectl exec -n media deploy/sonarr -c app -- sha256sum "$OLD"
-   kubectl exec -n media deploy/sonarr -c app -- cmp "$SAFE" "$OLD" && echo 'the old file is back'
+   sha256sum "$SAFE"
+   dd if="$SAFE" of="$OLD" bs=4M conv=excl,fsync
+   sha256sum "$OLD"
+   cmp "$SAFE" "$OLD" && echo 'the old file is back'
    ```
 
    If any of these fails, stop and leave the safe copy where it is. Three failures have an answer here; for any other, ask.
@@ -314,6 +318,8 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | `superseded`, with "this Fix's own download" | Sonarr imported the engine's download before it could be removed. The old file is gone from the episode and nobody checked the new one. Play it. Put the safe copy back when it is wrong (section 4, after the delete). |
 | `Left on the download disk: ...` | The engine removed a finished job in SABnzbd itself, and SABnzbd keeps its folder. The line names the video itself when the folder holds only that. Nothing imports it. A person may delete that one folder later. |
 | `No other release can be used (...)`, with `... have this episode's title and a quality, score or number that Sonarr does not take by itself` | The right release is there, and the show's quality profile does not take it. Change the show's profile in Sonarr and press Fix again, or take one by hand. |
+| `nearly every file of this show belongs to another show` | Nothing was downloaded, and no Fix of an episode helps. `fix-plan` names the other show. Either Sonarr has the wrong show for these files, or the files are in the wrong folder. Play one, then an admin puts the show right in Sonarr. Then close the ticket. |
+| `the file is very likely the same episode of another show of the same name` | As designed: the run looks for a copy whose name confirms the episode. The other show keeps its own file. |
 | A copy failed because `It is far too long` | Another show of the same name may be in it, or several episodes. When the file was already named as far too long, the run ends at the first such copy and keeps the old file, because the episode may really be that long. A copy whose name says another episode, or that is exactly a file the show has, does not count. Watch it: right and long, leave it (or take another by hand); another show, take the right one by hand. |
 | A copy failed because `Its picture is Dolby Vision with nothing to fall back on` | As designed. Screens without Dolby Vision show such a file in green and purple. The run takes the next release. |
 | A copy failed because `the download client refused the release as a duplicate` | SABnzbd has completed that release before, so it did not download it again. The run took the next one. Sonarr put the release on its blocklist. If it is wanted, a person can take it off there (Activity, Blocklist). It is none of the 3 copies of a run. |
