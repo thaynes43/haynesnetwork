@@ -2572,8 +2572,9 @@ Peaks file of 12 hours). **About 18 are likely right and only long** (Survivor 3
 - *What a wrong guess costs.* The diagnosis changes nothing by itself: a person pressed Fix, and the file would be replaced anyway. But for those
   18 the Copy Check turns every right copy away, and then a release with half of the episode in it would pass and take the place of the right file. So when a
   file is far too long, and a copy fails for its length too, the run ends there: the old file stays, and staff are told that the
-  episode may really be that long, so they play the file before they look for another. It does not matter what else is wrong with that copy (OP1615, 2026-12-31): on a repeat press the right
-  copy can also be as long as the last one, and a right copy can have a Dolby Vision picture only. The price is that a second copy of the wrong show ends a run
+  episode may really be that long, so they play the file before they look for another. That copy may have other faults too (OP1615, 2026-12-31): on a repeat press the right
+  copy can also be as long as the last one, and a right copy can have a Dolby Vision picture only. It does not count when its name says another episode or it is exactly a file
+  that the show has, because then it holds something else. The price is that a second copy of the wrong show ends a run
   that might have found the right one after it. A new press within 30 days ends the same way, without a download. Two gaps are left: when the first copy is the half one,
   nothing here can tell it from the cartoon in place of the drama, and it is taken; and a first copy that is the current file again proves nothing, so the
   run goes on after it. For Franklin the first release that is taken is the short cartoon, so its repair does not end early. The episode's own title
@@ -3543,7 +3544,7 @@ before anything else, so also while Sonarr is silent, and again under the title'
 | Something about this one episode: Sonarr does not know enough about its file, or no spare episode fits this file (a file with two episodes, and one spare) | "We couldn't fix this one. Your current copy is still there. We've told the staff." | The same | Gone from this episode while that ticket is open, and there on the others |
 | The spare episode is only taken for now: something is in Sonarr's queue for it, a request works on it, it airs about now, somebody waits for its season in Seerr, or it would complete its season and Seerr's requests do not say clearly whether somebody does | "We can't fix this one right now. Your current copy is still there. Try again later." | An audit row with the cause, and after 24 hours of the same a ticket ("Try again later", below). No run | Stays |
 | A setting is in the way for every show: Sonarr's "Redownload Failed" is on, it reads no media info, or it unmonitors a deleted episode and that leaves no spare one | "Fix isn't available right now." | One notice in the Helpdesk for all shows and people, while it is open. No run | For the first two, gone everywhere until the setting is changed. It comes back by itself |
-| The episode needs a person: its last run ended `needs_staff` and that ticket is open, or its five downloads in 30 days are used | "Only a person can help with this one now. ..." with **Report a problem** | Nothing | Gone from this episode |
+| The episode needs a person: its last run ended `needs_staff`, or because the file may be fine and only long, and that ticket is open, or its five downloads in 30 days are used | "Only a person can help with this one now. ..." with **Report a problem** | Nothing | Gone from this episode |
 | The engine is off, or the hourly budget is used | "Fix isn't available right now." / "You've used all your fixes for this hour." | Nothing | Gone until that changes |
 | Sonarr, Seerr or the download client does not answer, or Sonarr avoids the client after errors | "The library isn't answering right now. Nothing was started." | Nothing | Stays |
 | Another request works on the episode | "Something else is working on this episode right now." | Nothing | Stays |

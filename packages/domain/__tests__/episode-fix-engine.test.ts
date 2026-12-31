@@ -921,14 +921,26 @@ describe('the general failure table', () => {
     stillThere();
   });
 
-  it('counts a copy that is far too long whatever else is wrong with it', async () => {
+  it('counts a copy that is far too long and has a Dolby Vision picture only', async () => {
     long('50:30');
     // Its picture is Dolby Vision only, and its name does not say so.
     s.releases = [{ ...named(1, '50:29'), content: content('NEW1', 2_000_001, '50:29', { range: 'DV' }) }, named(2, '21:30')];
     const { run, attempts } = await toEnd(await press());
     expect(attempts.map((a) => (a.checks as { failed: Array<{ check: string }> }).failed.map((f) => f.check))).toEqual([['length', 'picture']]);
-    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('may really be that long') as string });
+    expect(run).toMatchObject({ state: 'not_fixed', keepMark: { kept: false }, outcomeReason: expect.stringContaining('may really be that long') as string });
+    // Its picture is why Sonarr blocks it. The old file has no mark left, and the spare episodes hold nothing.
+    expect(s.blocked).toEqual([s.releases[0]!.title]);
+    expect(s.records.filter((r) => r.quality.revision.version === 99)).toEqual([]);
     stillThere();
+  });
+
+  it('goes on after a copy that is far too long and names another episode as well: that one holds two', async () => {
+    long('50:30');
+    s.releases = [{ ...named(1, '50:29'), inner: 'Some.Show.S01E03E04.1080p.WEB-DL-NEW1' }, named(2, '21:30')];
+    const { run, attempts } = await toEnd(await press());
+    expect((attempts[0]!.checks as { failed: Array<{ check: string }> }).failed.map((f) => f.check)).toEqual(['length', 'name']);
+    expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([['NEW1', 'rejected'], ['NEW2', 'used']]);
+    expect(run.state).toBe('completed');
   });
 
   it('counts it on a repeat press too, where it is also as long as the copy of the last press', async () => {

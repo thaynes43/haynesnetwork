@@ -461,7 +461,7 @@ describe("staff's ticket", () => {
 
   it('asks nobody for a better copy first when the file may be right and only long', () => {
     const end = (copies: number, hasFile: boolean) => fixEndTicket({ state: 'not_fixed', settled: false, copies, downloaded: copies > 0, hasFile, unchecked: false, oldInDoubt: false, held: false, cause: 'much_longer_than_the_others', longAfterAll: true });
-    const fine = 'The current copy is still there. It is far longer than usual for this show, and so was another copy that Fix tried. So it may be fine and only long. Someone should play it first. If it is the right episode, leave it as it is. Only if it is not, look for a better copy. The details are on the Fixes page for admins.';
+    const fine = 'The current copy is still there. It is far longer than usual for this show, and so was another copy that Fix tried. So it may be fine and only long. Someone should play it first. If it is the right episode, leave it as it is. Only if it is not, look for a better copy. While this ticket is open, Fix is not offered on this episode. The details are on the Fixes page for admins.';
     expect(end(1, true)).toBe(`Fix tried another copy of this episode, and it could not be used. ${fine}`);
     // A second press knows of the copy that the first one tried.
     expect(end(0, true)).toBe(`Fix could not repair this episode, and nothing was downloaded. ${fine}`);
@@ -975,6 +975,22 @@ describe('the end', () => {
     await t.db.update(episodeFixRuns).set({ state: 'needs_staff', ticketId: ticket!.id }).where(eq(episodeFixRuns.id, runId));
     expect(await status()).toMatchObject({ forStaff: [E], runs: [{ phase: 'needs_staff', text: "This one needs a person to finish it. We've told the staff." }] });
     expect(await press()).toMatchObject({ outcome: 'refused', why: 'for_staff' });
+    await t.db.update(tickets).set({ status: 'complete' });
+    expect((await status()).forStaff).toEqual([]);
+  });
+
+  it('a file that may be fine and only long keeps Fix away from its episode while staff have the ticket', async () => {
+    s.minutes = 22;
+    s.put([E], content('OLD', 1_300_000, '50:30'));
+    s.releases = [release(1, { content: content('NEW1', 2_000_001, '50:29') }), release(2, { content: content('NEW2', 2_000_002, '21:30') })];
+    const { run } = await toEnd(await started());
+    expect(run).toMatchObject({ state: 'not_fixed', ending: { longAfterAll: true } });
+    const [ticket] = await allTickets();
+    expect(ticket!.body).toContain('So it may be fine and only long.');
+    expect(await status()).toMatchObject({ blocked: null, forStaff: [E], runs: [{ phase: 'not_fixed', again: null }] });
+    expect(await press()).toMatchObject({ outcome: 'refused', why: 'for_staff' });
+    expect(await allRuns()).toHaveLength(1);
+    expect(await t.db.select().from(ticketReplies)).toEqual([]);
     await t.db.update(tickets).set({ status: 'complete' });
     expect((await status()).forStaff).toEqual([]);
   });

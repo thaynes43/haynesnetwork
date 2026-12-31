@@ -15,7 +15,7 @@ const WHAT_WAS_WRONG: Readonly<Record<string, string>> = {
 };
 /** Another copy was as far too long as the file, so nobody should take a shorter one before the file was looked at. */
 const MAY_BE_FINE =
-  'It is far longer than usual for this show, and so was another copy that Fix tried. So it may be fine and only long. Someone should play it first. If it is the right episode, leave it as it is. Only if it is not, look for a better copy.';
+  'It is far longer than usual for this show, and so was another copy that Fix tried. So it may be fine and only long. Someone should play it first. If it is the right episode, leave it as it is. Only if it is not, look for a better copy. While this ticket is open, Fix is not offered on this episode.';
 
 /**
  * A run that has ended and that staff should read about. `settled`: they only hear the end of one they were told about while it was open.

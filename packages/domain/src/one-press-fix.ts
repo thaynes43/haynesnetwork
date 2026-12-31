@@ -349,17 +349,18 @@ export async function readOnePressStatus(o: OnePressReader & { mediaItemId: stri
   return { on: true, blocked: why === null ? null : { why, text: BLOCKED[why] }, forStaff: [...forStaff], runs: said };
 }
 
-/** The episode's last run needs a person, or was refused for this episode alone, and staff still have its ticket; or its downloads of 30 days are used up. */
+/** The episode's last run needs a person, was refused for this episode alone, or found that the file may be right and only long, and staff still have its ticket; or its downloads of 30 days are used up. */
 async function onlyStaffCanHelp(db: DbClient, seriesId: number, episodeIds: readonly number[], now: Date): Promise<boolean> {
   const [last] = await db
-    .select({ state: episodeFixRuns.state, diagnosis: episodeFixRuns.diagnosis, ticket: tickets.status })
+    .select({ state: episodeFixRuns.state, ending: episodeFixRuns.ending, diagnosis: episodeFixRuns.diagnosis, ticket: tickets.status })
     .from(episodeFixRuns)
     .leftJoin(tickets, eq(tickets.id, episodeFixRuns.ticketId))
     .where(and(eq(episodeFixRuns.seriesId, seriesId), arrayOverlaps(episodeFixRuns.episodeIds, [...episodeIds])))
     .orderBy(desc(episodeFixRuns.createdAt), desc(episodeFixRuns.id))
     .limit(1);
   if (!last) return false;
-  if ((last.state === 'needs_staff' || (last.diagnosis as { refused?: unknown }).refused === 'episode') && isWithStaff(last.ticket)) return true;
+  const mayBeFine = last.state === 'not_fixed' && last.ending?.longAfterAll === true;
+  if ((last.state === 'needs_staff' || mayBeFine || (last.diagnosis as { refused?: unknown }).refused === 'episode') && isWithStaff(last.ticket)) return true;
   return (await recentEpisodeFixAttempts({ db, seriesId, episodeIds, now })).downloads >= FIX_DOWNLOADS_PER_EPISODE;
 }
 

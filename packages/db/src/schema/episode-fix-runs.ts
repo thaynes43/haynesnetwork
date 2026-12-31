@@ -81,6 +81,8 @@ export interface EpisodeFixEnding {
    * ended it. "Your current copy is still there" needs true.
    */
   hasFile?: boolean;
+  /** The file was far too long, and another copy was so as well: it may be right. A new press ends the same way, so staff look first. */
+  longAfterAll?: true;
   /** When staff said that they had looked (`repair-guide.ts fix-close`). Nothing asks for a person about it from then on. */
   closedAt?: string;
 }

@@ -923,8 +923,8 @@ class Pass {
     await closeEpisodeFixAttempt({ ...this.own(), outcome, reason });
     return GO;
   }
-  private async decide(state: EpisodeFixFinalState, reason: string, tellStaff = true): Promise<Step> {
-    await setEpisodeFixEnding({ ...this.own(), ending: { state, reason, tellStaff } });
+  private async decide(state: EpisodeFixFinalState, reason: string, tellStaff = true, more: { longAfterAll?: true } = {}): Promise<Step> {
+    await setEpisodeFixEnding({ ...this.own(), ending: { state, reason, tellStaff, ...more } });
     return GO;
   }
   private async nap(times = 1): Promise<void> {
@@ -1192,7 +1192,7 @@ class Pass {
     const everyCopy = allSame ? ' Every copy was the current file again, so the episode may be right already.' : '';
     // Another copy is far too long as well: the episode may really be that long, and a copy of the usual length only a part of it. Asked before
     // the limits, so that staff read it after the last copy too.
-    if (run.diagnosis.cause === 'much_longer_than_the_others' && tried.tooLong > 0) return this.decide('not_fixed', LONG_AFTER_ALL);
+    if (run.diagnosis.cause === 'much_longer_than_the_others' && tried.tooLong > 0) return this.decide('not_fixed', LONG_AFTER_ALL, true, { longAfterAll: true });
     if (spent) return this.decide('not_fixed', spent + everyCopy);
     const waits = waitsAfterRefusal(rec, this.now());
     if (waits) return wait(waits);
@@ -2890,7 +2890,7 @@ class Pass {
         ? {
             title: `Fix needs a person: ${sides?.title ?? 'a show'} ${rec.fix.targetLabel ?? ''}`.trim(),
             body: [...lost.lines, episodeFixReport(rec, state, reason, sides, own, mark)].join('\n'),
-            ticket: fixEndTicket({ state, settled: !tellStaff, copies: rec.attempts.filter(fixCopyTried).length, downloaded: rec.attempts.some((a) => a.grabbed), hasFile, unchecked: own, oldInDoubt: begun && lost.oldInDoubt, held: mark !== null && (mark.kept.old || mark.kept.fresh), cause: (run.diagnosis as { cause?: string }).cause, longAfterAll: run.ending?.reason === LONG_AFTER_ALL }),
+            ticket: fixEndTicket({ state, settled: !tellStaff, copies: rec.attempts.filter(fixCopyTried).length, downloaded: rec.attempts.some((a) => a.grabbed), hasFile, unchecked: own, oldInDoubt: begun && lost.oldInDoubt, held: mark !== null && (mark.kept.old || mark.kept.fresh), cause: (run.diagnosis as { cause?: string }).cause, longAfterAll: run.ending?.longAfterAll }),
             season: run.seasonNumber,
             episode: lead?.episodeNumber ?? Number(numbers?.[2] ?? 0),
           }
