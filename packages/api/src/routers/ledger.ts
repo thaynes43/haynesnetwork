@@ -69,6 +69,11 @@ import {
 
 const iso = (d: Date) => d.toISOString();
 const isoOrNull = (d: Date | null) => (d === null ? null : d.toISOString());
+/** An event's payload for the page that every member reads, without the id of a Fix Run: v0.136.0 saved it there. */
+function forMembers(payload: Record<string, unknown>): Record<string, unknown> {
+  const { runId: _, ...rest } = payload;
+  return rest;
+}
 
 export { LIBRARY_SORT_FIELDS };
 
@@ -594,7 +599,7 @@ export const ledgerRouter = router({
         eventType: e.eventType,
         source: e.source,
         occurredAt: iso(e.occurredAt),
-        payload: e.payload,
+        payload: forMembers(e.payload),
         requestedByDisplayName: e.requestedByDisplayName,
       })),
       fixes: fixes.map((f) => ({
@@ -665,7 +670,7 @@ export const ledgerRouter = router({
           eventType: e.eventType,
           source: e.source,
           occurredAt: iso(e.occurredAt),
-          payload: e.payload,
+          payload: forMembers(e.payload),
           requestedByDisplayName: e.requestedByDisplayName,
         })),
         nextCursor:

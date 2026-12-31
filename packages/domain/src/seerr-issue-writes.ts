@@ -194,18 +194,20 @@ export interface OnePressRow {
 const ASKS_NOTHING = 'It asks no questions: it looks for another copy, checks it, and only then replaces the one that is there.';
 /** DESIGN-055 D-16 step 3 — the steps for an episode while `one_press_fix` is on. `missing` has none: that is Force Search, as before. */
 function onePressSteps(kind: SeerrCommentKind, on: string, row: OnePressRow): [string, string] | null {
+  // A report about the whole show names no episode, and Fix is next to each.
+  const press = (what: string) => (on === '' ? `2. Next to the episode, press ${what}` : `2. Press ${what}${on}`);
   const goes = '3. You can close the page meanwhile. It shows how it went when you come back.';
   switch (kind) {
     case 'missing':
       return null;
     case 'wont_play':
-      return [`2. Press Fix${on}. ${ASKS_NOTHING}`, row.playbackHelp ? '3. If it only goes wrong on one TV or app, press More and then Playback help instead.' : goes];
+      return [`${press('Fix')}. ${ASKS_NOTHING}`, row.playbackHelp ? '3. If it only goes wrong on one TV or app, press More and then Playback help instead.' : goes];
     case 'wrong_language':
       return row.audioLanguage
-        ? [`2. Press More${on}, then Audio language, and choose the language you want.`, '3. If the file already has that language, it helps you switch to it. If not, it can look for a copy in that language.']
-        : [`2. Press Fix${on}. ${ASKS_NOTHING}`, goes];
+        ? [`${press('More')}, then Audio language, and choose the language you want.`, '3. If the file already has that language, it helps you switch to it. If not, it can look for a copy in that language.']
+        : [`${press('Fix')}. ${ASKS_NOTHING}`, goes];
     case 'subtitles':
-      return [`2. Press More${on}, then Find subtitles.`, '3. It searches for subtitles and leaves the video file alone.'];
+      return [`${press('More')}, then Find subtitles.`, '3. It searches for subtitles and leaves the video file alone.'];
     case 'other':
       return [
         "2. Next to the episode, press Force Search if it is missing, or Fix if it won't play or is the wrong episode. Fix asks no questions.",
@@ -221,7 +223,7 @@ function onePressSteps(kind: SeerrCommentKind, on: string, row: OnePressRow): [s
 export function seerrIssueCommentText(input: {
   kind: SeerrCommentKind;
   link: string;
-  issue: { mediaType: SeerrIssueMediaType | null; problemSeason: number; problemEpisode: number };
+  issue: { issueType?: number; mediaType: SeerrIssueMediaType | null; problemSeason: number; problemEpisode: number };
   onePress?: OnePressRow | null;
 }): string {
   const noun = input.issue.mediaType === 'movie' ? 'movie' : 'show';
@@ -263,7 +265,9 @@ export function seerrIssueCommentText(input: {
       break;
   }
   const byEpisode = input.issue.mediaType === 'tv' && (input.issue.problemSeason <= 0 || input.issue.problemEpisode > 0);
-  steps = (input.onePress && byEpisode && onePressSteps(input.kind, on, input.onePress)) || steps;
+  // "Won't play" on the whole show: nobody could look whether it has a file, and the report says what is wrong.
+  const kind = input.kind === 'other' && input.issue.issueType === 1 && input.issue.problemSeason <= 0 ? 'wont_play' : input.kind;
+  steps = (input.onePress && byEpisode && onePressSteps(kind, on, input.onePress)) || steps;
   return [
     'Thanks for the report. You can try fixing this yourself on haynesnetwork.com:',
     [step1, ...steps].join('\n'),

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import rootPackage from '../../../package.json';
 import { formatAudioScan, formatCarryResult, formatFixCensus, formatFixClose, formatFixPlan, formatKeepMarks, formatReleaseList, formatSeasonPlan, formatTitleCheckBackfill, openFixRunsCheck, parseRepairGuideArgs, runningRelease } from '../src/scripts/repair-guide';
 import type { EpisodeFixPlan, FixCensus, SeasonRemapView, WatchCarryResult } from '@hnet/domain';
-import { EPISODE_FIX_LAST_IMAGE_BEFORE } from '@hnet/domain';
+import { EPISODE_FIX_LAST_IMAGE_BEFORE, ONE_PRESS_LAST_IMAGE_BEFORE } from '@hnet/domain';
 
 describe('repair-guide.ts arguments', () => {
   it('staff failed-grab retry derives scope only from the original Fix and requires physical discard proof', () => {
@@ -161,6 +161,20 @@ describe('repair-guide.ts arguments', () => {
     expect([stayOff('v0.134.9'), stayOff('v0.133.1')].flat()).toEqual(Array(8).fill(true));
     expect([stayOff('v0.135.0'), stayOff(next)].flat()).toEqual(Array(8).fill(false));
     expect(openFixRunsCheck([], { on: false }).lines).toEqual(['No Fix run is open.']);
+  });
+
+  it('goes back to an image from before the button only once the button is off and no viewer waits for a run', () => {
+    const open = { id: 'run-1', state: 'downloading' as const, createdAt: new Date('2026-12-29T12:00:00Z'), finishedAt: null, keepMark: null, oldPath: '/tv/a.mkv' };
+    const { release: last } = ONE_PRESS_LAST_IMAGE_BEFORE;
+    const at = (to: string, on: boolean, viewers: string[], runs = [open], engine = true) => openFixRunsCheck(runs, { on: engine }, [], to, 'v0.139.0', { on, runs: viewers });
+    expect([at(last, true, []).code, at(last, true, ['run-1']).code, at(last, false, ['run-1']).code, at(last, false, []).code]).toEqual([3, 3, 2, 0]);
+    expect(at(last, true, ['run-1']).lines.join('\n')).toMatch(/technical text[^]*\/admin\/fixes[^]*1 open run is a viewer's\. Let each end[^]*run-1/);
+    // A later one knows the button.
+    expect(at('v0.137.0', true, ['run-1']).code).toBe(0);
+    // An older one than that needs the engine off anyway, and is told of the button too.
+    const older = (runs: (typeof open)[], engine: boolean) => at(EPISODE_FIX_LAST_IMAGE_BEFORE.release, true, [], runs, engine);
+    expect([older([open], true).code, older([], true).code, older([], false).code]).toEqual([2, 3, 0]);
+    expect([older([open], true), older([], true), older([], false)].map((x) => x.lines.some((l) => l.startsWith('Turn one-press Fix off first')))).toEqual([true, true, false]);
   });
 
   it('says what fix-close ends, where the old file was and that it has not looked, before it writes (D-16 decision 15)', () => {
@@ -643,6 +657,7 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
     releases: null,
     place: { kind: 'spare', episodes: [SPARE], alternatives: 1, usable: [SPARE] },
     sparesLeftOut: { would_complete_season: 2 },
+    seerrRequests: null,
     settings,
     downloadClient: { id: 1, name: 'SABnzbd', at: 'sabnzbd.downloads:8080' },
     couldNotTell: ['Which release it would take: no search was run.'],

@@ -95,6 +95,16 @@ describe('the live block', () => {
       }),
     );
 
+  it('moves while something works on it, and holds still while nothing does', async () => {
+    const moving = () => [host.querySelector('.phase-chip--pulse'), host.querySelector('.phase-chip__track'), host.querySelector('.progress-meter__track--indeterminate')].map((e) => e !== null);
+    await block({ phase: 'queued', label: 'On hold', message: 'This is on hold right now.' });
+    expect(moving()).toEqual([true, true, true]);
+    await block({ phase: 'queued', label: 'On hold', message: 'This is on hold right now.', still: true });
+    expect(moving()).toEqual([false, false, false]);
+    // How far it is, is not known, and an empty bar does not say 0.
+    expect(host.querySelector('[role=progressbar]')!.hasAttribute('aria-valuenow')).toBe(false);
+  });
+
   it('puts "Ask staff" where the button would be, and does not say to try again', async () => {
     await block(HELD);
     expect(buttons()).toEqual([]);

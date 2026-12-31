@@ -10,6 +10,7 @@ const run = (o: Partial<OnePressRun>): OnePressRun => ({
   fixRequestId: 'f1',
   episodeIds: [3],
   alsoHeld: [],
+  still: false,
   label: 'S01E03',
   phase: 'looking',
   look: 'searching',

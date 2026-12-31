@@ -113,6 +113,27 @@ function OnePressNeeds() {
   );
 }
 
+/** Shows whose viewers were told "Try again later" for more than a day, while the ticket about it is open. Last on the card, so that nothing moves when it comes. */
+function OnePressWaiting() {
+  const waiting = trpc.fix.onePressNeeds.useQuery(undefined, { trpc: { context: { skipBatch: true } } }).data?.waiting ?? [];
+  if (waiting.length === 0) return null;
+  return (
+    <div className="repair-guide-settings__needs">
+      <p>Shows where Fix has had to wait for more than a day. Each has a ticket on the Helpdesk:</p>
+      <ul data-testid="one-press-waiting">
+        {waiting.map((w) => (
+          <li key={w.ticketId}>
+            <span className="badge badge--warn">Look</span>
+            <span>
+              <strong>{w.title}.</strong> {w.why} Since {formatWhen(w.since)}.
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function RepairGuideSettings() {
   const utils = trpc.useUtils();
   const settings = trpc.fix.guideSettings.useQuery();
@@ -233,6 +254,7 @@ export function RepairGuideSettings() {
           </span>
         </div>
       </form>
+      <OnePressWaiting />
     </section>
   );
 }

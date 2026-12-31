@@ -25,8 +25,9 @@ import {
   NotFoundError,
 } from './errors';
 import { inTransaction, resolveDb } from './db-client';
+import { getAppSetting } from './app-settings';
 import { hasOpenFixRunOn } from './episode-fix-holds';
-import { seerrIssueLinkFor } from './seerr-issue-link';
+import { seerrIssueLinkFor, type SeerrIssueAbout } from './seerr-issue-link';
 import { effectiveMediaActionBudget, mediaActionBudgetReachedMessage } from './media-action-budgets';
 import { resolveFixTarget, type FixScope, type SearchScope } from './action-scope';
 import type { ArrClientBundle } from './arr-clients';
@@ -580,6 +581,18 @@ export async function assertNothingOpen(
 }
 
 /**
+ * What a Seerr report has to be about for this Fix to answer it (DESIGN-055 D-16). One-press Fix (`auto`) may answer any report about its
+ * episode, or about the whole show: whether the person came from it only the page knows. The two named actions answer their own kind. A Fix
+ * that asks its own questions links what it always did.
+ */
+async function issueAbout(tx: Transaction, input: CreateFixRequestInput): Promise<SeerrIssueAbout | undefined> {
+  const types = ({ auto: null, wrong_language: [2], missing_subtitles: [3] } as Partial<Record<FixRequestReason, number[] | null>>)[input.reason];
+  if (!input.seerrIssueId || input.scope !== 'episode' || input.targetArrChildId == null || types === undefined) return undefined;
+  if (types !== null && (await getAppSetting(tx, 'one_press_fix')) !== true) return undefined;
+  return { episodeIds: input.fileEpisodeIds ?? [input.targetArrChildId], code: input.targetLabel ?? null, ...(types ? { types } : {}) };
+}
+
+/**
  * DESIGN-005 D-09/D-12 — the single writer opening a fix: the fix_requests row
  * (status 'pending', actionsTaken[0] = requester snapshot) and its 'fix_requested'
  * ledger event commit in ONE transaction, BEFORE any *arr call — a crash mid-fix
@@ -679,7 +692,7 @@ export async function createFixRequest(
     const [fix] = await tx
       .insert(fixRequests)
       .values({
-        seerrIssueId: await seerrIssueLinkFor(tx, { seerrIssueId: input.seerrIssueId, mediaItemId: input.mediaItemId }),
+        seerrIssueId: await seerrIssueLinkFor(tx, { seerrIssueId: input.seerrIssueId, mediaItemId: input.mediaItemId, about: await issueAbout(tx, input) }),
         requesterId: input.requesterId,
         mediaItemId: input.mediaItemId,
         targetScope: scope,

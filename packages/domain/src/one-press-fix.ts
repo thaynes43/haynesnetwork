@@ -14,15 +14,15 @@ import type { ActionPhase, ActionProgress } from './action-progress';
 import type { ArrClientBundle } from './arr-clients';
 import { inTransaction, resolveDb } from './db-client';
 import { fixClientRefusalPasses, type FixClientAddress } from './episode-fix-client';
-import { consoleDomainLogger } from './domain-logger';
 import { EpisodeFixRefusedError, episodeFixEngineOn, episodeFixWaitsForSwitch, FIX_DOWNLOADS_PER_EPISODE, startEpisodeFix } from './episode-fix-engine';
 import { planEpisodeFix, type EpisodeFixPlan, type SeerrRequestReader } from './episode-fix-plan-read';
 import { EPISODE_FIX_BOUND_WINDOW_MS, episodeFixWorkerSeenAt, readEpisodeFixRun, recentEpisodeFixAttempts, recordRefusedEpisodeFixRun, requestEpisodeFixStop, type EpisodeFixRunRecord } from './episode-fix-run';
-import { FIX_NOTICE_TITLE, fixNoticeTicket, fixRefusedTicket, type FixHurdle } from './episode-fix-ticket';
+import { fixRefusedTicket, type FixHurdle, type FixLaterCause } from './episode-fix-ticket';
 import { FixAlreadyOpenError, FixRateLimitError, InvalidFixTransitionError, NotFoundError } from './errors';
 import { lockForNewRequest, mediaActionBudgetSpent } from './fix-requests';
 import { listMediaChildren } from './media-children';
 import { effectiveMediaActionBudget } from './media-action-budgets';
+import { noteTryLater, openSettingNotice, tellOfASetting } from './one-press-obstacle';
 import { queueRecordState } from './queue-state';
 import { addTicketReply, createTicket } from './tickets';
 
@@ -119,6 +119,8 @@ export interface OnePressRun {
   /** Of the download, by what is still to come. Null: not downloading, or not known just now. */
   percent: number | null;
   open: boolean;
+  /** Nothing works on it right now, so nothing on the page moves for it. */
+  still: boolean;
   /** This person may stop it, and it can still be stopped. */
   canStop: boolean;
   startedAt: Date;
@@ -221,6 +223,7 @@ async function describeRun(o: OnePressReader, rec: EpisodeFixRunRecord, engineOn
     again: at.phase === 'completed' ? PRESS_AGAIN : null,
     percent: at.percent,
     open,
+    still: at.phase === 'no_worker' || at.phase === 'paused',
     canStop: open && run.ending === null && run.stopRequestedAt === null && !exchangeSent(current) && isPerson(o, fix.requesterId),
     startedAt: run.createdAt,
     endedAt: run.finishedAt,
@@ -242,7 +245,7 @@ export async function onePressFixProgress(o: OnePressReader & { fixRequestId: st
     run.again !== null && (await onePressFixOn(o.db)) && (await whyNotOffered(o, row.mediaItemId, engineOn)) === null && !(await onlyStaffCanHelp(resolveDb(o.db), row.seriesId, row.episodeIds, o.now ?? new Date()))
       ? ` ${run.again}`
       : '';
-  return { phase: run.look, label: run.chip, message: `${run.text}${again}`, retryAllowed: false, ...(run.percent !== null ? { progressPct: run.percent } : {}) };
+  return { phase: run.look, label: run.chip, message: `${run.text}${again}`, retryAllowed: false, ...(run.still ? { still: true as const } : {}), ...(run.percent !== null ? { progressPct: run.percent } : {}) };
 }
 
 /**
@@ -300,7 +303,7 @@ async function whyNotOffered(o: OnePressReader, mediaItemId: string, engineOn: b
   const db = resolveDb(o.db);
   if (!engineOn) return 'off';
   // Looked at only while staff have the notice, and then for as long as the setting is wrong: nobody has to close anything first.
-  if ((await openNotice(db)) !== null && (await fixSettings(o.arr).then((s) => s.some((x) => x.everywhere), () => true))) return 'off';
+  if ((await openSettingNotice(db)) !== null && (await fixSettings(o.arr).then((s) => s.some((x) => x.everywhere), () => true))) return 'off';
   if ((await showIsRefused(db, mediaItemId)) !== null) return 'cannot';
   return !o.userIsAdmin && (await mediaActionBudgetSpent({ db, requesterId: o.userId })) ? 'budget' : null;
 }
@@ -396,7 +399,7 @@ export interface PressOnePressFixInput {
 }
 
 /** What stands in the way, and what a press does about it. Only `staff` is saved: a ticket, and Fix is not offered there meanwhile. */
-type InTheWay = { then: 'not_answering' | 'later' } | { then: 'setting'; why: string } | { then: 'staff'; about: 'show' | 'episode'; why: string; hurdle: FixHurdle };
+type InTheWay = { then: 'not_answering' } | { then: 'not_answering' | 'later'; cause: FixLaterCause; why: string } | { then: 'setting'; why: string } | { then: 'staff'; about: 'show' | 'episode'; why: string; hurdle: FixHurdle };
 
 /** A setting of Sonarr's that Fix cannot work with. `everywhere`: for no show at all, and not only for some. */
 export interface FixSettingInTheWay {
@@ -427,32 +430,17 @@ function inTheWayOf(plan: EpisodeFixPlan, o: { seerrFailed: boolean; otherOpen: 
   const { because, why } = plan.place;
   // `show` too: the other one may have taken the spare episode between two of these reads. The worker decides when its turn comes.
   if (o.otherOpen && (because === 'soon' || because === 'show')) return null;
-  if (because === 'soon' || because === 'later') return { then: 'later' };
+  const left = plan.sparesLeftOut;
+  const leftOut = Object.entries(left).map(([reason, n]) => `${n} ${reason.replaceAll('_', ' ')}`).join(', ');
+  if (because === 'soon') return { then: 'later', cause: 'busy', why: `Every spare episode is taken or left out for now: ${leftOut}.` };
   if (because === 'setting') return { then: 'setting', why: SETTINGS.unmonitors.why };
-  if (o.seerrFailed && plan.sparesLeftOut.would_complete_season) return { then: 'not_answering' };
+  // Not read is asked again in a moment. Read and unclear stays so until the request is done, and is never the show's own fault.
+  const asked = { cause: 'asked_for' as const, why: `What people wait for in Seerr: ${plan.seerrRequests ?? 'not known'}. Left out: ${leftOut}.` };
+  if (o.seerrFailed && left.would_complete_season) return { then: 'not_answering', ...asked };
+  if (because === 'later') return left.would_complete_season || left.season_awaited_in_seerr ? { then: 'later', ...asked } : { then: 'later', cause: 'airs', why: `Every spare episode airs about now or is left out: ${leftOut}.` };
   return because === 'file'
     ? { then: 'staff', about: 'episode', why: `There is no place where a new copy of this file could be checked first: ${why}.`, hurdle: 'no_place_here' }
     : { then: 'staff', about: 'show', why: `This show has no spare episode where a new copy could be checked first. ${why}`, hurdle: 'no_place' };
-}
-
-/** The ticket about a setting that staff still have. It is found by its title: it is about no show and no run. */
-async function openNotice(db: DbClient): Promise<string | null> {
-  const [row] = await db
-    .select({ id: tickets.id })
-    .from(tickets)
-    .where(and(eq(tickets.title, FIX_NOTICE_TITLE), isNull(tickets.mediaItemId), inArray(tickets.status, ['open', 'in_progress'])))
-    .limit(1);
-  return row?.id ?? null;
-}
-/** One notice for everybody, however many people press on however many shows. */
-async function tellOfASetting(input: PressOnePressFixInput, why: string): Promise<void> {
-  const told = await inTransaction(input.db, async (tx) => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('one_press_fix'), hashtext('notice'))`);
-    if ((await openNotice(tx)) !== null) return false;
-    await createTicket({ db: tx, authorId: input.requesterId, title: FIX_NOTICE_TITLE, body: fixNoticeTicket(), category: 'other', now: input.now });
-    return true;
-  });
-  if (told) consoleDomainLogger.warn('[one-press-fix] a setting keeps Fix from working', { why });
 }
 
 /** Sonarr or its connection failed, and not something this app decided. */
@@ -511,10 +499,13 @@ export async function pressOnePressFix(input: PressOnePressFixInput): Promise<On
       }
     }
     if (stop.then === 'setting') {
-      await tellOfASetting(input, stop.why);
+      await tellOfASetting({ ...input, why: stop.why });
       return refuse('off');
     }
-    if (stop.then !== 'staff') return refuse(stop.then);
+    if (stop.then !== 'staff') {
+      if ('cause' in stop) await noteTryLater({ ...input, cause: stop.cause, why: stop.why });
+      return refuse(stop.then);
+    }
     const { why, about, hurdle } = stop;
     return await inTransaction(db, async (tx) => {
       await lockForNewRequest(tx, input);

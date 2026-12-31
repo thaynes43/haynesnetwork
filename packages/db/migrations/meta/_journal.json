@@ -806,6 +806,13 @@
       "when": 1798700000000,
       "tag": "0121_one_press_fix",
       "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1798800000000,
+      "tag": "0122_one_press_fix_obstacles",
+      "breakpoints": true
     }
   ]
 }

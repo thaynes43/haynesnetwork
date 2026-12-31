@@ -71,3 +71,18 @@ export const fixNoticeTicket = (): string =>
     'Someone pressed Fix on an episode, and a setting outside this app keeps Fix from working safely. Nothing was downloaded or changed. Until the setting is changed, people read that Fix is not available right now.',
     'The Fixes page for admins names the setting. Fix works again by itself once it is changed, and then this ticket can be closed.',
   ].join('\n\n');
+
+/** What "Try again later" can stand for, each for the Helpdesk. */
+export const FIX_LATER_CAUSES = {
+  busy: 'Fix checks a new copy in a free place of this show first, and a download or another request has been using it.',
+  airs: 'Fix checks a new copy in a free place of this show first, and the only one belongs to an episode that airs about now.',
+  asked_for: 'Somebody may still be waiting for more of this show, and Fix could make it look as if that had arrived. So it has to wait until the request is done.',
+} as const;
+export type FixLaterCause = keyof typeof FIX_LATER_CAUSES;
+export const FIX_LATER_TITLE = 'Fix has had to wait for more than a day';
+/** The show has been answered with "Try again later" for a whole day. Fix is offered there as before. */
+export const fixLaterTicket = (cause: FixLaterCause): string =>
+  [
+    text('People press Fix on this show and are asked to try again later, and that has been so for more than a day.', FIX_LATER_CAUSES[cause], 'Nothing was downloaded or changed.'),
+    text('Someone should look at what is in the way.', DETAILS, 'Fix works again by itself once it is gone, and then this ticket can be closed.'),
+  ].join('\n\n');

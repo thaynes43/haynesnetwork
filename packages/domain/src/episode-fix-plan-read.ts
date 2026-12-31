@@ -108,7 +108,7 @@ export type FixPlace =
 
 /**
  * What an absent place is about. `soon`: another Fix, a download or a request has the spare episode, and lets go of it. `later`: it airs about now,
- * or someone waits for its season. `setting`: Sonarr would stop monitoring it, which its own setting decides. `file`: there is one, and
+ * someone waits for its season, or it cannot be told whether someone does. `setting`: Sonarr would stop monitoring it, which its own setting decides. `file`: there is one, and
  * not for this file. `show`: there is none at all.
  */
 export type NoPlace = 'soon' | 'later' | 'setting' | 'file' | 'show';
@@ -118,6 +118,8 @@ const LETS_GO: Partial<Record<SpareExclusion | 'monitored', NoPlace>> = {
   open_request: 'soon',
   aired_or_airing_soon: 'later',
   season_awaited_in_seerr: 'later',
+  // Only left out while Seerr's requests are unclear or were not read, and a request ends.
+  would_complete_season: 'later',
   monitored: 'setting',
 };
 
@@ -133,6 +135,8 @@ export interface EpisodeFixPlan {
   place: FixPlace;
   /** File-less episodes of the show that were left out, by reason. */
   sparesLeftOut: Partial<Record<SpareExclusion | 'monitored', number>>;
+  /** What Seerr's open requests mean for the spare episodes, for staff, with the numbers of the requests. Null: they are in no way. */
+  seerrRequests: string | null;
   /** `searchesAfterFailure`: Sonarr's Redownload Failed. With it on, a blocked copy makes Sonarr search for the spare episode. */
   settings: SonarrMediaManagement & { searchesAfterFailure: boolean };
   /** The client Sonarr would send the download to, or why a Fix may not download for this show (decision 11). */
@@ -177,12 +181,15 @@ const SEERR_PAGES_MAX = 50;
 /** What Seerr's unfinished series requests say, by show. */
 interface SeerrWaiting {
   seasons: Map<number, Set<number>>;
-  /** Shows with a request that does not say which seasons, by TVDB id, and by TMDB id when it has no TVDB id. */
-  unsureTvdb: Set<number>;
-  unsureTmdb: Set<number>;
-  /** A request that names no show at all: it could be any. */
-  unsureAny: boolean;
+  /** Every such request of a show, by TVDB id. */
+  requests: Map<number, number[]>;
+  /** The requests that do not say which seasons, by TVDB id, and those without a TVDB id, by TMDB id. */
+  unsureTvdb: Map<number, number[]>;
+  unsureTmdb: Map<number, number[]>;
+  /** The requests that name no show at all: they could be for any. */
+  unsureAny: number[];
 }
+const addTo = (all: Map<number, number[]>, key: number, id: number) => void all.set(key, [...(all.get(key) ?? []), id]);
 
 /**
  * The seasons an unfinished Seerr request includes, by the show's TVDB id. Seerr marks a season available the moment its
@@ -191,7 +198,7 @@ interface SeerrWaiting {
  */
 export async function awaitedSeerrSeasons(seerr: SeerrRequestReader | null | undefined): Promise<SeerrWaiting | null> {
   if (!seerr) return null;
-  const out: SeerrWaiting = { seasons: new Map(), unsureTvdb: new Set(), unsureTmdb: new Set(), unsureAny: false };
+  const out: SeerrWaiting = { seasons: new Map(), requests: new Map(), unsureTvdb: new Map(), unsureTmdb: new Map(), unsureAny: [] };
   let skip = 0;
   try {
     for (let page = 0; page < SEERR_PAGES_MAX; page += 1) {
@@ -200,11 +207,12 @@ export async function awaitedSeerrSeasons(seerr: SeerrRequestReader | null | und
         if (r.type !== 'tv' || SEERR_FINISHED.has(r.status)) continue;
         const { tvdbId, tmdbId } = r.media;
         if (tvdbId == null) {
-          if (tmdbId == null) out.unsureAny = true;
-          else out.unsureTmdb.add(tmdbId);
+          if (tmdbId == null) out.unsureAny.push(r.id);
+          else addTo(out.unsureTmdb, tmdbId, r.id);
           continue;
         }
-        if (!r.seasons || r.seasons.length === 0) out.unsureTvdb.add(tvdbId);
+        addTo(out.requests, tvdbId, r.id);
+        if (!r.seasons || r.seasons.length === 0) addTo(out.unsureTvdb, tvdbId, r.id);
         const seasons = out.seasons.get(tvdbId) ?? new Set<number>();
         for (const s of r.seasons ?? []) seasons.add(s.seasonNumber);
         out.seasons.set(tvdbId, seasons);
@@ -223,20 +231,23 @@ export function seerrRulesFor(
   waiting: SeerrWaiting | null,
   show: { tvdbId: number; tmdbId?: number; seriesType: string },
   seasonNumbers: ReadonlySet<number>,
-): Pick<SpareRules, 'awaitedSeasons' | 'seerrUnsure'> & { why: string | null } {
-  if (!waiting) return { why: 'it was not read' };
+): Pick<SpareRules, 'awaitedSeasons' | 'seerrUnsure'> & { why: string | null; requests: string | null } {
+  if (!waiting) return { why: 'it was not read', requests: null };
   const awaitedSeasons = waiting.seasons.get(show.tvdbId) ?? new Set<number>();
   const unknown = [...awaitedSeasons].filter((n) => !seasonNumbers.has(n));
+  const nameless = [...waiting.unsureAny, ...(show.tmdbId === undefined ? [...waiting.unsureTmdb.values()].flat() : (waiting.unsureTmdb.get(show.tmdbId) ?? []))];
   const why = waiting.unsureTvdb.has(show.tvdbId)
     ? 'a request for this show does not say which seasons'
-    : waiting.unsureAny || (show.tmdbId === undefined ? waiting.unsureTmdb.size > 0 : waiting.unsureTmdb.has(show.tmdbId))
+    : nameless.length > 0
       ? 'a request there may be for this show and has no TVDB number to tell'
       : unknown.length > 0
         ? `someone asked for season ${unknown.join(', ')}, which Sonarr does not have, so the two count seasons differently`
         : awaitedSeasons.size > 0 && show.seriesType === 'anime'
           ? 'this is an anime show with an open request, and Seerr and Sonarr often number those seasons differently'
           : null;
-  return { awaitedSeasons, ...(why ? { seerrUnsure: true } : {}), why };
+  const ids = [...new Set([...(waiting.requests.get(show.tvdbId) ?? []), ...nameless])].sort((a, b) => a - b);
+  const requests = ids.length === 0 ? null : `Seerr request ${ids.join(', ')}`;
+  return { awaitedSeasons, ...(why ? { seerrUnsure: true } : {}), why, requests };
 }
 
 const needsNewFile = (d: FixDiagnosis) => d.remedy === 'replace' || d.remedy === 'get_a_copy';
@@ -386,6 +397,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
   let releases: EpisodeFixPlan['releases'] = null;
   let place: FixPlace = { kind: 'not_needed' };
   const sparesLeftOut: EpisodeFixPlan['sparesLeftOut'] = {};
+  let seerrRequests: string | null = null;
   if (needsNewFile(diagnosis)) {
     if ('why' in downloadClient) {
       couldNotTell.push('Which release it would take: no search was run, because nothing may be downloaded for this show.');
@@ -433,7 +445,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
           : episodes.filter((e) => r.seasonNumber == null || e.seasonNumber === r.seasonNumber).map((e) => e.id),
       ),
     );
-    const { why: seerrGap, ...seerrRules } = seerrRulesFor(await awaitedSeerrSeasons(input.seerr), series, new Set(episodes.map((e) => e.seasonNumber)));
+    const { why: seerrGap, requests, ...seerrRules } = seerrRulesFor(await awaitedSeerrSeasons(input.seerr), series, new Set(episodes.map((e) => e.seasonNumber)));
     const { usable, excluded } = spareEpisodes(episodes, {
       now,
       slotIds,
@@ -444,7 +456,8 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
       unmonitoredOnly: settings.unmonitorsDeleted === true,
       ...seerrRules,
     });
-    if (seerrGap) couldNotTell.push(`Which seasons someone is still waiting for in Seerr: ${seerrGap}. So an episode that would complete its season is left out.`);
+    if (seerrGap) couldNotTell.push(`Which seasons someone is still waiting for in Seerr: ${seerrGap}${requests ? ` (${requests})` : ''}. So an episode that would complete its season is left out.`);
+    if (seerrGap || requests) seerrRequests = [seerrGap ?? `someone still waits for season ${[...(seerrRules.awaitedSeasons ?? [])].join(', ')}`, ...(requests ? [`(${requests})`] : [])].join(' ');
     for (const x of excluded) sparesLeftOut[x.why] = (sparesLeftOut[x.why] ?? 0) + 1;
     const places = usable.map((e) => placeOf(e, now));
     const chosen = chooseStagingEpisodes(usable.map((e) => ({ episodeId: e.id, seasonNumber: e.seasonNumber, episodeNumber: e.episodeNumber })), slot.length);
@@ -477,6 +490,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
     releases,
     place,
     sparesLeftOut,
+    seerrRequests,
     settings,
     downloadClient,
     couldNotTell,
@@ -661,7 +675,7 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
     if (plain.length > 0) out.spares.seriesWithPlain += 1;
     if (plain.some((e) => !e.monitored)) out.spares.seriesWithPlainUnmonitored += 1;
     const rules = { now, queuedEpisodeIds, unmonitoredOnly: settings.unmonitorsDeleted === true };
-    const { why: _, ...seerrRules } = seerrRulesFor(awaited, s, new Set(episodes.map((e) => e.seasonNumber)));
+    const { why: _, requests: __, ...seerrRules } = seerrRulesFor(awaited, s, new Set(episodes.map((e) => e.seasonNumber)));
     const usable = spareEpisodes(episodes, { ...rules, ...seerrRules }).usable;
     const places = usable.map((e) => ({ episodeId: e.id, seasonNumber: e.seasonNumber, episodeNumber: e.episodeNumber }));
     for (const f of files) {

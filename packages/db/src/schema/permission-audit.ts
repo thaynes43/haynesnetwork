@@ -32,6 +32,10 @@ export const permissionAudit = pgTable(
       sql`${table.action} = ANY (ARRAY[${sql.raw(ACTIONS_SQL_LIST)}])`,
     ),
     index('permission_audit_created_idx').on(table.createdAt.desc()),
+    // Read with every look at a title's Fix, which is every few seconds while one is at work.
+    index('permission_audit_one_press_idx')
+      .on(table.createdAt.desc())
+      .where(sql`${table.action} = 'one_press_fix_obstacle'`),
     index('permission_audit_subject_created_idx').on(table.subjectUserId, table.createdAt.desc()),
   ],
 );

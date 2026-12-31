@@ -26,6 +26,7 @@ import {
   episodeFixEngineOn,
   episodeFixWorkerSeenAt,
   fixSettings,
+  listTryLater,
   fixClientAddressesFromEnv,
   grabFromReleaseList,
   openReleaseList,
@@ -184,6 +185,8 @@ export const fixRouter = router({
       keys: { sabnzbd: Boolean(process.env.SABNZBD_API_KEY?.trim()), sabnzbdFast: Boolean(process.env.SABNZBD_FAST_API_KEY?.trim()) },
       /** Null: Sonarr did not answer. */
       settings: await fixSettings(resolveArrBundle(ctx)).catch(() => null),
+      /** Shows whose viewers have been told to try again later for more than a day. */
+      waiting: await listTryLater(ctx.db),
     };
   }),
 

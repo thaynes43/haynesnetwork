@@ -3,7 +3,7 @@
 // ticket, and the Feed.
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { appSettings, episodeFixAttempts, episodeFixRuns, fixRequests, ledgerEvents, notificationOutbox, notifications, permissionAudit, ticketReplies, tickets } from '@hnet/db';
+import { appSettings, episodeFixAttempts, episodeFixRuns, fixRequests, ledgerEvents, notificationOutbox, notifications, permissionAudit, seerrIssues, ticketReplies, tickets } from '@hnet/db';
 import {
   advanceEpisodeFixRuns,
   buildArrClientBundle,
@@ -12,6 +12,7 @@ import {
   fixSettings,
   ingestWebhookNotification,
   listEpisodeFixRunsLeftForAPerson,
+  listTryLater,
   ONE_PRESS_PHASES,
   onePressFixLabels,
   onePressFixOn,
@@ -32,6 +33,7 @@ import {
   type PressOnePressFixInput,
   type SeerrRequestReader,
 } from '../src/index';
+import { FIX_LATER_CAUSES } from '../src/episode-fix-ticket';
 import { bootMigratedDb, createUser, type TestDb } from './helpers';
 import { FIX_NOTICE_TITLE } from '../src/episode-fix-ticket';
 import { StubSonarr, type Content, type Release } from './stub-sonarr';
@@ -92,7 +94,8 @@ afterAll(async () => {
   await t?.stop();
 });
 beforeEach(async () => {
-  for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets, notifications, appSettings]) await t.db.delete(table);
+  for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets, notifications, appSettings, seerrIssues]) await t.db.delete(table);
+  await t.db.delete(permissionAudit).where(eq(permissionAudit.action, 'one_press_fix_obstacle'));
   await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
   await setOnePressFix({ db: t.db, on: true, actorId: null });
   clock = Date.parse('2026-12-30T12:00:00Z');
@@ -439,6 +442,148 @@ describe('a spare episode that is there, and not just now', () => {
   });
 });
 
+/** An open request in Seerr. Without `seasons` it does not say for which. */
+const asks = (o: { id?: number; tvdbId?: number | null; seasons?: number[] }): SeerrRequestReader => ({
+  getRequests: async () =>
+    ({ pageInfo: { pages: 1, pageSize: 100, results: 1, page: 1 }, results: [{ id: o.id ?? 41, type: 'tv', status: 2, media: { tvdbId: o.tvdbId === undefined ? 1 : o.tvdbId, tmdbId: null, mediaType: 'tv', status: 3 }, seasons: (o.seasons ?? []).map((seasonNumber) => ({ seasonNumber })) }] }) as never,
+});
+const HOUR = 60 * MIN;
+const obstacles = async () => (await t.db.select().from(permissionAudit).where(eq(permissionAudit.action, 'one_press_fix_obstacle')).orderBy(permissionAudit.createdAt)).map((r) => r.detail as { cause: string; first: string; why: string; ticketId: string | null });
+
+describe('"Try again later"', () => {
+  beforeEach(() => show([5]));
+
+  it('is what Seerr being unclear gives, never a Refused Show, and staff find the request in what is saved', async () => {
+    s.seriesType = 'anime';
+    for (const [reader, why] of [
+      [asks({ seasons: [] }), /does not say which seasons \(Seerr request 41\)/],
+      [asks({ tvdbId: null }), /may be for this show .*\(Seerr request 41\)/],
+      [asks({ seasons: [2] }), /season 2, which Sonarr does not have/],
+      [asks({ seasons: [1] }), /anime show with an open request.*\(Seerr request 41\)/],
+      [null, /it was not read/],
+    ] as const) {
+      await t.db.delete(permissionAudit).where(eq(permissionAudit.action, 'one_press_fix_obstacle'));
+      expect(await press({ seerr: reader })).toMatchObject({ outcome: 'refused', why: 'later', runId: null });
+      expect(await obstacles()).toMatchObject([{ cause: 'asked_for', why: expect.stringMatching(why) as string, ticketId: null }]);
+    }
+    // Seerr itself does not answer: that can be over in a moment.
+    expect(await press({ seerr: { getRequests: async () => Promise.reject(new Error('down')) } })).toMatchObject({ why: 'not_answering' });
+    expect(await allRuns()).toEqual([]);
+    expect(await allTickets()).toEqual([]);
+    expect(s.sent).toEqual([]);
+  });
+
+  it('becomes one plain ticket after 24 hours of the same, on the show, however many press', async () => {
+    const seerr = asks({ seasons: [1] });
+    await press({ seerr });
+    clock += 23 * HOUR;
+    await press({ seerr });
+    expect(await allTickets()).toEqual([]);
+    clock += 1 * HOUR;
+    const three = await Promise.all([press({ seerr }), press({ seerr, requesterId: other }), press({ seerr, episodeId: 101 })]);
+    expect(three.every((r) => r.outcome === 'refused' && r.why === 'later')).toBe(true);
+    const [ticket, ...more] = await allTickets();
+    expect(more).toEqual([]);
+    expect(ticket).toMatchObject({ mediaItemId, targetKind: null, status: 'open', title: 'Fix has had to wait for more than a day: Some Show' });
+    expect(ticket!.body).toContain(FIX_LATER_CAUSES.asked_for);
+    expect((await ticketWords()).join(' ')).not.toMatch(NOT_IN_A_TICKET);
+    // Fix is still offered, and a person's own ticket on an episode is another one.
+    expect(await status()).toMatchObject({ blocked: null, forStaff: [] });
+    // An admin reads what is in the way.
+    expect(await listTryLater(t.db)).toEqual([{ mediaItemId, title: 'Some Show', why: expect.stringContaining('Seerr request 41') as string, since: '2026-12-30T12:00:00.000Z', ticketId: ticket!.id }]);
+
+    // Once per show and cause: not again after another day, nor once staff have closed it.
+    clock += 25 * HOUR;
+    await press({ seerr });
+    await transitionTicket({ db: t.db, ticketId: ticket!.id, actorId: other, toStatus: 'complete', now: new Date(clock) });
+    expect(await listTryLater(t.db)).toEqual([]);
+    clock += 25 * HOUR;
+    await press({ seerr });
+    expect(await allTickets()).toHaveLength(1);
+  });
+
+  it('counts each cause by itself', async () => {
+    await press({ seerr: asks({ seasons: [1] }) });
+    clock += 25 * HOUR;
+    s.grab('Some.Show.S01E05.1080p.WEB-DL-X', content('X', 5_000_000, '25:00'), [P], 'x1');
+    expect(await press()).toMatchObject({ why: 'later' });
+    expect(await allTickets()).toEqual([]);
+    clock += 24 * HOUR;
+    await press();
+    expect((await allTickets()).map((x) => x.body)).toEqual([expect.stringContaining(FIX_LATER_CAUSES.busy)]);
+    show([5]);
+    (s.ep(P) as { airDateUtc?: string }).airDateUtc = new Date(clock).toISOString();
+    await press();
+    expect((await obstacles()).map((o) => o.cause)).toEqual(['asked_for', 'busy', 'busy', 'airs']);
+  });
+
+  it('starts to count anew once a press got past it, and when nobody met it for a week', async () => {
+    const seerr = asks({ seasons: [1] });
+    await press({ seerr });
+    clock += 2 * HOUR;
+    const runId = await started();
+    await stopOnePressFix({ db: t.db, runId, userId: viewer, now: new Date(clock) });
+    clock += 25 * HOUR;
+    await press({ seerr });
+    expect(await allTickets()).toEqual([]);
+    clock += 8 * 24 * HOUR;
+    await press({ seerr });
+    expect(await allTickets()).toEqual([]);
+    expect(new Set((await obstacles()).map((o) => o.first)).size).toBe(3);
+    clock += 24 * HOUR;
+    await press({ seerr });
+    expect(await allTickets()).toHaveLength(1);
+  });
+
+  it('is saved at most twice a day, however often someone presses', async () => {
+    const seerr = asks({ seasons: [1] });
+    for (let i = 0; i < 12; i += 1) {
+      await press({ seerr });
+      clock += 1 * HOUR;
+    }
+    expect(await obstacles()).toHaveLength(1);
+    await press({ seerr });
+    expect(await obstacles()).toHaveLength(2);
+  });
+});
+
+describe('the Seerr report that a press answers', () => {
+  const report = (o: Partial<typeof seerrIssues.$inferInsert> = {}) =>
+    t.db.insert(seerrIssues).values({ seerrIssueId: 9, issueType: 1, status: 'open', mediaType: 'tv', mediaItemId, problemSeason: 1, problemEpisode: 3, targetChildId: E, seerrCreatedAt: new Date(clock), seerrUpdatedAt: new Date(clock), readAt: new Date(clock), ...o } as typeof seerrIssues.$inferInsert);
+  const linked = async () => (await t.db.select({ id: fixRequests.seerrIssueId }).from(fixRequests))[0]?.id ?? null;
+  for (const [what, o, links] of [
+    ['about this episode', {}, true],
+    ['about this episode, by its number', { targetChildId: null }, true],
+    ['about the whole show', { problemSeason: 0, problemEpisode: 0, targetChildId: null }, true],
+    ['about another episode', { problemEpisode: 4, targetChildId: 104 }, false],
+    ['about another episode, by its number', { problemEpisode: 4, targetChildId: null }, false],
+    ['about the season', { problemEpisode: 0, targetChildId: null }, false],
+  ] as const) {
+    it(`${what}: ${links ? 'linked' : 'not linked, and the Fix starts'}`, async () => {
+      await report(o);
+      await started({ seerrIssueId: 9 });
+      expect(await linked()).toBe(links ? 9 : null);
+    });
+  }
+
+  it('a named action answers its own kind only while one-press Fix is on, and every other Fix what it always did', async () => {
+    await report({ issueType: 2, problemEpisode: 4, targetChildId: 104 });
+    const link = async (o: Partial<Parameters<typeof createFixRequest>[0]>) => {
+      await t.db.delete(ledgerEvents);
+      await t.db.delete(fixRequests);
+      await createFixRequest({ db: t.db, mediaItemId, requesterId: viewer, scope: 'episode', targetArrChildId: E, episodeSeasons: new Map([[E, 1], [104, 1]]), targetLabel: 'S01E03 · The Third Story', reason: 'wrong_language', seerrIssueId: 9, ...o });
+      return linked();
+    };
+    expect(await link({})).toBeNull();
+    expect(await link({ targetArrChildId: 104 })).toBe(9);
+    expect(await link({ targetArrChildId: 104, reason: 'missing_subtitles' })).toBeNull();
+    expect(await link({ reason: 'wrong_content' })).toBe(9);
+    await setOnePressFix({ db: t.db, on: false, actorId: null });
+    expect(await link({})).toBe(9);
+    expect(await link({ reason: 'missing_subtitles' })).toBe(9);
+  });
+});
+
 describe("a setting of Sonarr's that keeps Fix from working", () => {
   it('is "not available right now" for everybody on every show, with one notice to staff, and ends by itself', async () => {
     s.redownloadFailed = true;
@@ -452,6 +597,10 @@ describe("a setting of Sonarr's that keeps Fix from working", () => {
     expect(more).toEqual([]);
     expect(notice).toMatchObject({ title: FIX_NOTICE_TITLE, mediaItemId: null, status: 'open' });
     expect((await ticketWords()).join(' ')).not.toMatch(NOT_IN_A_TICKET);
+    expect(await obstacles()).toMatchObject([{ cause: 'setting', ticketId: notice!.id, why: expect.stringContaining('Redownload Failed') as string }]);
+    // It is known by that record: a member's own ticket with the same title means nothing.
+    await t.db.update(tickets).set({ title: 'Renamed' }).where(eq(tickets.id, notice!.id));
+    expect((await status(other)).blocked).toMatchObject({ why: 'off' });
     expect(await fixSettings(arr())).toMatchObject([{ why: expect.stringContaining('Redownload Failed') as string, everywhere: true }]);
     expect((await status(other)).blocked).toMatchObject({ why: 'off' });
 
@@ -553,7 +702,9 @@ describe('while it works', () => {
     const runId = await started();
     await until(runId, 'downloading');
     await setEpisodeFixEngine({ db: t.db, on: false, actorId: null });
-    expect(await shown()).toMatchObject({ phase: 'paused', canStop: true });
+    expect(await shown()).toMatchObject({ phase: 'paused', canStop: true, still: true });
+    const { fix } = await read(runId);
+    expect(await computeFixProgress({ db: t.db, arr: arr(), fixRequestId: fix.id, requesterId: viewer, requesterIsAdmin: false, asOf: new Date(clock) })).toMatchObject({ label: 'On hold', still: true });
   });
 
   it('is the same story in My Fixes', async () => {

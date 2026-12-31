@@ -76,6 +76,10 @@ export const PERMISSION_AUDIT_ACTIONS = [
   // term } in the SAME tx as the mislabel_block_terms update and after the profile read-back (hard rule 6). Migration
   // 0101 rebuilds the permission_audit action CHECK to admit it.
   'remove_mislabel_term',
+  // DESIGN-055 D-16 step 3 (OpenProject #1615): a press of Fix met an obstacle that staff may have to hear about. Written by the
+  // one-press-fix single-writer with { cause, mediaItemId, first, why, ticketId }, in the SAME tx as the ticket when it files one, which is also
+  // how that ticket is found again. Migration 0122 rebuilds the permission_audit action CHECK to admit it.
+  'one_press_fix_obstacle',
 ] as const;
 export type PermissionAuditAction = (typeof PERMISSION_AUDIT_ACTIONS)[number];
 
