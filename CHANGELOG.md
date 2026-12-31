@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.138.0](https://github.com/thaynes43/haynesnetwork/compare/v0.137.0...v0.138.0) (2026-12-31)
+
+
+### Features
+
+* Fix finds a file that is far too long and a Dolby Vision only picture ([#1163](https://github.com/thaynes43/haynesnetwork/issues/1163)) ([148e33f](https://github.com/thaynes43/haynesnetwork/commit/148e33fd43645a17b5593bd6340245ef896f2b7b))
+
 ## [0.137.0](https://github.com/thaynes43/haynesnetwork/compare/v0.136.0...v0.137.0) (2026-12-31)
 
 
