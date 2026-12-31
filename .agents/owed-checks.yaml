@@ -1726,7 +1726,7 @@ checks:
     not_before: 2026-10-12T17:30:00Z
     due: 2026-10-20T12:00:00Z
     owner: haynesnetwork coordinator (janitor ladder, PLAN-065 / PLAN-077 P0)
-    status: pending
+    status: passed
     check: |
       From 2026-10-19T17:30Z, read arr_queue_cleanup_actions since 2026-10-12T17:30Z. Count the distinct downloads
       whose reason starts "Archive left unpacked". With SABnzbd now extracting obfuscated 7z posts, that count should be
@@ -1747,7 +1747,8 @@ checks:
         expect: {eq: 0}
         mismatch: fail
     auto_covers: part
-    evidence: []
+    evidence:
+      - "2026-12-31 21:47Z PASSED (repair owner, database). Since 2026-10-12 17:30Z one distinct download reads Archive left unpacked (Sonarr, first seen 2026-11-14 01:25Z, class unknown, never acted on). Removals whose reason mentions archive file: 0. The message stays in a class that does not act (DESIGN-046 D-26 rule 4)."
     links:
       issues: ['https://github.com/thaynes43/haynesnetwork/issues/887', 'https://github.com/thaynes43/haynes-ops/issues/3834']
       prs: ['https://github.com/thaynes43/haynesnetwork/pull/890', 'https://github.com/thaynes43/haynes-ops/pull/3836', 'https://github.com/thaynes43/haynes-ops/pull/3840']
@@ -1776,7 +1777,7 @@ checks:
     not_before: 2026-10-13T20:05:00Z
     due: 2026-10-19T20:05:00Z
     owner: haynesnetwork coordinator (PLAN-077)
-    status: pending
+    status: passed
     check: |
       1. Tautulli: read the tautulli notifications since 2026-10-12T20:05Z. Each of HaynesOps, HaynesKube and
          HaynesTower should appear in payload->>'server' once someone has played on it. HaynesTower posts through the
@@ -1795,7 +1796,9 @@ checks:
         expect: {eq: 0}
         mismatch: fail
     auto_covers: part
-    evidence: []
+    evidence:
+      - "2026-12-31 21:47Z PASSED (repair owner, database). Webhooks since 2026-10-12 20:05Z: HaynesTower 6,429, HaynesOps 232, HaynesKube 6. Four guided Fixes by people (11-30, 12-14, 12-26, 12-29), none in the first week; each had plan blocklist and did its steps (mark failed, search)."
+      - "Result of the four: 11-30 completed, 12-14 and 12-26 timed out, 12-29 closed by staff. The plan was followed, but three of four did not repair the episode (wrong content, or Dolby Vision only); the one-press Fix answers that (OP1562, OP1625). FIX_PLAN_CHANGED could not be read: the web pods do not log it."
     links:
       prs: ['https://github.com/thaynes43/haynesnetwork/pull/897', 'https://github.com/thaynes43/haynesnetwork/pull/901', 'https://github.com/thaynes43/haynes-ops/pull/3847', 'https://github.com/thaynes43/haynes-ops/pull/3848']
   - id: OC-051
@@ -1803,7 +1806,7 @@ checks:
     opened: 2026-10-12
     after: v0.113.1 deployed (haynes-ops 3853) and the import_check remedy switched on at 23:11Z
     not_before: 2026-10-13T23:11:00Z
-    due: 2026-10-19T23:11:00Z
+    due: 2027-02-01T12:00:00Z
     owner: haynesnetwork coordinator (PLAN-077, PLAN-065 ladder)
     status: pending
     check: |
@@ -1831,6 +1834,7 @@ checks:
       - "2026-10-13 00:25Z first enforcing run: Sonarr 8 and Radarr 1 imported/done, 0 errors; all 9 ManualImports completed, old files gone, both Plex servers show the new files."
       - "2026-10-12 23:38Z hnet#910: 38 Butterbean's Cafe downloads were extracted, then imported by hand (judged importable, Title Evidence agrees). These are not janitor actions."
       - "Part 1 (Force Search presses) and part 3 not yet run: not_before 2026-10-13T23:11Z."
+      - "2026-12-31 21:47Z New date (repair owner, database). Part 2 is done. Part 1: five Force Search presses on the website (11-30, 12-14, 12-20, two on 12-23), none on a stuck item (no search_requested event has queueRemoval). The one import_download row (2026-10-13 23:09Z) has no requester: the staff smoke test."
     links:
       prs: ['https://github.com/thaynes43/haynesnetwork/pull/905', 'https://github.com/thaynes43/haynesnetwork/pull/907']
       issues: ['https://github.com/thaynes43/haynesnetwork/issues/910']
@@ -1839,7 +1843,7 @@ checks:
     opened: 2026-10-13
     after: v0.114.0 deployed (haynes-ops 3857) and the Seerr webhook types set to 4044 at 00:44Z
     not_before: 2026-10-13T01:00:00Z
-    due: 2026-11-12T00:00:00Z
+    due: 2027-01-31T12:00:00Z
     owner: haynesnetwork coordinator (PLAN-077)
     status: pending
     check: |
@@ -1873,6 +1877,7 @@ checks:
       - "2026-10-13 00:40Z first seerr-issues run: 4 of 4 issues mirrored (all resolved), titles and episodes right (PLAN-077 P3 status)."
       - "2026-10-13 23:09Z v0.125.0 P7 smoke passed as user 19: owned Ghost fixture issue 5 received one invitation and one outcome/resolve, then was deleted; no library writes, issues 1-4 unchanged. Removed marked fixture is excluded from this real-report check; still waiting for a real report."
       - "2026-10-14 01:34Z read-only follow-up: issues 1-4 remain resolved with comment counts 1/3/3/2 and exact content/author/id hashes unchanged; zero bridge write rows on them. Comment eligibility requires an open, unremoved issue created after enable; resolve also requires a linked repair. Notifications remain off pending Q-12."
+      - "2026-12-31 21:47Z New date (repair owner). Seerr issues 6 to 10 were mirrored with the right show and, where given, season and episode; the invitation was posted on each within a second; nobody followed the link. The guide could not repair 6, 7 and 10; the missing causes were built under OP1625 and all three are repaired by staff. Left: the owner answers or closes the reports."
     links:
       prs: ['https://github.com/thaynes43/haynesnetwork/pull/911', 'https://github.com/thaynes43/haynes-ops/pull/3857']
   - id: OC-053
@@ -1920,7 +1925,7 @@ checks:
     opened: 2026-10-13
     after: v0.119.1 deployed, release_pick on at 13:35Z, the staff pick of SpongeBob S17E18 imported and completed
     not_before: 2026-10-20T13:00:00Z
-    due: 2026-11-12T00:00:00Z
+    due: 2027-02-01T12:00:00Z
     owner: haynesnetwork coordinator (PLAN-077)
     status: pending
     check: |
@@ -1940,7 +1945,7 @@ checks:
       - name: a person has opened a Release List
         source: app-db
         query: |
-          select count(*) as n from release_pick_lists where requester_id is not null
+          select count(*) as n from ledger_events where event_type = 'release_list_requested' and requested_by_user_id is not null
         expect: {min: 1}
         mismatch: wait
       - name: no release pick is stuck open past the 48-hour horizon
@@ -1953,6 +1958,7 @@ checks:
     auto_covers: part
     evidence:
       - "2026-10-13 13:35Z staff release-grab of SpongeBob S17E18 (HDTV 1080p, an override): imported 13:37Z onto S17E18, Repair Request completed 13:45Z."
+      - "2026-12-31 21:47Z New date: no person has had a Release List with rows yet. Three presses (12-14, 12-20, 12-23) were answered with nothing to list; likely right, the title of those calls is not stored. The first query now reads ledger_events, because Release Lists are pruned after 7 days."
     links:
       prs: ['https://github.com/thaynes43/haynesnetwork/pull/926', 'https://github.com/thaynes43/haynesnetwork/pull/930', 'https://github.com/thaynes43/haynesnetwork/pull/935']
       issues: ['https://github.com/thaynes43/haynesnetwork/issues/931', 'https://github.com/thaynes43/haynesnetwork/issues/936']
@@ -1961,7 +1967,7 @@ checks:
     opened: 2026-10-13
     after: v0.121.0 to v0.122.2 deployed, audio_preference on 16:54Z, language_search on 17:49Z, 144 English originals set to English as staff
     not_before: 2026-10-20T18:00:00Z
-    due: 2026-11-12T00:00:00Z
+    due: 2027-02-01T12:00:00Z
     owner: haynesnetwork coordinator (PLAN-077)
     status: pending
     check: |
@@ -1981,7 +1987,7 @@ checks:
         source: app-db
         query: |
           select (select count(*) from repair_requests where kind = 'audio_preference' and requester_id is not null)
-            + (select count(*) from fix_requests where reason = 'wrong_language' and created_at > '2026-10-13 18:00+00') as n
+            + (select count(*) from fix_requests where reason = 'wrong_language' and requester_id is not null and created_at > '2026-10-13 18:00+00') as n
         expect: {min: 1}
         mismatch: wait
       - name: no Audio Preference failed or is stuck open
@@ -1994,6 +2000,7 @@ checks:
     evidence:
       - "2026-10-13 17:50Z-17:52Z staff sweep: 143 English originals set to English on HaynesTower and HaynesOps (143 audio_preference Repair Requests completed), then Love, Death & Robots on v0.122.2; the final re-scan shows 146 set and no English original open."
       - "2026-10-13 19:38Z-19:40Z household sweep (owner ruling #955, ADR-115) on v0.123.1: 30 set (11 non-English originals to English), 3 no-ops (Boruto, Pokemon Twilight Wings, Frieren)."
+      - "2026-12-31 21:47Z New date: no person has run one. The automated check passed for the wrong reason: its one row is the staff Language Fix 45785362 of 2026-10-14, which has no requester. The query now counts a language Fix only with a requester."
     links:
       prs: ['https://github.com/thaynes43/haynesnetwork/pull/942', 'https://github.com/thaynes43/haynesnetwork/pull/951', 'https://github.com/thaynes43/haynesnetwork/pull/953', 'https://github.com/thaynes43/haynesnetwork/pull/954']
       issues: ['https://github.com/thaynes43/haynesnetwork/issues/955']
@@ -2002,7 +2009,7 @@ checks:
     opened: 2026-10-13
     after: the 2026-10-13 Second-Copy Fixes on Bubble Guppies S1 (E11, E12, E14) and Paw Patrol S5 (E15, E17, E25) close, imported or failed at the 48-hour horizon
     not_before: 2026-10-15T20:10:00Z
-    due: 2026-10-20T00:00:00Z
+    due: 2027-01-31T12:00:00Z
     owner: 'haynesnetwork coordinator (PLAN-077, issue #928)'
     status: pending
     check: |
@@ -2030,6 +2037,8 @@ checks:
     auto_covers: part
     evidence:
       - "2026-10-13 18:06Z: the Bubble Guppies S5 run refused (an open Fix on S01E11); 19:43Z: the Paw Patrol S5 E43-E47 run refused (open Fixes on S05E15/E17); both carries were refused with nothing written."
+      - "2026-12-31 21:47Z New date: the Fixes that blocked both re-maps are closed, but neither re-map has run. This is work, not an observation: tracker story OP1641. It moves watch marks, so it needs the owner's yes."
     links:
+      followup: OP1641
       prs: ['https://github.com/thaynes43/haynesnetwork/pull/944', 'https://github.com/thaynes43/haynesnetwork/pull/950']
       issues: ['https://github.com/thaynes43/haynesnetwork/issues/928']
