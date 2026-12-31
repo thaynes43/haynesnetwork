@@ -162,7 +162,7 @@ checks:
       - "2026-10-05 12:10Z Murtagh still NULL (the mint budget has not reached it); no box-set id anywhere in book_requests."
       - "2026-10-06 13:50Z Murtagh still NULL, mint_backoff_count 1 (one Google Books miss, Mint Backoff since v0.107.10)."
       - "2026-12-31 21:25Z WAIVED. The Kavita entries of all three wants were removed on 2026-10-08 10:22Z, when Kavita was listed again book by book, so these wants can never get an id. None is on a box set. Murtagh's present entry (Kavita 1880) has want ccb12e98 on FOqzEAAAQBAJ, titled Murtagh in LazyLibrarian."
-      - "Not covered by this row: The Tales of Beedle the Bard has no request on its new entry (Kavita 2140), and the new entry of The Lays of Beleriand (2120) reads as Spanish."
+      - "Not covered by this row: Kavita tags the new entry of The Lays of Beleriand (2120) as Spanish, so its audiobook is not requested (OP1640). The Tales of Beedle the Bard lacks nothing, LazyLibrarian holds its audiobook."
     links:
       handoff: 2026-10-04 v0.105.3 block
       issues: [haynesnetwork#661, haynesnetwork#740]
@@ -249,7 +249,7 @@ checks:
       - "2026-10-05 pairing 619 and collection 7 waiting."
       - "2026-10-06 09:30Z still waiting: pairing 509, collection 7 (goodreads 3)."
       - "2026-10-06 13:50Z still waiting: pairing 484, collection 6 (goodreads 2)."
-      - "2026-12-31 21:25Z FAILED: the drain did not empty, 185 are left, flat since 2026-10-14. 121 have no id and their Kavita entry is gone (nothing to add again); 12 are parked; of the 52 with a live entry and an id, 51 are held by the guard for unclear titles and authors and 1 is a multi-book entry. Follow-up: #838, #839, #842. The once-per-indexer check was never recorded."
+      - "2026-12-31 21:25Z FAILED: the drain did not empty, 185 are left, flat since 2026-10-14. 121 have no id and their Kavita entry is gone (nothing to add again); 12 are parked; of the 52 with a live entry and an id, 51 are held by the guard for unclear titles and authors and 1 is a multi-book entry. Follow-up: OP1640 with #838, #839, #842. The once-per-indexer check was never recorded."
     links:
       handoff: 2026-10-04 v0.106.0 + v0.106.1 block
       issues: [haynesnetwork#668, haynesnetwork#674, haynesnetwork#838, haynesnetwork#839, haynesnetwork#842]
@@ -644,7 +644,7 @@ checks:
     evidence:
       - "2026-10-06 09:30Z still waiting: only Kavita 439 (Lady Whistledown) has an ll_book_id and was searched."
       - "2026-10-06 13:50Z unchanged: 439 VbGRQ6djr8MC audio wanted; 1252, 142, 594 mint_backoff_count 1; 1169, 1587 no id."
-      - "2026-12-31 21:25Z FAILED: only Kavita 439 has an id, and its entry was removed on 2026-10-08. The guard for unclear authors holds the other five: Kavita split one author into two on 1169, 1252, 1587 and 594 (#839); on 142 the series author is not the book's author. Follow-up: #839."
+      - "2026-12-31 21:25Z FAILED: only Kavita 439 has an id, and its entry was removed on 2026-10-08. The guard for unclear authors holds the other five: Kavita split one author into two on 1169, 1252, 1587 and 594 (#839); on 142 the series author is not the book's author. Follow-up: OP1640 with #839."
     links:
       handoff: 2026-10-05 v0.107.5 block
       issues: [haynesnetwork#712, haynesnetwork#740, haynesnetwork#839]
@@ -784,7 +784,7 @@ checks:
     not_before: 2026-10-06T17:30:00Z
     due: 2026-10-20T12:00:00Z
     owner: haynesnetwork coordinator (books)
-    status: pending
+    status: passed
     check: |
       A scheduled run of CronJob downloads/lazylibrarian-epub-convert (hourly :20) logs an `epub_convert` line with
       result `converted` for a book imported after not_before, and every `epub_convert_census` since reads
@@ -819,6 +819,9 @@ checks:
           select BookFile from books where lower(BookFile) like '%.epub'
         expect: {paths_exist: true}
         mismatch: fail
+    evidence:
+      - "2026-12-31 21:27Z PASSED. Converted on its own: 2026-10-07 00:20Z City of Illusions, 06:20Z Buy Jupiter, 2026-10-11 07:20Z Till We Have Faces. For the last two the epub lies beside the .mobi, LazyLibrarian's BookFile ends in .epub and Kavita lists them (2067, 2287). All 2,011 census lines since 2026-10-06 read unconverted 0."
+      - "Left as they are on purpose: 8 records whose book is already in a sibling folder (census: duplicate) and one with a PDF beside it. No successful run for about 43 hours, 2026-12-25 to 12-27; hourly again since."
     links:
       issues: ['#770']
       prs: ['haynes-ops #3445', 'haynes-ops #3446']
