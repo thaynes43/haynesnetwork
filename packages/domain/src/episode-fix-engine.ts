@@ -927,7 +927,7 @@ class Pass {
     await closeEpisodeFixAttempt({ ...this.own(), outcome, reason });
     return GO;
   }
-  private async decide(state: EpisodeFixFinalState, reason: string, tellStaff = true, more: { longAfterAll?: true } = {}): Promise<Step> {
+  private async decide(state: EpisodeFixFinalState, reason: string, tellStaff = true, more: { longAfterAll?: true; otherLanguage?: true } = {}): Promise<Step> {
     await setEpisodeFixEnding({ ...this.own(), ending: { state, reason, tellStaff, ...more } });
     return GO;
   }
@@ -1194,11 +1194,13 @@ class Pass {
           : rec.attempts.length >= FIX_ATTEMPTS_PER_PRESS
             ? `${rec.attempts.length} releases were tried and none could be used.`
             : null;
+    const foreign = (left: ReleaseChoice['dropped'] = []) =>
+      copies.some((a) => (a.checks as Partial<CopyCheckResult>).failed?.some((f) => f.check === 'language')) || left.some((d) => d.why === 'another_language') ? { otherLanguage: true as const } : {};
     const everyCopy = allSame ? ' Every copy was the current file again, so the episode may be right already.' : '';
     // Another copy is far too long as well: the episode may really be that long, and a copy of the usual length only a part of it. Asked before
     // the limits, so that staff read it after the last copy too.
     if (TOO_LONG.has(run.diagnosis.cause) && tried.tooLong > 0) return this.decide('not_fixed', LONG_AFTER_ALL, true, { longAfterAll: true });
-    if (spent) return this.decide('not_fixed', spent + everyCopy);
+    if (spent) return this.decide('not_fixed', spent + everyCopy, true, foreign());
     const waits = waitsAfterRefusal(rec, this.now());
     if (waits) return wait(waits);
 
@@ -1220,9 +1222,9 @@ class Pass {
     if (refusal && (await this.spareGetsFree(run, plan))) return wait(SPARE_GETS_FREE);
     // This plan is what the release is chosen by, so the check of the copy and the ticket go by it too. An older image, or a file that came since,
     // can have left another cause on the run. What the run itself has noted stays. So does what it read about the other show of the same name, when
-    // the plan has kept that cause.
+    // the plan has kept that cause. The language is no part of that: an older image saved none.
     const known = [run.diagnosis.cause, plan.diagnosis.cause].every((c) => c === 'another_show_of_the_same_name');
-    const diagnosis = known ? run.diagnosis : { ...run.diagnosis, ...(JSON.parse(JSON.stringify(this.summary(plan))) as Record<string, unknown>) };
+    const diagnosis = known ? { ...run.diagnosis, needsLanguages: plan.diagnosis.needsLanguages } : { ...run.diagnosis, ...(JSON.parse(JSON.stringify(this.summary(plan))) as Record<string, unknown>) };
     if (!isDeepStrictEqual(diagnosis, run.diagnosis)) await patchEpisodeFixRun({ ...this.own(), set: { diagnosis } });
     if (refusal) return this.decide('not_fixed', refusal);
     const best = plan.releases?.ranked[0];
@@ -1233,13 +1235,13 @@ class Pass {
       const found = `${plan.releases?.searched ?? 0} were found${whatIsLeftOut(plan.releases?.dropped ?? [])}`;
       // After a grab that an indexer refused, Sonarr leaves that indexer out of its searches for a while. So an empty one says little.
       const [refused] = refusedInARow(rec.attempts);
-      if (!refused) return this.decide('not_fixed', `No other release can be used (${found}).${everyCopy}`);
+      if (!refused) return this.decide('not_fixed', `No other release can be used (${found}).${everyCopy}`, true, foreign(plan.releases?.dropped));
       const until = hourAfter(refused);
       if (searchAgainAt(run) === null && this.now() < until) {
         await patchEpisodeFixRun({ ...this.own(), set: { diagnosis: { ...diagnosis, searchAgainAt: until.toISOString() } } });
         return wait(ONE_MORE_SEARCH(until.toISOString()));
       }
-      return this.decide('not_fixed', `Sonarr or the indexer refused the last release that was asked for, and a search after that found no other one that can be used (${found}). A new Fix can ask again when the indexer works.${everyCopy}`);
+      return this.decide('not_fixed', `Sonarr or the indexer refused the last release that was asked for, and a search after that found no other one that can be used (${found}). A new Fix can ask again when the indexer works.${everyCopy}`, true, foreign(plan.releases?.dropped));
     }
     const spares = plan.place.kind === 'spare' ? plan.place.episodes : [];
     if (spares.length !== run.episodeIds.length) return this.decide('not_fixed', 'This show has no spare episode where a new copy could be checked first.');
@@ -2901,7 +2903,7 @@ class Pass {
         ? {
             title: `Fix needs a person: ${sides?.title ?? 'a show'} ${rec.fix.targetLabel ?? ''}`.trim(),
             body: [...lost.lines, episodeFixReport(rec, state, reason, sides, own, mark)].join('\n'),
-            ticket: fixEndTicket({ state, settled: !tellStaff, copies: rec.attempts.filter(fixCopyTried).length, downloaded: rec.attempts.some((a) => a.grabbed), hasFile, unchecked: own, oldInDoubt: begun && lost.oldInDoubt, held: mark !== null && (mark.kept.old || mark.kept.fresh), cause: (run.diagnosis as { cause?: string }).cause, longAfterAll: run.ending?.longAfterAll }),
+            ticket: fixEndTicket({ state, settled: !tellStaff, copies: rec.attempts.filter(fixCopyTried).length, downloaded: rec.attempts.some((a) => a.grabbed), hasFile, unchecked: own, oldInDoubt: begun && lost.oldInDoubt, held: mark !== null && (mark.kept.old || mark.kept.fresh), cause: (run.diagnosis as { cause?: string }).cause, longAfterAll: run.ending?.longAfterAll, otherLanguage: run.ending?.otherLanguage }),
             season: run.seasonNumber,
             episode: lead?.episodeNumber ?? Number(numbers?.[2] ?? 0),
           }
@@ -2949,6 +2951,7 @@ function whatIsLeftOut(dropped: ReleaseChoice['dropped']): string {
     ...say(count('passes_the_mark'), "says remux or has the best quality of the show's profile, and a Fix never takes those", "say remux or have the best quality of the show's profile, and a Fix never takes those"),
     ...say(count('dolby_vision_only'), 'says Dolby Vision and no HDR, which many screens cannot show', 'say Dolby Vision and no HDR, which many screens cannot show'),
     ...say(count('too_big_for_its_length'), 'is too big for an episode of this length', 'are too big for an episode of this length'),
+    ...say(count('another_language'), 'is only in a language that people here could not follow', 'are only in a language that people here could not follow'),
     ...say(count('needs_override', true), "has this episode's title and a quality, score or number that Sonarr does not take by itself", "have this episode's title and a quality, score or number that Sonarr does not take by itself"),
   ];
   return parts.length > 0 ? `, of which ${parts.join('; ')}` : '';

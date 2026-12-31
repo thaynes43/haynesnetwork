@@ -2719,7 +2719,8 @@ writes the show's own language, and for `DUAL` it does too. One Piece's `DUAL` r
 
 **The Copy Check decides.** It reads the languages of the tracks in the file itself, so it is the one place that catches a wrong name. A copy with labels on every track and
 none that is needed is turned away and removed, the old file stays, and the next release is tried. When no release is left, or three copies were turned away, the run
-ends `not_fixed` with the reason for staff.
+ends `not_fixed`. The ticket says that at least one copy was left out because of its language, and the report which ones. A name with `ENGLISH` right after the episode's number is
+still dropped before all this, because Title Evidence reads it as an episode title that it does not know.
 
 **The files of the runs before this** were read the same day: all 42 episodes that were repaired have the right sound. 38 have a label for English. The four of Franklin have no label at all; Sonarr
 lists their releases as English.

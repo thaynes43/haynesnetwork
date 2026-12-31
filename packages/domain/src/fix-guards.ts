@@ -523,22 +523,24 @@ export function audioLanguageName(code: string): string {
 
 /**
  * The distinct audio languages of a file from its `mediaInfo.audioLanguages` (`"por/eng"`, `"eng/eng/eng"`), in track
- * order. Empty, `und` (undetermined) and `zxx` (no speech) carry no language.
+ * order. Empty, `und` (undetermined), `zxx` (no speech) and a word that is no code (`'默认'`, seen on two files) carry no language.
  */
 export function parseAudioLanguages(value: string | null | undefined): string[] {
   if (!value) return [];
   const out: string[] = [];
   for (const part of value.split(/[/,]/)) {
     const code = canonicalLanguageCode(part);
-    if (code === '' || code === 'und' || code === 'zxx' || out.includes(code)) continue;
+    if (isNoLabel(code) || code === 'zxx' || out.includes(code)) continue;
     out.push(code);
   }
   return out;
 }
 
-/** Does a track carry no language label (`und`, or an empty place in the list)? What it is cannot be told then. */
+const isNoLabel = (code: string) => code === 'und' || !/^[a-z]{2,3}(-[a-z0-9]+)*$/.test(code);
+
+/** Does a track carry no language label (`und`, an empty place in the list, or no code at all)? What it is cannot be told then. */
 export function hasUnlabelledTrack(value: string | null | undefined): boolean {
-  return !!value && value.split(/[/,]/).some((part) => ['', 'und'].includes(canonicalLanguageCode(part)));
+  return !!value && value.split(/[/,]/).some((part) => isNoLabel(canonicalLanguageCode(part)));
 }
 
 /** D-08 rule 3's test: the wanted language is among the file's audio tracks. */

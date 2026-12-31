@@ -107,6 +107,8 @@ interface Entry {
   quality?: Quality;
 }
 export interface Release {
+  /** What Sonarr reads from the name; `EN` without it. */
+  languages?: string[];
   guid: string;
   title: string;
   content: Content;
@@ -814,7 +816,7 @@ export class StubSonarr {
       approved: true,
       rejected: false,
       rejections: [],
-      languages: EN,
+      languages: r.languages?.map((name, id) => ({ id, name })) ?? EN,
       protocol: 'usenet',
       ageHours: 1,
       seasonNumber: this.ep(ids[0]!).seasonNumber,

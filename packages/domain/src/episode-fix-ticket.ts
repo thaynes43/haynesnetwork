@@ -17,6 +17,8 @@ const WHAT_WAS_WRONG: Readonly<Record<string, string>> = {
 /** Nearly every file of the show is another show's. Nobody should look for a copy of one episode. */
 const WRONG_SHOW = 'Nearly all episodes of this show are another show, not only this one.';
 const PUT_SHOW_RIGHT = 'Another copy of one episode would not help. An admin has to put the whole show right.';
+/** Whoever looks for a copy should know that the first ones to turn up may be no use. */
+const OTHER_LANGUAGE = 'Fix left out at least one other copy because it is in a language that people here could not follow.';
 /** Another copy was as far too long as the file, so nobody should take a shorter one before the file was looked at. */
 const MAY_BE_FINE =
   'It is far longer than usual for this show, and so was another copy that Fix tried. So it may be fine and only long. Someone should play it first. If it is the right episode, leave it as it is. Only if it is not, look for a better copy. While this ticket is open, Fix is not offered on this episode.';
@@ -25,8 +27,9 @@ const MAY_BE_FINE =
  * A run that has ended and that staff should read about. `settled`: they only hear the end of one they were told about while it was open.
  * `held`: the file still has its Keep Mark. `copies`: how many were tried. `hasFile` undefined: nobody could look.
  * `cause`: of the diagnosis. `longAfterAll`: it stopped because another copy was far too long as well.
+ * `otherLanguage`: at least one copy was left out or turned away for its language.
  */
-export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean; copies: number; downloaded: boolean; hasFile?: boolean; unchecked: boolean; oldInDoubt: boolean; held: boolean; cause?: string; longAfterAll?: boolean }): string {
+export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean; copies: number; downloaded: boolean; hasFile?: boolean; unchecked: boolean; oldInDoubt: boolean; held: boolean; cause?: string; longAfterAll?: boolean; otherLanguage?: boolean }): string {
   const over = o.settled ? '. Nothing is left to do.' : ', and something about it still needs a person.';
   const what: Record<EpisodeFixFinalState, string> = {
     completed: `Fix put a new copy of this episode in place${over}`,
@@ -44,7 +47,7 @@ export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean;
         ? [MAY_BE_FINE]
         : o.cause === 'show_filed_wrong'
           ? [WRONG_SHOW, PUT_SHOW_RIGHT]
-          : [o.hasFile === true && o.cause !== undefined && (WHAT_WAS_WRONG[o.cause] ?? false), 'Someone has to look for a better copy, or clear what was in the way.']),
+          : [o.hasFile === true && o.cause !== undefined && (WHAT_WAS_WRONG[o.cause] ?? false), o.otherLanguage === true && OTHER_LANGUAGE, 'Someone has to look for a better copy, or clear what was in the way.']),
     ),
     superseded: o.unchecked
       ? 'A new copy came onto this episode before Fix could check it, and the old one is no longer in use. Someone should play it to see whether it is right.'

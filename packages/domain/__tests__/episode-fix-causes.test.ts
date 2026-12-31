@@ -43,7 +43,7 @@ const diagnose = (show: Show, episodeId: number, queue: Parameters<typeof diagno
 function choose(show: Show, ids: number[], releases: ReturnType<typeof release>[], o: Partial<Parameters<typeof chooseReplacement>[0]> = {}) {
   const slot = show.episodes.filter((e) => ids.includes(e.id));
   return chooseReplacement({
-    releases, slot, tried: [], wrongContent: false, needsLanguages: [],
+    releases, slot, tried: [], wrongContent: false, needsLanguages: [], originalLanguage: 'eng',
     current: show.files.find((f) => f.id === slot[0]!.episodeFileId)?.identity ?? null,
     target: {
       kind: 'sonarr', seriesId: 1, seriesYear: show.year, episodeId: slot[0]!.id, seasonNumber: 1, episodeNumber: slot[0]!.episodeNumber, label: 'S01',

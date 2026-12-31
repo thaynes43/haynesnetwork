@@ -18,6 +18,7 @@ import {
   GROUP_SAYS_NOTHING,
   isPlainSpare,
   isTwin,
+  languagesNeeded,
   lengthOfShow,
   LONG_RUNTIME_RATIO,
   mayBeDolbyVisionOnly,
@@ -422,7 +423,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
     if (matches.size > 0) diagnosis = diagnoseEpisode({ ...facts, wrongShow: wholeShowIsAnother(whole, matches), namesake });
   }
   if (input.isAnotherShow && file && diagnosis.remedy !== 'staff' && diagnosis.remedy !== 'wait') {
-    diagnosis = { ...diagnosis, cause: 'another_show_of_the_same_name', remedy: 'replace', wrongContent: true, needsLanguages: [] };
+    diagnosis = { ...diagnosis, cause: 'another_show_of_the_same_name', remedy: 'replace', wrongContent: true, needsLanguages: languagesNeeded({ current: file, wrongContent: true, files, originalLanguage: facts.originalLanguage }) };
   }
 
   const lengths = lengthOfShow(slot, episodes, files.filter((f) => f.id !== file?.id));
@@ -487,6 +488,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
           bestQualityId: input.bestQualityId,
           wrongContent: diagnosis.wrongContent,
           needsLanguages: diagnosis.needsLanguages,
+          originalLanguage: facts.originalLanguage,
           clearsQueue: diagnosis.before.length > 0,
           dolbyVisionLast: mayBeDolbyVisionOnly(diagnosis, file),
           anyGroup: GROUP_SAYS_NOTHING.has(diagnosis.cause),

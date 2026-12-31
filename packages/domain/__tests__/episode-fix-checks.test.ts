@@ -101,10 +101,11 @@ describe('the Copy Check', () => {
     expect(check({ ...NEW, runtimeSeconds: 60 }, { episodes: special, files }).failed).toEqual([]);
     expect(check({ ...NEW, runtimeSeconds: 60 }, { episodes: special.map((e) => (e.id === 3 ? { ...e, seasonNumber: 1 } : e)), files }).failed).toEqual([]);
   });
-  it('fails a copy without the language that was missing', () => {
+  it('fails a copy whose tracks are all labelled and none with a language that is needed', () => {
     expect(check({ ...NEW, audioLanguages: 'fre' }, { needsLanguages: ['eng'] }).failed).toEqual(['language']);
     expect(check({ ...NEW, audioLanguages: 'fre/eng' }, { needsLanguages: ['eng'] }).failed).toEqual([]);
-    for (const audioLanguages of ['fre/und', 'und', null]) {
+    expect(check({ ...NEW, audioLanguages: 'fre' }, { needsLanguages: ['eng', 'fre'] }).failed).toEqual([]);
+    for (const audioLanguages of ['fre/und', 'und', null, '', "'默认'", "fre/'默认'"]) {
       expect(check({ ...NEW, audioLanguages }, { needsLanguages: ['eng'] })).toMatchObject({ failed: [], notes: [expect.stringContaining('could not be told')] });
     }
   });

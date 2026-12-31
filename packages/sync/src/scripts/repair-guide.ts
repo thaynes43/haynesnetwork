@@ -1153,7 +1153,7 @@ export function formatFixPlan(plan: EpisodeFixPlan, answers?: string): string {
   lines.push(`What is wrong: ${FIX_CAUSE_TEXT[d.cause]}`, `Fix would: ${FIX_REMEDY_TEXT[d.remedy]}`);
   for (const b of d.before) lines.push(`First: ${b}`);
   if (d.wrongContent) lines.push('The new copy must be named for this episode.');
-  if (d.needsLanguages.length > 0) lines.push(`The new copy must have one of: ${d.needsLanguages.map(audioLanguageName).join(', ')}`);
+  if (d.needsLanguages.length > 0) lines.push(`The new copy must have sound in: ${d.needsLanguages.map(audioLanguageName).join(' or ')}`);
   const c = plan.downloadClient;
   lines.push('why' in c ? `A Fix cannot download for this show. ${c.why} It would go to staff.` : `Downloads with: ${c.name}, Sonarr's own choice for this show, which this app reads${answers ? `; ${answers}` : ''}`);
   lines.push('', 'Evidence:');

@@ -665,7 +665,7 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
     expect(text).toContain('What is wrong: the file is likely the same as another episode');
     expect(text).toContain("2,408 bytes apart from S06E01's file");
     expect(text).toContain('Checked on: S06E20');
-    expect(text).toContain('must have one of: English, Japanese');
+    expect(text).toContain('must have sound in: English or Japanese');
     expect(text).not.toContain('cannot start');
     expect(formatFixPlan({ ...plan, settings: { ...settings, searchesAfterFailure: true } })).toContain('A Fix cannot start while Sonarr searches again by itself');
     expect(text).toContain('2 would complete season');

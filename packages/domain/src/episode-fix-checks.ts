@@ -143,7 +143,7 @@ export function checkCopy(input: CopyCheckInput): CopyCheckResult {
     if (!input.needsLanguages.some((l) => fileHasLanguage(audio, l))) {
       const wanted = input.needsLanguages.map(audioLanguageName).join(' or ');
       if (audio.length === 0 || hasUnlabelledTrack(copy.audioLanguages)) notes.push(`Whether it has sound in ${wanted} could not be told: a sound track has no language label.`);
-      else fail('language', `Its sound is not in ${wanted}.`);
+      else fail('language', `Its sound is in ${audio.map(audioLanguageName).join(' and ')}, not in ${wanted}.`);
     }
   }
 
