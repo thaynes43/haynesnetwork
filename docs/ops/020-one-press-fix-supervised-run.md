@@ -330,7 +330,7 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | The run waits at `THE DELETE` for `another download that may be for the episode to go` | Both files are safe. That download may still replace the new copy, so the old file is kept, for at most 24 hours. Remove that download in Sonarr if it is not wanted, or wait for `needs_staff`. |
 | After a stop the run waits for `our download to leave the queue`, and the download is in neither Sonarr nor SABnzbd | It ends by itself: after a minute of looks when Sonarr had recorded the grab, otherwise after 10 minutes. |
 | `Sonarr did not answer after the grab, so its download was taken out again` | As designed. The engine waits for Sonarr only while the download certainly has some way to go, for 10 minutes at most. It takes the same release again or the next one. |
-| Someone has to roll out or roll back | OPS-004 section 2: a newer image needs nothing. Before a rollback, `fix-open --to <tag>`. In a run that a person steps through, wait for its end anyway. |
+| Someone has to roll out or roll back | OPS-004 section 2: a newer image needs nothing. Before a rollback, `fix-open --to <tag>`; back to v0.136.0 or older the button goes off first, and viewers' runs end or are stopped. In a run that a person steps through, wait for its end anyway. |
 | Sonarr shows the episode's file as `Bluray-2160p Remux`, with `Proper` and `REAL` | The Keep Mark: the engine sets it before the grab, so that Sonarr imports nothing over the file. **Do not change it and do not rename the show meanwhile.** `fix-show` prints the file's own quality, which goes back at the end. |
 | `The old file has the mark in Sonarr, but it is on no episode, and nothing protects it` | Give it its place now: "An exchange that ended half done" below. |
 | `The old file keeps its mark in Sonarr`, or `The new copy has the mark in Sonarr` | A download of the run's release is still there, or the exchange ended half done. Follow "Marks that were left" below, in that order. |
@@ -397,7 +397,7 @@ and held in the live run of 2026-12-30 (section 8).
 4. **Somebody is alerted** when a run is still open an hour after its deadline (a day, when the switch holds it), ends with the mark still on, or ends so that a person has
    to look; and when the schedule itself does not run. **Built** (section 9). It counts as met when the rules are live in Loki and Prometheus.
 5. A rollout does not have to stop it. **Met:** a newer image takes an open run over, unless its release notes say "switch off first". A rollback is asked about by hand, with
-   `fix-open --to` (OPS-004 section 2); haynes-ops does not run it, and Flux does not wait for it. The engine may be on only with v0.135.0 or later, and with the second SABnzbd's key only with an image that has OP1623. A run that an image from before v0.134.0
+   `fix-open --to` (OPS-004 section 2), which also asks for the Fix button to be off for v0.136.0 or older; haynes-ops does not run it, and Flux does not wait for it. The engine may be on only with v0.135.0 or later, and with the second SABnzbd's key only with an image that has OP1623. A run that an image from before v0.134.0
    completes can leave a mark behind, so look at `fix-marks` after such a rollback.
 6. The freeze and the hold on downloads are lifted. The owner lifted the freeze for these parts on 2026-12-30 (OP1562 note 16305) and
    allowed a few staff-started repairs on the schedule. His ruling on where a replacement may come from (note 16205) covered the download of one episode only,

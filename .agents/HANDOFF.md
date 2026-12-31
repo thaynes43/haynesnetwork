@@ -47,7 +47,8 @@
   Dolby Vision only (30 such files in 16 shows), Franklin (1997) S01E01, E02, E03 and E07 are files of Apple's 2024 drama (E01 and E07 seen, the others by length and group), Daniel Tiger S01E01-02 is
   Wild Kratts (S01E03-04 is right). The engine does not know the first two causes yet: do not start those runs before OP1625 is live.
 - **The button (OP1615, PR 1159)** is built for an episode that has a file, and off (`one_press_fix`). The ten findings of its first review are fixed. It
-  goes in switched off. It needs the engine, the schedule and the keys of both SABnzbds at once, the second key in the web pod too; the
+  went in switched off. The follow-up takes the last points of its second review: "try again later" for more than a day gives staff one ticket, Seerr that is unclear
+  never refuses a show, and a rollback to v0.136.0 or older needs the button off first (`fix-open --to` asks). It needs the engine, the schedule and the keys of both SABnzbds at once, the second key in the web pod too; the
   Repair Guide card on `/admin/fixes` shows each.
 - After an update of Sonarr the cases of the exchange run on the rig again before the engine goes on; Sonarr offers 5.0.0 today.
 - `CLAUDE.md`'s copy of the e2e path list still needs `redact` added (PR 1144 is merged; the script has it). The owner's file.

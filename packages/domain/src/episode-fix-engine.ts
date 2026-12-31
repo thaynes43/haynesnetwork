@@ -2893,7 +2893,7 @@ class Pass {
         ? {
             title: `Fix needs a person: ${sides?.title ?? 'a show'} ${rec.fix.targetLabel ?? ''}`.trim(),
             body: [...lost.lines, episodeFixReport(rec, state, reason, sides, own, mark)].join('\n'),
-            ticket: fixEndTicket({ state, settled: !tellStaff, copies: rec.attempts.filter(fixCopyTried).length, downloaded: rec.attempts.some((a) => a.grabbed), hasFile, unchecked: own, oldInDoubt: begun && lost.oldInDoubt, held: mark !== null && (mark.kept.old || mark.kept.fresh) }),
+            ticket: fixEndTicket({ state, settled: !tellStaff, copies: rec.attempts.filter(fixCopyTried).length, downloaded: rec.attempts.some((a) => a.grabbed), hasFile, unchecked: own, oldInDoubt: begun && lost.oldInDoubt, held: mark !== null && (mark.kept.old || mark.kept.fresh), cause: (run.diagnosis as { cause?: string }).cause }),
             season: run.seasonNumber,
             episode: lead?.episodeNumber ?? Number(numbers?.[2] ?? 0),
           }

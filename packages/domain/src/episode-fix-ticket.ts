@@ -8,11 +8,18 @@ const COPY_IS_THERE = 'The current copy is still there.';
 const HANDS_OFF = 'Please change nothing about this episode until then.';
 const text = (...parts: Array<string | false>) => parts.filter(Boolean).join(' ');
 
+/** What was wrong, where it helps the person who looks for a better copy and may be said here. Every other cause is in the report only. */
+const WHAT_WAS_WRONG: Readonly<Record<string, string>> = {
+  dolby_vision_only: 'Its picture is in Dolby Vision only, so many screens show it in green and purple, or not at all.',
+  much_longer_than_the_others: 'The file is far too long for this episode. It may hold another show of the same name, or several episodes.',
+};
+
 /**
  * A run that has ended and that staff should read about. `settled`: they only hear the end of one they were told about while it was open.
  * `held`: the file still has its Keep Mark. `copies`: how many were tried. `hasFile` undefined: nobody could look.
+ * `cause`: of the diagnosis.
  */
-export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean; copies: number; downloaded: boolean; hasFile?: boolean; unchecked: boolean; oldInDoubt: boolean; held: boolean }): string {
+export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean; copies: number; downloaded: boolean; hasFile?: boolean; unchecked: boolean; oldInDoubt: boolean; held: boolean; cause?: string }): string {
   const over = o.settled ? '. Nothing is left to do.' : ', and something about it still needs a person.';
   const what: Record<EpisodeFixFinalState, string> = {
     completed: `Fix put a new copy of this episode in place${over}`,
@@ -26,6 +33,7 @@ export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean;
             ? 'Fix could not get another copy of this episode.'
             : 'Fix could not repair this episode, and nothing was downloaded.',
       o.hasFile === true ? COPY_IS_THERE : o.hasFile === false && 'The episode has no copy right now.',
+      o.hasFile === true && o.cause !== undefined && (WHAT_WAS_WRONG[o.cause] ?? false),
       'Someone has to look for a better copy, or clear what was in the way.',
     ),
     superseded: o.unchecked

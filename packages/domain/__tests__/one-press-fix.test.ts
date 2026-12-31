@@ -33,7 +33,7 @@ import {
   type PressOnePressFixInput,
   type SeerrRequestReader,
 } from '../src/index';
-import { FIX_LATER_CAUSES } from '../src/episode-fix-ticket';
+import { FIX_LATER_CAUSES, fixEndTicket } from '../src/episode-fix-ticket';
 import { bootMigratedDb, createUser, type TestDb } from './helpers';
 import { FIX_NOTICE_TITLE } from '../src/episode-fix-ticket';
 import { StubSonarr, type Content, type Release } from './stub-sonarr';
@@ -449,6 +449,16 @@ const asks = (o: { id?: number; tvdbId?: number | null; seasons?: number[] }): S
 });
 const HOUR = 60 * MIN;
 const obstacles = async () => (await t.db.select().from(permissionAudit).where(eq(permissionAudit.action, 'one_press_fix_obstacle')).orderBy(permissionAudit.createdAt)).map((r) => r.detail as { cause: string; first: string; why: string; ticketId: string | null });
+
+describe("staff's ticket", () => {
+  it('says what was wrong where that helps to look for a better copy, and only about a file that is there', () => {
+    const end = (cause: string, hasFile = true, state: 'not_fixed' | 'completed' = 'not_fixed') => fixEndTicket({ state, settled: false, copies: 1, downloaded: true, hasFile, unchecked: false, oldInDoubt: false, held: false, cause });
+    expect(end('dolby_vision_only')).toBe('Fix tried another copy of this episode, and it could not be used. The current copy is still there. Its picture is in Dolby Vision only, so many screens show it in green and purple, or not at all. Someone has to look for a better copy, or clear what was in the way. The details are on the Fixes page for admins.');
+    expect(end('much_longer_than_the_others')).toContain('far too long for this episode');
+    for (const text of [end('dolby_vision_only', false), end('dolby_vision_only', true, 'completed'), end('nothing_found')]) expect(text).not.toContain('Dolby');
+    for (const cause of ['dolby_vision_only', 'much_longer_than_the_others']) expect(end(cause)).not.toMatch(NOT_IN_A_TICKET);
+  });
+});
 
 describe('"Try again later"', () => {
   beforeEach(() => show([5]));

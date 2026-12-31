@@ -3457,7 +3457,7 @@ before anything else, so also while Sonarr is silent, and again under the title'
 |---|---|---|---|
 | The show cannot be repaired: it has no spare episode at all, or its downloads are in a client the app cannot read | "We can't fix episodes of this show by ourselves yet. Your current copy is still there. We've told the staff." | A run that ends `not_fixed` at once, with its ticket, in one transaction (`recordRefusedEpisodeFixRun`) | Gone from the whole show for as long as that ticket is open and that run is the show's newest |
 | Something about this one episode: Sonarr does not know enough about its file, or no spare episode fits this file (a file with two episodes, and one spare) | "We couldn't fix this one. Your current copy is still there. We've told the staff." | The same | Gone from this episode while that ticket is open, and there on the others |
-| The spare episode is only taken for now: something is in Sonarr's queue for it, a request works on it, it airs about now, or somebody waits for its season in Seerr | "We can't fix this one right now. Your current copy is still there. Try again later." | Nothing | Stays |
+| The spare episode is only taken for now: something is in Sonarr's queue for it, a request works on it, it airs about now, somebody waits for its season in Seerr, or it would complete its season and Seerr's requests do not say clearly whether somebody does | "We can't fix this one right now. Your current copy is still there. Try again later." | An audit row with the cause, and after 24 hours of the same a ticket ("Try again later", below). No run | Stays |
 | A setting is in the way for every show: Sonarr's "Redownload Failed" is on, it reads no media info, or it unmonitors a deleted episode and that leaves no spare one | "Fix isn't available right now." | One notice in the Helpdesk for all shows and people, while it is open. No run | For the first two, gone everywhere until the setting is changed. It comes back by itself |
 | The episode needs a person: its last run ended `needs_staff` and that ticket is open, or its five downloads in 30 days are used | "Only a person can help with this one now. ..." with **Report a problem** | Nothing | Gone from this episode |
 | The engine is off, or the hourly budget is used | "Fix isn't available right now." / "You've used all your fixes for this hour." | Nothing | Gone until that changes |
@@ -3486,17 +3486,35 @@ exchange is written down, and that staff were told only with a saved ticket. Bey
   keeps its room, once Fix is gone from that show.
 
 **What staff read** (`episode-fix-ticket.ts`). Everybody with the Helpdesk reads tickets, so a ticket says in plain words what happened to the episode and what
-staff can do. It has no path, release name, spare episode, run id or name of a download client. The report with all of that, and the technical cause of
-a refusal, are on `/admin/fixes` and in the staff tool. No answer that a member can get through the API has them. The notice about a setting does not name
+staff can do. For two causes it also says what was wrong with the file, because that helps the person who looks for a better copy: a picture in Dolby Vision only, and a file that
+is far too long for its episode. It has no path, release name, spare episode, run id or name of a download client. The report with all of that, and the technical cause of
+a refusal, are on `/admin/fixes` and in the staff tool. A member gets none of it through the tickets, My Fixes or
+the Fix status. **History is another matter, and older than this:** `ledger.detail` and `ledger.events` give every member who can see the title each event's payload as Sonarr's history has it, with release
+names, the client, the indexer and the download id. Sonarr names a deleted file by its path. That is so for every title, whoever caused the event. What a run adds of its own is only `fixRequestId` and how it ended: the id of the run is no longer saved
+there, and one that v0.136.0 saved is left out of the answer. The notice about a setting does not name
 the setting. The Repair Guide card on `/admin/fixes` does, read live, beside what else has to be on together: the engine, the
 schedule with the time it last worked, and the keys of both SABnzbds. The card reads the keys of the web pod, because a press reads both clients from there. **So the web pod needs
 `SABNZBD_FAST_API_KEY` as well as the schedule's job.**
+
+**"Try again later"** (`one-press-obstacle.ts`). Each such answer is one log line, `[one-press-fix] "try again later" was the answer`, with the show, the cause and what stands behind it in staff's terms: for Seerr the reason and the
+numbers of its requests, so staff find the request. There are three causes: something is using the spare episode (`busy`), it airs about now (`airs`), and somebody waits for more of the show, or nobody can tell
+(`asked_for`). An answer "the library isn't answering" that is Seerr's fault counts as the third too, or a Seerr that is unreadable for good would never be seen.
+
+- When a show still gets it 24 hours later for the same cause, staff get **one ticket** about the show in plain words. Fix stays offered. The Repair Guide card on `/admin/fixes` lists these shows with
+  the cause while their ticket is open.
+- It is one per show and cause, also after staff have closed it. The count starts anew once a press on the show got past it, or when nobody met it for a week.
+- **The first time is kept in the audit log** (`permission_audit`, action `one_press_fix_obstacle`), in the same transaction as the ticket. It is one fact and one ticket per show and cause, and nothing works on it, so
+  it needs no table. The Ledger would not do, because members read it, and a setting has no room for a history. A row is written at the first answer, with the ticket, and at most every 12 hours in between.
+- **The notice about a setting is found by such a row** and not by its title, which staff can change and anybody can write. No notice is older than that: the button was never on before.
+
+**Seerr that is unclear never makes a Refused Show.** A request that does not say its seasons, one without a TVDB number, one for a season that Sonarr does not have and an open one for an anime show all mean that a spare
+episode which would complete its season is left out. Requests end, so that is "try again later". When Seerr does not answer at all it is "the library isn't answering".
 
 **A run that never began** (no attempt, no Keep Mark, no worker on it) ends in the same transaction as its Stop, also with the engine off. A run that waits
 behind another one ends at its 24-hour deadline too, with a ticket, and with the engine off as well. Before, both waited for a pass that never came to them.
 
 **Where it shows.** The row of the episode, or of each episode of the file, has a chip in place of its buttons, and the chip opens the dialog.
-Both read the run every 5 seconds while it is open. Closing the dialog or reloading changes nothing. After the end the chip stays until the
+Both read the run every 5 seconds while it is open. While it is on hold, or no worker works on it, the bar and the chip hold still, in My Fixes as well. Closing the dialog or reloading changes nothing. After the end the chip stays until the
 person has read it; after a reload one line under the row says how the last Fix of the past day ended. The buttons, the chip and each text
 have their place reserved, so nothing moves (hard rule 9). The second click of a double press, which lands beside the new dialog, does not
 close it. My Fixes and the title's "Fixes on this item" name a person's one-press Fix in the dialog's words (Replaced, Not fixed, Stopped, and in
@@ -3526,9 +3544,11 @@ time. It works with the switch off too, for runs that staff start.
 
 **Seerr reports.** An action answers only a report about what it can settle: Fix, Force Search, Playback help and a move one about the video or something else, Audio
 language one about the sound, Find subtitles one about subtitles. A finished action closes its report in Seerr, and a new copy proves nothing about the
-sound or the subtitles. A person who came to Fix from the report itself is the exception. The button on such a report is Audio language (when that
-remedy is on) or Find subtitles, not Fix. The bridge's comment on a report about one episode (D-10) names the buttons as they are, and only
-those whose remedy is on. With the setting off, and for movies and seasons, each comment is what it was.
+sound or the subtitles. A person who came to Fix from the report itself is the exception. **The server checks it too** (`seerrIssueLinkFor`): a press is linked only to an open report about an episode of its file, or about the
+whole show, and Audio language and Find subtitles only to one of their own kind. Whether a person came from a report only the page knows, so the server takes its word for that when a Fix names one about the sound or the subtitles. Anything else links nothing,
+and the repair goes ahead. Force Search, Playback help and a move link what they always did, and with the setting off so does everything but the press. The button on such a report is Audio language (when that
+remedy is on) or Find subtitles, not Fix. The bridge's comment on a report about one episode or a whole show (D-10) names the buttons as they are, and only
+those whose remedy is on. For a whole show it says "Next to the episode, press ...". With the setting off, and for movies and seasons, each comment is what it was.
 
 **Report a problem** is a dialog of its own. The app files the ticket, so the role needs no `post` grant. In an hour a person
 can post here as often as their role can press Fix (25 for a member, admins without limit). An episode has one open ticket: a second report, or
@@ -3547,7 +3567,14 @@ a run's end, adds to it.
 | Nothing about a report on a whole show | It opens the picker of an episode, whose button is then Fix | The report names no episode, so somebody has to |
 
 **Rollback.** Two things that are saved are new: the column `seen_at`, which an older image neither reads nor writes, and `ending.hasFile`, written only as a run ends.
-So an older image can take over every open run. It has the older behavior for a waiting run: it does not wait for the spare episode, and does not end the run at its deadline.
+So an older image can take over every open run. But v0.136.0 and older do not know that a viewer waits for one: they write technical text into its ticket, which the whole Helpdesk reads, and end a run that waits for its turn as not fixed. **So before a
+rollback to one of them the button goes off, and viewers' runs end or are stopped.** `fix-open --to` says so: 3 while the button is on, 2 while a viewer's run is open (`ONE_PRESS_LAST_IMAGE_BEFORE`, OPS-004 section 2). Migration 0122 only adds an audit action and an index.
+
+**Known, and left as it is:**
+
+- **A setting that goes wrong during an open run** ("Redownload Failed" turned on, media info turned off) is looked at by a press, and by the engine before each download. A run that meets it there ends as not fixed, with a ticket of its own that does not name the setting; its report does. So several runs can give several tickets, where presses give one notice.
+- **The admin card sees the keys of the web pod only.** A key that is missing in the schedule's own job does not show there. The first run of a show on that client then says it.
+- **The deadline is looked at only when a job works.** With no job at all a run stays open past it. The page says "This is not moving right now", and the alert `EpisodeFixScheduleDead` tells staff.
 
 **Tests.** `one-press-fix.test.ts` in domain (the press, two people, each answer above, Stop in each state, each end, the ticket, the words, the
 Feed), in api (who may see, stop, close and switch it) and in web (`lib`: what a row shows). `one-press-fix.spec.ts` (Playwright, phone and
