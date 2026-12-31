@@ -879,8 +879,8 @@ function soundOf(release: Pick<ArrRelease, 'title' | 'languages'>, needs: readon
   const listed = release.languages.filter((name) => name.toLowerCase() !== 'unknown').map((name) => (name.toLowerCase() === 'original' ? original : languageCodeFromArrName(name)));
   if (needs.length === 0 || listed.some((l) => l !== null && needs.includes(l))) return 0;
   if (listed.length === 0 || /(?:^|[^a-z0-9])(?:multi|dual)(?![a-z0-9]|[ ._-]*subs?(?![a-z]))/i.test(release.title)) return 1;
-  // A language of the show that has no code here cannot be told from another one.
-  return original === null || listed.includes(original) ? 2 : null;
+  // Null is in both when the show's own language has no code here.
+  return listed.includes(original) ? 2 : null;
 }
 
 /** D-16 "Choosing the release": the drops, then what is left in this order: no override, not Dolby Vision only, no upscale, clearly the language, name-confirmed, another group, then Sonarr's own order. */

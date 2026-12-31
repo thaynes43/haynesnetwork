@@ -448,7 +448,7 @@ describe('choosing the release', () => {
       // The show's own language will do as well: Sonarr's order stays.
       expect(order([plain, original, dual, swedish, dub], { ...show, needsLanguages: ['eng', 'jpn'] })).toEqual(['SILENT', 'ORIGINAL', 'DUAL', 'DUB']);
       // The show's own language has no code here, so the name may only say nothing.
-      expect(order([inLanguage('Ghosts.S06E03.1080p.WEB-DL-X', 'Malayalam'), dub], { originalLanguage: null, needsLanguages: ['eng'] })).toEqual(['DUB', 'X']);
+      expect(order([inLanguage('Ghosts.S06E03.1080p.WEB-DL-X', 'Malayalam'), swedish, dub], { originalLanguage: null, needsLanguages: ['eng'] })).toEqual(['DUB', 'X']);
     });
   });
 
