@@ -171,6 +171,11 @@ export interface PlanEpisodeFixInput {
   search?: boolean;
   /** Releases earlier Fix Runs tried: their grabs name the spare episode, so this episode's history does not show them. */
   tried?: { titles: readonly string[]; guids: readonly string[] };
+  /**
+   * The run that asks has already found the current file to be another show of the same name, and the file is unchanged. That was known by files that
+   * may be repaired by now, or gone from the other show, so this plan keeps it, unless it leaves the episode to a person or waits.
+   */
+  isAnotherShow?: boolean;
   /** The Fix Request of the run that asks: it is not an earlier Fix. */
   exceptFixRequestId?: string;
   now?: Date;
@@ -415,6 +420,9 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
     const matches = namesakeMatches(episodes, files, await readNamesakes(db, sonarr, { seriesId, title: series.title }));
     namesake = matches.get(file.id) ?? null;
     if (matches.size > 0) diagnosis = diagnoseEpisode({ ...facts, wrongShow: wholeShowIsAnother(whole, matches), namesake });
+  }
+  if (input.isAnotherShow && file && diagnosis.remedy !== 'staff' && diagnosis.remedy !== 'wait') {
+    diagnosis = { ...diagnosis, cause: 'another_show_of_the_same_name', remedy: 'replace', wrongContent: true, needsLanguages: [] };
   }
 
   const lengths = lengthOfShow(slot, episodes, files.filter((f) => f.id !== file?.id));

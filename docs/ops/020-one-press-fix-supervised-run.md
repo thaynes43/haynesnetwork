@@ -187,12 +187,13 @@ a job in SABnzbd themselves either, because they refuse the job ids of SABnzbd 5
    kubectl get deploy sonarr -n media -o jsonpath='{range .spec.template.spec.volumes[*]}{.name}{" "}{.nfs.server}{" "}{.nfs.path}{"\n"}{end}'
    ```
 
-   Then make the copy, and read what it says until it ends:
+   Then make the copy, and read what it says until it ends. When it says `AlreadyExists`, nothing was started and no log is shown: a Job of that name is there from before. Give `JOB=` another name, and never
+   read the log of the earlier one as the proof of this copy.
 
    ```sh
    JOB="fix-safe-copy-${RUN%%-*}"
-   copy_job "$JOB" "$OLD" "$SAFE"
-   kubectl logs -n media -f "job/$JOB" --pod-running-timeout=5m
+   copy_job "$JOB" "$OLD" "$SAFE" &&
+     kubectl logs -n media -f "job/$JOB" --pod-running-timeout=5m
    ```
 
    **If the last line is not `the copy is the same`, take no step of the run:** without a proven copy there is no run. A failed copy may be
@@ -267,7 +268,14 @@ minutes a new one then does nothing.
 3. **When it is finished**, step back to back again: scan, import onto the spare episode, check. The engine removes a finished download it could not stage within 30 minutes.
 4. **`NEXT STEP: THE EXCHANGE`. Stop and look at the copy.** Play the file on the spare episode (`The copy on the spare episode` in `fix-show`), at the start, in the middle and near the end. Is it the right episode, in the right language? If not: stop the run (section 2). The old file has not been touched.
 5. **The exchange: two steps, back to back.** Before the first one, look once more:
-   - the safe copy of section 1 is there, and its sum is the one you wrote down;
+   - the safe copy of section 1 is there, and its sum is the one you wrote down. This only reads it, and shows its size and sum. It says `NOT PROVEN` when the size is another one. For a second look, take another name:
+
+     ```sh
+     JOB="fix-look-safe-${RUN%%-*}"
+     copy_job "$JOB" "$SAFE" '' &&
+       kubectl logs -n media -f "job/$JOB" --pod-running-timeout=5m
+     ```
+
    - **from now until `fix-show` says `THE DELETE`, nobody does any of these in Sonarr**, by hand or with a tool that has its key. Each of them inside a few milliseconds of the first step can cost the old file
      its place (DESIGN-055 D-16 decision 6, "What is left open"):
      - System > Tasks: Housekeeping, Refresh Series (Update All), or any other;
@@ -310,8 +318,8 @@ Record per step: the time, what `fix-show` said, and what you saw. A run that wa
 
    ```sh
    JOB="fix-look-${RUN%%-*}"
-   copy_job "$JOB" "$OLD" ''
-   kubectl logs -n media -f "job/$JOB" --pod-running-timeout=5m
+   copy_job "$JOB" "$OLD" '' &&
+     kubectl logs -n media -f "job/$JOB" --pod-running-timeout=5m
    ```
 
 4. `fix-stop`, then one step at a time until `fix-show` says `stopped` (section 2). The engine sees the old file on the episode,
@@ -331,8 +339,8 @@ Record per step: the time, what `fix-show` said, and what you saw. A run that wa
 
    ```sh
    JOB="fix-way-back-${RUN%%-*}"
-   copy_job "$JOB" "$SAFE" "$OLD"
-   kubectl logs -n media -f "job/$JOB" --pod-running-timeout=5m
+   copy_job "$JOB" "$SAFE" "$OLD" &&
+     kubectl logs -n media -f "job/$JOB" --pod-running-timeout=5m
    ```
 
    If it fails, stop and leave the safe copy where it is. Two failures have an answer here; for any other, ask. The season folder that Sonarr may have removed is made again by the Job.

@@ -2653,7 +2653,8 @@ them. By name and length none of the 32 looks right. Compared with the episode o
 - *What it costs.* A read of the Namesake's episodes and files from Sonarr, two calls, only when there is one with files, and only when the show's own names, the queue or a running search
   have not decided yet. So a run that waits does not read it every pass.
 - *The plan that chooses the release is saved on the run,* when it differs from the one the run began with. The check of the copy and staff's ticket go by it.
-  A run that has this cause keeps it while its file is the same, because the files that showed it may have been repaired by then.
+  A run that has this cause keeps it while its file is the same, because the files that showed it may have been repaired by then, or have left the other show. It then counts for the choice
+  of the release as well. It gives way only to a plan that waits or leaves the episode to a person: the queue, a show that is filed wrong, or a file that may be the only copy of another episode.
 
 **When it is the whole show.** Then one new episode would only mix two shows. The cause is `show_filed_wrong`, read before everything else, and it goes to staff:
 nothing is downloaded, the ticket says that the whole show has to be put right, and Fix is not offered on the show while it is open (T-360). It is so when at least 3 files and at least 80% of the
@@ -2675,7 +2676,10 @@ files have the same show title and another year, and Sonarr has only numbers for
 **What is left open.** When Sonarr renames the files of such a show, the names say nothing any more. A show without a year in Sonarr is not judged by name (Sugar, whose 11 files are the series of 2024). A Namesake that
 Sonarr does not have, or that has no file for the episode, is not seen. Files that say another show **of the same year** are not counted either (Teenage Mutant Ninja Turtles (2003), all 72 of whose files say Battlestar Galactica (2003),
 and Do It Yourself!! (2023), The Hunt (2019), Sunn Mere Dil, Dragon Ball Super Friends): Gu Family Book is so only because Sonarr once had another title for it. A new copy for any other cause is still judged by 2.05 times, so a remake of 1.8 times the length can still come in where nothing was known to be wrong;
-its year in the name and its size are looked at.
+its year in the name and its size are looked at. Two more, and both end with staff and the old file:
+
+- A show that was renamed or dated anew, and whose episode titles in Sonarr are other ones now, can still be called filed wrong.
+- The check of the copy takes the smaller of the two measures, so it can turn a good copy away when Sonarr's minutes are far too low.
 
 **Going back to an older image.** v0.138.1 does not know the new cause. In a run that has it, it would take a copy whose name does not confirm the episode, and one of up to 2.05 times the length, so the other show
 could come in again. So it cannot take a run over: `EPISODE_FIX_LAST_IMAGE_BEFORE` is v0.138.1, and `fix-open --to v0.138.1` asks for the engine to be off and no run to be open. Advice in a document

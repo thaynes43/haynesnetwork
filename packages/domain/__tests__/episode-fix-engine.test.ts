@@ -989,6 +989,30 @@ describe('the general failure table', () => {
       stillThere();
     });
 
+    it('stays known for the choice of the release too, when the other show has left Sonarr', async () => {
+      s.releases = [release(1, { title: 'Some.Show.S01E03.1080p.WEB-DL-NEW1', content: content('NEW1', 2_000_001, '21:30') })];
+      const runId = await press();
+      await before(runId, 'choosing');
+      s.namesake!.gone = true;
+      const { run, attempts } = await toEnd(runId);
+      // Its name does not say this episode's title.
+      expect(attempts).toEqual([]);
+      expect(run).toMatchObject({ state: 'not_fixed', diagnosis: { cause: 'another_show_of_the_same_name', wrongContent: true }, outcomeReason: expect.stringContaining('No other release can be used') as string });
+      stillThere();
+    });
+
+    it('stays known when the file would otherwise need something else than a new copy', async () => {
+      s.put([E], content('OLD', 1_200_000, '39:36', { audio: 'fre/eng' }));
+      s.releases = [named(1, '21:30')];
+      const runId = await press();
+      await before(runId, 'choosing');
+      expect((await read(runId)).run.diagnosis.cause).toBe('another_show_of_the_same_name');
+      s.namesake!.gone = true;
+      const { run, attempts } = await toEnd(runId);
+      expect(attempts.map((a) => a.outcome)).toEqual(['used']);
+      expect(run).toMatchObject({ state: 'completed', diagnosis: { cause: 'another_show_of_the_same_name' } });
+    });
+
     it('gives way when the whole show turns out to be filed wrong before the next copy is chosen', async () => {
       s.releases = [named(1, '21:30')];
       const runId = await press();

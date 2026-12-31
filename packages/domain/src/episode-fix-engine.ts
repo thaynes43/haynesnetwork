@@ -1122,7 +1122,7 @@ class Pass {
   }
 
   private plan(run: EpisodeFixRunRow, search: boolean, tried?: { titles: string[]; guids: string[] }, mark?: ManualImportQuality): Promise<EpisodeFixPlan> {
-    return planEpisodeFix({ bestQualityId: mark?.quality.id, db: this.deps.db, arr: this.deps.arr, seerr: this.deps.seerr, mediaItemId: run.mediaItemId, episodeId: run.leadEpisodeId, search, tried, clientAddresses: this.deps.downloadClients.map((c) => c.address), exceptFixRequestId: run.fixRequestId, now: this.now() });
+    return planEpisodeFix({ isAnotherShow: run.diagnosis.cause === 'another_show_of_the_same_name', bestQualityId: mark?.quality.id, db: this.deps.db, arr: this.deps.arr, seerr: this.deps.seerr, mediaItemId: run.mediaItemId, episodeId: run.leadEpisodeId, search, tried, clientAddresses: this.deps.downloadClients.map((c) => c.address), exceptFixRequestId: run.fixRequestId, now: this.now() });
   }
 
   private summary({ diagnosis: d, couldNotTell }: EpisodeFixPlan): Record<string, unknown> {
@@ -1219,9 +1219,9 @@ class Pass {
     if (refusal === 'wait') return wait(plan.diagnosis.evidence.at(-1)?.finding ?? 'something is already on its way');
     if (refusal && (await this.spareGetsFree(run, plan))) return wait(SPARE_GETS_FREE);
     // This plan is what the release is chosen by, so the check of the copy and the ticket go by it too. An older image, or a file that came since,
-    // can have left another cause on the run. What the run itself has noted stays. So does the other show of the same name for this very file: it is
-    // known by files that another run may have repaired since, or that have left the other show.
-    const known = !refusal && run.diagnosis.cause === 'another_show_of_the_same_name';
+    // can have left another cause on the run. What the run itself has noted stays. So does what it read about the other show of the same name, when
+    // the plan has kept that cause.
+    const known = [run.diagnosis.cause, plan.diagnosis.cause].every((c) => c === 'another_show_of_the_same_name');
     const diagnosis = known ? run.diagnosis : { ...run.diagnosis, ...(JSON.parse(JSON.stringify(this.summary(plan))) as Record<string, unknown>) };
     if (!isDeepStrictEqual(diagnosis, run.diagnosis)) await patchEpisodeFixRun({ ...this.own(), set: { diagnosis } });
     if (refusal) return this.decide('not_fixed', refusal);
