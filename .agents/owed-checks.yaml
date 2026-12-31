@@ -122,7 +122,7 @@ checks:
     evidence:
       - "2026-10-04 23:55Z no violation; the guard not yet exercised by a resolve (Google 503s, then Libretto 429)."
       - "2026-10-05 12:10Z no violation; no want seen resolving to a bundle or to ReDawn; all 21 bundle formats Skipped."
-      - "2026-12-31 21:25Z WAIVED. The guard holds: both parked Odd Interlude wants have no id, #3 is on xwX9soL2Q5MC (Odd Interlude Part Three), no Silo Stories want exists, all 19 wrong_volume wants have no id. The ReDawn want e8e8edf2 is gone and no event says why, so its resolve can never be seen; the other ReDawn want holds yo5CEAAAQBAJ, the right book."
+      - "2026-12-31 21:25Z WAIVED. The guard holds: both parked Odd Interlude wants have no id, #3 is on xwX9soL2Q5MC (Odd Interlude Part Three), no Silo Stories want exists, all 19 wrong_volume wants have no id, the 21 bundle formats still read Skipped (runner, 19:50Z). The ReDawn want e8e8edf2 is gone and no event says why, so its resolve can never be seen; the other ReDawn want holds yo5CEAAAQBAJ, the right book."
     links:
       handoff: 2026-10-03 (late) block
       prs: [haynesnetwork#658, libretto#17]
@@ -161,7 +161,7 @@ checks:
       - "2026-10-04 23:55Z Beedle the Bard T5AJtgEACAAJ and Lays of Beleriand KKxagxSj6jkC right; Murtagh NULL."
       - "2026-10-05 12:10Z Murtagh still NULL (the mint budget has not reached it); no box-set id anywhere in book_requests."
       - "2026-10-06 13:50Z Murtagh still NULL, mint_backoff_count 1 (one Google Books miss, Mint Backoff since v0.107.10)."
-      - "2026-12-31 21:25Z WAIVED. The Kavita entries of all three wants were removed on 2026-10-08 10:22Z, when Kavita was listed again book by book, so these wants can never get an id. None is on a box set. Murtagh's present entry (Kavita 1880) has want ccb12e98 on FOqzEAAAQBAJ, titled Murtagh in LazyLibrarian."
+      - "2026-12-31 21:25Z WAIVED. The Kavita entries of all three wants were removed on 2026-10-08 10:22Z, when Kavita was listed again book by book, so Murtagh's old want (328548eb) can never get an id; the other two had their own ids on 2026-10-04. None is on a box set. Murtagh's present entry (Kavita 1880) has want ccb12e98 on FOqzEAAAQBAJ, titled Murtagh in LazyLibrarian."
       - "Not covered by this row: Kavita tags the new entry of The Lays of Beleriand (2120) as Spanish, so its audiobook is not requested (OP1640). The Tales of Beedle the Bard lacks nothing, LazyLibrarian holds its audiobook."
     links:
       handoff: 2026-10-04 v0.105.3 block
@@ -249,8 +249,9 @@ checks:
       - "2026-10-05 pairing 619 and collection 7 waiting."
       - "2026-10-06 09:30Z still waiting: pairing 509, collection 7 (goodreads 3)."
       - "2026-10-06 13:50Z still waiting: pairing 484, collection 6 (goodreads 2)."
-      - "2026-12-31 21:25Z FAILED: the drain did not empty, 185 are left, flat since 2026-10-14. 121 have no id and their Kavita entry is gone (nothing to add again); 12 are parked; of the 52 with a live entry and an id, 51 are held by the guard for unclear titles and authors and 1 is a multi-book entry. Follow-up: OP1640 with #838, #839, #842. The once-per-indexer check was never recorded."
+      - "2026-12-31 21:25Z FAILED: the drain did not empty, 185 pairing requests are left (collection 0), flat since 2026-10-14. 121 have no id and their Kavita entry is gone (nothing to add again); 12 are parked; of the 52 with a live entry and an id, 51 are held by the guard for unclear titles and authors and 1 is a multi-book entry (the guard was computed without LazyLibrarian's list). Follow-up: OP1640 with #838, #839, #842. The once-per-indexer check was never recorded."
     links:
+      followup: OP1640
       handoff: 2026-10-04 v0.106.0 + v0.106.1 block
       issues: [haynesnetwork#668, haynesnetwork#674, haynesnetwork#838, haynesnetwork#839, haynesnetwork#842]
 
@@ -646,6 +647,7 @@ checks:
       - "2026-10-06 13:50Z unchanged: 439 VbGRQ6djr8MC audio wanted; 1252, 142, 594 mint_backoff_count 1; 1169, 1587 no id."
       - "2026-12-31 21:25Z FAILED: only Kavita 439 has an id, and its entry was removed on 2026-10-08. The guard for unclear authors holds the other five: Kavita split one author into two on 1169, 1252, 1587 and 594 (#839); on 142 the series author is not the book's author. Follow-up: OP1640 with #839."
     links:
+      followup: OP1640
       handoff: 2026-10-05 v0.107.5 block
       issues: [haynesnetwork#712, haynesnetwork#740, haynesnetwork#839]
 
@@ -820,8 +822,8 @@ checks:
         expect: {paths_exist: true}
         mismatch: fail
     evidence:
-      - "2026-12-31 21:27Z PASSED. Converted on its own: 2026-10-07 00:20Z City of Illusions, 06:20Z Buy Jupiter, 2026-10-11 07:20Z Till We Have Faces. For the last two the epub lies beside the .mobi, LazyLibrarian's BookFile ends in .epub and Kavita lists them (2067, 2287). All 2,011 census lines since 2026-10-06 read unconverted 0."
-      - "Left as they are on purpose: 8 records whose book is already in a sibling folder (census: duplicate) and one with a PDF beside it. No successful run for about 43 hours, 2026-12-25 to 12-27; hourly again since."
+      - "2026-12-31 21:27Z PASSED. Converted on its own: 2026-10-07 00:20Z City of Illusions, 06:20Z Buy Jupiter, 2026-10-11 07:20Z Till We Have Faces. For the last two the epub lies beside the .mobi, LazyLibrarian's BookFile ends in .epub and Kavita lists them (2067, 2287); the ebook side of their wants is landed or paired. All 2,011 census lines since 2026-10-06 read unconverted 0."
+      - "Left as they are on purpose: 8 records whose book is already in a sibling folder (census: duplicate) and one with a PDF beside it. No successful run for about 47 hours (2026-12-25 10:20Z to 2026-12-27 09:01Z); hourly again since."
     links:
       issues: ['#770']
       prs: ['haynes-ops #3445', 'haynes-ops #3446']
@@ -985,7 +987,7 @@ checks:
         expect: {eq: 1}
         mismatch: wait
     evidence:
-      - "2026-12-31 21:25Z PASSED. New epub grabbed 2026-10-07 05:20Z, md5 1774971e (held file 0efaf199), OPF title Jack Ryan [07] - Debt of Honor; Kavita lists it (2184); want 28ec5fba landed."
+      - "2026-12-31 21:25Z PASSED. LazyLibrarian reads it Open and the file exists (runner, 19:50Z). New epub grabbed 2026-10-07 05:20Z, md5 1774971e (held file 0efaf199), OPF title Jack Ryan [07] - Debt of Honor; Kavita lists it (2184); want 28ec5fba landed."
     links:
       issues: ['#782', '#770']
   - id: OC-028
@@ -1797,8 +1799,8 @@ checks:
         mismatch: fail
     auto_covers: part
     evidence:
-      - "2026-12-31 21:47Z PASSED (repair owner, database). Webhooks since 2026-10-12 20:05Z: HaynesTower 6,429, HaynesOps 232, HaynesKube 6. Four guided Fixes by people (11-30, 12-14, 12-26, 12-29), none in the first week; each had plan blocklist and did its steps (mark failed, search)."
-      - "Result of the four: 11-30 completed, 12-14 and 12-26 timed out, 12-29 closed by staff. The plan was followed, but three of four did not repair the episode (wrong content, or Dolby Vision only); the one-press Fix answers that (OP1562, OP1625). FIX_PLAN_CHANGED could not be read: the web pods do not log it."
+      - "2026-12-31 21:47Z PASSED (repair owner, database). Stored webhook rows since 2026-10-12 20:05Z: HaynesTower 6,429, HaynesOps 232, HaynesKube 6. Four guided Fixes by people (11-30, 12-14, 12-26, 12-29), none in the first week; each had plan blocklist and did its steps (mark failed, search)."
+      - "Result of the four: 11-30 completed, 12-14 and 12-26 timed out, 12-29 closed by staff. The plan was followed, but three of four did not repair the episode (wrong content, or Dolby Vision only); the one-press Fix answers that (OP1562, OP1625). FIX_PLAN_CHANGED and release-search errors could not be read: the web pods log neither. Fixes that staff started are not in this count."
     links:
       prs: ['https://github.com/thaynes43/haynesnetwork/pull/897', 'https://github.com/thaynes43/haynesnetwork/pull/901', 'https://github.com/thaynes43/haynes-ops/pull/3847', 'https://github.com/thaynes43/haynes-ops/pull/3848']
   - id: OC-051
@@ -1877,7 +1879,7 @@ checks:
       - "2026-10-13 00:40Z first seerr-issues run: 4 of 4 issues mirrored (all resolved), titles and episodes right (PLAN-077 P3 status)."
       - "2026-10-13 23:09Z v0.125.0 P7 smoke passed as user 19: owned Ghost fixture issue 5 received one invitation and one outcome/resolve, then was deleted; no library writes, issues 1-4 unchanged. Removed marked fixture is excluded from this real-report check; still waiting for a real report."
       - "2026-10-14 01:34Z read-only follow-up: issues 1-4 remain resolved with comment counts 1/3/3/2 and exact content/author/id hashes unchanged; zero bridge write rows on them. Comment eligibility requires an open, unremoved issue created after enable; resolve also requires a linked repair. Notifications remain off pending Q-12."
-      - "2026-12-31 21:47Z New date (repair owner). Seerr issues 6 to 10 were mirrored with the right show and, where given, season and episode; the invitation was posted on each within a second; nobody followed the link. The guide could not repair 6, 7 and 10; the missing causes were built under OP1625 and all three are repaired by staff. Left: the owner answers or closes the reports."
+      - "2026-12-31 21:47Z New date (repair owner). Seerr issues 6 to 10 were mirrored with the right show and, where given, season and episode; the invitation was posted on each within a second; nobody followed the link. The guide could not repair 6, 7 and 10; the missing causes were built under OP1625 and all three are repaired by staff. Left: the owner answers or closes the reports; 6, 7 and 10 are not yet marked as fixed by hand; the missing causes are not yet in PLAN-077; the outcome of 8 and 9 is not recorded here."
     links:
       prs: ['https://github.com/thaynes43/haynesnetwork/pull/911', 'https://github.com/thaynes43/haynes-ops/pull/3857']
   - id: OC-053
@@ -1946,6 +1948,7 @@ checks:
         source: app-db
         query: |
           select count(*) as n from ledger_events where event_type = 'release_list_requested' and requested_by_user_id is not null
+            and occurred_at > '2026-10-13 14:00+00'
         expect: {min: 1}
         mismatch: wait
       - name: no release pick is stuck open past the 48-hour horizon
@@ -1958,7 +1961,7 @@ checks:
     auto_covers: part
     evidence:
       - "2026-10-13 13:35Z staff release-grab of SpongeBob S17E18 (HDTV 1080p, an override): imported 13:37Z onto S17E18, Repair Request completed 13:45Z."
-      - "2026-12-31 21:47Z New date: no person has had a Release List with rows yet. Three presses (12-14, 12-20, 12-23) were answered with nothing to list; likely right, the title of those calls is not stored. The first query now reads ledger_events, because Release Lists are pruned after 7 days."
+      - "2026-12-31 21:47Z New date: no person has had a Release List with rows yet. Three presses (12-14, 12-20, 12-23) were answered with nothing to list; likely right, the title of those calls is not stored. The first query now reads ledger_events, because Release Lists are pruned after 7 days. Read the rows of a list within 7 days of the press; after that only the counts in the event remain."
     links:
       prs: ['https://github.com/thaynes43/haynesnetwork/pull/926', 'https://github.com/thaynes43/haynesnetwork/pull/930', 'https://github.com/thaynes43/haynesnetwork/pull/935']
       issues: ['https://github.com/thaynes43/haynesnetwork/issues/931', 'https://github.com/thaynes43/haynesnetwork/issues/936']
@@ -2000,7 +2003,7 @@ checks:
     evidence:
       - "2026-10-13 17:50Z-17:52Z staff sweep: 143 English originals set to English on HaynesTower and HaynesOps (143 audio_preference Repair Requests completed), then Love, Death & Robots on v0.122.2; the final re-scan shows 146 set and no English original open."
       - "2026-10-13 19:38Z-19:40Z household sweep (owner ruling #955, ADR-115) on v0.123.1: 30 set (11 non-English originals to English), 3 no-ops (Boruto, Pokemon Twilight Wings, Frieren)."
-      - "2026-12-31 21:47Z New date: no person has run one. The automated check passed for the wrong reason: its one row is the staff Language Fix 45785362 of 2026-10-14, which has no requester. The query now counts a language Fix only with a requester."
+      - "2026-12-31 21:47Z New date: no person has run one. The automated check passed for the wrong reason: its one row is the staff Language Fix 45785362 of 2026-10-14, which has no requester. The query now counts a language Fix only with a requester. Part 4 (the audio scan) does not depend on a person and has not been run again since 2026-10-13."
     links:
       prs: ['https://github.com/thaynes43/haynesnetwork/pull/942', 'https://github.com/thaynes43/haynesnetwork/pull/951', 'https://github.com/thaynes43/haynesnetwork/pull/953', 'https://github.com/thaynes43/haynesnetwork/pull/954']
       issues: ['https://github.com/thaynes43/haynesnetwork/issues/955']
