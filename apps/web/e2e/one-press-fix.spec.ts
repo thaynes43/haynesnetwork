@@ -286,6 +286,14 @@ test.describe('One-press Fix on an episode (ADR-130, DESIGN-055 D-16 step 3)', (
     await phase(page, 'finding');
     await at('/pass', { until: 'downloading' });
     await phase(page, 'downloading');
+    // While the engine is off nothing moves on it, and nothing on the page does.
+    const moving = page.locator('.modal--fix').locator('.progress-meter__track--indeterminate, .phase-chip--pulse');
+    await expect(moving.first()).toBeVisible();
+    await at('/show', { engine: false });
+    await phase(page, 'paused');
+    await expect(moving).toHaveCount(0);
+    await at('/show', { engine: true });
+    await phase(page, 'downloading');
     await dialog(page).getByRole('button', { name: 'Close' }).click();
 
     await row(page, 7).getByRole('button', { name: 'Force Search' }).click();
