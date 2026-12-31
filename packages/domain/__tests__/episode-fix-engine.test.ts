@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { SabnzbdWriteClient } from '@hnet/downloads/write';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, isNotNull, sql } from 'drizzle-orm';
-import { appSettings, episodeFixAttempts, episodeFixRuns, fixRequests, ledgerEvents, notificationOutbox, repairRequests, ticketReplies, tickets, watchCarries } from '@hnet/db';
+import { appSettings, episodeFixAttempts, episodeFixRuns, fixRequests, ledgerEvents, mediaItems, notificationOutbox, repairRequests, ticketReplies, tickets, watchCarries } from '@hnet/db';
 import {
   advanceEpisodeFixRuns,
   buildArrClientBundle,
@@ -919,6 +919,55 @@ describe('the general failure table', () => {
     const again = await toEnd(await press());
     expect(again).toMatchObject({ attempts: [], run: { state: 'not_fixed', outcomeReason: expect.stringContaining('may really be that long') as string } });
     stillThere();
+  });
+
+  describe('another show of the same name', () => {
+    const NAMESAKE = { arrItemId: 78, tvdbId: 2, title: 'Some Show (2024)', sortTitle: 'some show 2024', year: 2024, monitored: true, qualityProfileId: 1, qualityProfileName: 'Any', rootFolder: '/tv', onDiskFileCount: 3 };
+    beforeEach(async () => {
+      await upsertMediaItemsBatch({ db: t.db, arrKind: 'sonarr', items: [NAMESAKE] });
+      // 1.8 times this show's length: not far too long by itself.
+      long('39:36');
+      s.namesake = { id: 78, files: [[1, 1, '40:10'], [1, 2, '38:47'], [1, 3, '39:36']] };
+    });
+    afterEach(async () => {
+      await t.db.delete(mediaItems).where(eq(mediaItems.arrItemId, 78));
+    });
+
+    it('is replaced by a copy that is named for the episode and as long as this show', async () => {
+      s.releases = [release(1, { title: 'Some.Show.S01E03.1080p.WEB-DL-NEW1', content: content('NEW1', 2_000_001, '39:35') }), named(2, '21:30')];
+      const { run, attempts } = await toEnd(await press());
+      expect(run).toMatchObject({ state: 'completed', diagnosis: { cause: 'another_show_of_the_same_name', wrongContent: true } });
+      expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([['NEW2', 'used']]);
+      expect(s.holds(E)).toBe('NEW2');
+    });
+
+    it('ends for a person, with the old file, when a named copy is that long as well', async () => {
+      s.releases = [named(1, '39:50'), named(2, '21:30')];
+      const { run, attempts } = await toEnd(await press({ requesterId: viewer }));
+      expect(attempts.map((a) => (a.checks as { failed: Array<{ check: string }> }).failed.map((f) => f.check))).toEqual([['length']]);
+      expect(run).toMatchObject({ state: 'not_fixed', ending: { longAfterAll: true } });
+      expect(s.blocked).toEqual([]);
+      stillThere();
+    });
+
+    it('is not known when Sonarr no longer has the other show, and that stops nothing', async () => {
+      s.namesake!.gone = true;
+      s.releases = [named(2, '21:30')];
+      expect((await toEnd(await press())).run).toMatchObject({ state: 'completed', diagnosis: { cause: 'nothing_found' } });
+    });
+  });
+
+  it('downloads nothing for a show whose files are nearly all another show', async () => {
+    long('21:01');
+    for (const e of s.episodes.filter((x) => x.episodeFileId !== 0)) s.put([e.id], s.records.find((r) => r.id === e.episodeFileId)!.what, `/tv/Some Show/Season 01/Other Show (1999) - S01E0${e.episodeNumber} - Unrelated Words.mkv`);
+    s.releases = [named(1, '21:30')];
+    const { run, attempts } = await toEnd(await press({ requesterId: viewer }));
+    expect(attempts).toEqual([]);
+    expect(run).toMatchObject({ state: 'not_fixed', diagnosis: { cause: 'show_filed_wrong' }, outcomeReason: expect.stringContaining('put the whole show right') as string, report: expect.stringContaining('Other Show (1999)') as string });
+    expect(s.sent).toEqual([]);
+    expect((await t.db.select().from(tickets)).map((x) => x.body)).toEqual([
+      'Fix could not repair this episode, and nothing was downloaded. The current copy is still there. Nearly all episodes of this show are another show, not only this one. Another copy of one episode would not help. An admin has to put the whole show right. The details are on the Fixes page for admins.',
+    ]);
   });
 
   it('counts a copy that is far too long and has a Dolby Vision picture only', async () => {

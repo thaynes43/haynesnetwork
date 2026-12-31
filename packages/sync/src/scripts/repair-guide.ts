@@ -1008,6 +1008,7 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
 }
 
 const FIX_CAUSE_TEXT: Record<FixCause, string> = {
+  show_filed_wrong: 'nearly every file of this show belongs to another show',
   on_its_way: 'a copy is already on its way',
   download_stopped: 'a copy was found and its download has stopped',
   search_running: 'Sonarr is searching for it now',
@@ -1018,6 +1019,7 @@ const FIX_CAUSE_TEXT: Record<FixCause, string> = {
   named_for_another_episode: 'the file is named for another episode',
   broken_file: 'the file is broken',
   much_shorter_than_the_others: 'the file is much shorter than the others of its season',
+  another_show_of_the_same_name: 'the file is very likely the same episode of another show of the same name',
   much_longer_than_the_others: 'the file is far too long for this episode: it may be another show of the same name, or several episodes in one',
   dolby_vision_only: 'the picture is Dolby Vision only: a screen without it shows green and purple, or nothing',
   audio_starts_in_another_language: 'the sound starts in another language',

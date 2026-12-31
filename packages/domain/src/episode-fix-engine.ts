@@ -393,6 +393,9 @@ export function episodeFixErrorText(e: unknown): string {
 const ENGINE_OFF = 'the engine is off';
 const DOWNLOAD_STOPPED = 'Nothing was downloaded: another copy of this episode was found, and its download has stopped. A person has to get it going again or remove it.';
 const LONG_AFTER_ALL = 'The current file is far too long for this show, and so was another copy that was tried. The episode may really be that long, so no shorter one was put in its place. A person has to look at it.';
+const WRONG_SHOW = 'Nothing was downloaded: nearly every file of this show belongs to another show, so one new episode would only mix the two. A person has to put the whole show right.';
+/** The file is far too long, and only a person can say that the episode is not. */
+const TOO_LONG: ReadonlySet<unknown> = new Set<FixDiagnosis['cause']>(['much_longer_than_the_others', 'another_show_of_the_same_name']);
 const NOT_ONLY_OURS = "Nothing was downloaded: a stuck download in Sonarr's queue may also hold other episodes. A person has to sort it out.";
 const REDOWNLOAD_ON = "Sonarr's own \"Redownload Failed\" is on, so a copy we turn away would make Sonarr search for the spare episode.";
 const NO_MARK = "The best entry of this show's quality profile is a group, or there is none, so the current file cannot be marked, and nothing would keep it safe from the download.";
@@ -1137,6 +1140,7 @@ class Pass {
         subtitle_search: 'what is missing is subtitles, so a new file is not what it needs',
         staff: 'the current file may be the only copy of another episode',
       };
+      if (d.cause === 'show_filed_wrong') return WRONG_SHOW;
       if (d.cause === 'download_stopped') return DOWNLOAD_STOPPED;
       if (d.cause === 'download_not_only_ours') return NOT_ONLY_OURS;
       return `Nothing was downloaded: ${what[d.remedy]}.`;
@@ -1192,7 +1196,7 @@ class Pass {
     const everyCopy = allSame ? ' Every copy was the current file again, so the episode may be right already.' : '';
     // Another copy is far too long as well: the episode may really be that long, and a copy of the usual length only a part of it. Asked before
     // the limits, so that staff read it after the last copy too.
-    if (run.diagnosis.cause === 'much_longer_than_the_others' && tried.tooLong > 0) return this.decide('not_fixed', LONG_AFTER_ALL, true, { longAfterAll: true });
+    if (TOO_LONG.has(run.diagnosis.cause) && tried.tooLong > 0) return this.decide('not_fixed', LONG_AFTER_ALL, true, { longAfterAll: true });
     if (spent) return this.decide('not_fixed', spent + everyCopy);
     const waits = waitsAfterRefusal(rec, this.now());
     if (waits) return wait(waits);

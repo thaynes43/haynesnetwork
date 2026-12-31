@@ -10,9 +10,13 @@ const text = (...parts: Array<string | false>) => parts.filter(Boolean).join(' '
 
 /** What was wrong, where it helps the person who looks for a better copy and may be said here. Every other cause is in the report only. */
 const WHAT_WAS_WRONG: Readonly<Record<string, string>> = {
+  another_show_of_the_same_name: 'It is far too long for this show, and as long as the same episode of another show with the same name. So it is very likely that show.',
   dolby_vision_only: 'Its picture is in Dolby Vision only, so many screens show it in green and purple, or not at all.',
   much_longer_than_the_others: 'It is far longer than usual for this show. It may hold another show of the same name or several episodes, or be fine and only long.',
 };
+/** Nearly every file of the show is another show's. Nobody should look for a copy of one episode. */
+const WRONG_SHOW = 'Nearly all episodes of this show are another show, not only this one.';
+const PUT_SHOW_RIGHT = 'Another copy of one episode would not help. An admin has to put the whole show right.';
 /** Another copy was as far too long as the file, so nobody should take a shorter one before the file was looked at. */
 const MAY_BE_FINE =
   'It is far longer than usual for this show, and so was another copy that Fix tried. So it may be fine and only long. Someone should play it first. If it is the right episode, leave it as it is. Only if it is not, look for a better copy. While this ticket is open, Fix is not offered on this episode.';
@@ -38,7 +42,9 @@ export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean;
       o.hasFile === true ? COPY_IS_THERE : o.hasFile === false && 'The episode has no copy right now.',
       ...(o.longAfterAll && o.hasFile === true
         ? [MAY_BE_FINE]
-        : [o.hasFile === true && o.cause !== undefined && (WHAT_WAS_WRONG[o.cause] ?? false), 'Someone has to look for a better copy, or clear what was in the way.']),
+        : o.cause === 'show_filed_wrong'
+          ? [WRONG_SHOW, PUT_SHOW_RIGHT]
+          : [o.hasFile === true && o.cause !== undefined && (WHAT_WAS_WRONG[o.cause] ?? false), 'Someone has to look for a better copy, or clear what was in the way.']),
     ),
     superseded: o.unchecked
       ? 'A new copy came onto this episode before Fix could check it, and the old one is no longer in use. Someone should play it to see whether it is right.'
@@ -64,6 +70,7 @@ export const FIX_HURDLES = {
   no_place: 'Fix checks a new copy before it replaces the old one, and this show has no room for that.',
   no_place_here: 'Fix checks a new copy before it replaces the old one, and there is no room for that with this episode.',
   show_setting: 'A setting of this show would not keep the current copy safe while Fix works.',
+  wrong_show: WRONG_SHOW,
   file: "The app does not know enough about this episode's file to replace it safely.",
 } as const;
 export type FixHurdle = keyof typeof FIX_HURDLES;
@@ -72,7 +79,7 @@ export type FixHurdle = keyof typeof FIX_HURDLES;
 export const fixRefusedTicket = (o: { about: 'show' | 'episode'; hurdle: FixHurdle }): string =>
   [
     text(`Someone pressed Fix on this episode, and Fix cannot repair ${o.about === 'show' ? 'this show' : 'it'} by itself.`, FIX_HURDLES[o.hurdle], 'Nothing was downloaded or changed.'),
-    text('Someone has to look for a better copy, or clear what is in the way.', DETAILS),
+    text(o.hurdle === 'wrong_show' ? PUT_SHOW_RIGHT : 'Someone has to look for a better copy, or clear what is in the way.', DETAILS),
     `While this ticket is open, Fix is not offered on ${o.about === 'show' ? 'this show' : 'this episode'}. Close it once the cause is gone.`,
   ].join('\n\n');
 

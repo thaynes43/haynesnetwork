@@ -304,6 +304,24 @@ describe('refused at once, with nothing downloaded', () => {
     expect(await press()).toMatchObject({ outcome: 'started' });
   });
 
+  it('a show whose files are nearly all another show: told at once, for the whole show, and nobody is asked for another copy of one episode', async () => {
+    for (const e of s.episodes.filter((x) => x.episodeFileId !== 0)) s.put([e.id], s.records.find((r) => r.id === e.episodeFileId)!.what, `/tv/Some Show/Season 01/Other Show (1999) - S01E0${e.episodeNumber} - Unrelated Words.mkv`);
+    const r = await press();
+    expect(r).toMatchObject({ outcome: 'refused', why: 'cannot' });
+    expect(s.sent).toEqual([]);
+    const [ticket] = await allTickets();
+    expect(ticket!.body).toBe(
+      'Someone pressed Fix on this episode, and Fix cannot repair this show by itself. Nearly all episodes of this show are another show, not only this one. Nothing was downloaded or changed.\n\nAnother copy of one episode would not help. An admin has to put the whole show right. The details are on the Fixes page for admins.\n\nWhile this ticket is open, Fix is not offered on this show. Close it once the cause is gone.',
+    );
+    expect(ticket!.body).not.toMatch(NOT_IN_A_TICKET);
+    expect((await read(r.runId!)).run.report).toContain('Other Show (1999)');
+    expect((await status(other)).blocked).toMatchObject({ why: 'cannot' });
+    // With the files of this show in place the next press starts.
+    await t.db.update(tickets).set({ status: 'complete' });
+    show([5, 6]);
+    expect(await press()).toMatchObject({ outcome: 'started' });
+  });
+
   it('a refusal outlives its cause only until staff close the ticket in the Helpdesk: then the next press starts', async () => {
     // The show's downloads go to the second client, and this app has the first one's key only.
     s.showTags = [5];
@@ -456,7 +474,8 @@ describe("staff's ticket", () => {
     expect(end('dolby_vision_only')).toBe('Fix tried another copy of this episode, and it could not be used. The current copy is still there. Its picture is in Dolby Vision only, so many screens show it in green and purple, or not at all. Someone has to look for a better copy, or clear what was in the way. The details are on the Fixes page for admins.');
     expect(end('much_longer_than_the_others')).toContain('It is far longer than usual for this show. It may hold another show of the same name or several episodes, or be fine and only long. Someone has to look for a better copy');
     for (const text of [end('dolby_vision_only', false), end('dolby_vision_only', true, 'completed'), end('nothing_found')]) expect(text).not.toContain('Dolby');
-    for (const cause of ['dolby_vision_only', 'much_longer_than_the_others']) expect(end(cause)).not.toMatch(NOT_IN_A_TICKET);
+    expect(end('another_show_of_the_same_name')).toContain('as long as the same episode of another show with the same name. So it is very likely that show. Someone has to look for a better copy');
+    for (const cause of ['dolby_vision_only', 'much_longer_than_the_others', 'another_show_of_the_same_name']) expect(end(cause)).not.toMatch(NOT_IN_A_TICKET);
   });
 
   it('asks nobody for a better copy first when the file may be right and only long', () => {

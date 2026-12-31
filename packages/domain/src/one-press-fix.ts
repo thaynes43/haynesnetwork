@@ -426,6 +426,7 @@ export async function fixSettings(arr: Pick<ArrClientBundle, 'read'>): Promise<F
 function inTheWayOf(plan: EpisodeFixPlan, o: { seerrFailed: boolean; otherOpen: boolean }): InTheWay | null {
   if (plan.settings.searchesAfterFailure) return { then: 'setting', why: SETTINGS.redownload.why };
   if (plan.settings.mediaInfoOn === false) return { then: 'setting', why: SETTINGS.mediaInfo.why };
+  if (plan.diagnosis.cause === 'show_filed_wrong') return { then: 'staff', about: 'show', why: `Nearly every file of this show belongs to another one: ${plan.diagnosis.evidence[0]!.finding}. Put the show right as a whole; a new copy of one episode would only mix the two.`, hurdle: 'wrong_show' };
   if ('why' in plan.downloadClient) return fixClientRefusalPasses(plan.downloadClient) ? { then: 'not_answering' } : { then: 'staff', about: 'show', why: plan.downloadClient.why, hurdle: 'downloads' };
   if (plan.place.kind !== 'none') return null;
   const { because, why } = plan.place;

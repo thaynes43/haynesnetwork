@@ -148,6 +148,8 @@ export class StubSonarr {
   mediaInfoOn = true;
   /** Sonarr's minutes for an episode of the show; undefined: it has none. */
   minutes: number | undefined = undefined;
+  /** Another show in the same Sonarr, with files: `[season, episode, length]`. `gone`: Sonarr no longer has it. */
+  namesake: { id: number; files: Array<[number, number, string]>; gone?: boolean } | null = null;
   /** The show's quality profile, the worst first. A list in it is a group. */
   profile: Array<string | string[]> = ['HDTV-720p', 'WEBDL-720p', 'WEBDL-1080p', 'Bluray-1080p', 'WEBDL-2160p', 'Bluray-2160p', 'Bluray-2160p Remux'];
   propers: 'preferAndUpgrade' | 'doNotUpgrade' | 'doNotPrefer' = 'doNotPrefer';
@@ -617,6 +619,12 @@ export class StubSonarr {
     const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'content-type': 'application/json' } });
     const page = (records: unknown[]) => json({ page: 1, pageSize: 1000, totalRecords: records.length, records });
     if (this.showGone && /^\/(series|episode|episodefile|history\/series|rename|manualimport|release)(\/|$)/.test(path) && (method === 'GET' || path.startsWith('/episodefile'))) return json({ message: 'NotFound' }, 404);
+    const other = this.namesake;
+    if (method === 'GET' && other && q.get('seriesId') === String(other.id)) {
+      if (other.gone) return json({ message: 'NotFound' }, 404);
+      if (path === '/episode') return json(other.files.map(([s, n], i) => ({ id: 9000 + i, seriesId: other.id, seasonNumber: s, episodeNumber: n, title: `Other ${n}`, monitored: true, hasFile: true, episodeFileId: 9500 + i })));
+      if (path === '/episodefile') return json(other.files.map(([s, n, runTime], i) => ({ id: 9500 + i, seriesId: other.id, seasonNumber: s, relativePath: `x${n}.mkv`, size: 1, quality: Q('WEBDL-1080p'), mediaInfo: { runTime } })));
+    }
     if (method === 'GET') {
       const show = { id: 77, title: 'Some Show', sortTitle: 'some show', year: 2020, tvdbId: 1, monitored: true, monitorNewItems: 'all', qualityProfileId: 1, rootFolderPath: '/tv', path: ROOT, tags: this.showTags, seriesType: this.seriesType, seasonFolder: true, status: 'ended', ended: true, added: '2020-01-01T00:00:00Z', runtime: this.minutes, originalLanguage: { id: 1, name: this.originalLanguage } };
       if (path === '/series/77') return json(show);

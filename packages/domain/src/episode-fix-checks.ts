@@ -7,6 +7,7 @@ import {
   isTwin,
   lengthOfShow,
   mayBeDolbyVisionOnly,
+  NAMESAKE_LONG_RATIO,
   RUNTIME_NEAR_SECONDS,
   RUNTIME_VOID_NEIGHBOURS,
   runtimeNeighbours,
@@ -119,7 +120,8 @@ export function checkCopy(input: CopyCheckInput): CopyCheckResult {
 
   const on = input.episodes.filter((e) => input.episodeIds.includes(e.id));
   const show = lengthOfShow(on, input.episodes, others);
-  const times = timesTooLong(copy.runtimeSeconds, on, input.episodes, show);
+  // In place of another show of the same name, a copy that is as long as that one is it again.
+  const times = timesTooLong(copy.runtimeSeconds, on, input.episodes, show, input.cause === 'another_show_of_the_same_name' ? NAMESAKE_LONG_RATIO : undefined);
   if (times !== null) {
     fail('length', `It is far too long: ${copy.runtimeSeconds} seconds, where the show's other files have about ${Math.round(show.middle! * on.length)} and Sonarr says ${show.expected}. Another show may be in it, or several episodes.`);
   }

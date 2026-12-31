@@ -2618,7 +2618,8 @@ and the other files have 24. The 1976 police series Bluey has the opposite probl
    first and last episodes of a season are no exception, because of 1.
 
 When two files of the show are so, another one also counts whose length is within 2.5% of its counterpart, and that is far too long here. It is
-the same episode in another posting: 11 seconds apart for S01E01, about a minute for season 1 of One Piece.
+the same episode in another posting: 11 seconds apart for S01E01, about a minute for season 1 of One Piece. So these are repaired first:
+once fewer than two of the others are left, nothing names them any more.
 
 **Why not "about as long as the other show usually is".** That was the first idea. In this library it also names seven long episodes of The Office (US), because The Office
 (UK) has 29 minutes, the pilot of Buccaneers (1995), two double episodes of Bob the Builder and fifteen double stories of Muppet Babies. All are right.
