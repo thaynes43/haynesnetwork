@@ -157,7 +157,9 @@ export const activityRouter = router({
     const result = await aggregateActivity({ db: ctx.db, adapters, visibleSections });
     // `unavailable` carries the per-source degrade markers so the tab can show a non-blocking notice while
     // the reachable sources render normally (per-source failure isolation — one down never blanks the read).
-    return { items: result.items, counts: result.counts, unavailable: result.unavailable };
+    // DESIGN-005 D-26 — the link to the app's own page is for admins, as in `failure`.
+    const items = ctx.user.role.isAdmin ? result.items : result.items.map((item) => ({ ...item, downstreamUrl: null }));
+    return { items, counts: result.counts, unavailable: result.unavailable };
   }),
 
   /** The per-wall in-flight badge map the wall posters read (books: keyed by LL/GB bookId; *arr: keyed by
