@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -4243,5 +4243,17 @@ describe('migration journal integrity (_journal.json — the incremental-apply i
     expect(keys('0121_one_press_fix.sql')).toEqual([...keys('0119_episode_fix_runs.sql'), "'one_press_fix'"]);
     const rest = readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, '0121_one_press_fix.sql'), 'utf8').split('\n').filter((l) => l !== '' && !l.startsWith('--') && !l.includes('app_settings_key_enum'));
     expect(rest).toEqual(['ALTER TABLE "episode_fix_runs" ADD COLUMN "seen_at" timestamp with time zone;']);
+  });
+
+  it('lists 0122_one_press_fix_obstacles at idx 115, strictly after 0121_one_press_fix, and only adds one audit action and its index', () => {
+    const entry = journal.entries.find((e) => e.tag === '0122_one_press_fix_obstacles');
+    const prev = journal.entries.find((e) => e.tag === '0121_one_press_fix');
+    expect(entry?.idx).toBe(115);
+    expect(entry!.when).toBeGreaterThan(prev!.when);
+    const actions = (file: string) => readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, file), 'utf8').match(/"permission_audit_action_enum" CHECK[^;]*ARRAY\[([^\]]*)\]/)![1]!.split(',').map((a) => a.trim());
+    const before = readdirSync(DEFAULT_MIGRATIONS_FOLDER).filter((f) => f < '0122' && f.endsWith('.sql') && readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, f), 'utf8').includes('"permission_audit_action_enum" CHECK')).sort().at(-1)!;
+    expect(actions('0122_one_press_fix_obstacles.sql')).toEqual([...actions(before), "'one_press_fix_obstacle'"]);
+    const rest = readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, '0122_one_press_fix_obstacles.sql'), 'utf8').split('\n').filter((l) => l !== '' && !l.startsWith('--') && !l.includes('permission_audit_action_enum'));
+    expect(rest).toEqual([expect.stringMatching(/^CREATE INDEX "permission_audit_one_press_idx" /)]);
   });
 });

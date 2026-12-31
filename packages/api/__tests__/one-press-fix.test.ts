@@ -10,6 +10,7 @@ import {
   createFixRequest,
   finishEpisodeFixRun,
   setEpisodeFixEngine,
+  ingestLedgerEvents,
   setOnePressFix,
   setRoleLibraries,
   syncPlexMatches,
@@ -218,6 +219,10 @@ describe('fix.onePress*', () => {
       await mine.ledger.detail({ id: show }),
     ]);
     expect(read).toContain('it could not be used');
+    // Both ends are in a member's History without what the run wrote, the id that v0.136.0 left there included.
+    await ingestLedgerEvents({ db: t.db, source: 'sonarr', events: [{ mediaItemId: show, eventType: 'fix_failed', source: 'app', occurredAt: new Date(), payload: { fixRequestId: 'f', runId, outcome: 'not_fixed' } }] });
+    for (const { events } of [await api.ledger.detail({ id: show }), await api.ledger.events({ mediaItemId: show })])
+      expect(events.filter((e) => e.eventType === 'fix_failed').map((e) => e.payload)).toEqual([{}, {}]);
     expect(read).not.toMatch(/REASON-WHY|REPORT-BODY|\/data\/tv|SABnzbd|S01E05/);
     if (runId) expect(JSON.stringify(await api.communication.tickets.detail({ ticketId: ticket!.id }))).not.toContain(runId);
     const seen = JSON.stringify((await as(admin).adminList({})).items);
@@ -236,7 +241,7 @@ describe('fix.onePress*', () => {
   it('an admin reads what has to be on together, and the setting that a notice does not name', async () => {
     const needs = () => as(admin).onePressNeeds();
     process.env.SABNZBD_API_KEY = 'test';
-    expect(await needs()).toEqual({ engineOn: true, workerSeenAt: null, keys: { sabnzbd: true, sabnzbdFast: false }, settings: [] });
+    expect(await needs()).toEqual({ engineOn: true, workerSeenAt: null, keys: { sabnzbd: true, sabnzbdFast: false }, settings: [], waiting: [] });
     process.env.SABNZBD_FAST_API_KEY = 'test';
     s.redownloadFailed = true;
     await press();

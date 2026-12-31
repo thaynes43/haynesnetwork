@@ -197,6 +197,14 @@ describe('the words while one_press_fix is on', () => {
     }
     expect(steps('wrong_language', none)).toMatch(/^2\. Press Fix on S02E06\./);
     expect(seerrIssueCommentText({ kind: 'missing', link: 'L', issue: ep, onePress: all })).toBe(seerrIssueCommentText({ kind: 'missing', link: 'L', issue: ep }));
+    // About the whole show, Fix is next to each episode, and "won't play" says what is wrong without a look at a file.
+    const whole = { issueType: 1, mediaType: 'tv' as const, problemSeason: 0, problemEpisode: 0 };
+    const onShow = (issue: typeof whole, kind = seerrCommentKind(issue, null)) => seerrIssueCommentText({ kind, link: 'L', issue, onePress: all }).split('\n')[3];
+    expect(onShow(whole)).toMatch(/^2\. Next to the episode, press Fix\. It asks no questions/);
+    expect(onShow({ ...whole, issueType: 2 })).toMatch(/^2\. Next to the episode, press More, then Audio language/);
+    expect(onShow({ ...whole, issueType: 3 })).toBe('2. Next to the episode, press More, then Find subtitles.');
+    expect(onShow({ ...whole, issueType: 4 })).toMatch(/^2\. Next to the episode, press Force Search if it is missing/);
+    expect(seerrIssueCommentText({ kind: 'other', link: 'L', issue: whole })).toBe(seerrIssueCommentText({ kind: 'other', link: 'L', issue: ep }));
     // Movies and seasons keep the Fix that asks, and its words.
     for (const issue of [{ mediaType: 'movie' as const, problemSeason: 0, problemEpisode: 0 }, { mediaType: 'tv' as const, problemSeason: 2, problemEpisode: 0 }]) {
       for (const kind of KINDS) expect(seerrIssueCommentText({ kind, link: 'L', issue, onePress: all })).toBe(seerrIssueCommentText({ kind, link: 'L', issue }));

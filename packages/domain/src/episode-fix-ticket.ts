@@ -8,11 +8,21 @@ const COPY_IS_THERE = 'The current copy is still there.';
 const HANDS_OFF = 'Please change nothing about this episode until then.';
 const text = (...parts: Array<string | false>) => parts.filter(Boolean).join(' ');
 
+/** What was wrong, where it helps the person who looks for a better copy and may be said here. Every other cause is in the report only. */
+const WHAT_WAS_WRONG: Readonly<Record<string, string>> = {
+  dolby_vision_only: 'Its picture is in Dolby Vision only, so many screens show it in green and purple, or not at all.',
+  much_longer_than_the_others: 'It is far longer than usual for this show. It may hold another show of the same name or several episodes, or be fine and only long.',
+};
+/** Another copy was as far too long as the file, so nobody should take a shorter one before the file was looked at. */
+const MAY_BE_FINE =
+  'It is far longer than usual for this show, and so was another copy that Fix tried. So it may be fine and only long. Someone should play it first. If it is the right episode, leave it as it is. Only if it is not, look for a better copy. While this ticket is open, Fix is not offered on this episode.';
+
 /**
  * A run that has ended and that staff should read about. `settled`: they only hear the end of one they were told about while it was open.
  * `held`: the file still has its Keep Mark. `copies`: how many were tried. `hasFile` undefined: nobody could look.
+ * `cause`: of the diagnosis. `longAfterAll`: it stopped because another copy was far too long as well.
  */
-export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean; copies: number; downloaded: boolean; hasFile?: boolean; unchecked: boolean; oldInDoubt: boolean; held: boolean }): string {
+export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean; copies: number; downloaded: boolean; hasFile?: boolean; unchecked: boolean; oldInDoubt: boolean; held: boolean; cause?: string; longAfterAll?: boolean }): string {
   const over = o.settled ? '. Nothing is left to do.' : ', and something about it still needs a person.';
   const what: Record<EpisodeFixFinalState, string> = {
     completed: `Fix put a new copy of this episode in place${over}`,
@@ -26,7 +36,9 @@ export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean;
             ? 'Fix could not get another copy of this episode.'
             : 'Fix could not repair this episode, and nothing was downloaded.',
       o.hasFile === true ? COPY_IS_THERE : o.hasFile === false && 'The episode has no copy right now.',
-      'Someone has to look for a better copy, or clear what was in the way.',
+      ...(o.longAfterAll && o.hasFile === true
+        ? [MAY_BE_FINE]
+        : [o.hasFile === true && o.cause !== undefined && (WHAT_WAS_WRONG[o.cause] ?? false), 'Someone has to look for a better copy, or clear what was in the way.']),
     ),
     superseded: o.unchecked
       ? 'A new copy came onto this episode before Fix could check it, and the old one is no longer in use. Someone should play it to see whether it is right.'
@@ -70,4 +82,19 @@ export const fixNoticeTicket = (): string =>
   [
     'Someone pressed Fix on an episode, and a setting outside this app keeps Fix from working safely. Nothing was downloaded or changed. Until the setting is changed, people read that Fix is not available right now.',
     'The Fixes page for admins names the setting. Fix works again by itself once it is changed, and then this ticket can be closed.',
+  ].join('\n\n');
+
+/** What "Try again later" can stand for, each for the Helpdesk. */
+export const FIX_LATER_CAUSES = {
+  busy: 'Fix checks a new copy in a free place of this show first, and a download or another request has been using it.',
+  airs: 'Fix checks a new copy in a free place of this show first, and the only one belongs to an episode that airs about now.',
+  asked_for: 'Somebody may still be waiting for more of this show, and Fix could make it look as if that had arrived. So it has to wait until the request is done.',
+} as const;
+export type FixLaterCause = keyof typeof FIX_LATER_CAUSES;
+export const FIX_LATER_TITLE = 'Fix has had to wait for more than a day';
+/** The show has been answered with "Try again later" for a whole day. Fix is offered there as before. */
+export const fixLaterTicket = (cause: FixLaterCause): string =>
+  [
+    text('People press Fix on this show and are asked to try again later, and that has been so for more than a day.', FIX_LATER_CAUSES[cause], 'Nothing was downloaded or changed.'),
+    text('Someone should look at what is in the way.', DETAILS, 'Fix works again by itself once it is gone, and then this ticket can be closed.'),
   ].join('\n\n');

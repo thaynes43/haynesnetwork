@@ -92,6 +92,8 @@ export function PhaseChip({
 export interface ProgressMeterProps {
   /** 0–100; omitted ⇒ indeterminate shimmer (searching/queued — no bytes yet). */
   pct?: number;
+  /** Nothing moves right now: with no percentage the bar stays empty instead of shimmering. */
+  still?: boolean;
   tone: PhaseTone;
   /** Right-aligned readout under the bar (e.g. "62% · ~4 min left"). */
   detail?: ReactNode;
@@ -105,13 +107,13 @@ export interface ProgressMeterProps {
  * (empty when there is nothing to say) so phase transitions never change the
  * block's height (ADR-015).
  */
-export function ProgressMeter({ pct, tone, detail, label, className }: ProgressMeterProps) {
+export function ProgressMeter({ pct, still = false, tone, detail, label, className }: ProgressMeterProps) {
   return (
     <span className={['progress-meter', `progress-meter--${tone}`, className].filter(Boolean).join(' ')}>
       <span
         className={[
           'progress-meter__track',
-          pct === undefined ? 'progress-meter__track--indeterminate' : null,
+          pct === undefined && !still ? 'progress-meter__track--indeterminate' : null,
         ]
           .filter(Boolean)
           .join(' ')}

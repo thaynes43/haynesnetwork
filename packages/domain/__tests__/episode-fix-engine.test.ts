@@ -37,6 +37,7 @@ import {
   listEpisodeFixRunsForAPerson,
   compareReleases,
   EPISODE_FIX_LAST_IMAGE_BEFORE,
+  ONE_PRESS_LAST_IMAGE_BEFORE,
   episodeFixDepsFromEnv,
   fixClientAddressesFromEnv,
   fixClientAnswers,
@@ -908,15 +909,67 @@ describe('the general failure table', () => {
   it('puts no half of a long episode in its place: when a copy is far too long as well, the old file stays and a person looks', async () => {
     long('50:30');
     s.releases = [named(1, '50:29'), named(2, '21:30')];
-    const { run, attempts } = await toEnd(await press());
+    const { run, attempts } = await toEnd(await press({ requesterId: viewer }));
     expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([['NEW1', 'rejected']]);
     expect(run).toMatchObject({ state: 'not_fixed', diagnosis: { cause: 'much_longer_than_the_others' }, outcomeReason: expect.stringContaining('may really be that long') as string });
     expect(s.blocked).toEqual([]);
     stillThere();
+    expect((await t.db.select().from(tickets)).map((x) => x.body)).toEqual([expect.stringContaining('So it may be fine and only long.')]);
     // A second press within 30 days knows of that copy, and downloads nothing.
     const again = await toEnd(await press());
     expect(again).toMatchObject({ attempts: [], run: { state: 'not_fixed', outcomeReason: expect.stringContaining('may really be that long') as string } });
     stillThere();
+  });
+
+  it('counts a copy that is far too long and has a Dolby Vision picture only', async () => {
+    long('50:30');
+    // Its picture is Dolby Vision only, and its name does not say so.
+    s.releases = [{ ...named(1, '50:29'), content: content('NEW1', 2_000_001, '50:29', { range: 'DV' }) }, named(2, '21:30')];
+    const { run, attempts } = await toEnd(await press());
+    expect(attempts.map((a) => (a.checks as { failed: Array<{ check: string }> }).failed.map((f) => f.check))).toEqual([['length', 'picture']]);
+    expect(run).toMatchObject({ state: 'not_fixed', keepMark: { kept: false }, outcomeReason: expect.stringContaining('may really be that long') as string });
+    // Its picture is why Sonarr blocks it. The old file has no mark left, and the spare episodes hold nothing.
+    expect(s.blocked).toEqual([s.releases[0]!.title]);
+    expect(s.records.filter((r) => r.quality.revision.version === 99)).toEqual([]);
+    stillThere();
+  });
+
+  it('goes on after a copy that is far too long and names another episode as well: that one holds two', async () => {
+    long('50:30');
+    s.releases = [{ ...named(1, '50:29'), inner: 'Some.Show.S01E03E04.1080p.WEB-DL-NEW1' }, named(2, '21:30')];
+    const { run, attempts } = await toEnd(await press());
+    expect((attempts[0]!.checks as { failed: Array<{ check: string }> }).failed.map((f) => f.check)).toEqual(['length', 'name']);
+    expect(attempts.map((a) => [a.releaseTitle.slice(-4), a.outcome])).toEqual([['NEW1', 'rejected'], ['NEW2', 'used']]);
+    expect(run.state).toBe('completed');
+  });
+
+  it('counts it on a repeat press too, where it is also as long as the copy of the last press', async () => {
+    long('50:30');
+    s.minutes = undefined; // Sonarr has no minutes for the show yet, so nothing is too long.
+    s.releases = [named(1, '50:29')];
+    expect((await toEnd(await press())).run.state).toBe('completed');
+    s.minutes = 22;
+    s.releases = [named(1, '50:29'), named(2, '50:28'), named(3, '21:30')];
+    const { run, attempts } = await toEnd(await press());
+    expect(attempts.map((a) => (a.checks as { failed: Array<{ check: string }> }).failed.map((f) => f.check))).toEqual([['runtime', 'length']]);
+    expect(run).toMatchObject({ state: 'not_fixed', diagnosis: { cause: 'much_longer_than_the_others', repeat: true }, outcomeReason: expect.stringContaining('may really be that long') as string });
+    expect(s.holds(E)).toBe('NEW1');
+  });
+
+  it('does not count the current file again, and says that the episode may be that long after the last copy too', async () => {
+    const again = (n: number) => ({ ...named(n, '50:30'), content: content('OLD', 1_200_000, '50:30') });
+    for (const [third, end] of [['21:30', 'completed'], ['50:29', 'not_fixed']] as const) {
+      for (const table of [episodeFixAttempts, episodeFixRuns, ledgerEvents, fixRequests, notificationOutbox, tickets]) await t.db.delete(table);
+      long('50:30');
+      s.releases = [again(1), again(2), named(3, third)];
+      const { run, attempts } = await toEnd(await press());
+      expect(attempts.map((a) => (a.checks as { sameAsCurrent: boolean }).sameAsCurrent)).toEqual([true, true, false]);
+      expect(run.state).toBe(end);
+      if (end === 'not_fixed') {
+        expect(run.outcomeReason).toContain('may really be that long');
+        stillThere();
+      }
+    }
   });
 
   it('replaces a file that is far too long when the first copy has the usual length', async () => {
@@ -7689,8 +7742,7 @@ it('compares releases by number (OPS-004)', () => {
   expect(['0.134.0', 'v0.134', 'latest', ''].map((v) => compareReleases(v, 'v0.134.0'))).toEqual([null, null, null, null]);
 });
 
-it('the last release that cannot take a run over: the next one in the changelog has the change', () => {
-  const { release: last, change } = EPISODE_FIX_LAST_IMAGE_BEFORE;
+it.each(Object.entries({ EPISODE_FIX_LAST_IMAGE_BEFORE, ONE_PRESS_LAST_IMAGE_BEFORE }))('the last release that cannot take a run over, %s: the next one in the changelog has the change', (name, { release: last, change }) => {
   const root = new URL('../../../', import.meta.url);
   const { version } = JSON.parse(readFileSync(new URL('package.json', root), 'utf8')) as { version: string };
   expect(compareReleases(last, `v${version}`), `${last} is not released yet: set it to v${version}`).toBeLessThanOrEqual(0);
@@ -7698,5 +7750,5 @@ it('the last release that cannot take a run over: the next one in the changelog 
   const later = releases.filter((r) => compareReleases(`v${r.split(']')[0]!}`, last)! > 0);
   // Only once there is a later release, which the release PR adds: its tests run on that text.
   const [first] = later.slice(-1);
-  if (first) expect(first.includes(change), `v${first.split(']')[0]!} came without "${change}": set EPISODE_FIX_LAST_IMAGE_BEFORE to it`).toBe(true);
+  if (first) expect(first.includes(change), `v${first.split(']')[0]!} came without "${change}": set ${name} to it`).toBe(true);
 });

@@ -179,6 +179,9 @@ import {
   closeEpisodeFixRun,
   compareReleases,
   EPISODE_FIX_LAST_IMAGE_BEFORE,
+  ONE_PRESS_LAST_IMAGE_BEFORE,
+  onePressFixOn,
+  openEpisodeFixRunsOfViewers,
   takeKeepMarkOff,
   type EpisodeFixLeftover,
   type KeepMarkList,
@@ -276,7 +279,7 @@ open run where it is and lists it; fix-stop still ends one and takes its downloa
 old file, its download client and job, the next step and what it did (docs/ops/020 is the run under supervision), or the last 20 without --run; a staff run files no ticket, so its report is here and on /admin/fixes. fix-stop
 asks a run to stop: before the swap it removes its own download and leaves the current file; after it, it finishes.
 fix-open only reads, and only 0 means go. --to names the older image that you go back to. Newer than ${EPISODE_FIX_LAST_IMAGE_BEFORE.release}: 0, nothing has to stop
-for it. An older one, or without --to: 2 while a
+for it, but for ${ONE_PRESS_LAST_IMAGE_BEFORE.release} or older turn the Fix button off first and let viewers' runs end or stop them: 3 while it is on, 2 while one is open. An older one, or without --to: 2 while a
 run is open, 3 when there is none but the engine is on, so that one can start. A newer image than this one: 4, because this image cannot
 know. Its release notes decide. It also names the runs whose
 old file is marked in Sonarr (the Keep Mark: its quality reads as the best of the profile, so nothing is imported over it).
@@ -1048,7 +1051,7 @@ function keepMarkLine(run: Pick<EpisodeFixRunRow, 'id' | 'state' | 'finishedAt' 
 
 /**
  * `fix-open` (OPS-004): may the image be changed now? Exit code 0 is the only yes. 2: a Fix run is open that the image `to` cannot take
- * over, or any without `to`. 3: the engine has to be off for it. 4: `to` is newer than this image, `running`, which cannot know what it
+ * over, or one that a viewer waits for and `to` is from before the button, or any without `to`. 3: the engine, or the button, has to be off for it. 4: `to` is newer than this image, `running`, which cannot know what it
  * needs. A mark that an ended run left holds no rollout up: Sonarr keeps it, whichever image runs (exported for the test).
  */
 export function openFixRunsCheck(
@@ -1057,6 +1060,7 @@ export function openFixRunsCheck(
   marked: ReadonlyArray<Pick<EpisodeFixRunRow, 'id' | 'state' | 'finishedAt' | 'keepMark' | 'oldPath'>> = [],
   to?: string,
   running: string | null = null,
+  button: { on: boolean; runs: readonly string[] } = { on: false, runs: [] },
 ): { code: 0 | 2 | 3 | 4; lines: string[] } {
   const left = marked.map((r) => ({ r, line: keepMarkLine(r) })).filter((x) => x.line !== null).map(({ r, line }) => `${r.id}  ${r.state}  ${r.oldPath}\n  ${line}`);
   const kept = left.length > 0 ? ['', `${left.length} ended ${left.length === 1 ? 'run has' : 'runs have'} left a file marked. This does not hold up a rollout.`, ...left] : [];
@@ -1066,10 +1070,26 @@ export function openFixRunsCheck(
   if (to !== undefined && than(running ?? EPISODE_FIX_LAST_IMAGE_BEFORE.release) > 0) {
     return { code: 4, lines: [`THIS IMAGE CANNOT KNOW: ${to} is newer than ${running ?? 'what this image knows of'}. Its release notes decide. A newer image takes an open Fix run over, unless they say "one-press Fix: switch off first".`, open, ...kept] };
   }
+  const buttonOff = 'Turn one-press Fix off first: /admin/fixes, "Fix an episode with one press".';
+  if (to !== undefined && than(EPISODE_FIX_LAST_IMAGE_BEFORE.release) > 0 && than(ONE_PRESS_LAST_IMAGE_BEFORE.release) <= 0 && (button.on || button.runs.length > 0)) {
+    return {
+      code: button.on ? 3 : 2,
+      lines: [
+        `NOT YET: ${to} is from before the Fix button. It writes technical text into the ticket of a viewer's Fix, which the whole Helpdesk reads, and ends one that waits for its turn as not fixed.`,
+        ...(button.on ? [buttonOff] : []),
+        `${button.runs.length} open ${button.runs.length === 1 ? 'run is a viewer\'s' : 'runs are viewers\''}${button.runs.length > 0 ? '. Let each end with the engine on, or stop it (fix-stop):' : '.'}`,
+        ...button.runs.map((id) => `  ${id}`),
+        'Then run this check again.',
+        open,
+        ...kept,
+      ],
+    };
+  }
   if (than(EPISODE_FIX_LAST_IMAGE_BEFORE.release) > 0) return { code: 0, lines: [`${to} can take over an open Fix run and run with the engine on, so nothing has to stop for it. A job of the image before finishes first.`, open, ...kept] };
   const old = to === undefined ? [] : [`${to} is not newer than ${EPISODE_FIX_LAST_IMAGE_BEFORE.release} and cannot take over a Fix run: none may be open, and none may start.`];
   // Before v0.135.0 a job had no end of its own, and no line named a run that needs a person (DESIGN-055 D-16 decision 15).
   if (than('v0.135.0') < 0 && to !== undefined) old.push(`Leave the engine off for as long as ${to} runs, also when this check answers 0: its jobs have no end of their own, and it tells nobody of a run that needs a person.`);
+  if (to !== undefined && button.on && (engine.on || runs.length > 0)) old.push(buttonOff);
   if (runs.length === 0) {
     return engine.on
       ? { code: 3, lines: [...old, 'No Fix run is open.', 'NOT YET: the engine is on, so one can start at any moment. Before a rollout: settings --fix-engine off, then this check again.', ...kept] }
@@ -1431,7 +1451,7 @@ async function main(): Promise<number> {
   if (args.command === 'title-check') return titleCheck(args, db);
 
   if (args.command === 'fix-open') {
-    const { code, lines } = openFixRunsCheck(await listEpisodeFixRuns({ db, openOnly: true, limit: 1000 }), { on: await episodeFixEngineOn(db) }, runsThatKeptTheirMark(await listMarkedEpisodeFixRuns(db)), args.to, runningRelease());
+    const { code, lines } = openFixRunsCheck(await listEpisodeFixRuns({ db, openOnly: true, limit: 1000 }), { on: await episodeFixEngineOn(db) }, runsThatKeptTheirMark(await listMarkedEpisodeFixRuns(db)), args.to, runningRelease(), { on: await onePressFixOn(db), runs: await openEpisodeFixRunsOfViewers(db) });
     console.log(lines.join('\n'));
     return code;
   }

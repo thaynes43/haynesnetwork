@@ -88,6 +88,8 @@ export interface ActionProgress {
   retryAllowed?: boolean;
   /** The request is still open and holds the target, so a retry could only be refused: staff are the way on (OP1559). */
   askStaff?: true;
+  /** Open, and nothing works on it right now: the chip and the bar hold still (DESIGN-055 D-16). */
+  still?: true;
 }
 
 // ---------------------------------------------------------------------------

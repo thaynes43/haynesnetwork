@@ -34,6 +34,8 @@ export interface ActionProgressData {
   retryAllowed?: boolean;
   /** The request is still open and holds the target: a retry could only be refused, so staff are offered instead. */
   askStaff?: true;
+  /** Open, and nothing works on it right now. */
+  still?: true;
 }
 
 /** fix.searchProgress input — the same grain shape fix.forceSearch takes. */
@@ -207,15 +209,15 @@ export function ActionLiveChip({
       <PhaseChip phase="checking" label="Checking…" tone="neutral" pulse className={className} />
     );
   }
-  const terminal = isTerminalActionPhase(progress.phase);
+  const moves = !isTerminalActionPhase(progress.phase) && !progress.still;
   return (
     <PhaseChip
       phase={progress.phase}
       label={progress.label ?? ACTION_PHASE_LABELS[progress.phase] ?? progress.phase}
       tone={actionPhaseTone(progress.phase)}
       progressPct={progress.phase === 'downloading' ? progress.progressPct : undefined}
-      meter={!terminal}
-      pulse={!terminal}
+      meter={moves}
+      pulse={moves}
       title={progress.message}
       className={className}
     />
@@ -349,6 +351,7 @@ export function ActionProgressBlock({
       </div>
       <ProgressMeter
         pct={progress !== null && !checkFailed ? meterPct(progress) : undefined}
+        still={!checkFailed && progress?.still}
         tone={progress !== null && !checkFailed ? actionPhaseTone(progress.phase) : 'neutral'}
         detail={progress !== null && !checkFailed ? meterDetail(progress) : ''}
         label="Download progress"

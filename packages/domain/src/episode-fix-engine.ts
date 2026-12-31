@@ -392,7 +392,7 @@ export function episodeFixErrorText(e: unknown): string {
 }
 const ENGINE_OFF = 'the engine is off';
 const DOWNLOAD_STOPPED = 'Nothing was downloaded: another copy of this episode was found, and its download has stopped. A person has to get it going again or remove it.';
-const LONG_AFTER_ALL = 'The current file is far too long for this show, and so was a copy that is named for this episode. The episode may really be that long, so no shorter one was put in its place. A person has to look at it.';
+const LONG_AFTER_ALL = 'The current file is far too long for this show, and so was another copy that was tried. The episode may really be that long, so no shorter one was put in its place. A person has to look at it.';
 const NOT_ONLY_OURS = "Nothing was downloaded: a stuck download in Sonarr's queue may also hold other episodes. A person has to sort it out.";
 const REDOWNLOAD_ON = "Sonarr's own \"Redownload Failed\" is on, so a copy we turn away would make Sonarr search for the spare episode.";
 const NO_MARK = "The best entry of this show's quality profile is a group, or there is none, so the current file cannot be marked, and nothing would keep it safe from the download.";
@@ -923,8 +923,8 @@ class Pass {
     await closeEpisodeFixAttempt({ ...this.own(), outcome, reason });
     return GO;
   }
-  private async decide(state: EpisodeFixFinalState, reason: string, tellStaff = true): Promise<Step> {
-    await setEpisodeFixEnding({ ...this.own(), ending: { state, reason, tellStaff } });
+  private async decide(state: EpisodeFixFinalState, reason: string, tellStaff = true, more: { longAfterAll?: true } = {}): Promise<Step> {
+    await setEpisodeFixEnding({ ...this.own(), ending: { state, reason, tellStaff, ...more } });
     return GO;
   }
   private async nap(times = 1): Promise<void> {
@@ -1190,9 +1190,10 @@ class Pass {
             ? `${rec.attempts.length} releases were tried and none could be used.`
             : null;
     const everyCopy = allSame ? ' Every copy was the current file again, so the episode may be right already.' : '';
+    // Another copy is far too long as well: the episode may really be that long, and a copy of the usual length only a part of it. Asked before
+    // the limits, so that staff read it after the last copy too.
+    if (run.diagnosis.cause === 'much_longer_than_the_others' && tried.tooLong > 0) return this.decide('not_fixed', LONG_AFTER_ALL, true, { longAfterAll: true });
     if (spent) return this.decide('not_fixed', spent + everyCopy);
-    // A copy that is named for this episode is as far too long as the file: it may really be that long, and one of the usual length a part of it.
-    if (run.diagnosis.cause === 'much_longer_than_the_others' && tried.tooLong > 0) return this.decide('not_fixed', LONG_AFTER_ALL);
     const waits = waitsAfterRefusal(rec, this.now());
     if (waits) return wait(waits);
 
@@ -2889,7 +2890,7 @@ class Pass {
         ? {
             title: `Fix needs a person: ${sides?.title ?? 'a show'} ${rec.fix.targetLabel ?? ''}`.trim(),
             body: [...lost.lines, episodeFixReport(rec, state, reason, sides, own, mark)].join('\n'),
-            ticket: fixEndTicket({ state, settled: !tellStaff, copies: rec.attempts.filter(fixCopyTried).length, downloaded: rec.attempts.some((a) => a.grabbed), hasFile, unchecked: own, oldInDoubt: begun && lost.oldInDoubt, held: mark !== null && (mark.kept.old || mark.kept.fresh) }),
+            ticket: fixEndTicket({ state, settled: !tellStaff, copies: rec.attempts.filter(fixCopyTried).length, downloaded: rec.attempts.some((a) => a.grabbed), hasFile, unchecked: own, oldInDoubt: begun && lost.oldInDoubt, held: mark !== null && (mark.kept.old || mark.kept.fresh), cause: (run.diagnosis as { cause?: string }).cause, longAfterAll: run.ending?.longAfterAll }),
             season: run.seasonNumber,
             episode: lead?.episodeNumber ?? Number(numbers?.[2] ?? 0),
           }

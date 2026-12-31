@@ -470,6 +470,9 @@ describe('spare episodes', () => {
     expect(because([spare], { requestedEpisodeIds: new Set([8]) })).toBe('soon');
     expect(because([episode(8, 2, 8, { airDateUtc: '2026-12-29T02:00:00Z' })])).toBe('later');
     expect(because([spare], { awaitedSeasons: new Set([2]) })).toBe('later');
+    // It would complete its season, and Seerr is not clear or was not read: a request ends, so this is not the show's fault for ever.
+    expect(because([spare], { awaitedSeasons: undefined })).toBe('later');
+    expect(because([spare], { seerrUnsure: true })).toBe('later');
     expect(because([spare], { unmonitoredOnly: true })).toBe('setting');
     // Two in the way: free only when both are over, so it says the later of the two.
     expect(because([spare, episode(9, 2, 9, { airDateUtc: '2026-12-29T02:00:00Z' })], { queuedEpisodeIds: new Set([8]) }, 2)).toBe('later');
@@ -722,6 +725,14 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
     const down = await planEpisodeFix({ ...input, seerr: { getRequests: async () => Promise.reject(new Error('down')) } });
     expect(down.place.kind).toBe('spare');
     expect(down.couldNotTell.join(' ')).toMatch(/waiting for in Seerr: it was not read/);
+    // Staff can find the requests: each kind of doubt names its own, and not those of other shows.
+    const says = async (...requests: SeerrRequest[]) => (await planEpisodeFix({ ...input, seerr: seerr([...finished, ...requests]) })).seerrRequests;
+    expect(await says()).toBeNull();
+    expect(down.seerrRequests).toBe('it was not read');
+    expect(await says(request(2, [6], { id: 31 }), request(2, [6], { id: 30 }))).toBe('someone still waits for season 6 (Seerr request 30, 31)');
+    expect(await says(request(2, [], { id: 32 }))).toBe('a request for this show does not say which seasons (Seerr request 32)');
+    expect(await says(request(2, [6], { id: 33, media: { tvdbId: null, tmdbId: null, mediaType: 'tv', status: 4 } }))).toBe('a request there may be for this show and has no TVDB number to tell (Seerr request 33)');
+    expect(await says(request(2, [99], { id: 34 }))).toMatch(/season 99, which Sonarr does not have, .* \(Seerr request 34\)$/);
   });
 
   it('leaves out every episode an open Fix or repair of the season or the show covers', async () => {
@@ -766,13 +777,13 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
     };
     const media = (o: Partial<SeerrRequest['media']>) => ({ media: { mediaType: 'tv', status: 4, ...o } });
     expect(await ask({})).toEqual(['spare', undefined]);
-    expect(await ask({ seasons: undefined })).toEqual(['none', 'a request for this show does not say which seasons']);
-    expect(await ask({ seasons: [] })).toEqual(['none', 'a request for this show does not say which seasons']);
-    expect(await ask(media({ tmdbId: 700 }))).toEqual(['none', 'a request there may be for this show and has no TVDB number to tell']);
+    expect(await ask({ seasons: undefined })).toEqual(['none', 'a request for this show does not say which seasons (Seerr request 1)']);
+    expect(await ask({ seasons: [] })).toEqual(['none', 'a request for this show does not say which seasons (Seerr request 1)']);
+    expect(await ask(media({ tmdbId: 700 }))).toEqual(['none', 'a request there may be for this show and has no TVDB number to tell (Seerr request 1)']);
     expect(await ask(media({ tmdbId: 701 }))).toEqual(['spare', undefined]);
-    expect(await ask(media({}))).toEqual(['none', 'a request there may be for this show and has no TVDB number to tell']);
-    expect(await ask({ seasons: [{ seasonNumber: 9 }] })).toEqual(['none', 'someone asked for season 9, which Sonarr does not have, so the two count seasons differently']);
-    expect(await ask({}, 'anime')).toEqual(['none', 'this is an anime show with an open request, and Seerr and Sonarr often number those seasons differently']);
+    expect(await ask(media({}))).toEqual(['none', 'a request there may be for this show and has no TVDB number to tell (Seerr request 1)']);
+    expect(await ask({ seasons: [{ seasonNumber: 9 }] })).toEqual(['none', 'someone asked for season 9, which Sonarr does not have, so the two count seasons differently (Seerr request 1)']);
+    expect(await ask({}, 'anime')).toEqual(['none', 'this is an anime show with an open request, and Seerr and Sonarr often number those seasons differently (Seerr request 1)']);
     // Finished requests, and other shows, change nothing.
     expect(await ask({ status: 5, seasons: undefined })).toEqual(['spare', undefined]);
   });

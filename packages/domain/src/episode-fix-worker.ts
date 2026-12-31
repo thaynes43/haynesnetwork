@@ -45,6 +45,11 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
  * one, finds none, and takes the mark off while the other one still has it.
  */
 export const EPISODE_FIX_LAST_IMAGE_BEFORE = { release: 'v0.135.0', change: 'works for shows on SABnzbd-Fast' } as const;
+/**
+ * The last release without the Fix button (DESIGN-055 D-16 step 3). It can take a run over, but it does not know that a viewer waits for one: it
+ * writes technical text into the ticket, which the whole Helpdesk reads, and ends a run that waits for its turn as not fixed.
+ */
+export const ONE_PRESS_LAST_IMAGE_BEFORE = { release: 'v0.136.0', change: 'one press on Fix repairs an episode' } as const;
 /** Is release `a` older than (< 0), the same as (0) or newer than (> 0) `b`? Null: one of them is not a release tag. */
 export function compareReleases(a: string, b: string): number | null {
   const parts = (v: string) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(v)?.slice(1).map(Number);

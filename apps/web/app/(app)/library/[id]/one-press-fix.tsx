@@ -195,7 +195,7 @@ export function OnePressChip({ run, label, onOpen }: { run: OnePressRun; label: 
       className="action-slot--episode"
       live={
         <button type="button" className="fix-chip" data-testid="fix-chip" aria-label={`Fix on ${label}: ${run.chip}. Show how it goes.`} onClick={onOpen}>
-          <PhaseChip phase={run.phase} label={run.chip} tone={actionPhaseTone(run.look)} progressPct={run.percent ?? undefined} pulse={run.open} />
+          <PhaseChip phase={run.phase} label={run.chip} tone={actionPhaseTone(run.look)} progressPct={run.percent ?? undefined} pulse={run.open && !run.still} />
           <span className="fix-chip__more">Show</span>
         </button>
       }
@@ -253,10 +253,11 @@ export function OnePressFixDialog({
         {target.lead ? <p className="one-press__lead">{target.lead}</p> : null}
         <div className="action-progress one-press__progress">
           <div className="action-progress__head">
-            {run ? <PhaseChip phase={run.phase} label={run.chip} tone={tone} pulse={run.open} /> : <PhaseChip phase="starting" label={refused || failed ? 'Not started' : 'Starting'} tone={tone} pulse={!refused && !failed} />}
+            {run ? <PhaseChip phase={run.phase} label={run.chip} tone={tone} pulse={run.open && !run.still} /> : <PhaseChip phase="starting" label={refused || failed ? 'Not started' : 'Starting'} tone={tone} pulse={!refused && !failed} />}
           </div>
           <ProgressMeter
             pct={run?.open ? (run.percent ?? undefined) : run ? (run.phase === 'completed' || run.phase === 'superseded' ? 100 : 0) : refused || failed ? 0 : undefined}
+            still={run?.still}
             tone={tone}
             detail={run?.percent != null ? `${run.percent}%` : ''}
             label="How far along the new copy is"

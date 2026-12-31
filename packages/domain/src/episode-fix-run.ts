@@ -274,6 +274,17 @@ export async function listEpisodeFixRuns(input: { db?: DbClient; openOnly?: bool
     .limit(input.limit ?? 20);
 }
 
+/** The open runs that a viewer waits for, and not staff. */
+export async function openEpisodeFixRunsOfViewers(db?: DbClient): Promise<string[]> {
+  const rows = await resolveDb(db)
+    .select({ id: episodeFixRuns.id })
+    .from(episodeFixRuns)
+    .innerJoin(fixRequests, eq(fixRequests.id, episodeFixRuns.fixRequestId))
+    .where(and(isNull(episodeFixRuns.finishedAt), isNotNull(fixRequests.requesterId)))
+    .orderBy(asc(episodeFixRuns.createdAt));
+  return rows.map((r) => r.id);
+}
+
 /**
  * End a run that no worker has begun: no release, no mark, nobody holds it, so nothing of it can be anywhere. False: it is not one of those.
  * The row is locked from the look to the end, and a worker that wants it waits for that lock and then finds the run ended.
@@ -938,7 +949,8 @@ export async function finishEpisodeFixRun(
           eventType: input.state === 'completed' ? 'fix_completed' : 'fix_failed',
           source: 'app',
           occurredAt: now,
-          payload: { fixRequestId: fix.id, runId: run.id, outcome: input.state },
+          // Every member reads the Ledger, so the run's id is not in it.
+          payload: { fixRequestId: fix.id, outcome: input.state },
         });
       }
     }
@@ -982,10 +994,13 @@ const unanswered = (a: Tried) => grabSays(a, (r) => r.unanswered === true);
 /** Does it count as a copy that was downloaded? Not when the client refused it as a duplicate. */
 export const fixCopyTried = (a: Tried) => a.grabbed && !unanswered(a) && a.checks.duplicate !== true;
 
-/** The Copy Check found one thing wrong with it: it is far too long. */
-const fixCopyOnlyTooLong = (a: { checks: Record<string, unknown> }) => {
-  const failed = (a.checks as { failed?: Array<{ check: string }> }).failed ?? [];
-  return failed.length > 0 && failed.every((f) => f.check === 'length');
+/**
+ * The Copy Check found it far too long, and nothing says that it holds something else: a right copy can also be as long as the last one, or
+ * have a picture that many screens cannot show. Not one that names another episode, nor one that is a file we have, such as the current one.
+ */
+const fixCopyTooLong = (a: { checks: Record<string, unknown> }) => {
+  const failed = new Set(((a.checks as { failed?: Array<{ check: string }> }).failed ?? []).map((f) => f.check));
+  return failed.has('length') && !failed.has('name') && !failed.has('same_file');
 };
 
 /**
@@ -993,7 +1008,7 @@ const fixCopyOnlyTooLong = (a: { checks: Record<string, unknown> }) => {
  * be tried again: its download was taken out only because Sonarr did not answer, or Sonarr had forgotten it. One that was
  * refused stays out for the run that asked for it, and no longer: the next press may find the indexer working. One whose grab died
  * with the worker stays out for that run from the second time on.
- * `tooLong`: the copies that were turned away for their length alone.
+ * `tooLong`: the copies that were far too long, without those that hold something else by their name, or are a file we have.
  */
 export async function recentEpisodeFixAttempts(input: { db?: DbClient; seriesId: number; episodeIds: readonly number[]; runId?: string; now?: Date }): Promise<{ titles: string[]; guids: string[]; downloads: number; tooLong: number }> {
   const since = new Date((input.now ?? new Date()).getTime() - EPISODE_FIX_BOUND_WINDOW_MS);
@@ -1022,5 +1037,5 @@ export async function recentEpisodeFixAttempts(input: { db?: DbClient; seriesId:
   const rows = found.filter((r) => !unanswered(r) && !fixReleaseForgotten(r) && !maySendAgain(r) && (mine(r) || !fixReleaseRefused(r)));
   // A stuck download that was cleared out of the way counts as tried too.
   const cleared = found.flatMap((r) => r.calls.filter((c) => c.kind === 'clear_queue' && typeof c.intent.title === 'string').map((c) => c.intent.title as string));
-  return { titles: [...rows.map((r) => r.title), ...cleared], guids: rows.map((r) => r.guid), downloads: rows.filter(fixCopyTried).length, tooLong: rows.filter(fixCopyOnlyTooLong).length };
+  return { titles: [...rows.map((r) => r.title), ...cleared], guids: rows.map((r) => r.guid), downloads: rows.filter(fixCopyTried).length, tooLong: rows.filter(fixCopyTooLong).length };
 }
