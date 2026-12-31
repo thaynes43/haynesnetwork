@@ -152,6 +152,9 @@ export async function upsertMediaMetadataBatch(
  */
 const REQUESTER_TAG = /^\d+-(.+)$/;
 
+/** The tag stands for the person who asked for the title. */
+export const isRequesterTag = (tag: string): boolean => REQUESTER_TAG.test(tag);
+
 export function parseArrTags(tags: readonly string[]): {
   requesters: string[];
   sourceCollections: string[];

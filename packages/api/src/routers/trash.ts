@@ -68,6 +68,7 @@ import {
   trashActionProcedure,
 } from '../middleware/role';
 import { posterUrlFor } from '../ledger-query';
+import { memberTags } from '../member-fields';
 import { TRPCError } from '@trpc/server';
 
 /** movie|tv only — Lidarr/music is structurally undeletable (R-87). */
@@ -228,6 +229,7 @@ export const trashRouter = router({
           nextCursor: page.nextCursor === null ? null : encodeCursor([page.nextCursor]),
           items: page.items.map((item) => ({
             ...item,
+            arrTags: ctx.user.role.isAdmin ? item.arrTags : memberTags(item.arrTags),
             posterUrl:
               item.mediaItemId === null
                 ? null
@@ -477,11 +479,13 @@ export const trashRouter = router({
   activity: sectionProcedure('trash', 'read_only')
     .input(z.object({ limit: z.number().int().min(1).max(200).default(50) }).optional())
     .query(async ({ ctx, input }) => {
-      return listNotifications({
+      const rows = await listNotifications({
         db: ctx.db,
         sources: ['maintainerr', 'trash'],
         limit: input?.limit ?? 50,
       });
+      // DESIGN-005 D-26 — the page shows the title and the text; what the source sent with them is for admins.
+      return ctx.user.role.isAdmin ? rows : rows.map((row) => ({ ...row, payload: {} }));
     }),
 
   /**

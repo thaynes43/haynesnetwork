@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.137.0](https://github.com/thaynes43/haynesnetwork/compare/v0.136.0...v0.137.0) (2026-12-31)
+
+
+### Features
+
+* one press on Fix repairs an episode, behind a switch ([#1159](https://github.com/thaynes43/haynesnetwork/issues/1159)) ([2797b55](https://github.com/thaynes43/haynesnetwork/commit/2797b55c54fcad86ce6177738d9424d54cc31116))
+
+
+### Bug Fixes
+
+* members get only the event fields the pages show ([#1166](https://github.com/thaynes43/haynesnetwork/issues/1166)) ([9fec2df](https://github.com/thaynes43/haynesnetwork/commit/9fec2df45e5b4147cc170dc35ef6c5f4015136d1))
+
 ## [0.136.0](https://github.com/thaynes43/haynesnetwork/compare/v0.135.0...v0.136.0) (2026-12-30)
 
 
