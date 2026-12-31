@@ -4,7 +4,7 @@
   approved in PLAN-077's order, one phase per release, each verified live before the next)
 - **Implementation amendment, 2026-10-14:** driving-agent design review authorized P4 decision 40 implementation
   at 09:36Z. This is not a new owner ADR ruling or approval for live execution. Accepted ADRs stay unchanged.
-- **Last updated:** 2026-12-30 (OP1623, D-16: decision 11, the second SABnzbd; decision 15, which image may take over). Before that: 2026-12-30 (OP1614, D-16: decision 15, the schedule, who is told of a run that needs a person, and which image may take over an open run). Before that: 2026-12-30 (OP1562, D-16: decision 6, the exchange in two commands, both files with the mark, what the last look waits for, what stays open, and its results on the rig; decision 14, which file is whose). Before that: 2026-12-30 (OP1562, D-16: decision 14, the Keep Mark, built; what differs from the proposal, and its proof on the rig). Before that 2026-12-29 (OP1562, D-16: decision 14, the Keep Mark, proposed to close the gap while no pass runs, and its core tried by hand on the disposable Sonarr; Q-15 and Q-16 as one question each). Before that 2026-12-29 (OP1562, D-16: the proof with a real SABnzbd 5.2.0; a download that Sonarr recorded as failed is over at once; the app's own removal leaves no job in SABnzbd's archive). Before that 2026-12-29 (OP1562, D-16: the job ids of SABnzbd 5, and what the proof's stand-in for SABnzbd did not show). Before that 2026-12-29 (OP1562, D-09 and D-16: a season Fix and a search of a season, show or collection leave out the episodes an open Fix Run holds). Before that 2026-12-29 (OP1572, D-07: a download goes to staff while any open Fix waits for another episode that a removal or an import would touch, and an import counts only its own file, and a Fix is not waited for on a download it marked failed itself; D-08 and D-09: a Fix leaves a download alone while another episode's copy in it is still coming, searches for the missing episodes too when their copy in it is stuck, and gives the queued download as the reason when it is the reason). Before that 2026-12-29 (OP1571, D-02: a Repair Request and a Fix take the same title lock, and a season Fix does not hold up a repair of an episode it left out; D-07: a download that also holds an episode such a Fix still acts on goes to staff). Before that 2026-12-29 (OP1563, D-09 and D-15: a pack held for a copy says whether that copy is on its way or stopped, and Force Search on a season or a show leaves out the episodes with a copy, but searches the ones an open season Fix is for). Before that 2026-12-29 (OP1563, D-09 and D-15: a season Fix leaves out an episode whose new copy was already found, and file Fixes that overlap are refused). Before that 2026-12-29 (D-16 proposed: one-press Fix for one episode, ADR-130, OP1562). Before that 2026-12-29 (OP1559, the small dead ends: D-02, D-06, D-07, D-09 and D-15). Before that 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
+- **Last updated:** 2026-12-31 (OP1625, D-16: two causes the diagnosis missed, a file that is far too long and a picture with only Dolby Vision; what follows for the choice and for the Copy Check, decision 8). Before that: 2026-12-30 (OP1623, D-16: decision 11, the second SABnzbd; decision 15, which image may take over). Before that: 2026-12-30 (OP1614, D-16: decision 15, the schedule, who is told of a run that needs a person, and which image may take over an open run). Before that: 2026-12-30 (OP1562, D-16: decision 6, the exchange in two commands, both files with the mark, what the last look waits for, what stays open, and its results on the rig; decision 14, which file is whose). Before that: 2026-12-30 (OP1562, D-16: decision 14, the Keep Mark, built; what differs from the proposal, and its proof on the rig). Before that 2026-12-29 (OP1562, D-16: decision 14, the Keep Mark, proposed to close the gap while no pass runs, and its core tried by hand on the disposable Sonarr; Q-15 and Q-16 as one question each). Before that 2026-12-29 (OP1562, D-16: the proof with a real SABnzbd 5.2.0; a download that Sonarr recorded as failed is over at once; the app's own removal leaves no job in SABnzbd's archive). Before that 2026-12-29 (OP1562, D-16: the job ids of SABnzbd 5, and what the proof's stand-in for SABnzbd did not show). Before that 2026-12-29 (OP1562, D-09 and D-16: a season Fix and a search of a season, show or collection leave out the episodes an open Fix Run holds). Before that 2026-12-29 (OP1572, D-07: a download goes to staff while any open Fix waits for another episode that a removal or an import would touch, and an import counts only its own file, and a Fix is not waited for on a download it marked failed itself; D-08 and D-09: a Fix leaves a download alone while another episode's copy in it is still coming, searches for the missing episodes too when their copy in it is stuck, and gives the queued download as the reason when it is the reason). Before that 2026-12-29 (OP1571, D-02: a Repair Request and a Fix take the same title lock, and a season Fix does not hold up a repair of an episode it left out; D-07: a download that also holds an episode such a Fix still acts on goes to staff). Before that 2026-12-29 (OP1563, D-09 and D-15: a pack held for a copy says whether that copy is on its way or stopped, and Force Search on a season or a show leaves out the episodes with a copy, but searches the ones an open season Fix is for). Before that 2026-12-29 (OP1563, D-09 and D-15: a season Fix leaves out an episode whose new copy was already found, and file Fixes that overlap are refused). Before that 2026-12-29 (D-16 proposed: one-press Fix for one episode, ADR-130, OP1562). Before that 2026-12-29 (OP1559, the small dead ends: D-02, D-06, D-07, D-09 and D-15). Before that 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
   missing, is a pick for all of them). Before that 2026-10-13 (P4 decision 25, issue #928: the staff Second-Copy Fix). Before that 2026-10-13 (P5 decision 15: another movie's release is refused; P5 decisions 1-14 after D-06: the Release Pick as built, the season list narrowed to the episode, Q-07's override half resolved, the Release List, the open check per episode, the follow-through). Before that 2026-10-13 (P4 decisions 18 to 24, the owner's ruling on Q-11: staff's Season Re-map puts every file of a season where its own name says, passing cycles through a parking episode, after a Plex check, a watch-state check and an evidence spot-check). Before that 2026-10-13 (Q-10 ruled A, ADR-113: the Mislabel Block's mislabelled-name terms, D-05 "Q-10 ruling decisions"). Before that 2026-10-13 (P4 decisions after D-05: the Episode Re-map as built, no discard, the Title Check and the Mislabel Block as built; decisions 15 to 17: a flag the person cannot act on goes to staff, a library's own names are no evidence, staff run the re-map from the cluster). Before that 2026-10-12 (P3 decisions after D-11: the Seerr Issue mirror, the title page reports, the `/r/seerr/<id>` link, the admin list and Activity's Import Check row; P2 decisions in D-02, D-05 and D-07; P1 decisions in D-08 and D-09; D-12 and Q-04 and Q-09 amended: the readiness gate is the owner's judgment, ADR-112)
 - **Satisfies:** PRD-001 R-262..R-271, US-18, US-19, AC-40..AC-45; governed by ADR-109 (repair in place), ADR-110
   (episode-title evidence; amended by ADR-113, mislabelled-name terms), ADR-111 (Seerr issue bridge and readiness gate). Extends DESIGN-005 (Fix D-15, Force Search
@@ -2074,6 +2074,8 @@ true:
 | Twin File, only when the current file's own name also says another episode | Runtime equal to the second and size within 4 KiB of the current file or of its Twin File | It is likely the same wrong content again |
 | Runtime, only when the current file's own name also says another episode, or on a repeat press | Runtime within 1 second of the file being replaced or its Twin File. Skipped when 2 or more other files of the season, not counting the Twin File, are also within 1 second of it | Very likely the same content under a new name |
 | Media | No audio, no video, or much shorter than the others. Specials have any length: they are not judged by it, and nothing is judged by theirs | It is broken, or not this episode |
+| Length | It is far too long, by the rule under "Far too long" below. A hint, like the likeness checks: the release is not blocked in Sonarr for it | Another show of the same name, or several episodes in one file |
+| Picture | Nothing but Dolby Vision is in it (Sonarr's `videoDynamicRangeType` is exactly `DV`). One exception, under "Dolby Vision only" below | Screens and players without Dolby Vision show it in green and purple, or not at all |
 | Language | The needed audio is still missing. A sound track without a language label (`und`) means it could not be told: written down, not failed | It does not fix the reported problem |
 | Name | The release or file name names another episode (Title Evidence) | It is probably another episode |
 
@@ -2091,7 +2093,7 @@ wrong content, which the file's own name has to say too. Any other look-alike is
 So a twin starts a replacement and no more: a copy as long as the current file is turned away only when the name says so as well,
 or on a repeat press. The cost is that the same wrong content at another size can pass the first time; the second press catches it.
 
-**A release is blocked in Sonarr only on more than a likeness.** When the only failed checks are same file, Twin File or runtime,
+**A release is blocked in Sonarr only on more than a likeness.** When the only failed checks are same file, Twin File, runtime or length,
 the release is blocked only if the current file's own name says another episode. This app takes no release twice in 30 days either way.
 
 **Runtime says nothing on many shows.** Sonarr gives a runtime in whole seconds, and a network show cuts every episode
@@ -2460,8 +2462,9 @@ Evidence is read once per run, in this order. The first match picks the remedy.
 | 3 | Fixes in the last 30 days | What was tried, and that it did not satisfy | Exclude those releases. A repeat press skips rows 7 and 8 and replaces the file. A Fix that is still open is not an earlier try. A Fix of the whole season is listed, and does not make this a repeat press, because it may not have changed this file |
 | 4 | No file | Missing | Get one |
 | 5 | Twin File in the same show | Two episodes likely hold the same content. Not which one is wrong | The press and Title Evidence decide. This name agrees and the twin's disagrees: note the twin for staff and continue down the table. Every other case: replace, because the viewer pressed Fix on this one |
-| 6 | Title Evidence (D-05), or no audio, no video, or an impossible runtime | The name points to another episode, or the file is broken | Replace. A new copy must be named for this episode when it was wrong content. A different episode number in the name is written down and decides nothing, because shows are posted under other numberings too. A file much shorter than the others of its season is called that, not broken; specials are not judged by length |
+| 6 | Title Evidence (D-05), or no audio, no video, or an impossible runtime | The name points to another episode, or the file is broken | Replace. A new copy must be named for this episode when it was wrong content. A different episode number in the name is written down and decides nothing, because shows are posted under other numberings too. A file much shorter than the others of its season is called that, not broken; specials are not judged by length. One far longer than the show's others and than Sonarr's own minutes ("Far too long" below): replace, and the new copy must be named for this episode |
 | 7 | Audio languages against the original language | The default track is a dub, or the wanted audio is absent | English (or else the original) is in the file: the Audio Preference, by the household rule (ADR-115). Not in the file: replace with a release that has it. A sound track without a language label (`und`): could not be told, so nothing is missing and nothing is said about which plays first |
+| 7a | Sonarr's word for the picture is exactly `DV` | Dolby Vision with nothing to fall back on | Replace. It comes after missing audio, which the new copy needs as well, and before a sound track or subtitles that are only a guess |
 | 8 | Subtitles | Foreign audio and no English subtitles, inside or beside the file | One Bazarr search, checked again after 15 minutes. Nothing found: replace |
 | 9 | Playback errors | Someone's play failed. The stored events name the show, not the episode, and a failed play can be the device or the server | Never decides alone. Recorded, and shown to staff |
 | 10 | Nothing found | Only that a person says it is wrong | Replace with a different release |
@@ -2496,10 +2499,24 @@ The list is D-09's: Sonarr's own decisions with the current file ignored (P1 dec
 - on D-06's hard-refusal list;
 - a torrent, or without a stated protocol. **Usenet only for now**: a torrent keeps its id, goes on seeding, and may be linked
   instead of copied, and the proof covered none of that. `fix-plan` lists these as dropped, with this reason;
+- one that says Dolby Vision only, when the current file is that already or may well be right ("Dolby Vision only" below);
+- too big for an episode of this length ("Far too long" below). A year in the name that is not this show's is on D-06's hard-refusal list;
 - named for another episode, or ambiguous (Title Evidence). For wrong content the name must agree, not just be silent.
 
-The rest are ordered by: name agrees before name silent; a different release group before the same one; then Sonarr's own
-order. An on-disk episode takes only releases Sonarr would take if the episode were empty. A missing episode may fall
+The rest are ordered by: Dolby Vision only last; a name that confirms the episode before one that is silent; another release group before one
+without a group in its name (that one is not known, and not another), and that before the current file's own group; then Sonarr's own order. So first a
+confirmed name of another group, then a confirmed name of the same group, then the silent names. The group counts since 2026-12-30: the file of
+Daniel Tiger's Neighborhood S01E01-02 has exactly the right name and holds another show, so its group may have posted that wrongly again. It does not count
+for a broken or much shorter file, Dolby Vision only and missing audio: those are faults of the encode or the sound, and say nothing about a group.
+
+**What the run removes from the queue first does not count against a release.** Sonarr refuses everything that is no better than what
+its queue holds, a failed download included. So with one failed download of the episode in the queue, all 225 listed releases of Harry
+Potter S01E01 were refused and nothing could be chosen (2026-12-30). When the diagnosis says that the queue is cleared first, the
+"release in queue" refusals are ignored.
+
+When nothing is left, the end of the run says how many releases say remux or have the best quality, how many say Dolby Vision without HDR,
+how many are too big for the length, and how many have this episode's title but a quality, score or number that Sonarr does not take by itself. The last
+ones a person can use: change the show's quality profile, or take one by hand. An on-disk episode takes only releases Sonarr would take if the episode were empty. A missing episode may fall
 back to D-06's overridable rows, under the owner's Q-01 limits, with the server choosing.
 
 | Bound (starting values, revisited from the run records) | Value |
@@ -2515,6 +2532,71 @@ back to D-06's overridable rows, under the owner's Q-01 limits, with the server 
 
 A failed check blocks that release (its grab is marked failed), except when it only looks like a file we have (decision 8). The app does
 not block a download that failed to unpack (D-14). Sonarr itself blocks every download that it records as failed.
+
+#### Two causes that were missed (OP1625, 2026-12-30)
+
+Three real reports about which `fix-plan` said "nothing found". All numbers are from the whole library that day: 1,014 shows, 66,754 files.
+
+**Dolby Vision only.** Harry Potter (2026) S01E01, "File is unplayable". Sonarr says it itself: `DV`, where a file with a fallback is
+`DV HDR10` or `DV HDR10Plus`. 30 files in 16 shows are like that, all WEBDL-2160p.
+
+- *In a name.* From the web, with DV, DoVi or Dolby Vision and no HDR, PQ or HLG. All 28 of those files with a known release name read
+  like that, and so do 11 files that have a fallback. Hulu is left out: its 90 files that say only DV all have HDR10+. A disc always has HDR10.
+  Sonarr's own list does not help: its score prefers HDR a little and refuses nothing for this.
+- *In place of a file that is so itself:* never chosen, and never let through.
+- *In place of a file with nothing known to be wrong* ("nothing found"): neither. That file plays on every screen, and this one would not.
+  The same when only a Twin File hints that it holds another episode: a hint is not enough for this.
+- *In place of a broken file, another show or the wrong language:* last in the order. Its picture then passes the Copy Check only if its name
+  said so, because such a release was asked for only when nothing else was left. One that did not say so is turned away.
+- *A picture Sonarr could not read* is a note on the copy. For this cause it is a failed check: the copy may have the very same fault, and as all
+  but one of the 66,754 files have the word, another release will too.
+
+**Far too long.** Franklin (1997) S01E01, E02, E03 and E07, "Some episodes are not franklin": they are Apple's drama Franklin (2024), 49 to 60
+minutes, where the cartoon has 12 to 23. A file is far too long when it is longer than **2.05 times both** Sonarr's minutes for its episodes
+and the middle length of the show's other files, for each episode in the file. For the first and the last two episodes of a season, and where Sonarr names a finale,
+it is 2.5 times. Never a special, never with fewer than 3 other files, never where Sonarr has no minutes.
+
+| Rule | Files it names |
+|---|---|
+| Both, above 2 times | 218: many are ordinary double files |
+| Both, above 2.05 | 157, of which 25 are Survivor finales |
+| **Both, above 2.05, and 2.5 at the edges of a season** | **127 in 29 shows** |
+| Both, above 2.5 | 91; misses Franklin E02 and E07 |
+| Sonarr's minutes alone | Hundreds more, wrong: shows whose minutes in Sonarr are wrong |
+| Both, with the length that a quarter of the show's files stay below in place of the middle one | 85 more, nearly all wrong |
+
+Judged by name and length, not by watching: about 49 of the 127 hold another show (One Piece 13, Avatar: The Last Airbender 13, Wheel of
+Fortune 14, Franklin 4, Ranma ½ (2024) 4, The Simpsons 1). About 60 hold several episodes or are broken (Peppa Pig 43, Skins 5, one Twin
+Peaks file of 12 hours). **About 18 are likely right and only long** (Survivor 3, SpongeBob SquarePants, The Office S07E24, Phineas and Ferb S02E22).
+
+- *What a wrong guess costs.* The diagnosis changes nothing by itself: a person pressed Fix, and the file would be replaced anyway. But for those
+  18 the Copy Check turns every right copy away, and then a release with half of the episode in it would pass and take the place of the right file. So when a
+  file is far too long, and a copy with this episode's name fails for its length alone, the run ends there: the old file stays and staff are told that the
+  episode may really be that long. A new press within 30 days ends the same way, without a download. Two gaps are left: when the first copy is the half one,
+  nothing here can tell it from the cartoon in place of the drama, and it is taken; and a first copy that is the current file again proves nothing, so the
+  run goes on after it. For Franklin the first release that is taken is the short cartoon, so its repair does not end early. The episode's own title
+  in the name is no excuse for a length: 3 of the 127 have it, and none of those looks right.
+- *Shows whose files are mostly wrong* cannot be told from shows whose minutes in Sonarr are wrong. The plan then says that it could not
+  tell, from exactly half of the files on.
+- *Sonarr's own parsing.* It reads "Franklin 2024" from the name, and still files the release under the cartoon, because the indexer sends the
+  cartoon's TVDB number with it. It refuses none of them, and it has no largest size for any HD quality. So the year is checked here (D-06), and the size too.
+- *A size that cannot be this length:* a release of more than 470 MB a minute at 2160p, 230 at 1080p and 175 below that. The minutes are the longer of Sonarr's
+  and what the show's own files have. The indexer gives the size of the posting, which is larger than the file in it: 14% in the middle and 24% for nine in
+  ten, over 16,273 of Sonarr's own grabs. So the line is drawn on postings: of 13,010 that Sonarr imported at 1080p and 2160p, away from the edges of a season, 18
+  are above it, and 16 of those were posted at more than 1.3 times their file. Below 1080p there are few grabs (128, none above 82), so that line is
+  the largest in the library, 140, and a quarter. The size is not judged where a long episode is ordinary (specials, the first
+  and the last two episodes of a season, a finale), nor with fewer than 3 other files, where Sonarr's minutes may be wrong and nothing says so. Blu-rays are not
+  judged. It misses small encodes: iVy's copy of the drama has 46 to 85. The name and the length after the download are the real checks; this one saves a download.
+
+**Another show under the right name.** Daniel Tiger's Neighborhood S01E01-02 is Wild Kratts. Nothing that Sonarr knows shows it, so it stays
+"nothing found". What helps is the choice: a confirmed name of another group first, never the same release, never that group's same quality.
+
+**Going back to an older image.** v0.136.0 and v0.137.0 can take over a run of this one. If that happens while a copy that is far too long is being turned away,
+they block that one release for the show in Sonarr, because they do not know this check as a hint, and they go on with the next release. Take the release
+off Sonarr's blocklist if it was right. Better: let the open runs end first (`fix-open` lists them).
+
+**Left as it was.** A release of a show with a similar name that the indexer files under this one ("Frankly" for Franklin) is only stopped by
+the title when wrong content is known, and by its length after the download.
 
 #### State table
 

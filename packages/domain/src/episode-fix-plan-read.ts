@@ -15,8 +15,13 @@ import {
   episodeCodeOf,
   episodesNamedBy,
   fixSlot,
+  GROUP_SAYS_NOTHING,
   isPlainSpare,
   isTwin,
+  lengthOfShow,
+  LONG_RUNTIME_RATIO,
+  mayBeDolbyVisionOnly,
+  minutesForSize,
   parseRuntimeSeconds,
   runtimeNeighbours,
   twinFiles,
@@ -53,7 +58,8 @@ export function searchReaches(c: ArrCommandStatus, at: { seriesId: number; episo
   return b?.seasonNumber == null || c.name !== 'SeasonSearch' || at.seasons.has(b.seasonNumber);
 }
 
-const planEpisode = (e: SonarrEpisode): FixPlanEpisode => ({
+/** One episode as the plan and the Copy Check read it. */
+export const planEpisodeFacts = (e: SonarrEpisode, show: { runtime?: number }): FixPlanEpisode => ({
   id: e.id,
   seasonNumber: e.seasonNumber,
   episodeNumber: e.episodeNumber,
@@ -61,6 +67,8 @@ const planEpisode = (e: SonarrEpisode): FixPlanEpisode => ({
   monitored: e.monitored,
   airDateUtc: e.airDateUtc ?? null,
   episodeFileId: e.hasFile && e.episodeFileId ? e.episodeFileId : null,
+  runtimeMinutes: e.runtime || show.runtime || null,
+  finale: !!e.finaleType,
 });
 
 /** One file as the plan and the Copy Check read it. */
@@ -79,6 +87,7 @@ export function planFileFacts(
     runtimeSeconds: parseRuntimeSeconds(f.mediaInfo?.runTime),
     audioStreamCount: f.mediaInfo?.audioStreamCount ?? null,
     resolution: f.mediaInfo?.resolution ?? null,
+    dynamicRange: f.mediaInfo?.videoDynamicRangeType ?? null,
     audioLanguages: f.mediaInfo?.audioLanguages ?? null,
     subtitles: f.mediaInfo?.subtitles ?? null,
     names: [...new Set(names)],
@@ -275,7 +284,7 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
     ]),
   );
   const settings = { ...management, searchesAfterFailure: downloads.autoRedownloadFailed === true };
-  const episodes = rawEpisodes.map(planEpisode);
+  const episodes = rawEpisodes.map((e) => planEpisodeFacts(e, series));
   const slot = fixSlot(episodes, input.episodeId);
   if (slot.length === 0) throw new NotFoundError(`sonarr episode ${input.episodeId} not found on series ${seriesId}`);
   const slotIds = new Set(slot.map((e) => e.id));
@@ -362,10 +371,14 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
     playbackErrors: errors?.n ?? 0,
   });
 
+  const lengths = lengthOfShow(slot, episodes, files.filter((f) => f.id !== file?.id));
   const couldNotTell: string[] = [];
   if (file) couldNotTell.push('Whether the picture is the right episode. Nothing here can see it; only a person can.');
   if (file && file.runtimeSeconds === null) couldNotTell.push("The file's length: Sonarr has no media info for it, so a copy of another episode cannot be found.");
   if (file) {
+    if (file.runtimeSeconds !== null && lengths.expected !== null && lengths.long > 0 && lengths.long * 2 >= lengths.of && file.runtimeSeconds > lengths.expected * LONG_RUNTIME_RATIO) {
+      couldNotTell.push(`Whether the file is too long: Sonarr says ${Math.round(lengths.expected / 60)} minutes and it has ${Math.round(file.runtimeSeconds / 60)}, but ${lengths.long} of the ${lengths.of} other files are as far off. Either Sonarr's minutes are wrong, or many files of this show are.`);
+    }
     const unmeasured = files.filter((f) => f.id !== file.id && (f.runtimeSeconds === null || !f.size)).length;
     if (unmeasured > 0) couldNotTell.push(`Whether ${unmeasured} other file(s) of the show hold the same content: Sonarr has no length or size for them.`);
     const alike = files.filter((f) => isTwin(file, f)).length;
@@ -416,6 +429,10 @@ export async function planEpisodeFix(input: PlanEpisodeFixInput): Promise<Episod
           bestQualityId: input.bestQualityId,
           wrongContent: diagnosis.wrongContent,
           needsLanguages: diagnosis.needsLanguages,
+          clearsQueue: diagnosis.before.length > 0,
+          dolbyVisionLast: mayBeDolbyVisionOnly(diagnosis, file),
+          anyGroup: GROUP_SAYS_NOTHING.has(diagnosis.cause),
+          minutes: minutesForSize(slot, episodes, lengths),
         }),
         searched: listed.length,
       };
@@ -652,7 +669,7 @@ export async function runFixCensus(input: FixCensusInput): Promise<FixCensus> {
 
   const readOne = async (s: (typeof shows)[number]) => {
     const [rawEpisodes, rawFiles] = await Promise.all([sonarr.listEpisodes(s.id), sonarr.listEpisodeFileReleases(s.id)]);
-    const episodes = rawEpisodes.map(planEpisode);
+    const episodes = rawEpisodes.map((e) => planEpisodeFacts(e, s));
     const files = rawFiles.map((f) => ({ id: f.id, size: f.size ?? null, runtimeSeconds: parseRuntimeSeconds(f.mediaInfo?.runTime) }));
     out.seriesRead += 1;
     out.files += files.length;

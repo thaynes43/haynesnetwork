@@ -372,12 +372,15 @@ describe('choosing the release', () => {
     });
   });
 
-  it('puts a confirmed name first, then another group, then the order Sonarr gave', () => {
-    const sameGroup = release('Ghosts.S06E03.Charlie.Comes.Home.720p.WEB-DL-OLD', {
-      quality: { quality: { id: 5, name: 'WEBDL-720p', source: 'web', resolution: 720 }, revision: { version: 1 } },
-    });
-    const c = choose([release(silent), sameGroup, release(agrees)]);
-    expect(c.ranked.map((r) => r.title)).toEqual([agrees, sameGroup.title, silent]);
+  it('puts a confirmed name first, then another group, then one without a group, then the order Sonarr gave', () => {
+    const HD = { quality: { quality: { id: 5, name: 'WEBDL-720p', source: 'web', resolution: 720 }, revision: { version: 1 } } };
+    const named = 'Ghosts.S06E03.Charlie.Comes.Home.720p.WEB-DL-OLD';
+    const nameless = 'Ghosts.S06E03.Charlie.Comes.Home.720p.WEB-DL';
+    const sameSilent = 'Ghosts.S06E03.720p.WEB-DL-OLD';
+    const list = [release(sameSilent, HD), release(silent), release(named, HD), release(nameless, { ...HD, releaseGroup: undefined }), release(agrees)];
+    expect(choose(list).ranked.map((r) => r.title)).toEqual([agrees, nameless, named, silent, sameSilent]);
+    // A fault of the encode or the sound says nothing about the group.
+    expect(choose(list, { anyGroup: true }).ranked.map((r) => r.title)).toEqual([named, nameless, agrees, sameSilent, silent]);
   });
 
   it('takes only a confirmed name for wrong content, and only a release with the missing language', () => {
@@ -500,6 +503,8 @@ interface StubShow {
   rootFolderPath?: string;
   ended?: boolean;
   seriesType?: string;
+  /** Sonarr's minutes for an episode. */
+  minutes?: number;
   episodes: Array<{ id: number; s: number; e: number; monitored?: boolean; file?: { id: number; size: number; runTime: string } }>;
 }
 
@@ -542,7 +547,7 @@ function stubSonarr(shows: StubShow[], releases: unknown[] = [], queue: unknown[
   const seriesBody = (s: StubShow) => ({
     id: s.id, title: s.title, sortTitle: s.title.toLowerCase(), year: 2021, tvdbId: s.id * 10, tmdbId: s.id, monitored: true, monitorNewItems: 'all',
     qualityProfileId: 1, rootFolderPath: s.rootFolderPath ?? '/data/tv', path: `/data/tv/${s.title}`, tags: s.tags ?? [], seriesType: s.seriesType ?? 'standard', seasonFolder: true,
-    status: s.ended ? 'ended' : 'continuing', ended: s.ended ?? false, added: '2024-01-01T00:00:00Z', originalLanguage: { id: 1, name: 'English' },
+    status: s.ended ? 'ended' : 'continuing', ended: s.ended ?? false, added: '2024-01-01T00:00:00Z', originalLanguage: { id: 1, name: 'English' }, runtime: s.minutes,
     statistics: { episodeFileCount: s.episodes.filter((e) => e.file).length, episodeCount: s.episodes.length, totalEpisodeCount: s.episodes.length, sizeOnDisk: 1 },
   });
   const fetchImpl = (async (input: unknown, init: RequestInit = {}) => {
@@ -623,6 +628,26 @@ describe('planEpisodeFix and runFixCensus: reads only', () => {
     expect(searched.releases).toMatchObject({ searched: 1, ranked: [], dropped: [{ why: 'name_does_not_confirm' }] });
     expect(s.onlyReads()).toBe(true);
     expect(await t.db.select().from(fixRequests)).toEqual([]);
+  });
+
+  it('chooses as if the failed download of this episode were gone from the queue already', async () => {
+    const failed = { id: 1, seriesId: 700, episodeId: 603, seasonNumber: 6, downloadId: 'own', title: 'Ghosts.S06E03.720p.WEB-DL-BAD', status: 'failed', trackedDownloadState: 'downloading', trackedDownloadStatus: 'warning' };
+    const listed = rawRelease('Ghosts.S06E03.Title.603.1080p.WEB-DL-NEW', { approved: false, rejections: ['Release in queue has an equal or higher Custom Format score: 2350', 'Release in queue is of equal or higher preference: WEBDL-2160p v1'] });
+    const input = { db: t.db, mediaItemId: itemIds.get(700)!, episodeId: 603, now: NOW, clientAddresses: [SAB], search: true };
+    const plan = await planEpisodeFix({ ...input, arr: stubSonarr([GHOSTS_SHOW], [listed], [failed]).arr });
+    expect(plan).toMatchObject({ diagnosis: { before: [expect.stringContaining('-BAD') as string] }, releases: { ranked: [{ title: 'Ghosts.S06E03.Title.603.1080p.WEB-DL-NEW' }], dropped: [] } });
+    expect((await planEpisodeFix({ ...input, arr: stubSonarr([GHOSTS_SHOW], [listed]).arr })).releases).toMatchObject({ ranked: [], dropped: [{ why: 'not_allowed' }] });
+  });
+
+  it("says that it can't tell a file that is too long in a show where most are", async () => {
+    const input = { db: t.db, mediaItemId: itemIds.get(700)!, episodeId: 602, now: NOW, clientAddresses: [SAB] };
+    const plan = await planEpisodeFix({ ...input, arr: stubSonarr([{ ...GHOSTS_SHOW, minutes: 10 }]).arr });
+    expect(plan.diagnosis.cause).toBe('nothing_found');
+    expect(plan.couldNotTell).toContain("Whether the file is too long: Sonarr says 10 minutes and it has 21, but 3 of the 3 other files are as far off. Either Sonarr's minutes are wrong, or many files of this show are.");
+    expect((await planEpisodeFix({ ...input, arr: stubSonarr([{ ...GHOSTS_SHOW, minutes: 21 }]).arr })).couldNotTell.join(' ')).not.toContain('too long');
+    // Exactly half of the others: that is no answer either.
+    const half = { ...GHOSTS_SHOW, minutes: 12, episodes: ['50:00', '50:01', '50:02', '12:00', '12:01'].map((runTime, i) => ({ id: 601 + i, s: 6, e: i + 1, file: { id: 9001 + i, size: 500_000_000 + i * 50_000_000, runTime } })) };
+    expect((await planEpisodeFix({ ...input, arr: stubSonarr([half]).arr })).couldNotTell.join(' ')).toContain('but 2 of the 4 other files are as far off');
   });
 
   it('leaves a whole season alone when a queued download names only the season', async () => {
