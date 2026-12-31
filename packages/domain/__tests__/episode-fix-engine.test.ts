@@ -1078,6 +1078,7 @@ describe('the general failure table', () => {
         s.releases[0]!.content.audio = 'jpn';
         const runId = await press();
         await before(runId, 'choosing');
+        expect((await read(runId)).run.diagnosis).toMatchObject({ cause: 'another_show_of_the_same_name', needsLanguages: ['eng', 'jpn'] });
         // The second time this file has lost its counterpart, so the cause is only known from the run.
         s.namesake.files = others;
         const { run, attempts } = await toEnd(runId);

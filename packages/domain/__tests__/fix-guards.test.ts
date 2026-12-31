@@ -249,6 +249,8 @@ describe('the language check (DESIGN-055 D-08 rules 1-2)', () => {
     expect(parseAudioLanguages(null)).toEqual([]);
     // Two letters, a region or a kind of Chinese.
     expect(parseAudioLanguages('en/en-US/ja/pt-BR/pt_PT/no/nb/cmn/yue/zh-Hant')).toEqual(['eng', 'jpn', 'por', 'nor', 'chi']);
+    expect(parseAudioLanguages('cmn-Hans')).toEqual(['chi']);
+    expect(parseAudioLanguages('eng-GB')).toEqual(['eng']);
     // One without a name here is still a language.
     expect(parseAudioLanguages('ml/mal')).toEqual(['ml', 'mal']);
     expect(parseAudioLanguages("mul/mis/und/'默认'")).toEqual([]);
