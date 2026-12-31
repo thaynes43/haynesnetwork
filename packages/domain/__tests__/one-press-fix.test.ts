@@ -478,6 +478,7 @@ describe('"Try again later"', () => {
     }
     // Seerr itself does not answer: that can be over in a moment.
     expect(await press({ seerr: { getRequests: async () => Promise.reject(new Error('down')) } })).toMatchObject({ why: 'not_answering' });
+    expect(await obstacles()).toHaveLength(1);
     expect(await allRuns()).toEqual([]);
     expect(await allTickets()).toEqual([]);
     expect(s.sent).toEqual([]);

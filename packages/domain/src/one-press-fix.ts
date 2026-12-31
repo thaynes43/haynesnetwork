@@ -399,7 +399,7 @@ export interface PressOnePressFixInput {
 }
 
 /** What stands in the way, and what a press does about it. Only `staff` is saved: a ticket, and Fix is not offered there meanwhile. */
-type InTheWay = { then: 'not_answering' } | { then: 'not_answering' | 'later'; cause: FixLaterCause; why: string } | { then: 'setting'; why: string } | { then: 'staff'; about: 'show' | 'episode'; why: string; hurdle: FixHurdle };
+type InTheWay = { then: 'not_answering' } | { then: 'later'; cause: FixLaterCause; why: string } | { then: 'setting'; why: string } | { then: 'staff'; about: 'show' | 'episode'; why: string; hurdle: FixHurdle };
 
 /** A setting of Sonarr's that Fix cannot work with. `everywhere`: for no show at all, and not only for some. */
 export interface FixSettingInTheWay {
@@ -434,10 +434,13 @@ function inTheWayOf(plan: EpisodeFixPlan, o: { seerrFailed: boolean; otherOpen: 
   const leftOut = Object.entries(left).map(([reason, n]) => `${n} ${reason.replaceAll('_', ' ')}`).join(', ');
   if (because === 'soon') return { then: 'later', cause: 'busy', why: `Every spare episode is taken or left out for now: ${leftOut}.` };
   if (because === 'setting') return { then: 'setting', why: SETTINGS.unmonitors.why };
-  // Not read is asked again in a moment. Read and unclear stays so until the request is done, and is never the show's own fault.
-  const asked = { cause: 'asked_for' as const, why: `What people wait for in Seerr: ${plan.seerrRequests ?? 'not known'}. Left out: ${leftOut}.` };
-  if (o.seerrFailed && left.would_complete_season) return { then: 'not_answering', ...asked };
-  if (because === 'later') return left.would_complete_season || left.season_awaited_in_seerr ? { then: 'later', ...asked } : { then: 'later', cause: 'airs', why: `Every spare episode airs about now or is left out: ${leftOut}.` };
+  if (o.seerrFailed && left.would_complete_season) return { then: 'not_answering' };
+  if (because === 'later') {
+    // Seerr that is read and unclear stays so until the request is done. It is never the show's own fault.
+    return left.would_complete_season || left.season_awaited_in_seerr
+      ? { then: 'later', cause: 'asked_for', why: `What people wait for in Seerr: ${plan.seerrRequests ?? 'not known'}. Left out: ${leftOut}.` }
+      : { then: 'later', cause: 'airs', why: `Every spare episode airs about now or is left out: ${leftOut}.` };
+  }
   return because === 'file'
     ? { then: 'staff', about: 'episode', why: `There is no place where a new copy of this file could be checked first: ${why}.`, hurdle: 'no_place_here' }
     : { then: 'staff', about: 'show', why: `This show has no spare episode where a new copy could be checked first. ${why}`, hurdle: 'no_place' };
@@ -503,7 +506,7 @@ export async function pressOnePressFix(input: PressOnePressFixInput): Promise<On
       return refuse('off');
     }
     if (stop.then !== 'staff') {
-      if ('cause' in stop) await noteTryLater({ ...input, cause: stop.cause, why: stop.why });
+      if (stop.then === 'later') await noteTryLater({ ...input, cause: stop.cause, why: stop.why });
       return refuse(stop.then);
     }
     const { why, about, hurdle } = stop;

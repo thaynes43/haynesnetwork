@@ -3498,7 +3498,7 @@ schedule with the time it last worked, and the keys of both SABnzbds. The card r
 
 **"Try again later"** (`one-press-obstacle.ts`). Each such answer is one log line, `[one-press-fix] "try again later" was the answer`, with the show, the cause and what stands behind it in staff's terms: for Seerr the reason and the
 numbers of its requests, so staff find the request. There are three causes: something is using the spare episode (`busy`), it airs about now (`airs`), and somebody waits for more of the show, or nobody can tell
-(`asked_for`). An answer "the library isn't answering" that is Seerr's fault counts as the third too, or a Seerr that is unreadable for good would never be seen.
+(`asked_for`). "The library isn't answering" is not one of them, also when it is Seerr: that is over in a moment, or an alert's business.
 
 - When a show still gets it 24 hours later for the same cause, staff get **one ticket** about the show in plain words. Fix stays offered. The Repair Guide card on `/admin/fixes` lists these shows with
   the cause while their ticket is open.
