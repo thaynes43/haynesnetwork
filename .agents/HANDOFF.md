@@ -56,7 +56,7 @@
   show of the same name (127 files, about 18 of them right). The choice and the Copy Check follow (DESIGN-055 D-16, "Two causes that were
   missed"). Franklin S01 could not be repaired while its profile takes no 480p, 576p or 720p: the owner said yes to moving that one show to the
   existing profile "Any" (2026-12-31; the coordinator makes that change). A run that finds a second copy far too long stops for a person.
-- **A remake under the older show's name (OP1629, draft PR, not live):** a file that is as long, to the second, as the same episode of the other show of that
+- **A remake under the older show's name (OP1629, PR 1169, draft, not live):** a file that is as long, to the second, as the same episode of the other show of that
   name, and at least 1.5 times too long here, is replaced (Avatar 15, One Piece 15, Are You Afraid of the Dark? 10 files). A show whose files are nearly all
   another show's (Bluey (1976) and 11 more by their names) goes to staff and no episode of it is replaced. DESIGN-055 D-16, "Another show of the same name".
   Repair S01E01 and S02E02 of the last one, and One Piece S01E07 and E08, before the others of their show: they are only known by the others.
