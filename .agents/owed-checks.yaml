@@ -78,7 +78,7 @@ checks:
     not_before: 2026-10-04T07:00:00Z
     due: 2026-10-13T12:00:00Z
     owner: haynesnetwork coordinator (books)
-    status: pending
+    status: waived
     check: |
       Odd Interlude 1/2 and Silo Stories never come back as a bundle; the unparked ReDawn collection want (e8e8edf2,
       isbn:9780593566626) resolves to yo5CEAAAQBAJ or nothing, never wnVOEAAAQBAJ (Skyward Flight. The Collection);
@@ -122,6 +122,7 @@ checks:
     evidence:
       - "2026-10-04 23:55Z no violation; the guard not yet exercised by a resolve (Google 503s, then Libretto 429)."
       - "2026-10-05 12:10Z no violation; no want seen resolving to a bundle or to ReDawn; all 21 bundle formats Skipped."
+      - "2026-12-31 21:25Z WAIVED. The guard holds: both parked Odd Interlude wants have no id, #3 is on xwX9soL2Q5MC (Odd Interlude Part Three), no Silo Stories want exists, all 19 wrong_volume wants have no id. The ReDawn want e8e8edf2 is gone and no event says why, so its resolve can never be seen; the other ReDawn want holds yo5CEAAAQBAJ, the right book."
     links:
       handoff: 2026-10-03 (late) block
       prs: [haynesnetwork#658, libretto#17]
@@ -134,7 +135,7 @@ checks:
     after: the format-pairing mint reaches Murtagh (328548eb), which waits on the Mint Backoff
     due: 2026-10-14T12:00:00Z
     owner: haynesnetwork coordinator (books)
-    status: pending
+    status: waived
     check: |
       select left(id::text,8) id, title, author, ll_book_id, unroutable_reason, audio_status, updated_at from
       book_requests where id::text like any(array['4c3d07f2%','328548eb%','24e155f8%']): The Tales of Beedle the Bard,
@@ -160,6 +161,8 @@ checks:
       - "2026-10-04 23:55Z Beedle the Bard T5AJtgEACAAJ and Lays of Beleriand KKxagxSj6jkC right; Murtagh NULL."
       - "2026-10-05 12:10Z Murtagh still NULL (the mint budget has not reached it); no box-set id anywhere in book_requests."
       - "2026-10-06 13:50Z Murtagh still NULL, mint_backoff_count 1 (one Google Books miss, Mint Backoff since v0.107.10)."
+      - "2026-12-31 21:25Z WAIVED. The Kavita entries of all three wants were removed on 2026-10-08 10:22Z, when Kavita was listed again book by book, so these wants can never get an id. None is on a box set. Murtagh's present entry (Kavita 1880) has want ccb12e98 on FOqzEAAAQBAJ, titled Murtagh in LazyLibrarian."
+      - "Not covered by this row: The Tales of Beedle the Bard has no request on its new entry (Kavita 2140), and the new entry of The Lays of Beleriand (2120) reads as Spanish."
     links:
       handoff: 2026-10-04 v0.105.3 block
       issues: [haynesnetwork#661, haynesnetwork#740]
@@ -225,7 +228,7 @@ checks:
     after: each 04:54Z LazyLibrarian backlog run, as the shared Google Books quota allows
     due: 2026-10-13T12:00:00Z
     owner: haynesnetwork coordinator (books)
-    status: pending
+    status: failed
     check: |
       No pairing or collection request with a `missing` format waits for its re-add (ll_rerequested_at IS NULL AND
       ll_rerequest_failures < 3). By hand after each backlog run, check (f) of the 2026-10-04 v0.106.0 block: the run
@@ -246,9 +249,10 @@ checks:
       - "2026-10-05 pairing 619 and collection 7 waiting."
       - "2026-10-06 09:30Z still waiting: pairing 509, collection 7 (goodreads 3)."
       - "2026-10-06 13:50Z still waiting: pairing 484, collection 6 (goodreads 2)."
+      - "2026-12-31 21:25Z FAILED: the drain did not empty, 185 are left, flat since 2026-10-14. 121 have no id and their Kavita entry is gone (nothing to add again); 12 are parked; of the 52 with a live entry and an id, 51 are held by the guard for unclear titles and authors and 1 is a multi-book entry. Follow-up: #838, #839, #842. The once-per-indexer check was never recorded."
     links:
       handoff: 2026-10-04 v0.106.0 + v0.106.1 block
-      issues: [haynesnetwork#668, haynesnetwork#674]
+      issues: [haynesnetwork#668, haynesnetwork#674, haynesnetwork#838, haynesnetwork#839, haynesnetwork#842]
 
   - id: OC-007
     legacy: (k)
@@ -620,7 +624,7 @@ checks:
     after: the pairing mint reaches them (Mint Backoff since v0.107.10)
     due: 2026-10-14T12:00:00Z
     owner: haynesnetwork coordinator (books)
-    status: pending
+    status: failed
     check: |
       The pairing wants on Kavita series 1169, 1252, 142, 1587, 439 and 594 each hold an ll_book_id and no format reads
       requested (unroutable_reason null, pushed). Four have one Google Books miss (mint_backoff_count 1); their
@@ -640,9 +644,10 @@ checks:
     evidence:
       - "2026-10-06 09:30Z still waiting: only Kavita 439 (Lady Whistledown) has an ll_book_id and was searched."
       - "2026-10-06 13:50Z unchanged: 439 VbGRQ6djr8MC audio wanted; 1252, 142, 594 mint_backoff_count 1; 1169, 1587 no id."
+      - "2026-12-31 21:25Z FAILED: only Kavita 439 has an id, and its entry was removed on 2026-10-08. The guard for unclear authors holds the other five: Kavita split one author into two on 1169, 1252, 1587 and 594 (#839); on 142 the series author is not the book's author. Follow-up: #839."
     links:
       handoff: 2026-10-05 v0.107.5 block
-      issues: [haynesnetwork#712, haynesnetwork#740]
+      issues: [haynesnetwork#712, haynesnetwork#740, haynesnetwork#839]
 
   - id: OC-020
     legacy: (l) recheck
@@ -915,7 +920,7 @@ checks:
     not_before: 2026-10-13T15:30:00Z
     due: 2026-10-14T18:00:00Z
     owner: haynesnetwork coordinator (books)
-    status: pending
+    status: passed
     check: |
       No collection want remains for the seven: The World of Divergent: The Path to Allegiant, Free Four: Tobias Tells
       the Divergent Knife-Throwing Scene (divergent), Rapport: Friendship, Solidarity, Communion, Empathy
@@ -941,6 +946,7 @@ checks:
         mismatch: wait
     evidence:
       - "2026-10-06 17:27Z: collections sync deleted the six wants (Libretto lists them held); a replay on a fresh live dump, the deployed-before matcher against sha-2e77f28 with the aliases, flips exactly those six. The Last Hero still reads missing from the cached chapter title."
+      - "2026-12-31 21:25Z PASSED. Libretto's discworld missing list no longer has The Last Hero; Kavita chapter 3244 reads The Last Hero: A Discworld Fable, title locked. The runner has read no collection want for the seven since 2026-10-13."
     links:
       issues: ['#777', 'thaynes43/libretto#25']
       prs: ['thaynes43/libretto#23', 'haynes-ops #3447']
@@ -953,7 +959,7 @@ checks:
     not_before: 2026-10-06T18:00:00Z
     due: 2026-10-20T12:00:00Z
     owner: haynesnetwork coordinator (books)
-    status: pending
+    status: passed
     check: |
       LazyLibrarian igdN-TOJVEsC (Debt of Honor, en) reads its eBook Open again with a BookFile that exists and is not the
       held file (md5 differs from the `corrupt` row in quarantine/crossvolume-2026-10-05/sort.jsonl); Kavita shows the
@@ -975,6 +981,8 @@ checks:
           where id = '28ec5fba-1661-4e8f-b9eb-b20e4b57223b' and ebook_status = 'landed'
         expect: {eq: 1}
         mismatch: wait
+    evidence:
+      - "2026-12-31 21:25Z PASSED. New epub grabbed 2026-10-07 05:20Z, md5 1774971e (held file 0efaf199), OPF title Jack Ryan [07] - Debt of Honor; Kavita lists it (2184); want 28ec5fba landed."
     links:
       issues: ['#782', '#770']
   - id: OC-028
@@ -1185,7 +1193,7 @@ checks:
     not_before: 2026-10-07T05:30:00Z
     due: 2026-10-20T12:00:00Z
     owner: haynesnetwork coordinator (books)
-    status: pending
+    status: passed
     check: |
       LazyLibrarian wDYhEAAAQBAJ reads its eBook Open again with a BookFile that exists, and the file is an epub whose OPF dc:title is Freed (E.L. James, 2021: Fifty Shades Freed as told by Christian), not Fifty Shades Freed (md5 differs from the `duplicate` row in quarantine/crossvolume-2026-10-05/sort.jsonl). The next
       books_census line has no wrong_file finding for wDYhEAAAQBAJ. If the search finds nothing for two weeks, record that here and
@@ -1203,6 +1211,8 @@ checks:
         query: sum(count_over_time({namespace="downloads", container="main", pod=~"books-census-.*"} |= "books_census_finding" |= "wrong_file:wDYhEAAAQBAJ" [$SINCE]))
         expect: {max: 0}
         mismatch: fail
+    evidence:
+      - "2026-12-31 21:25Z PASSED under a new id. LazyLibrarian replaced wDYhEAAAQBAJ by T5FQzgEACAAJ: Open, the file exists. OPF title Freed (Fifty Shades as Told by Christian #3), 2021; md5 561c3b0b (held file 97d17712); Kavita 2298; no wrong_file finding in the census. The runner kept waiting because its query names the old id."
     links:
       issues: ['#795']
   - id: OC-034
@@ -1285,7 +1295,7 @@ checks:
     not_before: 2026-10-07T05:30:00Z
     due: 2026-10-20T12:00:00Z
     owner: haynesnetwork coordinator (books)
-    status: pending
+    status: passed
     check: |
       LazyLibrarian uaBUIGS551cC reads its AudioBook Open again with a AudioFile that exists, and the file is audio whose tags name Redwall (book 1), not Eulalia! (12.6 h m4b) or The Sable Queen (album "Redwall - 21", 13.5 h). The next
       books_census line has no wrong_file finding for uaBUIGS551cC. If the search finds nothing for two weeks, record that here and
@@ -1311,6 +1321,7 @@ checks:
         mismatch: wait
     evidence:
       - "2026-10-07 14:20Z Grab 9618 delivered 'Brian Jacques - Redwall.m4b' (305 MB) to Redwall/ at 05:29Z and LazyLibrarian reads the audiobook Open on it; its content (tags, duration) is not checked yet. The 09:10Z scan had re-written Eulalia!/Redwall.opf; fix_census_scan_1007b.py held it and put `.ll_ignore` in Eulalia!/, and a scoped scan of AudioBooks/Brian Jacques kept Redwall on the new m4b."
+      - "2026-12-31 21:25Z PASSED. Audio tags Redwall: Redwall, Book 1, length 10.69 h: not Eulalia! (12.6 h) and not The Sable Queen (13.5 h). No wrong_file finding in the census since 2026-10-06."
     links:
       issues: ['#795']
   - id: OC-037
