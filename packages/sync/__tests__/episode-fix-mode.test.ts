@@ -77,12 +77,12 @@ describe('runSync, episode-fix mode', () => {
 });
 
 it('shows a run in plain lines', async () => {
-  expect(formatFixRun(await readEpisodeFixRun({ db: t.db, runId }), false)).toContain('PAUSED: the engine is off');
+  expect(formatFixRun(await readEpisodeFixRun({ db: t.db, runId }), 'the engine is off')).toContain('PAUSED: the engine is off');
   // With a worker on it, the stop is the worker's to carry out.
   expect(await claimEpisodeFixRun({ db: t.db, owner: 'test' })).toBe(runId);
   await requestEpisodeFixStop({ db: t.db, runId, actorId: null });
   await releaseEpisodeFixLease({ db: t.db, runId, owner: 'test' });
-  const text = formatFixRun(await readEpisodeFixRun({ db: t.db, runId }), false);
+  const text = formatFixRun(await readEpisodeFixRun({ db: t.db, runId }), 'the engine is off');
   expect(text).toContain('S01E03 · Three: diagnosing');
   expect(text).toContain('The engine is off. This run still goes on');
   expect(text).toContain('A stop was asked for.');
@@ -102,7 +102,7 @@ it('shows the download client, the job and the next step, with the paths as they
     stagedSize: 2000,
     calls: [{ id: 'grab-1', kind: 'grab', at: '2026-12-29T12:00:00Z', intent: { client: { id: 1, name: 'SABnzbd' } }, result: { ok: true } }, { id: 'remove_job-2', kind: 'remove_job', at: '2026-12-29T13:00:00Z', intent: {}, result: { gone: true, folder: '/dl/Some.Show' } }],
   } as unknown as (typeof rec.attempts)[number];
-  const text = formatFixRun({ ...rec, run: { ...rec.run, stopRequestedAt: null, state: 'exchanging' }, attempts: [attempt], current: attempt }, true);
+  const text = formatFixRun({ ...rec, run: { ...rec.run, stopRequestedAt: null, state: 'exchanging' }, attempts: [attempt], current: attempt }, null);
   expect(text).toContain('NEXT STEP: THE EXCHANGE');
   expect(text).toContain('Its download: job 2bfe0b03-d7a8-4058-a4b4-bc27513e0958 in SABnzbd (client 1 in Sonarr)');
   expect(text).toContain('The copy on the spare episode: /tv/Some Show/S01E05.mkv (2000 bytes)');
@@ -153,8 +153,8 @@ it('writes a line that an alert can match, one JSON object with plain fields, an
   expect(more).toEqual([]);
   expect(JSON.parse(line!)).toEqual({ level: 'error', time: expect.any(String) as string, msg: '[episode-fix] needs_person', runId: half, show: 'Old Show', episode: 'S01E05 · Five', state: 'needs_staff', why: 'needs_staff', since: expect.any(String) as string });
   const rec = await readEpisodeFixRun({ db: t.db, runId: half });
-  expect(formatFixRun(rec, false)).toContain(`NEEDS A PERSON: the run stopped half way. Look at both files, put right what is wrong, then: fix-close --run ${half}`);
+  expect(formatFixRun(rec, 'the engine is off')).toContain(`NEEDS A PERSON: the run stopped half way. Look at both files, put right what is wrong, then: fix-close --run ${half}`);
   expect(await closeEpisodeFixRun({ db: t.db, runId: half, apply: true })).toEqual({ closes: ['needs_staff'] });
   expect(await text()).toEqual([]);
-  expect(formatFixRun(await readEpisodeFixRun({ db: t.db, runId: half }), false)).toContain('Staff closed it at ');
+  expect(formatFixRun(await readEpisodeFixRun({ db: t.db, runId: half }), 'the engine is off')).toContain('Staff closed it at ');
 });

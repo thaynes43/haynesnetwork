@@ -196,6 +196,43 @@ describe('SonarrClient (v3)', () => {
   });
 });
 
+// DESIGN-055 D-16 decision 16: the Staging Show is no part of the library.
+describe('SonarrClient with a show left out', () => {
+  const shows = fixture('sonarr.series-list') as Array<{ id: number; tvdbId: number }>;
+  const [one] = shows;
+  const rows = [1, 2].map((n) => ({ id: n, seriesId: n === 1 ? 88 : 77, episodeId: n, eventType: 'downloadFolderImported', date: '2027-01-01T00:00:00Z', sourceTitle: `t${n}`, title: `t${n}`, downloadId: `d${n}`, data: {}, size: 1, sizeleft: 0, status: 'completed', quality: { quality: { id: 3, name: 'WEBDL-1080p' }, revision: { version: 1, real: 0 } }, languages: [] }));
+  const page = { page: 1, pageSize: 10, totalRecords: 2, records: rows };
+  const client = (leaveOut?: { seriesId: number | null; tvdbId: number | null }) => {
+    const { fetchImpl } = stubFetch([
+      { path: '/api/v3/series', body: shows },
+      { path: '/api/v3/queue', body: page },
+      { path: '/api/v3/history', body: page },
+      { path: '/api/v3/history/since', body: rows },
+    ]);
+    return new SonarrClient({ baseUrl: 'http://sonarr.test:8989', fetchImpl, ...TEST_OPTS, ...(leaveOut ? { leaveOut: async () => leaveOut } : {}) });
+  };
+
+  it('goes by the TVDB id in the list of shows, so a show that is named before it is added is never in it', async () => {
+    const all = await client().listSeries();
+    const left = await client({ seriesId: null, tvdbId: one!.tvdbId }).listSeries();
+    expect(left).toEqual(all.filter((s) => s.tvdbId !== one!.tvdbId));
+    expect(left).toHaveLength(all.length - 1);
+    expect(await client({ seriesId: one!.id, tvdbId: null }).listSeries()).toEqual(left);
+  });
+
+  it('leaves its queue and history out of every read of the whole, and not out of one that names a show', async () => {
+    const c = client({ seriesId: 88, tvdbId: 1 });
+    const ids = (r: Array<{ seriesId?: number | null }>) => r.map((x) => x.seriesId);
+    expect(ids(await c.getQueueAll())).toEqual([77]);
+    expect(ids((await c.getHistory()).records)).toEqual([77]);
+    expect(ids(await c.getHistorySince(new Date(0)))).toEqual([77]);
+    expect(ids((await c.getImportHistoryPage({ page: 1 })).records)).toEqual([77]);
+    expect(ids(await c.getImportHistorySince(new Date(0)))).toEqual([77]);
+    expect(ids(await c.getQueue(88))).toEqual([88, 77]);
+    expect(ids(await client().getQueueAll())).toEqual([88, 77]);
+  });
+});
+
 describe('RadarrClient (v3)', () => {
   function radarr(routes: Parameters<typeof stubFetch>[0]) {
     const stub = stubFetch(routes);

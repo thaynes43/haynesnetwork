@@ -2,9 +2,11 @@
 // be mistaken for a write, and `settings` writes only with --set / --known-issue.
 import { describe, expect, it } from 'vitest';
 import rootPackage from '../../../package.json';
-import { formatAudioScan, formatCarryResult, formatFixCensus, formatFixClose, formatFixPlan, formatKeepMarks, formatReleaseList, formatSeasonPlan, formatTitleCheckBackfill, openFixRunsCheck, parseRepairGuideArgs, runningRelease } from '../src/scripts/repair-guide';
-import type { EpisodeFixPlan, FixCensus, SeasonRemapView, WatchCarryResult } from '@hnet/domain';
-import { EPISODE_FIX_LAST_IMAGE_BEFORE, ONE_PRESS_LAST_IMAGE_BEFORE } from '@hnet/domain';
+import { formatAudioScan, formatCarryResult, formatFixCensus, formatFixClose, formatFixPlan, formatKeepMarks, formatReleaseList, formatSeasonPlan, formatStagingClear, formatStagingShow, formatTitleCheckBackfill, openFixRunsCheck, parseRepairGuideArgs, runningRelease } from '../src/scripts/repair-guide';
+import type { EpisodeFixPlan, FixCensus, SeasonRemapView, StagingShow, WatchCarryResult } from '@hnet/domain';
+import { EPISODE_FIX_LAST_IMAGE_BEFORE, ONE_PRESS_LAST_IMAGE_BEFORE, STAGING_SHOW_LAST_IMAGE_BEFORE } from '@hnet/domain';
+
+const RUN = '123e4567-e89b-12d3-a456-426614174000';
 
 describe('repair-guide.ts arguments', () => {
   it('staff failed-grab retry derives scope only from the original Fix and requires physical discard proof', () => {
@@ -161,6 +163,66 @@ describe('repair-guide.ts arguments', () => {
     expect([stayOff('v0.134.9'), stayOff('v0.133.1')].flat()).toEqual(Array(8).fill(true));
     expect([stayOff('v0.135.0'), stayOff(next)].flat()).toEqual(Array(8).fill(false));
     expect(openFixRunsCheck([], { on: false }).lines).toEqual(['No Fix run is open.']);
+  });
+
+  it('keeps an image that does not know the staging show away from a run that uses it, and from no other (D-16 decision 16)', () => {
+    const open = { id: 'run-1', state: 'downloading' as const, createdAt: new Date('2027-01-01T12:00:00Z'), finishedAt: null, keepMark: null, oldPath: '/tv/a.mkv', stagingSeriesId: null };
+    const there = { ...open, id: 'run-2', state: 'exchanging' as const, stagingSeriesId: 88 };
+    const { release: last } = STAGING_SHOW_LAST_IMAGE_BEFORE;
+    const at = (to: string, runs: (typeof open | typeof there)[], on: boolean, staging: boolean) => openFixRunsCheck(runs, { on }, [], to, 'v0.139.5', { on: false }, { on: staging });
+    const codes = (to: string) => [at(to, [], true, false), at(to, [], true, true), at(to, [], false, true), at(to, [open], true, false), at(to, [open, there], true, false), at(to, [there], false, true)].map((x) => x.code);
+    expect(codes(last)).toEqual([0, 3, 0, 0, 2, 2]);
+    expect(codes('v0.138.2')).toEqual([0, 3, 0, 0, 2, 2]);
+    // The first one that knows it, and the one that runs now.
+    for (const to of ['v0.139.0', 'v0.139.5']) expect(codes(to)).toEqual([0, 0, 0, 0, 0, 0]);
+    // One from before decision 15 takes over nothing, with the staging show or without it.
+    expect(codes(EPISODE_FIX_LAST_IMAGE_BEFORE.release)).toEqual([3, 3, 0, 2, 2, 2]);
+    const lines = at(last, [open, there], true, true).lines.join('\n');
+    expect(lines).toContain('DO NOT CHANGE THE IMAGE: a Fix run that uses the staging show is open');
+    expect(lines).toContain('run-2  2027-01-01T12:00:00.000Z  exchanging');
+    expect(at(last, [], true, true).lines.join('\n')).toContain('NOT YET: the staging show is on');
+  });
+
+  it('reads the staging show and clears it, and takes nothing that is not for that (D-16 decision 16)', () => {
+    const ok = (...argv: string[]) => expect(parseRepairGuideArgs(argv));
+    const no = (...argv: string[]) => expect(() => parseRepairGuideArgs(argv), argv.join(' ')).toThrow(/staging-show|--run/);
+    ok('staging-show').toMatchObject({ command: 'staging-show' });
+    ok('staging-show', '--tvdb', '75713').toMatchObject({ tvdb: 75713 });
+    ok('staging-show', '--tvdb', '75713', '--series', '2000', '--switch', 'on').toMatchObject({ tvdb: 75713, series: 2000, switch: true });
+    ok('staging-show', '--switch', 'off').toMatchObject({ switch: false });
+    ok('staging-show', '--forget').toMatchObject({ forget: true });
+    ok('staging-clear', '--run', RUN).toMatchObject({ run: RUN });
+    ok('staging-clear', '--run', RUN, '--apply').toMatchObject({ run: RUN, apply: true });
+    no('staging-show', '--series', '2000');
+    no('staging-show', '--forget', '--switch', 'off');
+    no('staging-show', '--apply');
+    no('staging-show', '--season', '1');
+    no('staging-clear');
+    no('staging-clear', '--run', RUN, '--tvdb', '1');
+    no('fix-show', '--run', RUN, '--series', '1');
+    no('settings', '--switch', 'on');
+  });
+
+  it('says what the staging show is, who uses it, what lies there, and what clearing it would delete', () => {
+    const named = { enabled: true, seriesId: 88, tvdbId: 75713 };
+    const show = { seriesId: 88, title: 'Hot Show', path: '/media/Hot Show', problems: [], files: [], onDisk: [], episodes: [] } as unknown as StagingShow;
+    const text = (...a: Parameters<typeof formatStagingShow>) => formatStagingShow(...a).join('\n');
+    expect(text({ enabled: false, seriesId: null, tvdbId: null }, null, null)).toContain('No staging show is named');
+    expect(text({ enabled: false, seriesId: null, tvdbId: 75713 }, null, null)).toContain('name it again with --tvdb and --series');
+    expect(text(named, show, null)).toContain('Its switch is ON.');
+    expect(text(named, show, null)).toContain('It is as it has to be, and empty.');
+    expect(text(named, { ...show, problems: ['it is monitored'] }, null)).toContain('NOT RIGHT:\n  it is monitored');
+    const user = (finishedAt: Date | null) => ({ run: { id: 'run-2', state: finishedAt ? 'needs_staff' : 'staging', finishedAt }, episode: 'S01E03' }) as unknown as Parameters<typeof formatStagingShow>[2];
+    expect(text(named, { ...show, problems: ['it has files'] }, user(null))).toContain('IN USE by Fix run run-2 (S01E03, staging)');
+    expect(text(named, { ...show, problems: ['it has files'] }, user(null))).not.toContain('NOT RIGHT');
+    expect(text(named, show, user(new Date()))).toContain('staging-clear --run run-2');
+
+    const safe = { id: 9, path: '/media/Hot Show/old.mkv', size: 5 } as never;
+    const clear = (r: object, apply: boolean) => formatStagingClear({ episodeHas: { path: '/tv/a.mkv', size: 7 }, deletes: [safe], leaves: [], cleared: false, ...r } as never, apply).join('\n');
+    expect(clear({}, false)).toMatch(/Nobody has checked here whether that is the right one[\s\S]*This would delete:\n {2}\/media\/Hot Show\/old.mkv \(5 bytes\)[\s\S]*Nothing was written/);
+    expect(clear({ cleared: true }, true)).toMatch(/Deleted:[\s\S]*The next Fix may use it/);
+    expect(clear({ episodeHas: null, deletes: [] }, true)).toMatch(/THE EPISODE HAS NO FILE[\s\S]*NOT CLEARED/);
+    expect(clear({ leaves: [safe] }, false)).toContain('left alone');
   });
 
   it('says for an image from before the button that it has to be off too, as long as a run can be open', () => {
@@ -694,6 +756,20 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
     expect(text).toContain('dropped 4: already tried in the last 30 days');
     expect(text).toContain('and 1 more');
     expect(text).toContain('This would go to staff before anything is downloaded');
+  });
+
+  it('says what a run on the staging show would do, and when one could not start now (D-16 decision 16)', () => {
+    const on = (n: number) => ({ episodeId: 8800 + n, seasonNumber: 1, label: `S01E0${n}`, monitored: false, aired: true });
+    const show = { kind: 'show' as const, seriesId: 88, title: 'Hot Show', episodes: [on(1)], safe: [on(2)], inUseBy: null };
+    const text = formatFixPlan({ ...plan, place: show });
+    expect(text).toContain('Every episode of this show has a file, so the copy would be checked on the staging show, Hot Show: S01E01 (episode 8801).');
+    expect(text).toContain('The current file is copied to S01E02 (episode 8802) there first, before anything is downloaded.');
+    expect(text).toContain('has no file for a moment, or for about two minutes if something stops just then');
+    expect(text).not.toContain('would wait for it');
+    expect(formatFixPlan({ ...plan, place: { ...show, inUseBy: 'run-1' } })).toContain('Fix run run-1 is using the staging show now, so this one would wait for it.');
+    const none = formatFixPlan({ ...plan, place: { kind: 'none', because: 'staging', why: 'The staging show is not ready.' } });
+    expect(none).toContain('No place to check a copy: The staging show is not ready. A press is answered with "Try again later", and nothing is downloaded.');
+    expect(none).not.toContain('would go to staff');
   });
 
   it('prints the census with its failures', () => {

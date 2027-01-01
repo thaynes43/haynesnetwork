@@ -107,10 +107,11 @@ describe('incremental sync (DESIGN-005 D-14)', () => {
         sonarr: sonarrStub([
           {
             path: '/api/v3/history',
-            body: (url: URL) =>
-              url.searchParams.get('page') === '2'
-                ? historyPage(page2, 2, 2, 4)
-                : historyPage(page1, 1, 2, 4),
+            // Page 2 holds only records the client leaves out (the staging show, DESIGN-055 D-16 decision 16): it is not the end.
+            body: (url: URL) => {
+              const page = Number(url.searchParams.get('page'));
+              return historyPage([page1, [], page2][page - 1]!, page, 2, 6);
+            },
           },
         ]),
       },

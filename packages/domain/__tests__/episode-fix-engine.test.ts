@@ -38,6 +38,7 @@ import {
   compareReleases,
   EPISODE_FIX_LAST_IMAGE_BEFORE,
   ONE_PRESS_LAST_IMAGE_BEFORE,
+  STAGING_SHOW_LAST_IMAGE_BEFORE,
   episodeFixDepsFromEnv,
   fixClientAddressesFromEnv,
   fixClientAnswers,
@@ -7997,7 +7998,7 @@ it('compares releases by number (OPS-004)', () => {
   expect(['0.134.0', 'v0.134', 'latest', ''].map((v) => compareReleases(v, 'v0.134.0'))).toEqual([null, null, null, null]);
 });
 
-it.each(Object.entries({ EPISODE_FIX_LAST_IMAGE_BEFORE, ONE_PRESS_LAST_IMAGE_BEFORE }))('the last release that cannot take a run over, %s: the next one in the changelog has the change', (name, { release: last, change }) => {
+it.each(Object.entries({ EPISODE_FIX_LAST_IMAGE_BEFORE, ONE_PRESS_LAST_IMAGE_BEFORE, STAGING_SHOW_LAST_IMAGE_BEFORE }))('the last release that cannot take a run over, %s: the next one in the changelog has the change', (name, { release: last, change }) => {
   const root = new URL('../../../', import.meta.url);
   const { version } = JSON.parse(readFileSync(new URL('package.json', root), 'utf8')) as { version: string };
   expect(compareReleases(last, `v${version}`), `${last} is not released yet: set it to v${version}`).toBeLessThanOrEqual(0);

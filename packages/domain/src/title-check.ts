@@ -770,7 +770,8 @@ export async function backfillTitleChecks(input: {
     const res = await input.sonarr.getImportHistoryPage({ page, pageSize: TITLE_CHECK_HISTORY_PAGE_SIZE });
     records.push(...res.records);
     input.onProgress?.({ phase: 'history', done: records.length, total: res.totalRecords });
-    if (res.records.length < TITLE_CHECK_HISTORY_PAGE_SIZE || records.length >= res.totalRecords) break;
+    // Not by what came back: the client leaves the Staging Show out of a page (DESIGN-055 D-16 decision 16), so a full page can look short.
+    if (page * TITLE_CHECK_HISTORY_PAGE_SIZE >= res.totalRecords) break;
   }
   const history = groupImportsByFile(records, now);
   const seriesIds = [...new Set([...history.values()].map((f) => f.seriesId))].sort((a, b) => a - b);
