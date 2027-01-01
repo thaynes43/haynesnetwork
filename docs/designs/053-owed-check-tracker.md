@@ -1,7 +1,7 @@
 # DESIGN-053: The Owed Check tracker — dated, owned post-deploy checks with a runner and an overdue alert
 
 - **Status:** Accepted (2026-10-06)
-- **Last updated:** 2026-10-09 (marker ownership protects separate defect issues; deployed in v0.108.0; the live verification, the issue de-duplication and
+- **Last updated:** 2027-01-01 (D-09 proposed, not built); 2026-10-09 (marker ownership protects separate defect issues; deployed in v0.108.0; the live verification, the issue de-duplication and
   the test procedure recorded in D-06, D-08 and the test strategy)
 - **Satisfies:** issue #743 (adversarial review #731, finding W-08 and recommendation R-04,
   `.agents/context/2026-10-06-books-rollout-adversarial-review.md`); governed by the docs-first process
@@ -167,6 +167,56 @@ exercise those actions with interleaved manual defects and owned reminders; they
   (`gh workflow run owed-checks.yml --ref <branch>` needs `actions: write`, which the dev bot's token lacks; the
   2026-10-06 test instead added the branch to the workflow's `push` trigger on that branch). Delete the branch after.
 
+### D-09 The list must not silt up (amendment, Proposed 2027-01-01, OP1635; not built)
+
+**What happened.** On 2026-12-31, 28 rows were 7 to 12 weeks overdue. The audit had to correct two
+queries (OC-054, OC-055), but the cause was the way around the checks:
+
+1. **Nobody had the rows.** `owner` names a role ("haynesnetwork coordinator"). The sessions behind it ended in the
+   autumn, the overdue issue has no assignee, and a warning reaches nobody by design (D-06).
+2. **A result told nobody, and then aged away.** 14 of the 28 rows passed their automated part, some since October. A
+   change from `wait` to `pass` only writes a log line. Because `$SINCE` looks back 30 days at most (D-04), one pass went
+   back to `wait` (OC-023), and a failed census part of three rows turned into a pass (OC-034, OC-035, OC-038).
+3. **A slow Loki hides rows.** The runner logs a row after its queries. At its 3-minute limit it had logged 10 of 28 rows
+   (2026-12-30 22:50Z) and 4 of 28 (2026-12-31 20:50Z). The overdue alert looks back 75 minutes, so the other rows drop
+   out of it until the next full pass, although nothing was done.
+
+**Part A, the rows (rules and the schema; no new access).**
+
+- **A1. A row belongs to the tracker, not to a session.** `owner` of a pending row is the OpenProject story or epic that
+  carries it, `OP<number>`, checked by the schema. A session that ends leaves the row with that story or epic. An epic is
+  not completed while a pending row names it.
+- **A2. Work is not a check.** A row whose `check` is something to do (delete, release, re-map) is a story from the start.
+  The row, if there is one, only observes the result. OC-009, OC-046 and OC-056 were work.
+- **A3. On the due day one of five things is written:** passed, failed with its follow-up, waived with the reason, or a
+  new date with the reason; if a choice is the owner's, the question is asked that day. A row gets at most two new
+  dates. They are kept in a list `moved`, each with its day and reason, and the schema refuses a third unless the entry
+  names who decided it.
+- **A4. A check of what a person did leaves staff out.** In `fix_requests` and `repair_requests` a run by staff has no
+  requester, so the query says `requester_id is not null`. OC-055 had passed on a staff run.
+
+**Part B, the runner (one change in `packages/sync`; no new access).**
+
+- **B1. Timing first.** The pass logs every pending row's due time before it runs a query, and its verdicts afterwards.
+  `OwedCheckOverdue` reads the first line, so a slow source can no longer clear it.
+- **B2. A time budget of 120 s for the queries,** inside the limit of 180 s. What does not fit is logged as `not_run`,
+  which is neither a failure nor a pass, and the pass ends normally with its summary line.
+- **B3. A result does not age away.** A check that counts events says `keep: true`. Before its query the runner looks for
+  its own last `pass` or `fail` line of the same check within 30 days, and repeats it with the time of the first one. It
+  asks anew only when the row gets a new `since`, for example after a repair.
+- **B4. The summary line names the ready rows:** automated part passed, result not recorded. No new alert, because a
+  warning reaches nobody (D-06); part C reads the line.
+
+**Part C, who reads it.** The weekly fleet report (OP625) lists the overdue rows and the ready rows with their stories.
+That uses a routine that exists. Q-02 is the stronger form.
+
+**What stays as it is.** The three alerts and their severity, the issue, the read-only sources. No row and no history is
+deleted, and nothing is silenced.
+
+**Accepted when** the schema test refuses an owner without a story and a third move; a test with a source that never
+answers still logs every overdue row and ends within its budget; a `keep` check that passed or failed more than 30 days
+ago still says so; and, live, one month passes with no row more than 7 days overdue without a written reason.
+
 ## Alternatives considered
 
 - **A dated table at the top of HANDOFF** (the issue's first proposal). Still prose: nothing can evaluate it and
@@ -203,3 +253,4 @@ exercise those actions with interleaved manual defects and owned reminders; they
 | ID | Question | Resolution |
 |----|----------|------------|
 | Q-01 | Should an overdue row page (critical) after some time? | No: the owner's rule is "don't page" for this; warning plus the GitHub issue (2026-10-06 work order). |
+| Q-02 | May the runner itself open and update one tracker story per epic for its due rows? | Open. It needs a new credential in the cluster and is a new write without a person, so it is the owner's choice. Recommendation: first one month of D-09 parts A to C. |
