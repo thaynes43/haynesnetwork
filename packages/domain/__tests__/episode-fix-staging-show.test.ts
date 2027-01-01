@@ -532,6 +532,22 @@ describe('a size that is not the exact one', () => {
     expect(s.holds(E)).toBe('NEW1');
   });
 
+  it('of the new file on the disk right before the last step: Sonarr still lists it, and the safe copy is not deleted', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    expect(s.holds(E)).toBe('NEW1');
+    // A scan that reports success and has looked at nothing, and the file is gone from the disk.
+    s.refuse.add('scan');
+    s.disk.delete(OLD_PATH);
+    for (let i = 0; i < 5; i += 1) await pass();
+    expect([(await read(runId)).run.state, s.onDisk('OLD')]).toEqual(['cleaning', [S2_PATH]]);
+    clock += 25 * 60 * MIN;
+    const { run } = await toEnd(runId, 20);
+    expect(run).toMatchObject({ state: 'needs_staff', stagingClearedAt: null, outcomeReason: expect.stringContaining('Sonarr to see the new file on the disk') as string });
+    expect(run.report!.split('\n')[0]).toContain(`THE OLD FILE IS SAFE, on the staging show: ${S2_PATH}`);
+    expect(s.onDisk('OLD')).toEqual([S2_PATH]);
+  });
+
   it('of both files the same: they are not exchanged, because nobody could tell them apart', async () => {
     s.releases = [release(1, { content: content('NEW1', 1_300_000, '25:00') })];
     const { run } = await toEnd(await press());
