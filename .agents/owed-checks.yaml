@@ -66,7 +66,7 @@ checks:
         expect: {rows: 0}
     evidence:
       - "2026-10-04 23:55Z still waiting: the only line in 48 h is the 2026-10-03 21:25Z Radarr one, written before Redownload went off."
-      - "2027-01-01 15:37Z PASSED. The first natural retry after Redownload went off ran on 2026-10-07 13:25:03Z: failures 4, searched 2, arrRetries false. 174 such lines to 2027-01-01 05:25Z, each compared: searched never above failures, arrRetries false in all, 0 errors (2,149 failures, 565 searched). The runner agrees: 667 retries searched and done, no title twice in one run (2027-01-01 14:50Z). The ladder entry is in PLAN-065 (#1177, repair owner)."
+      - "2027-01-01 15:37Z PASSED. The first natural retry after Redownload went off ran on 2026-10-07 13:25:03Z: failures 4, searched 2, arrRetries false. 174 such lines to 2027-01-01 05:25Z, each compared: searched never above failures, arrRetries false in all, 0 errors (2,149 failures, 565 searched). The runner's table query reads 667 rows searched and done and no title twice in one run (2027-01-01 14:50Z); the table has one row per episode, the log counts searches (PLAN-065: Sonarr 661 rows for 553 downloads). The ladder entry is in PLAN-065 (#1177, repair owner)."
     links:
       handoff: 2026-10-03 (evening) and 2026-10-03 (late) blocks
       prs: [haynesnetwork#647]
@@ -206,7 +206,7 @@ checks:
     not_before: 2026-10-12T07:40:00Z
     due: 2026-10-12T18:00:00Z
     owner: "haynesnetwork coordinator (books, #674)"
-    status: pending
+    status: passed
     check: |
       Seven gb_quota_day_closed lines (quota-days 2026-10-04 to 2026-10-10 at least) in Loki
       {namespace="frontend", app="haynesnetwork"} |= "gb_quota_day_closed" | json, read together with the re-add drain
@@ -221,6 +221,7 @@ checks:
         mismatch: wait
     evidence:
       - "2027-01-01 15:17Z Readings done, the choice is the owner's and is not asked yet. 66 gb_quota_day_closed lines for the quota-days 2026-10-04 to 2026-12-29 (39 from format-pairing, 27 from goodreads). Busiest day: 898 calls in October (10-11), 128 in November, 49 in December, of 1,000; the 21 days without a line in between are days without a call. The app's own use, about 900 calls a day already before the re-add drain, has fallen to at most 128 a day since 2026-11-01. Lines with not_added in the sync jobs: 496 in the two weeks to 10-16, 18 in the two weeks to 11-27, none after. Recommendation: option C, change nothing and close #674. Limit: LazyLibrarian's own calls on the shared key are not logged. The drain itself is OC-006 (failed, OP1640)."
+      - "2027-01-01 17:39Z PASSED. The owner chose option C on 2027-01-01: change nothing and close #674, closed 17:03Z with the numbers above. It opens again if a day goes above 700 calls or refused adds come back; A and B still need the owner's yes."
     links:
       handoff: 2026-10-05 v0.107.0 block
       issues: [haynesnetwork#674]
@@ -302,7 +303,7 @@ checks:
     not_before: 2026-10-12T00:00:00Z
     due: 2026-10-13T12:00:00Z
     owner: haynesnetwork coordinator (books)
-    status: pending
+    status: passed
     check: |
       First confirm no missing-book report since 2026-10-05: no GitHub issue or HANDOFF note names one, and
       select title_snapshot, created_at from book_fix_requests where created_at >= '2026-10-05' names none of the held
@@ -312,6 +313,7 @@ checks:
       2026-10-05 block). An action, not a query: no automated check.
     evidence:
       - "2027-01-01 15:13Z Ready for the owner's yes, not deleted. No missing book: 0 rows in book_fix_requests since 2026-10-05 and no GitHub issue names one (read 2026-12-31), no HANDOFF note reports one (searched 2027-01-01); read this again just before the delete. The dry run first refused with 239 problems: sort.jsonl names a file, the script expected a folder. Every one of those 239 has its copy in the library: 105 name a file of the same size (Partners, Darker), 134 are extra copies of A Crown of Swords, whose 1996 recording is there. The script now takes a file too, and counts only a copy that really lies in the library and is not empty. Dry run 2027-01-01 15:17Z with that version: OK, 7,352 files, 49.9 GB, 0 problems (6,735 files when this row was written; later repairs added theirs). 1,214 of them are duplicates or omnibuses with a named copy; for 6,138 no copy is named, so the script checks none: 6,005 in a foreign language (English-only ruling F10), 130 off catalogue, 3 corrupt; treat them as the only copy. One --md5 dry run comes before the delete."
+      - "2027-01-01 17:39Z PASSED. The owner said yes on 2027-01-01 to deleting these 7,352 files for good. Read again before it: 0 rows in book_fix_requests since 2026-10-05, no GitHub issue names a missing book. The --md5 dry run (17:03Z to 17:19Z) matched every file. Deleted 17:19Z: 7,352 files, 49.9 GB, and the holding folder. Read back: AudioBooks 49,761, EBooks 5,266 and Comics 1,768 files before and after; the other quarantine folders are untouched. manifest.jsonl and sort.jsonl are kept in the LazyLibrarian pod under /config/crossvolume-2026-10-05/."
     links:
       handoff: "2026-10-04 v0.106.0 block (2026-10-05 entries) and the #755 block"
 
@@ -1390,7 +1392,7 @@ checks:
     not_before: 2026-10-07T03:10:00Z
     due: 2026-10-21T12:00:00Z
     owner: haynesnetwork coordinator (books)
-    status: pending
+    status: waived
     check: |
       LazyLibrarian 4bLbswEACAAJ reads its AudioBook Open again with an AudioFile that exists, and the audio holds both novels
       (A Secret Rage and Sweet and Deadly), not A Secret Rage alone (the six tracks in A Secret Rage/, 7.85 h). The next
@@ -1417,6 +1419,8 @@ checks:
           select count(*) as n from book_requests where id::text like '6593ef4e%' and audio_status = 'landed'
         expect: {eq: 1}
         mismatch: wait
+    evidence:
+      - "2027-01-01 17:39Z WAIVED by this row's own rule, with the owner's yes of 2027-01-01: LazyLibrarian never grabbed anything for it in 12 weeks, so the audiobook was set from Wanted to Skipped with unqueueBook at 17:03:55Z. It still read Skipped after the format-pairing run of 17:32Z, whose sweep could have put it back. Way back: queueBook, type AudioBook."
     links:
       issues: ['#799']
   - id: OC-039
