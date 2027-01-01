@@ -59,9 +59,9 @@
 - **A remake under the older show's name (OP1629, PR 1169, live since v0.138.2):** a file that is as long, to the second, as the same episode of the other show of
   that name, and at least 1.5 times too long here, is replaced when two or more files of the show are so. A show whose files are nearly all another show's goes to
   staff. DESIGN-055 D-16, "Another show of the same name". A rollback to v0.138.1 or older needs the engine off and no open run (`fix-open --to` asks).
-- **Repairs done by the schedule, 2026-12-31 (OP1629), one at a time, each with a proven safe copy:** 40 of 41 remake files (Goosebumps S02E01, Avatar 15, One Piece
-  15, Are You Afraid of the Dark? 9) and 14 of 27 files with Dolby Vision only. Left: Are You Afraid of the Dark? (1992) S03E01-02, one joined file (the engine finds no release with exactly
-  those two; `replace-plan --episode S03E01 --also 2` has a good one for each, but that tool clears watch marks, so it needs the owner's yes), and 13 files with Dolby Vision only whose shows have no spare
+- **Repairs done by the schedule, 2026-12-31 (OP1629), one at a time, each with a proven safe copy:** all 41 remake files (Goosebumps S02E01, Avatar 15, One Piece
+  15, Are You Afraid of the Dark? 10) and 14 of 27 files with Dolby Vision only. The joined file S03E01-02 was replaced with
+  `replace-run` after the owner's yes of 2026-12-31 (no marks were on it). Left: 13 files with Dolby Vision only whose shows have no spare
   episode to test a copy on (Our Flag Means Death 7, Eyes of Wakanda 3, Criminal Minds 2, Parasyte 1). Safe copies are in
   `/data/cephfs-hdd/backup/haynesnetwork-fix/<name>/`; for One Piece S01E02 and S02E06 the good one is `old-file-2.mkv`.
 - **The language of a new copy (OP1629, PR 1171, live since v0.138.3):** the first choice for one episode was a Swedish dub. Every replacement now needs English or the show's own language.
@@ -73,9 +73,12 @@
 - **Owner rulings 2026-12-31:** Franklin and Are You Afraid of the Dark? use the profile "Any" (before: 9); Franklin's episode order in Plex follows its files (undo:
   `carry-revert` of 46ebbbe2-bf79-42c0-883a-b36f808ba37f); the 17 shows below are corrected in Sonarr.
 - **17 shows that Sonarr had under a wrong title are corrected (OP1630, 2026-12-31):** wrong entry removed without its files, right show added on the same folder, no search.
-  Ids 1121 to 1137, listed on OP1630. All files are still there. The app's ledger follows at the full sync (04:30 ET). Out There (2013) sits in the folder "Our Queen (2013)".
+  Ids 1121 to 1137, listed on OP1630. All files are still there. The app's ledger follows (read 2027-01-01: 17 right, 17 wrong gone). Out There (2013) sits in the folder "Our Queen (2013)".
   Dragon Ball Super Friends (710) is unclear and was not touched. Frasier (1993) S01E01 to E04 are repaired. Not judged: Wallander (2005), Teletubbies (1997) season 1, Sugar.
 - **Before viewers get the button:** one press by staff on each SABnzbd with one Stop, one real alert to the owner's phone (tell him first), then his yes. ADR-130 stays Proposed until then.
+- **Title Check flags are mostly right (OC-053, read 2027-01-01):** 134 open flags from imports, 17 series. Of 16 files listened to, 11 hold the episode their release
+  name says and sit on the wrong one, 2 are right now, 3 could not be judged. Putting them right is a season re-map, which moves watch marks: the owner's yes first (#916, OP1641).
+- **Three SpongeBob files are Arabic with an English label** (S08E10, E18, E19, all from the service SHAHID). No check reads that: a label is trusted. S08E10 probably is another episode too. OP1644.
 - Scrubs is merged in Plex (OP1626) and needs the owner's word. One Piece S02E02 has only German and Japanese sound; no repair knows that cause for a file with labels.
 - Open for the owner: the names in the top bar (OP1564), DESIGN-055 Q-15 (recycle bin) and Q-16 (a staging show for shows
   with no spare episode), and whether the janitor should leave a download alone while a Fix waits for it (OP1574). OP1568
