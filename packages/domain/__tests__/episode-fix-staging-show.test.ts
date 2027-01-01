@@ -28,6 +28,7 @@ import {
   type EpisodeFixEngineDeps,
   type SeerrRequestReader,
 } from '../src/index';
+import { openEpisodeFixAttempt } from '../src/episode-fix-run';
 import { bootMigratedDb, createUser, type TestDb } from './helpers';
 import { Q, StubSonarr, STAGING, type Content, type Release } from './stub-sonarr';
 
@@ -676,13 +677,28 @@ describe('one run at a time', () => {
     await t.db.delete(mediaItems).where(eq(mediaItems.id, item!.id));
   });
 
-  it('the database itself refuses a second one, and a run that an image which does not know this path wants to take', async () => {
+  const own = (runId: string) => t.db.update(episodeFixRuns).set({ leaseOwner: 'worker', leaseKnows: 'worker', leaseUntil: sql`clock_timestamp() + interval '1 day'` }).where(eq(episodeFixRuns.id, runId));
+
+  it('the run that took the show between the plan and the save keeps it, and the other one is told who has it', async () => {
+    const runId = await press();
+    await before(runId, 'choosing');
+    const other = await otherRun();
+    await own(runId);
+    const open = openEpisodeFixAttempt({ db: t.db, runId, owner: 'worker', stagingEpisodeIds: [S1], stagingSeasonNumber: null, stagingShow: { seriesId: STAGING.id, safeEpisodeIds: [S2] }, release: { guid: 'g1', indexerId: 1, title: 'x', body: {} } });
+    await expect(open).rejects.toMatchObject({ code: 'STAGING_SHOW_IN_USE', by: { runId: other, open: true } });
+    expect((await read(runId)).run).toMatchObject({ state: 'choosing', stagingSeriesId: null });
+  });
+
+  it('the database itself refuses a second one, whatever the code says', async () => {
+    const runId = await press();
+    await otherRun();
+    await expect(t.db.update(episodeFixRuns).set({ stagingSeriesId: STAGING.id }).where(eq(episodeFixRuns.id, runId))).rejects.toMatchObject({ constraint: 'episode_fix_runs_staging_show_uq' });
+  });
+
+  it('the database refuses a run to an image that does not know this path', async () => {
     const runId = await press();
     await before(runId, 'grabbing');
-    const [row] = await t.db.select().from(episodeFixRuns).where(eq(episodeFixRuns.id, runId));
-    const { id: _id, ...copy } = row!;
-    await expect(t.db.insert(episodeFixRuns).values({ ...copy, leaseOwner: null, leaseKnows: null })).rejects.toThrow();
-    await expect(t.db.execute(sql`UPDATE episode_fix_runs SET lease_owner = 'an older image' WHERE id = ${runId}`)).rejects.toThrow();
+    await expect(t.db.execute(sql`UPDATE episode_fix_runs SET lease_owner = 'an older image' WHERE id = ${runId}`)).rejects.toMatchObject({ constraint: 'episode_fix_runs_lease_knows' });
     await t.db.execute(sql`UPDATE episode_fix_runs SET lease_owner = NULL WHERE id = ${runId}`);
   });
 
