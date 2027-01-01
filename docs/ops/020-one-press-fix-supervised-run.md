@@ -716,7 +716,8 @@ As sections 1 to 3, with these differences:
 
 ### Every way back
 
-Nothing is lost at any step, as long as nobody deletes the staging show's files by hand. **Never delete anything in `Fix Staging` by hand while a run is open or `staging-show` says `LEFT by`.**
+Nothing is lost at any step, as long as nobody deletes the staging show's files by hand and **no other download for the episode is in Sonarr's queue or in SABnzbd**. With one, Sonarr can replace the old file by itself
+before the safe copy is made, or after the run has ended (DESIGN-055 D-16 decision 16, "OPEN"). So look at both before the start, and do not start while there is one. **Never delete anything in `Fix Staging` by hand while a run is open or `staging-show` says `LEFT by`.**
 
 | Where the run is | The way back |
 | --- | --- |

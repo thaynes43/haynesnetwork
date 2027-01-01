@@ -2520,7 +2520,27 @@ so that image never touches it. `fix-open --to` says no while one is open (decis
 | A second run, or one after a run that left something | Waits, or "Try again later". Tests: describe `one run at a time` |
 | The show is not as set up, or leaves Sonarr | Tests: describe `the staging show is read before each run` |
 
-@@RIG@@
+**On the rig** (2027-01-01: the engine's own code and staff commands, a disposable Sonarr 4.0.20.3012, a real SABnzbd 5.2.0, generated files)**:**
+
+- A whole run completes, for one episode and for two. Without a stop the episode had no file for 0.02 to 0.03 seconds on one disk.
+- Sonarr killed inside step 4, 18 times, nine of them with the worker: both files were there at every kill. 15 runs completed. Three, each with another finished download for the
+  episode beside it, ended with staff and with the safe copy kept.
+- The new file gone while the episode is empty, a full disk, a stranger's file, the switch off in the middle, and the switch never on: each ended as the table above says.
+- The first try of the way back found a fault, since fixed: Sonarr still listed a file that it had just deleted.
+
+**OPEN, found on the rig: another download for the episode.** Sonarr was killed after each step, and a finished download of somebody else for the same episode was put beside the run.
+
+| Killed after | What happened to the old file |
+|---|---|
+| The diagnosis, or the choice of a release | Sonarr imported the other download by itself and deleted the old file. The run had sent nothing yet |
+| The safe copy, before the mark | The same, and the safe copy stays. Staff are told |
+| The mark, before the grab | Kept. The run takes the other download out of the queue and goes on |
+| The grab, up to right before the exchange | **Gone.** The run sees the other download, ends, takes the mark off and deletes the safe copy. Within a second, or at Sonarr's next round, Sonarr imports the other download. Some of these reports say "The current file is still there" |
+| The exchange | The safe copy stays while the other download is there. The rig stopped watching after 15 minutes; the limit is 24 hours |
+| (No Fix at all, the same files) | Sonarr imports the other download and deletes the old file |
+
+What the run should do there is not decided, and the staging show stays off until it is. The path with a spare episode ends the same way in its code (`holdBroken`, `end`); that was read, not run.
+Stops after the exchange with nobody there, and with no other download, were not run one by one on the rig.
 
 #### Notifications
 
