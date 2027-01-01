@@ -6,7 +6,7 @@
 # sort.jsonl, its size changed, its category is not one of the five, an LL book row points into the folder, or (for a
 # duplicate or redundant omnibus) a counterpart named in sort.jsonl, a title folder or a file, no longer is or holds a book
 # file of that kind outside the quarantine. It does NOT prove that the copy is the same book: one file of the right kind is
-# enough. Foreign, off-catalogue and corrupt files have no copy in the library by design. Before --go: one --md5 dry run.
+# enough. For foreign, off-catalogue and corrupt files no copy is named, and none is checked. Before --go: one --md5 dry run.
 import os,sys,json,hashlib,shutil,sqlite3
 B='/data/cephfs-hdd/data/media/books/'; H=B+'quarantine/crossvolume-2026-10-05/'
 DELETE={'duplicate','foreign_f10','omnibus_redundant','off_catalog','corrupt'}
