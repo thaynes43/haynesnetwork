@@ -26,6 +26,7 @@ import {
   type EpisodeFixKeepMark,
   type EpisodeFixOpenState,
   type EpisodeFixRunRow,
+  type EpisodeFixSafeCopy,
   type EpisodeFixState,
   type FixStatus,
   type Transaction,
@@ -35,6 +36,7 @@ import { getAppSetting } from './app-settings';
 import { inTransaction, resolveDb } from './db-client';
 import { InvalidFixTransitionError, NotFoundError } from './errors';
 import { normalizeReleaseName } from './fix-guards';
+import { getFixStagingShow, lockStagingShow, readStagingShowUser } from './fix-staging-show';
 import { assertNothingOpen, createFixRequest, lockForNewRequest, lockTitleRequests, OPEN_FIX_STATUSES, recordFixAction } from './fix-requests';
 import { addTicketReply, createTicket } from './tickets';
 
@@ -93,6 +95,8 @@ async function audit(tx: Transaction, run: Pick<EpisodeFixRunRow, 'id' | 'fixReq
     .where(eq(fixRequests.id, run.fixRequestId));
 }
 
+/** What takes a run. An older image sets only the owner, and the database refuses that for a run on the Staging Show (decision 16). */
+const leaseOf = (owner: string) => ({ leaseOwner: owner, leaseKnows: owner, leaseUntil: newLease() });
 /** A lease that starts now, by the database's clock. */
 const newLease = () => sql`clock_timestamp() + ${EPISODE_FIX_LEASE_MS / 1000} * interval '1 second'`;
 /** Read after the row is locked, so the time spent waiting for the lock counts. */
@@ -238,7 +242,7 @@ export async function recordRefusedEpisodeFixRun(
     const owner = `press:${started.runId}`;
     await tx
       .update(episodeFixRuns)
-      .set({ leaseOwner: owner, leaseUntil: newLease(), diagnosis: { refused: input.about } })
+      .set({ ...leaseOf(owner), diagnosis: { refused: input.about } })
       .where(eq(episodeFixRuns.id, started.runId));
     await finishEpisodeFixRun({ db: tx, runId: started.runId, owner, now, state: 'not_fixed', reason: input.reason, report: input.report, hasFile: input.hasFile, adminEmail: input.adminEmail });
     return started;
@@ -286,7 +290,7 @@ export async function endUntouchedEpisodeFixRun(input: Omit<Owned, 'owner'> & { 
     if (run.finishedAt !== null || run.ending !== null || run.keepMark !== null || held) return false;
     if ((await tx.$count(episodeFixAttempts, eq(episodeFixAttempts.runId, run.id))) > 0) return false;
     const owner = `end:${run.id}`;
-    await tx.update(episodeFixRuns).set({ leaseOwner: owner, leaseUntil: newLease() }).where(eq(episodeFixRuns.id, run.id));
+    await tx.update(episodeFixRuns).set(leaseOf(owner)).where(eq(episodeFixRuns.id, run.id));
     await finishEpisodeFixRun({ ...input, db: tx, owner });
     return true;
   });
@@ -334,7 +338,7 @@ export async function claimEpisodeFixRun(input: { db?: DbClient; owner: string; 
       if (input.except?.has(run.id) || (run.leaseUntil !== null && run.leaseUntil > now)) continue;
       await tx
         .update(episodeFixRuns)
-        .set({ leaseOwner: input.owner, leaseUntil: newLease(), seenAt: input.now ?? new Date() })
+        .set({ ...leaseOf(input.owner), seenAt: input.now ?? new Date() })
         .where(eq(episodeFixRuns.id, run.id));
       return run.id;
     }
@@ -375,8 +379,10 @@ export async function episodeFixWorkerSeenAt(db?: DbClient): Promise<Date | null
 export interface EpisodeFixRunPatch {
   diagnosis?: Record<string, unknown>;
   stagingEpisodeIds?: number[];
-  /** The old file's new id after this run itself linked it again. Its path and size never change. */
+  /** The old file's new id after this run itself linked it again. Its size never changes. */
   oldFileId?: number;
+  /** Only when the safe copy was put back (decision 16): Sonarr gives it a name of its own then. `safeCopy.from` keeps the first one. */
+  oldPath?: string;
 }
 
 /** Move the run to another open state. */
@@ -402,14 +408,25 @@ export async function patchEpisodeFixRun(input: Owned & { set: EpisodeFixRunPatc
   });
 }
 
+/** Decision 16: another run uses the Staging Show, or has left its safe copy there. */
+export class StagingShowInUseError extends Error {
+  readonly code = 'STAGING_SHOW_IN_USE' as const;
+  constructor(readonly by: { runId: string; open: boolean }) {
+    super(`The staging show is in use by Fix run ${by.runId}`);
+  }
+}
+
 /**
  * Save the next release, before anything is sent for it. The run is then `grabbing`, and holds its Staging Episodes: refused
- * (`FixAlreadyOpenError`) when a Fix or a repair was opened on one since the plan was made.
+ * (`FixAlreadyOpenError`) when a Fix or a repair was opened on one since the plan was made. `stagingShow`: they are of that show, which this
+ * run alone uses from here on (`StagingShowInUseError`), until it was read empty again.
  */
 export async function openEpisodeFixAttempt(
   input: Owned & {
     stagingEpisodeIds: number[];
-    stagingSeasonNumber: number;
+    /** Of a spare episode of the show itself. */
+    stagingSeasonNumber: number | null;
+    stagingShow?: { seriesId: number; safeEpisodeIds: number[] };
     release: { guid: string; indexerId: number; title: string; body: Record<string, unknown> };
     note?: Record<string, unknown>;
   },
@@ -422,8 +439,18 @@ export async function openEpisodeFixAttempt(
     await lockTitleRequests(tx, title.mediaItemId);
     const run = await owned(tx, input);
     if (run.state !== 'choosing') throw new InvalidFixTransitionError(`Fix run ${run.id} is not choosing`);
-    const episodeSeasons = new Map(input.stagingEpisodeIds.map((id) => [id, input.stagingSeasonNumber]));
-    for (const targetArrChildId of input.stagingEpisodeIds) {
+    if ((input.stagingShow?.seriesId ?? null) !== run.stagingSeriesId && (run.stagingSeriesId !== null || (await tx.$count(episodeFixAttempts, eq(episodeFixAttempts.runId, run.id))) > 0)) {
+      throw new InvalidFixTransitionError(`Fix run ${run.id} cannot change where it checks its copies`);
+    }
+    if (input.stagingShow) {
+      await lockStagingShow(tx);
+      await assertStagingShowOn(tx, input.stagingShow.seriesId);
+      const user = await readStagingShowUser(tx);
+      if (user && user.run.id !== run.id) throw new StagingShowInUseError({ runId: user.run.id, open: user.run.finishedAt === null });
+    }
+    const episodeSeasons = new Map(input.stagingEpisodeIds.map((id) => [id, input.stagingSeasonNumber ?? run.seasonNumber]));
+    // Nobody can ask for a Fix or a repair of the Staging Show: this app does not have it.
+    for (const targetArrChildId of input.stagingShow ? [] : input.stagingEpisodeIds) {
       await assertNothingOpen(tx, { mediaItemId: run.mediaItemId, scope: 'episode', targetArrChildId, seasonNumber: null, reason: 'auto', episodeSeasons, askingRunId: run.id });
     }
     const [last] = await tx
@@ -444,7 +471,7 @@ export async function openEpisodeFixAttempt(
     });
     await tx
       .update(episodeFixRuns)
-      .set({ state: 'grabbing', stateAt: now, updatedAt: now, stagingEpisodeIds: input.stagingEpisodeIds, stagingSeasonNumber: input.stagingSeasonNumber })
+      .set({ state: 'grabbing', stateAt: now, updatedAt: now, stagingEpisodeIds: input.stagingEpisodeIds, stagingSeasonNumber: input.stagingSeasonNumber, ...(input.stagingShow ? { stagingSeriesId: input.stagingShow.seriesId, safeEpisodeIds: input.stagingShow.safeEpisodeIds } : {}) })
       .where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'state', now, {
       from: run.state,
@@ -452,6 +479,7 @@ export async function openEpisodeFixAttempt(
       attemptNo,
       release: input.release.title,
       stagingEpisodeIds: input.stagingEpisodeIds,
+      ...(input.stagingShow ? { stagingShow: input.stagingShow } : {}),
       ...input.note,
     });
   });
@@ -491,8 +519,14 @@ export class EpisodeFixHeldBackError extends Error {
   readonly code = 'EPISODE_FIX_HELD_BACK' as const;
 }
 
+/** Decision 16: its own switch is on, and for the show that this run uses. */
+async function assertStagingShowOn(tx: Transaction, seriesId: number): Promise<void> {
+  const show = await getFixStagingShow(tx);
+  if (!show.enabled || show.seriesId !== seriesId) throw new EpisodeFixHeldBackError('the staging show is off');
+}
 async function assertGoesForward(tx: Transaction, run: EpisodeFixRunRow, exchanged: boolean): Promise<void> {
   if ((await getAppSetting(tx, 'episode_fix_engine')) !== true) throw new EpisodeFixHeldBackError('the engine is off');
+  if (run.stagingSeriesId !== null) await assertStagingShowOn(tx, run.stagingSeriesId);
   if (run.stopRequestedAt !== null && !exchanged) throw new EpisodeFixHeldBackError('a person asked the run to stop');
 }
 
@@ -538,6 +572,38 @@ export async function settleEpisodeFixCall(input: Owned & { callId: string; resu
   });
 }
 
+/** What a run keeps of its safe copy, before its first call about it. */
+const safeCopyOf = (run: EpisodeFixRunRow): EpisodeFixSafeCopy => run.safeCopy ?? { from: run.oldPath!, file: null, calls: [] };
+/**
+ * Decision 16: save a write to the safe copy that is about to be sent. `save` makes it and goes `forward`. `delete_safe` takes it away at the
+ * end of a run whose episode has its old file.
+ */
+export async function beginEpisodeFixSafeCall(input: Owned & { kind: 'save' | 'delete_safe'; intent: Record<string, unknown> }): Promise<string> {
+  const now = input.now ?? new Date();
+  return inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    if (run.stagingSeriesId === null) throw new InvalidFixTransitionError(`Fix run ${run.id} does not use the staging show`);
+    if (input.kind === 'save') await assertGoesForward(tx, run, false);
+    const was = safeCopyOf(run);
+    const id = `${input.kind}-${was.calls.length + 1}`;
+    await tx.update(episodeFixRuns).set({ leaseUntil: newLease(), safeCopy: { ...was, calls: [...was.calls, { id, kind: input.kind, at: now.toISOString(), intent: input.intent }] }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'call', now, { call: id, intent: input.intent });
+    return id;
+  });
+}
+/** Save what the read-back of it found. `file`: the copy is there and complete. A call keeps its first result. */
+export async function settleEpisodeFixSafeCall(input: Owned & { callId: string; result: Record<string, unknown>; file?: NonNullable<EpisodeFixSafeCopy['file']> }): Promise<void> {
+  const now = input.now ?? new Date();
+  await inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    const was = safeCopyOf(run);
+    if (!was.calls.some((c) => c.id === input.callId && c.result === undefined)) return;
+    const calls = was.calls.map((c) => (c.id === input.callId ? { ...c, result: input.result, resultAt: now.toISOString() } : c));
+    await tx.update(episodeFixRuns).set({ safeCopy: { ...was, ...(input.file ? { file: input.file } : {}), calls }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'result', now, { call: input.callId, result: input.result, ...(input.file ? { file: input.file } : {}) });
+  });
+}
+
 async function appendMarkCall(tx: Transaction, run: EpisodeFixRunRow, kind: 'mark' | 'unmark', intent: Record<string, unknown>, now: Date, set?: Omit<EpisodeFixKeepMark, 'calls'>): Promise<string> {
   // The old file can be marked again after the exchange was sent, and what is saved about the new one stays.
   const mark = set ? { ...(run.keepMark?.fresh ? { fresh: run.keepMark.fresh } : {}), ...(run.keepMark?.oldId ? { oldId: run.keepMark.oldId } : {}), ...set } : run.keepMark;
@@ -577,16 +643,16 @@ export function fileOfRun(r: Pick<EpisodeFixRunRow, 'oldFileId' | 'oldPath' | 'o
   return f.size === fresh.size ? 'fresh' : f.size === r.oldSize ? 'old' : null;
 }
 /** Sonarr's ids for the two files after the exchange, or after a scan that has made their records again. */
-export async function rememberEpisodeFixFiles(input: Owned & { old?: number; fresh?: number }): Promise<void> {
+export async function rememberEpisodeFixFiles(input: Owned & { old?: number; fresh?: number; /** Where the new file lies since it left the Staging Show. */ freshPath?: string }): Promise<void> {
   await inTransaction(input.db, async (tx) => {
     const run = await owned(tx, input);
     const was = run.keepMark;
     if (!was) return;
-    const keepMark = { ...was, ...(input.old !== undefined ? { oldId: input.old } : {}), ...(was.fresh && input.fresh !== undefined ? { fresh: { ...was.fresh, id: input.fresh } } : {}) };
-    if (keepMark.oldId === was.oldId && keepMark.fresh?.id === was.fresh?.id) return;
+    const keepMark = { ...was, ...(input.old !== undefined ? { oldId: input.old } : {}), ...(was.fresh && input.fresh !== undefined ? { fresh: { ...was.fresh, id: input.fresh, ...(input.freshPath ? { path: input.freshPath } : {}) } } : {}) };
+    if (keepMark.oldId === was.oldId && keepMark.fresh?.id === was.fresh?.id && keepMark.fresh?.path === was.fresh?.path) return;
     const now = input.now ?? new Date();
     await tx.update(episodeFixRuns).set({ keepMark, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
-    await audit(tx, run, 'facts', now, { fileIds: { old: keepMark.oldId ?? null, fresh: keepMark.fresh?.id ?? null } });
+    await audit(tx, run, 'facts', now, { fileIds: { old: keepMark.oldId ?? null, fresh: keepMark.fresh?.id ?? null }, ...(input.freshPath ? { freshPath: input.freshPath } : {}) });
   });
 }
 /** Which of its files still have the mark at its end, as far as this app has written down? */
@@ -691,8 +757,11 @@ export function runsThatKeptTheirMark(runs: readonly EpisodeFixRunRow[]): Episod
   return runs.filter((r) => keptMarks(r).length > 0);
 }
 
-/** What an ended run left for a person to look at. The mark is closed by `fix-unmark`, the other two by `fix-close`. */
-export type EpisodeFixLeftover = 'mark_left' | 'needs_staff' | 'old_file';
+/**
+ * What an ended run left for a person to look at. The mark is closed by `fix-unmark`, what is on the Staging Show by `staging-clear`, the other
+ * two by `fix-close`.
+ */
+export type EpisodeFixLeftover = 'mark_left' | 'needs_staff' | 'old_file' | 'staging_show';
 export function leftForAPerson(r: EpisodeFixRunRow): EpisodeFixLeftover[] {
   if (r.finishedAt === null) return [];
   const looked = r.ending?.closedAt !== undefined;
@@ -700,6 +769,7 @@ export function leftForAPerson(r: EpisodeFixRunRow): EpisodeFixLeftover[] {
     ...(keptMarks(r).length > 0 ? (['mark_left'] as const) : []),
     ...(r.state === 'needs_staff' && !looked ? (['needs_staff'] as const) : []),
     ...(r.ending?.oldFileInDoubt === true && !looked ? (['old_file'] as const) : []),
+    ...(r.stagingSeriesId !== null && r.stagingClearedAt === null ? (['staging_show'] as const) : []),
   ];
 }
 /** The ended runs that left something for a person, the oldest first. */
@@ -712,6 +782,7 @@ export async function listEpisodeFixRunsLeftForAPerson(db?: DbClient): Promise<E
         isNotNull(episodeFixRuns.finishedAt),
         or(
           eq(episodeFixRuns.state, 'needs_staff'),
+          and(isNotNull(episodeFixRuns.stagingSeriesId), isNull(episodeFixRuns.stagingClearedAt)),
           sql`${episodeFixRuns.ending} ->> 'oldFileInDoubt' = 'true'`,
           // Nearly every run has marked a file, so the ones whose marks are off stay in the database. `kept` absent: see keptMarks.
           and(isNotNull(episodeFixRuns.keepMark), sql`(${episodeFixRuns.keepMark} ->> 'kept' = 'true' OR (${episodeFixRuns.keepMark} ->> 'kept' IS NULL AND ${episodeFixRuns.state} <> 'completed') OR ${episodeFixRuns.keepMark} -> 'fresh' ->> 'kept' = 'true')`),
@@ -730,12 +801,34 @@ export async function closeEpisodeFixRun(input: StaffUnmark & { apply: boolean }
     const run = await endedRun(tx, input.runId);
     const left = leftForAPerson(run);
     if (left.includes('mark_left')) throw new InvalidFixTransitionError(`Fix run ${run.id} left a file marked. Take the mark off first: fix-unmark --run ${run.id} --apply`);
+    if (left.includes('staging_show')) throw new InvalidFixTransitionError(`Fix run ${run.id} left the safe copy of the old file on the staging show. First see to the episode, then: staging-clear --apply`);
     if (left.length === 0 || !input.apply) return { closes: left };
     const now = input.now ?? new Date();
     await tx.update(episodeFixRuns).set({ ending: { ...endingOf(run), closedAt: now.toISOString() }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'closed_by_staff', now, { closed: left });
     return { closes: left };
   });
+}
+
+/**
+ * Staff clear what an ended run left on the Staging Show (`repair-guide.ts staging-clear`). Each delete is on record before it is sent, and
+ * the show is free for the next run once it was read empty.
+ */
+export async function recordStagingClear(input: StaffUnmark & ({ step: 'delete'; file: { id: number; path: string; size: number } } | { step: 'cleared'; episodeHas: { path: string; size: number | null } | null })): Promise<void> {
+  await inTransaction(input.db, async (tx) => {
+    const run = await endedRun(tx, input.runId);
+    if (run.stagingSeriesId === null || run.stagingClearedAt !== null) throw new InvalidFixTransitionError(`Fix run ${run.id} has nothing on the staging show`);
+    const now = input.now ?? new Date();
+    if (input.step === 'delete') return audit(tx, run, 'staging_delete', now, { by: 'staff', file: input.file });
+    await tx.update(episodeFixRuns).set({ stagingClearedAt: now, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'staging_cleared', now, { by: 'staff', episodeHas: input.episodeHas });
+  });
+}
+
+/** The Staging Shows that runs about this show have used: their downloads are in those shows' history. */
+export async function stagingShowsOfRuns(db: DbClient | undefined, seriesId: number): Promise<number[]> {
+  const rows = await resolveDb(db).selectDistinct({ id: episodeFixRuns.stagingSeriesId }).from(episodeFixRuns).where(and(eq(episodeFixRuns.seriesId, seriesId), isNotNull(episodeFixRuns.stagingSeriesId)));
+  return rows.map((r) => r.id!);
 }
 
 /** Every run that has marked a file, the newest first. */
@@ -902,6 +995,8 @@ export async function finishEpisodeFixRun(
     oldFileInDoubt?: boolean;
     /** Did the episode have a file when a run without a new copy ended? Undefined: nobody could look. */
     hasFile?: boolean;
+    /** Decision 16: the Staging Show was read empty right before this, so the next run may use it. */
+    stagingCleared?: boolean;
     adminEmail?: string;
   },
 ): Promise<{ ticketId: string | null }> {
@@ -927,9 +1022,9 @@ export async function finishEpisodeFixRun(
       .where(and(eq(episodeFixAttempts.runId, run.id), isNull(episodeFixAttempts.outcome)));
     await tx
       .update(episodeFixRuns)
-      .set({ ...(run.keepMark ? { keepMark: withKept(withKept(run.keepMark, 'old', input.markKept?.old === true), 'fresh', input.markKept?.fresh === true) } : {}), ...(input.oldFileInDoubt || input.hasFile !== undefined ? { ending } : {}), state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseUntil: null })
+      .set({ ...(run.keepMark ? { keepMark: withKept(withKept(run.keepMark, 'old', input.markKept?.old === true), 'fresh', input.markKept?.fresh === true) } : {}), ...(input.oldFileInDoubt || input.hasFile !== undefined ? { ending } : {}), state: input.state, stateAt: now, updatedAt: now, finishedAt: now, outcomeReason: input.reason, report: input.report?.body ?? null, ticketId, leaseOwner: null, leaseKnows: null, leaseUntil: null, ...(run.stagingSeriesId !== null && input.stagingCleared ? { stagingClearedAt: now } : {}) })
       .where(eq(episodeFixRuns.id, run.id));
-    await audit(tx, run, 'ended', now, { from: run.state, to: input.state, reason: input.reason, ticketId, ...(input.oldFileInDoubt ? { oldFileInDoubt: true } : {}) });
+    await audit(tx, run, 'ended', now, { from: run.state, to: input.state, reason: input.reason, ticketId, ...(input.oldFileInDoubt ? { oldFileInDoubt: true } : {}), ...(run.stagingSeriesId !== null ? { stagingCleared: input.stagingCleared === true } : {}) });
     if ((OPEN_FIX_STATUSES as readonly string[]).includes(fix.status)) {
       await tx.update(fixRequests).set({ status: FIX_STATUS[input.state], updatedAt: now }).where(eq(fixRequests.id, fix.id));
       if (input.state !== 'stopped') {

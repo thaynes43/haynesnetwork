@@ -63,14 +63,15 @@ export function compareReleases(a: string, b: string): number | null {
  * The worker's clients. SONARR_, RADARR_, LIDARR_ and BAZARR_API_KEY (the *arr bundle) and SABNZBD_API_KEY are required:
  * without the download client nobody could watch the download (D-16 decisions 3 and 11). SABNZBD_FAST_API_KEY is optional: without
  * it no Fix downloads for a show that Sonarr sends to that client. SEERR_API_KEY is optional; without
- * it a spare episode that would complete its season is never used.
+ * it a spare episode that would complete its season is never used. Its Sonarr is the whole one: a run looks for its own download on the
+ * Staging Show, which every other reader of this app leaves out.
  */
 export function episodeFixDepsFromEnv(env: Record<string, string | undefined> = process.env): Pick<EpisodeFixEngineDeps, 'arr' | 'seerr' | 'downloadClients' | 'owner'> {
   const first = assertSabnzbdEnv(env);
   const fast = sabnzbdFastEnv(env);
   const client = (sab: SabnzbdConfig) => sabnzbdFixClient(new SabnzbdWriteClient({ ...sab, timeoutMs: 60_000 }), sab.baseUrl);
   return {
-    arr: arrClientBundleFromEnv(env),
+    arr: arrClientBundleFromEnv(env, { wholeSonarr: true }),
     seerr: seerrIssueReaderFromEnv(env),
     downloadClients: [client(first), ...(fast ? [client(fast)] : [])],
     owner: `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`,

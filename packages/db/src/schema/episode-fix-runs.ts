@@ -63,6 +63,19 @@ export interface EpisodeFixKeepMark {
   oldId?: number;
 }
 
+/**
+ * DESIGN-055 D-16 decision 16 — the safe copy of the file being replaced, on the Staging Show. It is made and read back before anything is
+ * downloaded, and deleted only after the episode was read back with the new file, or with the old one at the end of the run.
+ */
+export interface EpisodeFixSafeCopy {
+  /** Where the old file lay when the run started. `old_path` is another one once the safe copy was put back. */
+  from: string;
+  /** The copy as it was read back, complete. Null until then. */
+  file: { id: number; path: string; size: number } | null;
+  /** Each `save` and `delete_safe`. They belong to the run: the copy outlives a release. */
+  calls: EpisodeFixCall[];
+}
+
 /** How a run is going to end, once its own download and staged copy are gone. */
 export interface EpisodeFixEnding {
   state: EpisodeFixFinalState;
@@ -90,7 +103,7 @@ export interface EpisodeFixEnding {
 }
 
 /**
- * ADR-130 / DESIGN-055 D-16 (migrations 0119 to 0121) — a FIX RUN (T-353): one one-press Fix of one episode file, one per Fix
+ * ADR-130 / DESIGN-055 D-16 (migrations 0119 to 0123) — a FIX RUN (T-353): one one-press Fix of one episode file, one per Fix
  * Request. BC-03. Written only by packages/domain/src/episode-fix-run.ts (the no-direct-state-writes guard), each change
  * with its entry in the Fix Request's `actions_taken` in the same transaction.
  *
@@ -125,6 +138,16 @@ export const episodeFixRuns = pgTable(
     stagingEpisodeIds: integer('staging_episode_ids').array().notNull().default(sql`'{}'::integer[]`),
     /** Their season: a repair of that season would move or delete what the run puts there. */
     stagingSeasonNumber: integer('staging_season_number'),
+    /**
+     * Decision 16: Sonarr's id of the Staging Show, for a run whose show has no episode without a file. Then the Staging Episodes are that
+     * show's and the two columns below count. Null: the Staging Episodes are of the show itself.
+     */
+    stagingSeriesId: integer('staging_series_id'),
+    /** The episodes of the Staging Show that take the safe copy, one per episode of the file. */
+    safeEpisodeIds: integer('safe_episode_ids').array().notNull().default(sql`'{}'::integer[]`),
+    safeCopy: jsonb('safe_copy').$type<EpisodeFixSafeCopy>(),
+    /** When the Staging Show was read empty again after this run. Null: the run uses it, or left something there, and no other may start. */
+    stagingClearedAt: timestamp('staging_cleared_at', { withTimezone: true }),
     stopRequestedAt: timestamp('stop_requested_at', { withTimezone: true }),
     /** Decided, and waiting until nothing of the run's own is left in Sonarr. A run never ends before that. */
     ending: jsonb('ending').$type<EpisodeFixEnding>(),
@@ -139,6 +162,8 @@ export const episodeFixRuns = pgTable(
     report: text('report'),
     ticketId: uuid('ticket_id').references(() => tickets.id, { onDelete: 'set null' }),
     leaseOwner: text('lease_owner'),
+    /** The lease's owner once more, written only by an image that knows the Staging Show (`episode_fix_runs_lease_knows`). */
+    leaseKnows: text('lease_knows'),
     leaseUntil: timestamp('lease_until', { withTimezone: true }),
     /** When a worker last held this run. It says that the schedule is alive (OpenProject #1615), and nothing about the run's progress. */
     seenAt: timestamp('seen_at', { withTimezone: true }),
@@ -158,6 +183,15 @@ export const episodeFixRuns = pgTable(
       'episode_fix_runs_finished_iff_final',
       sql`(${t.finishedAt} IS NULL) = (${t.state} = ANY (ARRAY[${sql.raw(sqlList(EPISODE_FIX_OPEN_STATES))}]))`,
     ),
+    // An older image takes the lease without `lease_knows`. It would treat the Staging Show's episodes as the show's own, so it gets no such run.
+    check(
+      'episode_fix_runs_lease_knows',
+      sql`${t.stagingSeriesId} IS NULL OR ${t.leaseOwner} IS NULL OR ${t.leaseKnows} IS NOT DISTINCT FROM ${t.leaseOwner}`,
+    ),
+    // One run at a time uses the Staging Show, and none after one that left its safe copy there, until staff have cleared it.
+    uniqueIndex('episode_fix_runs_staging_show_uq')
+      .on(sql`(${t.stagingSeriesId} IS NOT NULL)`)
+      .where(sql`${t.stagingSeriesId} IS NOT NULL AND ${t.stagingClearedAt} IS NULL`),
     uniqueIndex('episode_fix_runs_fix_request_uq').on(t.fixRequestId),
     uniqueIndex('episode_fix_runs_open_uq')
       .on(t.seriesId, t.leadEpisodeId)

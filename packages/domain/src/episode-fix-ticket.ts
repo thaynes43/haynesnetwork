@@ -98,6 +98,7 @@ export const fixNoticeTicket = (): string =>
 export const FIX_LATER_CAUSES = {
   busy: 'Fix checks a new copy in a free place of this show first, and a download or another request has been using it.',
   airs: 'Fix checks a new copy in a free place of this show first, and the only one belongs to an episode that airs about now.',
+  staging: 'This show has no free place where Fix could check a new copy, and the one that is kept for such shows cannot be used right now. An earlier Fix may have left something there.',
   asked_for: 'Somebody may still be waiting for more of this show, and Fix could make it look as if that had arrived. So it has to wait until the request is done.',
 } as const;
 export type FixLaterCause = keyof typeof FIX_LATER_CAUSES;
