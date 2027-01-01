@@ -193,7 +193,7 @@ checks:
         expect: {eq: 0}
     evidence:
       - "2026-10-05 12:10Z three minute trips, all project 841331826441; no daily trip yet."
-      - "2027-01-01 15:13Z WAIVED: the event never came. Loki, 13 windows of 7 days from 2026-10-03 to 2027-01-01 15:08Z, pods of the two sync jobs: 10 gb_quota_trip lines, 2026-10-05 07:41Z to 2026-10-07 09:33Z, all kind minute, all project 841331826441; none after. The question is answered by those lines: the app's trips name its own project, not Libretto's 585629606395. A daily trip is not to be expected: since 2026-11-01 the busiest quota-day had 128 calls of 1,000, all callers of the app counted (gb_quota_day_closed). Limit: trips logged by the web pods were not searched; their calls are in the day counts."
+      - "2027-01-01 15:13Z WAIVED: the event never came. Loki, 13 windows of 7 days from 2026-10-03 to 2027-01-01 15:08Z, pods of the two sync jobs: 10 gb_quota_trip lines, 2026-10-05 07:41Z to 2026-10-07 09:33Z, all kind minute, all project 841331826441; none after. The question is answered by those lines: the app's trips name its own project, not Libretto's 585629606395. A daily trip of the app is not to be expected: since 2026-11-01 the busiest quota-day had 128 calls of 1,000, all callers of the app counted (gb_quota_day_closed). Limit: trips logged by the web pods were not searched; their calls are in the day counts. LazyLibrarian's own calls on the shared key are not counted."
     links:
       handoff: 2026-10-05 v0.107.0 block
       issues: [haynesnetwork#674]
@@ -205,7 +205,7 @@ checks:
     not_before: 2026-10-12T07:40:00Z
     due: 2026-10-12T18:00:00Z
     owner: "haynesnetwork coordinator (books, #674)"
-    status: passed
+    status: pending
     check: |
       Seven gb_quota_day_closed lines (quota-days 2026-10-04 to 2026-10-10 at least) in Loki
       {namespace="frontend", app="haynesnetwork"} |= "gb_quota_day_closed" | json, read together with the re-add drain
@@ -219,7 +219,7 @@ checks:
         expect: {min: 7}
         mismatch: wait
     evidence:
-      - "2027-01-01 15:13Z PASSED: readings done and options revisited. 66 gb_quota_day_closed lines for the quota-days 2026-10-04 to 2026-12-29 (39 from format-pairing, 27 from goodreads). Busiest day: 898 calls in October (10-11), 128 in November, 49 in December, of 1,000; the 21 days without a line in between are days without a call. Lines with not_added in the sync jobs: 496 in the two weeks to 10-16, 18 in the two weeks to 11-27, none after. The shortage of #674 was the drain of October and is over, so nothing is changed (option C); a separate key (A) or a lower budget (B) would still need the owner's yes. Limit: LazyLibrarian's own calls on the shared key are not logged. The drain itself is OC-006 (failed, OP1640)."
+      - "2027-01-01 15:17Z Readings done, the choice is the owner's and is not asked yet. 66 gb_quota_day_closed lines for the quota-days 2026-10-04 to 2026-12-29 (39 from format-pairing, 27 from goodreads). Busiest day: 898 calls in October (10-11), 128 in November, 49 in December, of 1,000; the 21 days without a line in between are days without a call. The app's own use, about 900 calls a day already before the re-add drain, has fallen to at most 128 a day since 2026-11-01. Lines with not_added in the sync jobs: 496 in the two weeks to 10-16, 18 in the two weeks to 11-27, none after. Recommendation: option C, change nothing and close #674. Limit: LazyLibrarian's own calls on the shared key are not logged. The drain itself is OC-006 (failed, OP1640)."
     links:
       handoff: 2026-10-05 v0.107.0 block
       issues: [haynesnetwork#674]
@@ -310,7 +310,7 @@ checks:
       then the same with `python3 - --go`. If a book was reported missing, restore it from the manifest instead (HANDOFF
       2026-10-05 block). An action, not a query: no automated check.
     evidence:
-      - "2027-01-01 15:13Z Ready for the owner's yes, not deleted. No missing book: 0 rows in book_fix_requests since 2026-10-05 and no GitHub issue names one (read 2026-12-31). The dry run first refused with 239 problems: sort.jsonl names a file, the script expected a folder. Every one of those 239 has its copy in the library: 105 name a file of the same size (Partners, Darker), 134 are extra copies of A Crown of Swords, whose 1996 recording is there. The script now takes a file too, and no longer counts an empty file or a copy inside the quarantine. Dry run 2027-01-01 15:12Z with that version: OK, 7,352 files, 49.9 GB, 0 problems (6,735 files when this row was written; later repairs added theirs)."
+      - "2027-01-01 15:13Z Ready for the owner's yes, not deleted. No missing book: 0 rows in book_fix_requests since 2026-10-05 and no GitHub issue names one (read 2026-12-31), no HANDOFF note reports one (searched 2027-01-01); read this again just before the delete. The dry run first refused with 239 problems: sort.jsonl names a file, the script expected a folder. Every one of those 239 has its copy in the library: 105 name a file of the same size (Partners, Darker), 134 are extra copies of A Crown of Swords, whose 1996 recording is there. The script now takes a file too, and counts only a copy that really lies in the library and is not empty. Dry run 2027-01-01 15:17Z with that version: OK, 7,352 files, 49.9 GB, 0 problems (6,735 files when this row was written; later repairs added theirs). 1,214 of them are duplicates or omnibuses with a named copy; 6,138 have no copy in the library by design: 6,005 in a foreign language, 130 off catalogue, 3 corrupt. They exist nowhere else here. One --md5 dry run comes before the delete."
     links:
       handoff: "2026-10-04 v0.106.0 block (2026-10-05 entries) and the #755 block"
 
@@ -1255,7 +1255,7 @@ checks:
         mismatch: fail
     evidence:
       - "2026-10-07 14:20Z The 09:10Z scan had re-linked Warriors 1.epub to it (09:16Z, a title match). fix_census_scan_1007.py blanked and queued it again (Wanted) and put `.ll_ignore` in Warriors 1/; it stayed Wanted with no file through the 13:26Z full scan."
-      - "2027-01-01 15:13Z WAIVED for the format only: the right book is there, as a PDF and not as the epub this row asks for. Read 2026-12-31 21:25Z: a scan of 388 pages, title page Warriors 3, edited by George R. R. Martin and Gardner Dozois, ISBN 9780765360281; LazyLibrarian reads Open and the file exists; no wrong_file finding. Accepted as it is by the coordinator of OP1635, not by the owner; nothing was changed. Whoever wants an epub sets the eBook to Wanted again."
+      - "2027-01-01 15:13Z WAIVED for the format only: the right book is there, as a PDF and not as the epub this row asks for. Read 2026-12-31 21:25Z: a scan of 388 pages, title page Warriors 3, edited by George R. R. Martin and Gardner Dozois, ISBN 9780765360281; LazyLibrarian reads Open and the file exists; no wrong_file finding, which proves little because the census does not read the content of a PDF; the title page is the proof. Accepted as it is by the coordinator of OP1635, not by the owner; nothing was changed. Whoever wants an epub sets the eBook to Wanted again."
     links:
       issues: ['#795']
   - id: OC-035
@@ -1709,7 +1709,7 @@ checks:
     evidence:
       - "2026-10-09 14:47Z read-only preflight (not a pass). Stable Kavita DB source stats before/after; private mode=ro copy. Ransom EPUB SHA e4969ea19b51a3d65efbb0cdce7bea08a0a8434c98ff123a772a2f59a8733e7a maps file3570/chapter3358/volume1800/series1650, the only chapter/file in that current series. Latest actual activity22/session11 end is 2026-07-27T03:37:35.1269016Z; eligible since 2026-08-26T03:37:35.1269016Z. Session LastModified ten minutes later is housekeeping, not reading. Progress19 saved XPath remains; no target bookmark/annotation/list/remap/lock dependency. All 48 reading rows exactly equal the retained baseline. Configured whole-folder hold remains. Separate reviewed one-EPUB series-only strip, retained original, scan identity and exact state proof/inverse still required; no new 30-day wait or progress migration. Detailed gate: .agents/context/2026-10-09-825-completion-preflight.md. Status/due remain pending/currently owed, not deferred another month."
       - "2026-10-10 03:24Z historical isolated native preservation PASS, not a production hold-release pass. Separately approved v13 executed pinned Kavita 0.9.0.2 against the unchanged historical private database/EPUB; existing IDs, all saved-state/curation/lock rows and all 82 tables/34,433 rows were preserved, the encoded native cover check passed, and the complete 32-cell typed catalog/native inverse restored every original table. Aggregate44df8c85d981c00486f86a2ac4b76bed8d7ef17ad41ad21183bda03eab16b18c binds actual PASS2c5a990c, independent reviewc391dbe3, durable ACK, original180/200 caps and full typed final owned Job/Pod union0. Production writes0. Fresh current target-only reading/file/catalog evidence and the exact seven-field owner catalog ruling remain pending. The historical July27/Aug26 clock is not reset; whole-folder hold remains, hourly strip stays off, status/due unchanged. Technical evidence: .agents/context/2026-10-09-ransom-scan-preservation.md."
-      - "2027-01-01 15:13Z Still open, new date: this is work, not an observation, and nobody had it since the repair run was closed at the owner's request on 2026-10-10. Tracker story OP1643 decides first whether to finish the repair (haynes-ops#3798 and #3799 come before it) or to drop it and keep the folder as it is. Nothing was read live today; the hold stays."
+      - "2027-01-01 15:13Z Still open, new date: this is work, not an observation, and nobody had it since the repair run was closed at the owner's request on 2026-10-10. The owner decides in tracker story OP1643 whether to finish the repair (haynes-ops#3798 and #3799 come before it) or to drop it and keep the folder as it is. Nothing was read live today; the hold stays."
     links:
       followup: OP1643
       issues: ['https://github.com/thaynes43/haynesnetwork/issues/840']
