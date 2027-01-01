@@ -36,7 +36,7 @@ import {
 import { FIX_LATER_CAUSES, fixEndTicket } from '../src/episode-fix-ticket';
 import { bootMigratedDb, createUser, type TestDb } from './helpers';
 import { FIX_NOTICE_TITLE } from '../src/episode-fix-ticket';
-import { StubSonarr, type Content, type Release } from './stub-sonarr';
+import { StubSonarr, TWO_CLIENTS, type Content, type Release } from './stub-sonarr';
 
 const E = 103;
 const P = 105;
@@ -50,6 +50,8 @@ let s: StubSonarr;
 /** The download clients this app has a key for. */
 let clients: FixDownloadClient[];
 let clock: number;
+/** Sonarr's own entry of the client that this show's downloads go to: with FIX_TEST_CLIENTS=second, the one with the show's tag. */
+const ours = () => s.clients[TWO_CLIENTS === 'second' ? 1 : 0]!;
 
 const content = (what: string, size: number, runTime: string | null, o: Partial<Content> = {}): Content => ({ what, size, runTime, ...o });
 const release = (n: number, o: Partial<Release> = {}): Release => ({
@@ -267,7 +269,7 @@ describe('refused at once, with nothing downloaded', () => {
   });
 
   it('Sonarr avoids one of two clients for a moment: no ticket for that', async () => {
-    s.clients.push({ ...s.clients[0]!, id: 3, name: 'Third', host: 'third.downloads', priority: 2 });
+    s.clients.push({ ...ours(), id: 3, name: 'Third', host: 'third.downloads', priority: 2 });
     s.avoidsAClient = true;
     expect(await press()).toMatchObject({ outcome: 'refused', why: 'not_answering' });
     await nothing();
@@ -372,7 +374,7 @@ describe('refused at once, with nothing downloaded', () => {
   });
 
   it('a show whose downloads this app cannot look into', async () => {
-    s.clients[0]!.implementation = 'NZBGet';
+    ours().implementation = 'NZBGet';
     expect(await press()).toMatchObject({ outcome: 'refused', why: 'cannot' });
   });
 });
