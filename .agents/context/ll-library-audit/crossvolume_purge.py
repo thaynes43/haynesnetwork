@@ -4,12 +4,18 @@
 #   kubectl exec -i -n downloads deploy/lazylibrarian -c app -- python3 - --go < .agents/context/ll-library-audit/crossvolume_purge.py     # delete
 # Add --md5 to re-verify every file against the manifest first (reads ~9 GB). It refuses to delete when a file is not in
 # sort.jsonl, its size changed, its category is not one of the five, an LL book row points into the folder, or (for a
-# duplicate or redundant omnibus) a counterpart title folder named in sort.jsonl no longer holds a book file of that kind.
+# duplicate or redundant omnibus) a counterpart named in sort.jsonl, a title folder or a file, no longer is or holds a book
+# file of that kind outside the quarantine.
 import os,sys,json,hashlib,shutil,sqlite3
 B='/data/cephfs-hdd/data/media/books/'; H=B+'quarantine/crossvolume-2026-10-05/'
 DELETE={'duplicate','foreign_f10','omnibus_redundant','off_catalog','corrupt'}
 GO='--go' in sys.argv; MD5='--md5' in sys.argv
 KEEP=('manifest.jsonl','sort.jsonl')
+def kept(c,want):
+    # sort.jsonl names a title folder or one book file. The copy must be outside the quarantine and not empty.
+    if not c or os.path.normpath(c).split('/')[0] in ('quarantine','..'): return False
+    full=lambda p: p.lower().endswith(want) and os.path.isfile(p) and os.path.getsize(p)>0
+    return full(B+c) or (os.path.isdir(B+c) and any(full(os.path.join(B+c,x)) for x in os.listdir(B+c)))
 if not os.path.isdir(H): sys.exit('holding folder is already gone: nothing to do')
 rows={}
 for l in open(H+'sort.jsonl'):
@@ -30,7 +36,7 @@ for root,ds,fs in os.walk(H):
             if h.hexdigest()!=r['md5']: bad.append(('md5 changed',rel)); continue
         if r['category'] in ('duplicate','omnibus_redundant'):
             want=('.mp3','.m4b','.m4a','.flac') if rel.lower().endswith(('.mp3','.m4b','.m4a','.flac')) else ('.epub','.mobi','.azw3','.pdf','.azw')
-            gone=[c for c in r.get('counterparts') or [None] if not c or not os.path.isdir(B+c) or not any(x.lower().endswith(want) for x in os.listdir(B+c))]
+            gone=[c for c in r.get('counterparts') or [None] if not kept(c,want)]
             if gone: bad.append(('counterpart copy missing '+str(gone),rel)); continue
         plan.append(p); c=by.setdefault(r['category'],[0,0]); c[0]+=1; c[1]+=r['size']
 db=sqlite3.connect('file:/config/lazylibrarian.db?mode=ro',uri=True)
