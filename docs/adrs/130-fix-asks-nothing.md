@@ -125,7 +125,7 @@ For hard rule 8, after its last sentence. Not in force until viewers get the but
 - Q-13 (may an app-owned mechanism preserve the current file through import) holds the coordinator's reading of the owner's
   ruling, 2026-12-29, for the owner to correct. His answer of 2026-12-30 (note 16305) does not speak of it.
 - Proof on a disposable Sonarr 4.0.20.3012, 2026-12-29: DESIGN-055 D-16, "Failures found on the disposable Sonarr".
-- Q-16 (an app-owned staging show) is open. Nothing in this ADR allows it.
+- Q-16 (an app-owned staging show) is open. Nothing in this ADR allows it. D-16 decision 16 proposes it (2027-01-01, not built). A yes changes C-10 and the rule text above.
 - This ADR stays Proposed until the owner has said yes to the button. The coordinator moves it.
 - The supervised run of 2026-12-30: OPS-020 section 8. A finished download waited for an hour in which no pass ran, and the old file stayed.
 - Q-15 (a Sonarr recycle bin) is a separate second layer. This ADR does not depend on it.
