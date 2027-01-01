@@ -64,8 +64,9 @@
   `replace-run` after the owner's yes of 2026-12-31 (no marks were on it). Left: 13 files with Dolby Vision only whose shows have no spare
   episode to test a copy on (Our Flag Means Death 7, Eyes of Wakanda 3, Criminal Minds 2, Parasyte 1). Safe copies are in
   `/data/cephfs-hdd/backup/haynesnetwork-fix/<name>/`; for One Piece S01E02 and S02E06 the good one is `old-file-2.mkv`.
-- **Shows with no spare episode: a proposal, nothing built (OP1629, 2027-01-01).** DESIGN-055 D-16 decision 16 recommends one show of the app's own in Sonarr. It waits for the owner's answer to
-  Q-16. Tried by hand on a throwaway Sonarr; what is not checked is listed there. Until then the 13 files above stay with staff.
+- **Shows with no empty episode: the staging show is built, and off (OP1646, PR 1181).** The owner said yes to Q-16 on 2027-01-01 ("Yes, build it (Recommended)"): DESIGN-055 D-16 decision 16. Nothing is
+  added to Sonarr yet. In this order: release, haynes-ops alert rule, add the show and run the read-only checks, one supervised run, then the switch (OPS-020 section 10 has every command). The 13 files above wait for it.
+  A rollback to v0.138.3 or older with such a run open is refused by `fix-open --to`.
 - **The language of a new copy (OP1629, PR 1171, live since v0.138.3):** the first choice for one episode was a Swedish dub. Every replacement now needs English or the show's own language.
   Start no Fix on a show with the profile "Any" (Franklin, Are You Afraid of the Dark?) on an older image. A file without
   a language label passes; the five so far (Franklin 4, Are You Afraid of the Dark? S01E01) were listened to with a speech recognizer: all English.
@@ -82,8 +83,7 @@
   name says and sit on the wrong one, 2 are right now, 3 could not be judged. Putting them right is a season re-map, which moves watch marks: the owner's yes first (#916, OP1641).
 - **Three SpongeBob files are Arabic with an English label** (S08E10, E18, E19, all from the service SHAHID). No check reads that: a label is trusted. S08E10 probably is another episode too. OP1644.
 - Scrubs is merged in Plex (OP1626) and needs the owner's word. One Piece S02E02 has only German and Japanese sound; no repair knows that cause for a file with labels.
-- Open for the owner: the names in the top bar (OP1564), DESIGN-055 Q-15 (recycle bin) and Q-16 (a staging show for shows
-  with no spare episode), and whether the janitor should leave a download alone while a Fix waits for it (OP1574). OP1568
+- Open for the owner: the names in the top bar (OP1564), DESIGN-055 Q-15 (recycle bin), and whether the janitor should leave a download alone while a Fix waits for it (OP1574). OP1568
   holds the files that may be copies of each other: candidates only, no repair without him. Next small fix: OP1576, a
   season Fix counts as done at its first new episode.
 

@@ -159,8 +159,11 @@ export class StubSonarr {
   namesake: { id: number; files: Array<[number, number, string]>; gone?: boolean } | null = null;
   /** What Sonarr says of the Staging Show. Null: it is not there. */
   staging: { monitored: boolean; monitorNewItems: string; seasonFolder: boolean; tvdbId: number; path: string } | null = null;
-  /** An import out of another show's folder stops once: `emptied` when the episode's old file is deleted, and nothing else is done. */
-  stopsEmptied = false;
+  /**
+   * An import out of another show's folder stops once, when the episode's old file is deleted and nothing else is done. `disk`: before that is
+   * written down, so Sonarr still lists the file (the rig, 2027-01-01).
+   */
+  stopsEmptied: boolean | 'disk' = false;
   /** The show's quality profile, the worst first. A list in it is a group. */
   profile: Array<string | string[]> = ['HDTV-720p', 'WEBDL-720p', 'WEBDL-1080p', 'Bluray-1080p', 'WEBDL-2160p', 'Bluray-2160p', 'Bluray-2160p Remux'];
   propers: 'preferAndUpgrade' | 'doNotUpgrade' | 'doNotPrefer' = 'doNotPrefer';
@@ -557,7 +560,8 @@ export class StubSonarr {
   private importFromShow(path: string, ids: number[], mode: string | undefined, quality?: Quality): void {
     const file = this.disk.get(path);
     if (!file) return;
-    this.deleteFilesOf(ids);
+    if (this.stopsEmptied === 'disk') for (const r of this.records) if (this.episodes.some((e) => ids.includes(e.id) && e.episodeFileId === r.id)) this.disk.delete(r.path);
+    if (this.stopsEmptied !== 'disk') this.deleteFilesOf(ids);
     const [crash, emptied] = [this.crash, this.stopsEmptied];
     this.stopsEmptied = false;
     if (crash === 'cut' || crash === 'unrecorded') this.crash = null;

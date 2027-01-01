@@ -319,6 +319,7 @@ describe('a stop', () => {
 
   it.each([
     ['the old file is deleted and nothing is there yet', () => (s.stopsEmptied = true)],
+    ['the old file is deleted, and Sonarr has not written that down', () => (s.stopsEmptied = 'disk')],
     ['only a part of the new file is copied', () => (s.crash = 'cut')],
     ['the new file is moved and not written down', () => (s.crash = 'unrecorded')],
   ])('of Sonarr inside the exchange, when %s', async (what, stops) => {
@@ -327,8 +328,7 @@ describe('a stop', () => {
     stops();
     await pass({ passMs: 60_000 }, true);
     expect(s.down).toBe(true);
-    expect(s.holds(E)).toBeNull();
-    expect(s.disk.get(S2_PATH)?.what).toBe('OLD');
+    expect(s.onDisk('OLD')).toEqual([S2_PATH]);
     s.restart();
     const { run } = await toEnd(runId, 900, true);
     if (what.startsWith('only a part')) {
@@ -379,16 +379,16 @@ describe('a stop', () => {
   });
 });
 
-describe('the way back', () => {
+describe.each([['Sonarr knows it', true], ['Sonarr still lists the old file', 'disk']] as const)('the way back from an empty episode, when %s', (_, stops) => {
   /** The exchange empties the episode, and the new file is gone. */
   async function emptied() {
     const runId = await press();
     await before(runId, 'exchanging');
-    s.stopsEmptied = true;
+    s.stopsEmptied = stops;
     await pass({ passMs: 60_000 }, true);
     s.restart();
     s.disk.delete(S1_PATH);
-    expect(s.holds(E)).toBeNull();
+    expect(s.onDisk('OLD')).toEqual([S2_PATH]);
     return runId;
   }
 
@@ -405,7 +405,7 @@ describe('the way back', () => {
   it('is taken at once when a person asked the run to stop while the episode is empty', async () => {
     const runId = await press();
     await before(runId, 'exchanging');
-    s.stopsEmptied = true;
+    s.stopsEmptied = stops;
     await pass({ passMs: 60_000 }, true);
     s.restart();
     await requestEpisodeFixStop({ db: t.db, runId, actorId: null });
@@ -431,6 +431,18 @@ describe('the way back', () => {
     expect(s.onDisk('OLD')).toEqual([S2_PATH]);
     expect(run.report!.split('\n')[0]).toBe(`THE OLD FILE IS SAFE, on the staging show: ${S2_PATH} (1300000 bytes). It was ${OLD_PATH}.`);
   });
+});
+
+it('never says that the current file is still there when only Sonarr lists it, and the disk does not have it', async () => {
+  const runId = await press();
+  await before(runId, 'exchanging');
+  s.disk.delete(OLD_PATH); // Somebody else, outside Sonarr.
+  await requestEpisodeFixStop({ db: t.db, runId, actorId: null });
+  const { run } = await toEnd(runId, 900, true);
+  expect(run).toMatchObject({ state: 'needs_staff', stagingClearedAt: null, outcomeReason: expect.stringContaining('was not seen on the disk') as string });
+  expect(run.report!.split('\n')[0]).toContain(`THE OLD FILE IS SAFE, on the staging show: ${S2_PATH}`);
+  expect(run.report).not.toContain('The current file is still there');
+  expect(s.onDisk('OLD')).toEqual([S2_PATH]);
 });
 
 describe('a size that is not the exact one', () => {

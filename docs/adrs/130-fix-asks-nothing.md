@@ -79,7 +79,7 @@ This ADR is the decision. The details are in DESIGN-055 D-16.
 | C-07 | **Force Search leaves out an episode that is being fixed.** On a season or show it searches the other episodes and says which one it left out. On that one episode it shows the Fix's progress instead. This narrows ADR-028's lock-free rule and nothing else in ADR-028. |
 | C-08 | **The household audio default (ADR-115) may run from a Fix.** When the diagnosis finds that a file starts in neither English nor the original language and carries one of them, Fix applies the household rule. A person's own "Audio language" action keeps ADR-109 C-07. |
 | C-09 | Bad: the repaired file is re-linked, so Sonarr forgets its scene name and import record, as after any re-map. The Fix keeps them. Sonarr-tracked side-car subtitles of both files are deleted by the re-link; subtitles inside the video are not touched, and the app asks for new ones. |
-| C-10 | Bad: a show with no usable spare episode gets no one-press repair. Fix sends it to staff before anything is downloaded. Measured 2026-12-29: 401 shows with 12% of episode files. The run never borrows an episode of another real show, and never imports straight onto an episode that has a file: a disposable Sonarr lost the old file that way. Whether the app may keep its own staging show in Sonarr for these is the owner's choice (Q-16). |
+| C-10 | **A show in which every episode has a file may use the app's own staging show** (the owner on 2027-01-01, Q-16: "Yes, build it (Recommended)"; D-16 decision 16). One series in Sonarr that nobody watches and Plex does not see. The old file is copied there before anything is downloaded, the new copy is checked there, and only with that safe copy in place is the new file imported onto the episode, which has no file for that moment. Behind a switch of its own, off until the remaining checks and one supervised repair have passed. Bad: until then, and for every show that has an empty episode which cannot be used, there is still no one-press repair, and Fix sends it to staff before anything is downloaded. Measured 2026-12-29: 401 shows with 12% of episode files have no usable spare episode; 389 of them have no empty episode at all. The run never borrows an episode of another real show, and never imports onto an episode whose file has no proven safe copy: a disposable Sonarr lost the old file that way. |
 | C-11 | Bad: for a minute or so the new copy is visible in Plex under the Staging Episode, and a notification can name it. An episode is never used while an unfinished Seerr request includes its season, because Seerr could then tell the requester it is ready. The app's Feed drops the event. |
 | C-12 | Neutral: movies, seasons, music and books keep today's Fix. Sonarr's own upgrades, and work done in Sonarr by hand, are not protected by this ADR. |
 | C-13 | Bad: the hold is not a lock. A retry of the job under a new id, a grab of the same release for the episode, or a scan that names only the folder can still make Sonarr import onto the episode and delete the old file unchecked. The run watches for these, keeps the hold short, and says so to staff when it happened. The remaining cases and their costs are listed in D-16. |
@@ -114,6 +114,19 @@ For the same paragraph of hard rule 4, with the Keep Mark (C-15). CLAUDE.md has 
 > with `repair-guide.ts fix-unmark`. It changes no file and no profile. Only writer: `episode-fix-run.ts`, through `@hnet/arr/write` from
 > `packages/domain` only.
 
+For the same paragraph, with the staging show (C-10). Proposed 2027-01-01, for the coordinator to take up:
+
+> **The Staging Show** (ADR-130 C-10, DESIGN-055 D-16 decision 16; owner ruling on Q-16, 2027-01-01): a series in which every episode has a file
+> has no Staging Episode, so its Fix may use one app-owned Sonarr series instead, named and switched on in the audited `fix_staging_show` setting (off by
+> default), one run at a time. Before the grab the current file is copied onto an episode of that series (`ManualImport`, `importMode: copy`) and read
+> back at its exact size in Sonarr and on the disk. The grab and the Copy Check use another episode of it. Then one `ManualImport` (`move`, no download id)
+> puts the checked file onto the episode, which deletes the current file there: the only place where a Fix imports onto an episode that has a
+> file, and only while the safe copy is proven. If the episode is then left empty, the same import goes once more, and after that the safe copy goes back onto it
+> as a copy. The safe copy is deleted last, after a scan of both series and one read that shows the new file on the episode at its size. A run that
+> cannot prove the episode right keeps the safe copy, and no other run uses the series until staff have cleared it (`repair-guide.ts staging-clear`). The
+> series is left out of every list of this app in one place (`SonarrClient`'s `leaveOut`). Only writer: `episode-fix-run.ts` (and `fix-staging-clear.ts` for
+> that command), through `@hnet/arr/write` from `packages/domain` only.
+
 For hard rule 8, after its last sentence. Not in force until viewers get the button (D-16 step 3):
 
 > One-press Fix on a single Sonarr episode has no confirm (ADR-130): the press deletes nothing, and it can be stopped
@@ -125,7 +138,7 @@ For hard rule 8, after its last sentence. Not in force until viewers get the but
 - Q-13 (may an app-owned mechanism preserve the current file through import) holds the coordinator's reading of the owner's
   ruling, 2026-12-29, for the owner to correct. His answer of 2026-12-30 (note 16305) does not speak of it.
 - Proof on a disposable Sonarr 4.0.20.3012, 2026-12-29: DESIGN-055 D-16, "Failures found on the disposable Sonarr".
-- Q-16 (an app-owned staging show) is open. Nothing in this ADR allows it. D-16 decision 16 proposes it (2027-01-01, not built). A yes changes C-10 and the rule text above.
+- Q-16 (an app-owned staging show): answered yes on 2027-01-01. C-10 says what follows. D-16 decision 16 is built and off.
 - This ADR stays Proposed until the owner has said yes to the button. The coordinator moves it.
 - The supervised run of 2026-12-30: OPS-020 section 8. A finished download waited for an hour in which no pass ran, and the old file stayed.
 - Q-15 (a Sonarr recycle bin) is a separate second layer. This ADR does not depend on it.

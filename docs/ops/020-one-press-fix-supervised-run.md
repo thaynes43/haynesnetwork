@@ -1,6 +1,6 @@
 # OPS-020: One-press Fix, one episode under supervision
 
-- **Status:** In use. The second SABnzbd since 2026-12-30 (OP1623; it needs an image with that change and `SABNZBD_FAST_API_KEY`). Sections 7 and 9 changed on 2026-12-30 (OP1614): the schedule, its alerts and the rule for a rollout. Before that (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added; the copy commands and the needed image corrected after the first live run; `fix-open` and what other downloads do to a run added after that; the conditions for a schedule and for the button in section 7 after that). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). The first live run, on v0.133.1, was stopped before another grab; the old file was not touched. **The first live run was completed on 2026-12-30** with v0.134.0 (Powerless S01E05, section 8).
+- **Status:** In use. Section 10, the staging show, since 2027-01-01 (OP1646): built and off, not run yet. The second SABnzbd since 2026-12-30 (OP1623; it needs an image with that change and `SABNZBD_FAST_API_KEY`). Sections 7 and 9 changed on 2026-12-30 (OP1614): the schedule, its alerts and the rule for a rollout. Before that (2026-12-29, commands written out after the third review, points of the final review and of the check before the install added; the copy commands and the needed image corrected after the first live run; `fix-open` and what other downloads do to a run added after that; the conditions for a schedule and for the button in section 7 after that). Written with ADR-130 (Proposed) / DESIGN-055 D-16 (OpenProject #1562). The first live run, on v0.133.1, was stopped before another grab; the old file was not touched. **The first live run was completed on 2026-12-30** with v0.134.0 (Powerless S01E05, section 8).
 - **Scope:** the first live replacements, one episode at a time, with a person watching each step; and since OP1614 what to do when an alert of the schedule comes (section 9). No button uses this yet.
 - **Normative basis:** ADR-130, DESIGN-055 D-16.
 - **Repos:** this app. The Sonarr and SABnzbd settings live in those apps.
@@ -417,7 +417,8 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | The run waits at `THE DELETE` for `another download that may be for the episode to go` | Both files are safe. That download may still replace the new copy, so the old file is kept, for at most 24 hours. Remove that download in Sonarr if it is not wanted, or wait for `needs_staff`. |
 | After a stop the run waits for `our download to leave the queue`, and the download is in neither Sonarr nor SABnzbd | It ends by itself: after a minute of looks when Sonarr had recorded the grab, otherwise after 10 minutes. |
 | `Sonarr did not answer after the grab, so its download was taken out again` | As designed. The engine waits for Sonarr only while the download certainly has some way to go, for 10 minutes at most. It takes the same release again or the next one. |
-| Someone has to roll out or roll back | OPS-004 section 2: a newer image needs nothing. Before a rollback, `fix-open --to <tag>`; to v0.138.1 or older the engine goes off and no run may be open; to v0.136.0 or older the button goes off too. In a run that a person steps through, wait for its end anyway. |
+| `the staging show cannot be used`, or the run waits for the staging show | Section 10. `staging-show` says what is not right, or which run uses it. |
+| Someone has to roll out or roll back | OPS-004 section 2: a newer image needs nothing. Before a rollback, `fix-open --to <tag>`; to v0.138.3 or older no run may use the staging show; to v0.138.1 or older the engine goes off and no run may be open; to v0.136.0 or older the button goes off too. In a run that a person steps through, wait for its end anyway. |
 | Sonarr shows the episode's file as `Bluray-2160p Remux`, with `Proper` and `REAL` | The Keep Mark: the engine sets it before the grab, so that Sonarr imports nothing over the file. **Do not change it and do not rename the show meanwhile.** `fix-show` prints the file's own quality, which goes back at the end. |
 | `The old file has the mark in Sonarr, but it is on no episode, and nothing protects it` | Give it its place now: "An exchange that ended half done" below. |
 | `The old file keeps its mark in Sonarr`, or `The new copy has the mark in Sonarr` | A download of the run's release is still there, or the exchange ended half done. Follow "Marks that were left" below, in that order. |
@@ -504,7 +505,7 @@ without a safe copy, a wrong copy that passes every check costs the old file. Th
    SABnzbds, and no setting of Sonarr's in the way. **The web pod needs `SABNZBD_FAST_API_KEY` too**, not only the job: the press reads both clients. The card shows the web pod's keys. For
    the job's own, look at the job. The card cannot show whether the schedule runs while no Fix is open.
 
-Q-16 is not a condition. Shows without a spare episode go to staff before anything is downloaded.
+Q-16 is not a condition: the staging show has a switch of its own (section 10). While it is off, shows without a spare episode go to staff before anything is downloaded.
 
 **What to know when setting it up:**
 
@@ -563,13 +564,14 @@ kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scrip
 
 ### `EpisodeFixNeedsPerson` and `EpisodeFixToLookAt`
 
-The second one is for a run that has only `mark_left` or `held`: both files are where they belong, and it can wait for the day. `why` can name more than one. Work from the top of this table down.
+The second one is for a run that has only `mark_left`, `held` or `staging_show`: both files are where they belong, and it can wait for the day. `why` can name more than one. Work from the top of this table down.
 
 | `why` | What it means | What to do |
 | --- | --- | --- |
 | `old_file` | The run ended, and the old file was not at its place, or nobody could look. Or `fix-unmark` found that a file with the mark is gone from the show, which can be the old file or the new copy. It may be lost, moved or renamed | Read the first lines of the report. Look at the disk (`stat`, section 4). When the show itself has left Sonarr, find out who removed it. When the file is gone: is what the episode has now the right one? Play it. A schedule makes no safe copy, so there may be no way back |
 | `needs_staff` | The run stopped half way. Both files are kept, one of them perhaps without a place in Sonarr | "An exchange that ended half done" in section 5, in its order |
 | `mark_left` | One of its files still reads as the best quality in Sonarr, so Sonarr takes no upgrade for it | "Marks that were left" in section 5. `fix-unmark --apply` ends this one by itself, but not when the marked file is gone from the show: then it becomes an `old_file` |
+| `staging_show` | The run ended, and something is left on the staging show: the safe copy of the old file, or a file that is not this run's. Alone it is not urgent: no other run uses the show until it is cleared | "A run that left its safe copy" in section 10 |
 | `held` | The engine is off, the run has exchanged its two files, and its 24 hours were over a day ago. Both files are kept, the new one on the episode and the old one on the spare episode, and nothing goes on until the engine is on | Find out why the engine is off. Turn it on, and the run ends by itself. `fix-stop` does not put the old file back (section 5) |
 | `overdue` | The run is still open an hour after its 24 hours. It goes on by itself once it can | `fix-show` says what it waits for; section 5 has a row for each. When every pass breaks off, look at the newest jobs' logs for `episode-fix run broke off` and report the error. `fix-stop` ends a run that has not exchanged yet |
 
@@ -607,3 +609,136 @@ the old file meanwhile, so there is time to look.
 | One pod `Running` for over 4 hours | It hangs. Its time limit should have ended it. Read its log, then delete that one pod. The next job goes on 5 minutes later |
 
 The alert ends by itself with the next job that succeeds.
+
+## 10. The staging show
+
+For a show in which every episode has a file (DESIGN-055 D-16 decision 16; the owner's yes of 2027-01-01). Fix then checks the new copy on one show of
+the app's own in Sonarr, and copies the old file there first. It has a switch of its own, which is **off**. Nothing below is done without the
+coordinator's word: adding the show, the switch and the first repair each change something live.
+
+`staging-show` without an option only reads. It says which show is named, whether it is as it has to be, what lies there, and which run uses it:
+
+```sh
+guide() { kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scripts/repair-guide.ts "$@"; }
+guide staging-show
+```
+
+### Which show
+
+**Hot Properties (2005), TheTVDB 75713.** An ended comedy of one season with 13 episodes, so there are four in a row. Read on 2027-01-01: Sonarr does
+not have it, no import list excludes it, and Seerr has no entry or request for it. It is the show of the rig, so all that is proven is proven with it. Any other real, ended show that
+nobody here wants would do. It is real because Sonarr takes its episodes from TheTVDB and deletes the ones that TheTVDB does not have.
+
+### How staff add it
+
+The order matters. The app leaves the show out of its lists from the moment it is named, so it is named first.
+
+1. The running image has the command `staging-show`. Every job and pod of an older image is gone. **An older image lists the show like any other.**
+2. Name it. Nothing is in Sonarr yet, and the command says so:
+
+   ```sh
+   guide staging-show --tvdb 75713
+   ```
+
+3. Add it to Sonarr with this one call. Sonarr's own page cannot do it: it puts every new show into the library's folder. Nothing is monitored
+   and nothing is searched. Sonarr makes the folder itself, when the first file comes. The profile "Any" is only a value that Sonarr
+   asks for. The command prints Sonarr's id of the show:
+
+   ```sh
+   kubectl exec -n frontend deploy/haynesnetwork-main -c app -- node -e '
+   const api = (process.env.SONARR_URL || "http://sonarr.media.svc.cluster.local:8989") + "/api/v3/";
+   const headers = { "X-Api-Key": process.env.SONARR_API_KEY, "Content-Type": "application/json" };
+   const call = async (path, body) => {
+     const r = await fetch(api + path, { headers, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
+     if (!r.ok) throw new Error(path + ": " + r.status + " " + (await r.text()).slice(0, 300));
+     return r.json();
+   };
+   (async () => {
+     if ((await call("series?tvdbId=75713")).length > 0) throw new Error("Sonarr has this show already. Nothing was added.");
+     const [show] = await call("series/lookup?term=tvdb:75713");
+     if (!show || show.tvdbId !== 75713) throw new Error("The lookup found another show. Nothing was added.");
+     const any = (await call("qualityprofile")).find((p) => p.name === "Any");
+     if (!any) throw new Error("There is no profile Any. Nothing was added.");
+     const { rootFolderPath, ...rest } = show;
+     const added = await call("series", {
+       ...rest, path: "/data/haynestower/Media/Fix Staging", qualityProfileId: any.id, tags: [],
+       monitored: false, monitorNewItems: "none", seasonFolder: false, seasons: show.seasons.map((s) => ({ ...s, monitored: false })),
+       addOptions: { monitor: "none", searchForMissingEpisodes: false, searchForCutoffUnmetEpisodes: false },
+     });
+     console.log("Sonarr id " + added.id + ": " + added.title + ", " + added.path);
+   })().catch((e) => { console.error(e.message); process.exit(1); });'
+   ```
+
+4. **Take its language profile away in Bazarr.** Bazarr gives every new show the default profile and fetches subtitles for unmonitored shows too (its
+   settings, read on 2027-01-01). A subtitle file beside a copy would stay when the copy goes, and the folder is then not empty. So: Bazarr, Series, Hot
+   Properties, Edit, Languages Profile: none. It appears there within a day, or after Bazarr's "Update Series" task.
+5. Name it again with Sonarr's id from step 3. This must end with `It is as it has to be, and empty.`
+
+   ```sh
+   guide staging-show --tvdb 75713 --series THE_ID
+   ```
+
+6. Run the read-only checks below. Nothing is switched on yet.
+7. In haynes-ops, `kubernetes/main/apps/frontend/haynesnetwork/app/lokirule.yaml`: `staging_show` has to be beside `mark_left` and `held` in the expressions of
+   both `EpisodeFix` alerts, and have words of its own in the second. Until then a leftover file there wakes somebody at night with "it is stuck".
+
+Undo, as long as no run uses it: `guide staging-show --switch off`, remove the show in Sonarr, then `guide staging-show --forget`, in this order. While a run uses it or has left something
+there, the name cannot be changed.
+
+### Read-only checks after it was added
+
+These are what the rig could not show. Run them once after step 5, and the lines marked with * again during the supervised run, while a copy lies there.
+
+| What | How | Right is |
+| --- | --- | --- |
+| The app does not list it | The ledger and the library pages on the site, an hour after step 3: search for "Hot Properties" | Nothing found |
+| Plex * | On each of the three servers: search for "Hot Properties", and Settings, Status, Activity while a copy lands there | Nothing found. Sonarr 4.0.20 asks Plex to look at `Fix Staging` in its TV libraries, where there is no such folder (`PlexServerService.UpdateSections`), so a short scan at the most, and no episode of another show marked unavailable |
+| Seerr * | The show's page in Seerr, after its next Sonarr scan (Settings, Jobs) | Not requested. While a copy lies there it can read "partially available" for a while. Nobody gets a message, because nobody asked for it |
+| Bazarr * | Bazarr, Series, Hot Properties; its History | No language profile, and no subtitle fetched for it |
+| The folder | `guide staging-show` | `It is as it has to be, and empty.` |
+| Messages * | Discord and the other connections of Sonarr | A run sends the usual messages for the episode, and some that name Hot Properties. That is expected |
+
+### The supervised run
+
+As sections 1 to 3, with these differences:
+
+- **Which episode.** One of a show that has no empty episode, and whose file is known to be bad. `fix-plan` must say `Every episode of this show has a file, so the copy would be checked on the staging show`.
+- **The safe copy by hand stays** (section 1, step 8). The run's own safe copy is on the same server as the old file, as a second name for
+  the same bytes, so it protects from a delete and not from the loss of that disk.
+- **Switch it on only for this run**, and after the plan was read: `guide staging-show --switch on`. It is refused when something about the show is not right. Then the engine, and the start.
+- With `--max-steps=1` the steps are: the safe copy; the mark; the grab; the import onto the staging show; the exchange; the scan and the last
+  look; the delete of the safe copy. `fix-show` names the next one, and both copies with their places.
+- **Before the exchange** look at the disk once (`stat`, section 4): the old file at its place and the safe copy, both at the size that `fix-show` prints. Go on at once: from here to the
+  delete no step should wait.
+- Time how long the episode has no file. On the rig it was 0.02 seconds on one disk. Over NFS nobody has measured it. Nobody should be playing the episode: whether a player is cut off is not known.
+- After the end: `guide staging-show` says that it is empty, Plex has the episode, and `fix-marks` lists nothing. Then `guide staging-show --switch off`,
+  until it is decided that it stays on.
+
+### Every way back
+
+Nothing is lost at any step, as long as nobody deletes the staging show's files by hand. **Never delete anything in `Fix Staging` by hand while a run is open or `staging-show` says `LEFT by`.**
+
+| Where the run is | The way back |
+| --- | --- |
+| Before the exchange | `fix-stop`. The run takes its copies and the mark away by itself. The old file was never touched |
+| The episode is empty after the exchange | Nothing to do: the next pass puts the new file on once more, and if that fails the safe copy goes back onto the episode. Both switches may be off for that. With no worker: start one pass |
+| The new file is on the episode, and the run is not over | `fix-stop` no longer ends it. Let it end, then put the old file back from the safe copy made by hand (section 4) |
+| The run ended as `needs_staff`, and its report names a safe copy | Below |
+| The run completed, and the new copy is wrong | The safe copy made by hand (section 4, after the delete) |
+| The whole thing should go off | `guide staging-show --switch off`. A run that is open waits, and ends at its 24 hours with the old file in place. One whose exchange has begun goes on until the episode has a whole file |
+
+**A run that left its safe copy.** No other run uses the show until this is done:
+
+1. `fix-show --run "$RUN"`: the report says what is on the episode. Look at the file on the disk, and play it.
+2. **Put the episode right first.** If the file there is the right one, leave it. If not, or if it is empty: in Sonarr, the show of the episode, Manual Import, the folder
+   `/data/haynestower/Media/Fix Staging`, the safe copy, this episode, and **Copy, not Move**. A file on the episode is deleted by that.
+3. Take marks off that were left (section 5).
+4. `guide staging-clear --run "$RUN"` says which files it would delete. It takes only what this run put there, by path and exact size, and it deletes nothing while the episode has no file.
+   Then the same with `--apply`.
+5. What it lists as `Not from this run` a person looks at and removes. A subtitle file means that step 4 of adding the show was forgotten, or that Bazarr gave it a profile again.
+
+6. When the run ended as `needs_staff`, close it for the alert: `fix-close --run "$RUN" --apply` (section 9). It is refused before step 4.
+
+**A rollback** to v0.138.3 or older: `fix-open --to <tag>` says no while a run that uses the staging show is open. Switch the show off, let the run end,
+and ask again. Such an image does not know the show, so it lists it on the library pages and in the ledger until the newer image is back. To avoid that, remove
+the show from Sonarr first.

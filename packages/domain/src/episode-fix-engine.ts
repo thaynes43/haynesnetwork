@@ -2904,6 +2904,16 @@ class Pass {
         await patchEpisodeFixRun({ ...this.own(), set: { oldFileId: file.id, oldPath: file.path } });
         return GO;
       }
+      // A Sonarr that stops right after it deleted the file still has its record (rig, 2027-01-01). Only the disk says that the episode has it.
+      if ((await this.oldOnDisk(run)) !== 'there') {
+        const last = calls(a, 'rescan').at(-1);
+        const again = !last || new Date(last.at) < new Date([...sent, ...undone].at(-1)!.at) || this.since(last.at) >= FIX_REMOVAL_RETRY_MS;
+        if (again && (await this.showFolderIsThere(run, run.seriesId))) {
+          const scan = await this.scan(run, 'rescan');
+          if (!('wait' in scan)) return GO;
+        }
+        return over(2) ? give('Sonarr lists the old file on the episode, and it is not on the disk.') : wait('Sonarr to see what is on the disk for the episode');
+      }
       const left = await this.markAgain(run, file);
       if (left) return typeof left === 'object' && over(2) ? give('The mark could not be written on the old file again in two days.') : left;
       if (run.stopRequestedAt) return this.decide('stopped', 'Stopped by a person. The old file is on the episode.', false);
@@ -3254,6 +3264,11 @@ class Pass {
         await this.finish(run, 'superseded', [reason, ...(mark ? [mark.reason] : [])].join(' '), true, sides, own !== null, mark);
         return 'done';
       }
+    }
+    // Sonarr can list a file that is not on the disk. While the safe copy is there, nobody is told then that the current file is as it was.
+    if ((ending.state === 'stopped' || ending.state === 'not_fixed') && this.isSafe(run, sides.s) && (await this.oldOnDisk(run)) !== 'there') {
+      await this.finish(run, 'needs_staff', [ending.reason, 'Sonarr lists the old file on the episode, and it was not seen on the disk.', ...(mark ? [mark.reason] : [])].join(' '), true, sides, false, mark);
+      return 'done';
     }
     // Whatever lies on the spare episode now was not proved to be ours, so it stays, and somebody has to know.
     // Read again: the clean-up above may just have found out that a download is not ours to remove.
