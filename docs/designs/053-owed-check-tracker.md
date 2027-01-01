@@ -199,8 +199,9 @@ queries (OC-054, OC-055), but the cause was the way around the checks:
 **Part B, the runner (one change in `packages/sync`; no new access).**
 
 - **B1. Timing first.** The pass logs the `owed_check` line of every pending row, with `id` and `overdue` as today, before
-  it runs a query. The verdict follows in a line of its own. `OwedCheckOverdue` reads the first line, so a slow source can
-  no longer clear it. D-05 and the comment in `lokirule.yaml` follow. A pass that never starts, or that cannot read the
+  it runs a query, without `auto`. The verdict follows as `owed_check_verdict` with `id`, `auto` and `autoCovers`, and the
+  closing rule of D-07 and B4 read that line. `OwedCheckOverdue` reads the first line, so a slow source can no longer
+  clear it. D-05, D-07, KICKOFF and the comment in `lokirule.yaml` follow. A pass that never starts, or that cannot read the
   tracker, still clears the alert after 75 minutes; the issue stays.
 - **B2. A time budget.** The clock starts with the process, the queries end at 120 s, and each query gets the time that is
   left, at most its present limit. What does not fit is logged as `not_run`. The verdict order becomes fail > error >
