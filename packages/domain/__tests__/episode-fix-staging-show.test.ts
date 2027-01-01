@@ -12,18 +12,23 @@ import {
   getFixStagingShow,
   listEpisodeFixRunsForAPerson,
   listPausedEpisodeFixRuns,
+  listTryLater,
   planEpisodeFix,
+  pressOnePressFix,
   readEpisodeFixRun,
+  readOnePressStatus,
   readStagingShow,
   readStagingShowUser,
   requestEpisodeFixStop,
   setEpisodeFixEngine,
   setFixStagingShow,
+  setOnePressFix,
   startEpisodeFix,
   upsertMediaItemsBatch,
   type EpisodeFixEngineDeps,
+  type SeerrRequestReader,
 } from '../src/index';
-import { bootMigratedDb, type TestDb } from './helpers';
+import { bootMigratedDb, createUser, type TestDb } from './helpers';
 import { Q, StubSonarr, STAGING, type Content, type Release } from './stub-sonarr';
 
 const E = 103;
@@ -761,5 +766,40 @@ describe('the staging show is read before each run', () => {
     expect(run).toMatchObject({ state: 'not_fixed', stagingClearedAt: null });
     expect(s.holds(E)).toBe('OLD');
     expect(s.jobs).toEqual([]);
+  });
+});
+
+describe('the button', () => {
+  const seerr: SeerrRequestReader = { getRequests: async () => ({ pageInfo: { pages: 1, pageSize: 100, results: 0, page: 1 }, results: [] }) as never };
+  let viewer: string;
+  beforeAll(async () => {
+    viewer = (await createUser(t.db)).id;
+  });
+  beforeEach(() => setOnePressFix({ db: t.db, on: true, actorId: null }));
+  const pressed = (episodeId = E) => pressOnePressFix({ db: t.db, arr: deps().arr, seerr, clientAddresses: [s.client.address], mediaItemId, episodeId, requesterId: viewer, now: new Date(clock) });
+
+  it('starts such a Fix, and the viewer reads the same words as for any other', async () => {
+    const r = await pressed();
+    expect(r.outcome).toBe('started');
+    await before(r.runId!, 'checking');
+    const shown = await readOnePressStatus({ db: t.db, arr: deps().arr, mediaItemId, userId: viewer, userIsAdmin: false, now: new Date(clock) });
+    expect(shown.runs).toHaveLength(1);
+    expect(JSON.stringify([r, shown])).not.toMatch(/staging|safe copy|Hot /i);
+    expect((await toEnd(r.runId!)).run.state).toBe('completed');
+    replaced();
+  });
+
+  it('says "try again later" when something is left on the staging show: no run and nothing sent, and after a day staff have one ticket', async () => {
+    s.disk.set('/Hot Show/left-by-somebody.mkv', content('X', 5, null));
+    expect(await pressed()).toEqual({ outcome: 'refused', why: 'later', runId: null, text: "We can't fix this one right now. Your current copy is still there. Try again later." });
+    expect(await t.db.select().from(episodeFixRuns)).toEqual([]);
+    expect(await t.db.select().from(tickets)).toEqual([]);
+    expect(s.sent).toEqual([]);
+    // A day later staff get the one ticket of every such case, and an admin reads what is in the way.
+    clock += 25 * 60 * MIN;
+    expect(await pressed()).toMatchObject({ why: 'later' });
+    const [ticket, ...more] = await t.db.select().from(tickets);
+    expect([more.length, ticket!.body]).toEqual([0, expect.stringContaining('An earlier Fix may have left something there') as string]);
+    expect(await listTryLater(t.db)).toMatchObject([{ mediaItemId, why: expect.stringContaining('the staging show cannot be used') as string }]);
   });
 });

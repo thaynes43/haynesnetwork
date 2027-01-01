@@ -2513,7 +2513,7 @@ so that image never touches it. `fix-open --to` says no while one is open (decis
 | The worker stops before or after any write | The next pass reads and goes on. `of the worker before and after every write loses nothing, and the next pass finishes` |
 | Sonarr stops inside step 4, and nobody comes | Both files are kept. `inside the exchange with nobody there leaves both files, ...` |
 | Sonarr stops while the safe copy is made | E is as it was, and part of a copy is never taken for a whole one. `while the safe copy is made leaves the episode alone, ...` |
-| The new file is gone while E is empty | The way back. Tests: describe `the way back` |
+| The new file is gone while E is empty | The way back, also when Sonarr still lists the old file (it writes the delete down after it). Tests: describe `the way back from an empty episode` |
 | A size that is not the exact one, at any read | Nothing goes on from there. Tests: describe `a size that is not the exact one` |
 | Somebody else's file on S1, S2, E or at the new file's name | It stays. Tests: describe `a file of somebody else` |
 | The switch goes off in any state | As above. Tests: describe `the switch` |
