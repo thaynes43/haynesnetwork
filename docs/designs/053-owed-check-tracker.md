@@ -189,33 +189,44 @@ queries (OC-054, OC-055), but the cause was the way around the checks:
 - **A2. Work is not a check.** A row whose `check` is something to do (delete, release, re-map) is a story from the start.
   The row, if there is one, only observes the result. OC-009, OC-046 and OC-056 were work.
 - **A3. On the due day one of five things is written:** passed, failed with its follow-up, waived with the reason, or a
-  new date with the reason; if a choice is the owner's, the question is asked that day. A row gets at most two new
-  dates. They are kept in a list `moved`, each with its day and reason, and the schema refuses a third unless the entry
-  names who decided it.
+  new date with the reason; if the choice is the owner's, the question is asked that day and the row stays overdue until
+  the answer. A row gets at most two new dates, the review dates of D-03 included. They are kept in a list `moved`, each
+  with its day and reason, which replaces the evidence line of D-02. The schema refuses a third unless the entry names
+  who decided it.
 - **A4. A check of what a person did leaves staff out.** In `fix_requests` and `repair_requests` a run by staff has no
   requester, so the query says `requester_id is not null`. OC-055 had passed on a staff run.
 
 **Part B, the runner (one change in `packages/sync`; no new access).**
 
-- **B1. Timing first.** The pass logs every pending row's due time before it runs a query, and its verdicts afterwards.
-  `OwedCheckOverdue` reads the first line, so a slow source can no longer clear it.
-- **B2. A time budget of 120 s for the queries,** inside the limit of 180 s. What does not fit is logged as `not_run`,
-  which is neither a failure nor a pass, and the pass ends normally with its summary line.
-- **B3. A result does not age away.** A check that counts events says `keep: true`. Before its query the runner looks for
-  its own last `pass` or `fail` line of the same check within 30 days, and repeats it with the time of the first one. It
-  asks anew only when the row gets a new `since`, for example after a repair.
-- **B4. The summary line names the ready rows:** automated part passed, result not recorded. No new alert, because a
-  warning reaches nobody (D-06); part C reads the line.
+- **B1. Timing first.** The pass logs the `owed_check` line of every pending row, with `id` and `overdue` as today, before
+  it runs a query. The verdict follows in a line of its own. `OwedCheckOverdue` reads the first line, so a slow source can
+  no longer clear it. D-05 and the comment in `lokirule.yaml` follow. A pass that never starts, or that cannot read the
+  tracker, still clears the alert after 75 minutes; the issue stays.
+- **B2. A time budget.** The clock starts with the process, the queries end at 120 s, and each query gets the time that is
+  left, at most its present limit. What does not fit is logged as `not_run`. The verdict order becomes fail > error >
+  not_run > wait > pass, so a row with an unread check never reads `pass`. Each pass starts at a different row, and the
+  summary line counts `not_run`, because a pass that ends in time no longer trips `OwedChecksRunnerSilent`.
+- **B3. A count does not forget.** A Loki count over more than 30 days is asked in windows of at most 30 days and added up.
+  A start older than the log retention (90 days) gives `error`, never 0. Nothing is stored: a finding counts until the row
+  gets a new `since`, for example after a repair, and a late event is still seen.
+- **B4. The summary line names two groups:** rows that can be closed (`pass` and `auto_covers: all`) and rows with only
+  the manual part left. No new alert, because a warning reaches nobody (D-06); part C reads the line.
 
-**Part C, who reads it.** The weekly fleet report (OP625) lists the overdue rows and the ready rows with their stories.
-That uses a routine that exists. Q-02 is the stronger form.
+**Part C, who reads it.** Once a week the coordinator reads the overdue rows and the two groups of B4, and writes them
+into the weekly fleet report (OP625). That report has no schedule yet and reads neither the tracker nor Loki; both are
+part of this work. Q-02 is the stronger form.
+
+**Order.** The schema is strict, so a new field before the new image makes the whole tracker invalid and stops every
+check. First every pending row gets its `OP` owner, which the present schema allows. Then the schema and the runner are
+merged and deployed. Only then a row uses `moved`.
 
 **What stays as it is.** The three alerts and their severity, the issue, the read-only sources. No row and no history is
 deleted, and nothing is silenced.
 
 **Accepted when** the schema test refuses an owner without a story and a third move; a test with a source that never
-answers still logs every overdue row and ends within its budget; a `keep` check that passed or failed more than 30 days
-ago still says so; and, live, one month passes with no row more than 7 days overdue without a written reason.
+answers still logs every overdue row first, marks the rest `not_run` and ends within its budget; a count finds an event
+that is 40 days old, and a start before the retention gives `error`; and, live, one month passes with no row more than 7
+days overdue without a written reason.
 
 ## Alternatives considered
 
