@@ -93,8 +93,9 @@ The app deploys via the **sibling Flux GitOps repo** `../../haynes-ops` (cluster
 4. Verify: `kubectl -n frontend rollout status deploy/haynesnetwork-main` (the deployment carries the
    `-main` controller suffix); health at `/api/health`.
 5. **Owed checks (DESIGN-053).** A check the deploy leaves for later is a row in `.agents/owed-checks.yaml`
-   (id `OC-NNN`, `due` in UTC, `owner`, the exact query, `auto` when it is a read-only query), added in the
-   deploy record's docs PR; the HANDOFF block names the row ids. No lettered "(x)" items in HANDOFF prose.
+   (id `OC-NNN`, `due` in UTC, `owner` = the OpenProject story or epic that carries it, `OP<number>`, the exact
+   query, `auto` when it is a read-only query), added in the deploy record's docs PR; the HANDOFF block names the
+   row ids. No lettered "(x)" items in HANDOFF prose.
    Record a result in the row (`status` + a dated `evidence` line), not only in HANDOFF.
 
 **Local merge gate (matches CI — run before every PR):**
@@ -197,7 +198,9 @@ types **and** SQL CHECK.
 - `.agents/HANDOFF.md` — current build state / resume point (keep it current as you finish plans).
 - `.agents/owed-checks.yaml` — owed post-deploy checks (DESIGN-053). **At session start** read the open
   `owed-checks` GitHub issue (overdue rows) and the rows due in the next day; the runner's verdicts are the
-  `owed_check` lines in Loki (`{namespace="downloads", container="main", pod=~"owed-checks-.*"}`).
+  `owed_check_verdict` lines in Loki (`{namespace="downloads", container="main", pod=~"owed-checks-.*"}`), and the last
+  `owed_checks_run` line names the rows that can be closed (`closable`) and those with only the manual part left
+  (`manualPartLeft`). Until the D-09 runner is deployed, the verdict is `auto` on the `owed_check` line.
 - **The Books Census (DESIGN-028 amendment 2026-10-06, T-289).** At session start on books work, read the latest
   `books_census` line in Loki (`{namespace="downloads", container="main", pod=~"books-census-.*"}`, daily at 10:15Z):
   a non-zero `wrongFile`, `missingFile`, `foreignHeld`, `foreignWanted` or `foreignItems` is a finding to triage (its

@@ -1,7 +1,7 @@
 # DESIGN-053: The Owed Check tracker — dated, owned post-deploy checks with a runner and an overdue alert
 
 - **Status:** Accepted (2026-10-06)
-- **Last updated:** 2027-01-01 (D-09 proposed, not built); 2026-10-09 (marker ownership protects separate defect issues; deployed in v0.108.0; the live verification, the issue de-duplication and
+- **Last updated:** 2027-01-02 (D-09 parts A1, A3 and B built in source, OP1645, not deployed; D-01 to D-08 follow it); 2027-01-01 (D-09 proposed); 2026-10-09 (marker ownership protects separate defect issues; deployed in v0.108.0; the live verification, the issue de-duplication and
   the test procedure recorded in D-06, D-08 and the test strategy)
 - **Satisfies:** issue #743 (adversarial review #731, finding W-08 and recommendation R-04,
   `.agents/context/2026-10-06-books-rollout-adversarial-review.md`); governed by the docs-first process
@@ -41,7 +41,8 @@ the real file, so a malformed row fails the required `test` check on its PR. One
 | `title`, `opened` | What is checked; the day it was written. |
 | `after`, `not_before` | The event the check follows, in words; the UTC instant its automated checks start. |
 | `due` | UTC instant the result must be recorded by. Required on every row (D-03). |
-| `owner` | The session or agent kind that runs it (today: the haynesnetwork coordinator). |
+| `moved` | One entry per new `due`, oldest first: `day` (of the decision, not the new date), `reason`, and `decided_by` from the third on (D-09 A3). Not before the deployed runner knows it (D-09, order). |
+| `owner` | A pending row: the OpenProject story or epic that carries it, `OP<number>` (D-09 A1). A closed row keeps what it had. |
 | `status` | `pending`, `passed`, `failed` or `waived`. Not pending needs `evidence`; `failed` names its follow-up. |
 | `check` | The exact check by hand: the query or command and the expected result. |
 | `auto`, `auto_covers` | Read-only checks the runner runs (D-04); `all` if they cover the whole check, `part` if not. |
@@ -52,7 +53,8 @@ the real file, so a malformed row fails the required `test` check on its PR. One
 `pending` → `passed` | `failed` | `waived`. Only a recorded result changes the status; the runner never does. A
 `failed` row links the issue or row that carries the fix (OC-012, Israel Potter, links #755 and OC-013). `waived`
 needs an evidence line saying why the check no longer matters. A check whose event has not happened by its due date
-is not failed: its `due` moves, with an evidence line saying why ("still waiting: Murtagh has no id").
+is not failed: its `due` moves, with the day and the reason ("still waiting: Murtagh has no id") in `moved`, or in an
+evidence line until the deployed runner knows `moved` (D-09).
 
 ### D-03 Due times, events and overdue
 
@@ -67,7 +69,8 @@ includes the slack.
 `packages/sync/src/scripts/owed-checks.ts` (+ `src/owed-checks/`), shipped in the app image's `/sync` tree. The
 CronJob `owed-checks` (haynes-ops `kubernetes/main/apps/downloads/owed-checks/`, hourly at :50) reads the tracker from
 main on GitHub (`raw.githubusercontent.com`), so a docs PR takes effect without a release. For every pending row whose
-`not_before` has passed it runs the `auto` checks in order, one at a time. A check is one query plus an `expect`:
+`not_before` has passed it runs the `auto` checks in order, one at a time, within a time budget (D-09 B2). A check is one
+query plus an `expect`:
 
 | `source` | What it reads | How it cannot write |
 |---|---|---|
@@ -76,7 +79,8 @@ main on GitHub (`raw.githubusercontent.com`), so a docs PR takes effect without 
 | `loki` | Instant LogQL metric queries (GET `/loki/api/v1/query`) | HTTP GET only. |
 | `prometheus` | Instant PromQL queries (GET `/api/v1/query`) | HTTP GET only. |
 
-Both SQL sources also refuse anything but a single `SELECT` or `WITH` statement before it reaches the database.
+Both SQL sources also refuse anything but a single `SELECT` or `WITH` statement before it reaches the database. All
+queries run in a child process (`isolated-sources.ts`), which the runner kills when a query does not answer in time.
 
 - **The LazyLibrarian volume.** The runner mounts LazyLibrarian's `ceph-block` RWO PVC, so it is pinned to the
   LazyLibrarian pod's node (pod affinity). The volume is mounted read-write at the kubelet level only because SQLite's
@@ -87,26 +91,33 @@ Both SQL sources also refuse anything but a single `SELECT` or `WITH` statement 
   existing file). Any source: `eq`, `min`, `max` against the value (a metric query's number, or a SQL query's first
   cell). An empty metric answer is 0.
 - **`mismatch`.** `fail` (default): a mismatch is a defect. `wait`: what the check waits for has not happened yet
-  (the drain is not empty, the scan has not finished). A row's verdict is fail > error > wait > pass.
+  (the drain is not empty, the scan has not finished). A row's verdict is fail > error > not_run > wait > pass.
 - **Time.** `$SINCE` in a metric query becomes the range from the check's `since` (else the row's `not_before`,
-  else `opened`) to the evaluation instant, clamped to 1 minute .. 30 days. `at` pins the evaluation instant ("the
-  07:32Z run"); before `at` the check waits. Loki answers long ranges only for narrow stream selectors (a 10-day count
-  over every `haynesnetwork` stream returned 502, the same count over one CronJob's pods returns at once): select a
-  CronJob's pods by `pod=~"haynesnetwork-sync-<name>-.*"`.
+  else `opened`) to the evaluation instant, at least 1 minute. Prometheus is asked for 30 days at most. A Loki count over
+  a longer range is asked in windows and added up, and a range Loki no longer keeps is an `error` (D-09 B3). `at` pins
+  the evaluation instant ("the 07:32Z run"); before `at`, and before its own start, the check waits.
+  Loki answers long ranges only for narrow stream selectors (a 10-day count over every `haynesnetwork` stream returned
+  502, the same count over one CronJob's pods returns at once): select a CronJob's pods by
+  `pod=~"haynesnetwork-sync-<name>-.*"`.
 - **What stays manual.** A check that needs LazyLibrarian's own Python (the #755 language and block rules) or
   judgement (a title, a policy) is `manual` or `auto_covers: part`; its `check` text carries the exact command (OC-013
   ships `.agents/context/ll-library-audit/owed_check_755_grabs.py`, read-only).
 
 ### D-05 What the runner logs
 
-JSON lines (the sync logger), namespace `downloads`, container `main`, pods `owed-checks-*`:
+JSON lines (the sync logger), namespace `downloads`, container `main`, pods `owed-checks-*`, in this order:
 
-- `owed_check_result` per automated check: `id`, `check`, `source`, `result` (`pass` / `fail` / `wait` / `error`),
-  `unmet`, `observed` (counts, at most five sample rows, missing paths) or `error`.
-- `owed_check` per pending row: `id`, `legacy`, `title`, `owner`, `due`, `overdue`, `overdueHours`, `auto` (the
-  row's verdict, or `manual` / `not_yet`), `autoCovers`.
-- `owed_checks_run` once per successful pass (counts); `owed_checks_run_failed` when the tracker cannot be read or is
-  invalid (exit 1).
+- `owed_check` per pending row, all of them before the first query: `id`, `legacy`, `title`, `owner`, `status`, `due`,
+  `overdue`, `overdueHours`. It says nothing about the automated checks.
+- `owed_check_result` per automated check: `id`, `check`, `source`, `result` (`pass` / `fail` / `wait` / `error` /
+  `not_run`), and `unmet` with `observed` (counts, at most five sample rows, missing paths), or `error`, or the `reason`
+  it was not run.
+- `owed_check_verdict` per pending row, after its checks: `id`, `auto` (the row's verdict, or `manual` / `not_yet`),
+  `autoCovers`.
+- `owed_checks_run` once per pass, last: `rows`, `pending`, `overdue`, `evaluated` (rows with at least one check that was
+  asked), `verdicts` (rows per verdict), `notRun` (checks without a turn), `closable` and `manualPartLeft` (row ids,
+  D-09 B4).
+- `owed_checks_run_failed` when the tracker cannot be read or is invalid (exit 1).
 
 Findings are not job failures: the job exits 0 whatever the checks found.
 
@@ -117,7 +128,8 @@ Alertmanager's `null` receiver like every warning in the estate (only `critical`
 is that missed checks do not page):
 
 - `OwedCheckOverdue` per `id`: an `owed_check` line with `overdue=true` in the last 75 minutes.
-- `OwedCheckFailing` per `id` and `check`: an `owed_check_result` line with `result` `fail` or `error`.
+- `OwedCheckFailing` per `id` and `check`: an `owed_check_result` line with `result` `fail` or `error`. It does not see
+  `not_run` (D-09 B2).
 - `OwedChecksRunnerSilent`: no `owed_checks_run` line for 3 hours (the CronJob stopped, cannot schedule, or the
   tracker is invalid).
 
@@ -145,7 +157,8 @@ exercise those actions with interleaved manual defects and owned reminders; they
 - A session that runs a check by hand **records it in the row** (status, dated evidence) and merges; the HANDOFF
   block may summarise.
 - **Session start** (KICKOFF): read the open `owed-checks` issue, and the pending rows due in the next day. A row
-  whose `auto` verdict is `pass` and `auto_covers: all` is closed by recording the runner's line as evidence.
+  the runner lists under `closable` (its `owed_check_verdict` reads `pass` and `auto_covers` is `all`) is closed by
+  recording the runner's result line as evidence. A row under `manualPartLeft` needs the manual part of its `check` first.
 - HANDOFF's lettered prose before 2026-10-06 stays as it was, with a pointer to the tracker; the pending items were
   migrated (OC-001 to OC-020: 15 pending, 4 passed, 1 failed).
 
@@ -159,7 +172,8 @@ exercise those actions with interleaved manual defects and owned reminders; they
 - Run it now: `kubectl -n downloads create job --from=cronjob/owed-checks owed-checks-manual-$(date +%s)`, then
   `kubectl -n downloads logs job/<name>`. Timing only, locally: `pnpm --filter @hnet/sync exec tsx
   src/scripts/owed-checks.ts --no-data --tracker=../../.agents/owed-checks.yaml --now=<UTC instant>`.
-- The runner holds LazyLibrarian's RWO volume only while a pass runs (seconds; the Job deadline is 3 minutes). A
+- The runner holds LazyLibrarian's RWO volume only while a pass runs (seconds; the queries end 2 minutes after the
+  process started, D-09 B2, and the Job deadline is 3 minutes). A
   LazyLibrarian pod rescheduled to another node during a pass waits in Multi-Attach until the Job ends (noted next to
   LazyLibrarian's `config` volume in its HelmRelease).
 - A test row, without touching main: push a branch whose tracker holds the row, and run a one-off Job from the
@@ -167,7 +181,11 @@ exercise those actions with interleaved manual defects and owned reminders; they
   (`gh workflow run owed-checks.yml --ref <branch>` needs `actions: write`, which the dev bot's token lacks; the
   2026-10-06 test instead added the branch to the workflow's `push` trigger on that branch). Delete the branch after.
 
-### D-09 The list must not silt up (amendment, Proposed 2027-01-01, OP1635; not built)
+### D-09 The list must not silt up (amendment, Proposed 2027-01-01, OP1635; built in source, not deployed)
+
+**Status, 2027-01-02.** A1, A3 and B1 to B4 are built in source (OP1645). Nothing of it is deployed: the live runner is
+v0.138.3, which refuses a tracker with `moved`. A2, A4 and part C are working rules, not code; the weekly reading is not
+set up.
 
 **What happened.** On 2026-12-31, 28 rows were 7 to 12 weeks overdue. The audit had to correct two
 queries (OC-054, OC-055), but the cause was the way around the checks:
@@ -192,7 +210,8 @@ queries (OC-054, OC-055), but the cause was the way around the checks:
   new date with the reason; if the choice is the owner's, the question is asked that day and the row stays overdue until
   the answer. A row gets at most two new dates, the review dates of D-03 included. They are kept in a list `moved`, each
   with its day and reason, which replaces the evidence line of D-02. The schema refuses a third unless the entry names
-  who decided it.
+  who decided it. It counts the list only: it cannot see a `due` that changed without an entry, nor the new dates that
+  evidence lines record from before this field.
 - **A4. A check of what a person did leaves staff out.** In `fix_requests` and `repair_requests` a run by staff has no
   requester, so the query says `requester_id is not null`. OC-055 had passed on a staff run.
 
@@ -202,16 +221,49 @@ queries (OC-054, OC-055), but the cause was the way around the checks:
   it runs a query, without `auto`. The verdict follows as `owed_check_verdict` with `id`, `auto` and `autoCovers`, and the
   closing rule of D-07 and B4 read that line. `OwedCheckOverdue` reads the first line, so a slow source can no longer
   clear it. D-05, D-07, KICKOFF and the comment in `lokirule.yaml` follow. A pass that never starts, or that cannot read the
-  tracker, still clears the alert after 75 minutes; the issue stays.
+  tracker, still clears the alert after 75 minutes; the issue stays. The rule needs no change: it filters on
+  `"msg":"owed_check"` with the closing quote, which the verdict line does not hold (tested against the rule's text).
 - **B2. A time budget.** The clock starts with the process, the queries end at 120 s, and each query gets the time that is
   left, at most its present limit. What does not fit is logged as `not_run`. The verdict order becomes fail > error >
   not_run > wait > pass, so a row with an unread check never reads `pass`. Each pass starts at a different row, and the
-  summary line counts `not_run`, because a pass that ends in time no longer trips `OwedChecksRunnerSilent`.
+  summary line counts `not_run`, because a pass that ends in time no longer trips `OwedChecksRunnerSilent`. As built:
+  - **Limits.** Loki and Prometheus 60 s and Postgres 30 s, as before, now with connecting included. SQLite had no limit;
+    it gets 30 s. A query that reaches its own limit is an `error`: the source is slow or gone. A query that the budget
+    cuts short is `not_run`: that says nothing about the source.
+  - **A query that hangs.** SQLite runs on Node's main thread, where no timer can interrupt it, and `process.exit()` waits
+    for a thread that is stuck in SQLite or in a file call (measured 2027-01-02; a DNS lookup uses the same threads). So
+    all queries, and the file tests of `paths_exist`, run in a child process. A query without an answer in time is given
+    up by killing the child; the next query starts a new one. Postgres may finish the abandoned statement on the standby,
+    at most 30 s.
+  - **The end.** Everything is logged before the sources are closed, and closing waits one second at most.
+  - **Start row.** The hour of the pass, rounded, modulo the number of rows with checks to run. A pass that starts up to
+    ten minutes late keeps its turn.
+  - **`OwedCheckFailing` does not see `not_run`.** It is no defect and no broken source. The price: a failing check that
+    gets no turn leaves the alert until a pass reads it again, which the start row bounds. The source that used up the
+    time reads `error` when its query had its full limit, and that does fire.
+  - **A Loki that hangs costs the later checks their turn** in that pass, the SQL ones too: two of its queries use up the
+    time. Accepted, because the alerts themselves need Loki.
+  - **Not covered.** The Job's 180 s count from its creation, the 120 s from the start of the process. The start
+    of the pod takes about 5 s (read 2027-01-02); one that takes over a minute, for a new image or the volume, can still
+    end a pass early.
 - **B3. A count does not forget.** A Loki count over more than 30 days is asked in windows of at most 30 days and added up.
   A start older than the log retention (90 days) gives `error`, never 0. Nothing is stored: a finding counts until the row
-  gets a new `since`, for example after a repair, and a late event is still seen.
+  gets a new `since`, for example after a repair, and a late event is still seen. As built:
+  - **The windows touch.** Loki's range is (at - range, at], so each window is evaluated where the one before it starts.
+    Read on the live Loki, 2027-01-02: 30 days of the census line count 30, and its windows of 20 and 10 days 20 + 10.
+  - **Only a plain count is added up:** `count_over_time` alone or in one `sum`. Any other Loki query (a max, a rate, a
+    ratio, a comparison, a difference) over more than 30 days is an `error`. Before, it was cut to 30 days without a word.
+    All 23 `$SINCE` queries in the tracker are plain counts.
+  - **The retention applies to every Loki check,** also one pinned with `at` and one with a written range (`[24h]`). An
+    `offset` in the query is not considered; no row has one.
+  - **No question is not 0.** A start that is no real date is an `error` (the schema refuses it first), and a check whose
+    start lies ahead waits. The schema also refuses a check pinned with `at` before its row starts: it would wait for
+    ever. An empty answer to a question that was asked is 0, as before (D-04).
+  - **A row that waits for more than 90 days needs a new `since`** before that day, or its check reads `error`.
+  - Prometheus is unchanged: one query, 30 days at most.
 - **B4. The summary line names two groups:** rows that can be closed (`pass` and `auto_covers: all`) and rows with only
-  the manual part left. No new alert, because a warning reaches nobody (D-06); part C reads the line.
+  the manual part left (`pass` and `auto_covers: part`; a row without automated checks is in neither, it counts as
+  `manual`). No new alert, because a warning reaches nobody (D-06); part C reads the line.
 
 **Part C, who reads it.** Once a week the coordinator reads the overdue rows and the two groups of B4, and writes them
 into the weekly fleet report (OP625). That report has no schedule yet and reads neither the tracker nor Loki; both are
@@ -219,7 +271,8 @@ part of this work. Q-02 is the stronger form.
 
 **Order.** The schema is strict, so a new field before the new image makes the whole tracker invalid and stops every
 check. First every pending row gets its `OP` owner, which the present schema allows. Then the schema and the runner are
-merged and deployed. Only then a row uses `moved`.
+merged and deployed. Only then a row uses `moved`. Until then a test refuses it in the real tracker, because CI would
+otherwise pass a file that the live runner refuses. Once the new runner is deployed, that test is removed.
 
 **What stays as it is.** The three alerts and their severity, the issue, the read-only sources. No row and no history is
 deleted, and nothing is silenced.
@@ -254,7 +307,11 @@ days overdue without a written reason.
   `$SINCE`; every `expect` condition and `mismatch: wait`; the verdict order; the SQL guard; a real SQLite file opened
   through `ll-db` refuses a write; `app-db` on the embedded Postgres 16 runs in a read-only session, refuses a write
   and survives a connection the server drops (it reconnects on the next check instead of crashing); Loki is queried
-  at the pinned instant; a whole run's log lines and the issue body.
+  at the pinned instant; a whole run's log lines and the issue body. For D-09: the owner and the third move; the budget on
+  a fake clock with a source that never answers; the start row; windows against a stand-in that counts like Loki, with
+  events on the borders; the text of the two alert rules applied to the printed lines; and, with real processes, a
+  query that hangs in each source, a child that is killed or dies, closing during a query, and the script itself ending
+  on time with exit 0.
 - Live (2026-10-06, recorded in HANDOFF): every SQL check run read-only against production and every Loki query
   shape through Grafana; the deployed runner's first pass over today's rows (7 rows evaluated, all `wait`, none
   `fail` or `error`, 0 overdue); a dummy overdue row with a failing check, on a branch, fired `OwedCheckOverdue` and

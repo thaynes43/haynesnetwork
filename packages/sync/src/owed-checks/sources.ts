@@ -6,9 +6,13 @@
 //   loki        the HTTP instant-query API (GET);
 //   prometheus  the HTTP instant-query API (GET).
 // The two SQL sources also refuse anything but one SELECT / WITH statement before it reaches the database.
+//
+// The runner does not call these in its own process: it uses `isolatedSources` (isolated-sources.ts), which runs them in
+// a child it can kill, because a query that hangs here (SQLite runs on the main thread) would hold the whole pass.
+import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
-import type { Observation } from './evaluate';
+import { firstColumnPaths, type Observation } from './evaluate';
 import type { OwedCheckSource } from './tracker';
 
 export interface SourceConfig {
@@ -26,10 +30,13 @@ export interface QueryRequest {
   query: string;
   /** Evaluation instant (ms) for loki / prometheus. */
   at: number;
+  /** SQL: also report which paths in the first column do not exist. Asked where the mounts are read. */
+  findMissingPaths?: boolean;
 }
 
 export interface Sources {
-  run(req: QueryRequest): Promise<Observation>;
+  /** `signal` aborts when the caller has stopped waiting for the answer. */
+  run(req: QueryRequest, signal?: AbortSignal): Promise<Observation>;
   close(): Promise<void>;
 }
 
@@ -143,6 +150,15 @@ export function openLlDb(path: string): {
   };
 }
 
+function rowsAnswer(req: QueryRequest, rows: Record<string, unknown>[]): Observation {
+  if (!req.findMissingPaths) return { kind: 'rows', rows };
+  return {
+    kind: 'rows',
+    rows,
+    missingPaths: firstColumnPaths(rows).filter((path) => !existsSync(path)),
+  };
+}
+
 /** The sources a runner has, opened lazily on first use and closed once at the end. */
 export function createSources(config: SourceConfig): Sources {
   const fetchImpl = config.fetchImpl ?? fetch;
@@ -159,13 +175,13 @@ export function createSources(config: SourceConfig): Sources {
             appDb = null;
           }
           appDb ??= await openAppDb(config.databaseUrl);
-          return { kind: 'rows', rows: await appDb.query(req.query) };
+          return rowsAnswer(req, await appDb.query(req.query));
         }
         case 'll-db': {
           assertSingleSelect(req.query);
           if (!config.llDbPath) throw new Error('source not configured in this runner');
           llDb ??= openLlDb(config.llDbPath);
-          return { kind: 'rows', rows: llDb.query(req.query) };
+          return rowsAnswer(req, llDb.query(req.query));
         }
         case 'loki':
           return {
