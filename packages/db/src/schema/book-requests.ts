@@ -146,17 +146,30 @@ export const bookRequests = pgTable(
     englishEditionTriedAt: timestamp('english_edition_tried_at', { withTimezone: true }),
     /**
      * Issue #740 (migration 0094) — the Mint Backoff of a pairing want: how many Google Books lookups in a row found no
-     * usable book for the identity in `mint_backoff_key`. Reset to 0 when a lookup resolves. Written only by the pairing
-     * mint's single writer (`upsertPairingWant`).
+     * usable book for the identity in `mint_backoff_key`. Reset to 0 when a lookup resolves. Written by the pairing
+     * mint's single writer (`upsertPairingWant`) and, for a list request, by `runListBookRequests` (DESIGN-056 D-05),
+     * where a failed add keeps this count and adds to `list_add_failures` instead (D-11).
      */
     mintBackoffCount: integer('mint_backoff_count').notNull().default(0),
-    /** Issue #740 — no Google Books lookup for this want before this time (1, 3, 7, then 30 days after a miss). */
+    /**
+     * Issue #740 — no Google Books lookup for this want before this time (1, 3, 7, then 30 days after a miss). For a
+     * list request whose add failed, also no add before it: the next run, then 6 and 24 hours, then those days
+     * (DESIGN-056 D-11).
+     */
     mintBackoffUntil: timestamp('mint_backoff_until', { withTimezone: true }),
     /**
      * Issue #740 — the identity the misses were counted for (title key, author, ISBN). A want whose anchor's identity no
      * longer matches it is looked up at once, whatever `mint_backoff_until` says.
      */
     mintBackoffKey: text('mint_backoff_key'),
+    /**
+     * OP1648 (DESIGN-056 D-11, migration 0123) — a list request's failed adds in a row for its chosen book: after
+     * `addBook`, LazyLibrarian still does not list it (refused, not listed, an unusable read, or the call threw). The
+     * wait is in `mint_backoff_until`. Back to 0 when LazyLibrarian lists the book, and when `ll_book_id` is cleared or
+     * changes. Written by `runListBookRequests` and, to 0, `switchRequestToEnglishEdition`; 0 on every other row. Like
+     * the Mint Backoff, a Request Event does not record it.
+     */
+    listAddFailures: integer('list_add_failures').notNull().default(0),
     /**
      * Issue #771 (migration 0095) — the LazyLibrarian book a collection want gave up because LazyLibrarian credits it to
      * another author than the member's (the Author Check, T-286). The wants pass then resolves the member again with

@@ -48,8 +48,8 @@ import { collectionFormatForSource } from './ll-release-record';
  * The book_requests fields a Request Event records: the want's identity (so a deleted want can be rebuilt) and its
  * state (what it points at, each format's status, its park, the re-request). The bookkeeping stamps are left out on
  * purpose — `last_searched_at`, `last_reconciled_at`, `english_edition_tried_at`, the Mint Backoff columns,
- * `created_at`, `updated_at` — they record when the app last looked, not a decision about the want, and most runs
- * rewrite them.
+ * `list_add_failures` (the Mint Backoff of a list request's failed add, DESIGN-056 D-11), `created_at`, `updated_at` —
+ * they record when the app last looked, not a decision about the want, and most runs rewrite them.
  */
 export const REQUEST_EVENT_FIELDS = [
   'origin',
