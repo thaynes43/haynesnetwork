@@ -2073,7 +2073,10 @@ Sonarr's own word about a download comes before its name. Left out are our own d
 - *Before the run does anything for the episode*, before each search, right before the mark and right before the grab: it waits, and ends after its 24 hours with what it waited for, as written down when the wait began. Before the
   diagnosis, and only there, one that Sonarr has had the time to list and does not list is left out: done for 10 minutes, all of them while Sonarr was up (its own start time; a Sonarr that gives none counts from the start of the run), or sent for by Sonarr 12 hours
   ago and still not done. Of the 2,053 grabs in Sonarr's history on 2027-01-02, 99 of 100 had ended after 6.6 hours and the longest normal one after 9.5 hours; three more stood still for 6 to 17 days. From the search on that one counts
-  too: otherwise the run would load a whole copy, wait beside it until its time is over, and throw it away. A client that does not answer does not hold up a show that downloads with the other one.
+  too: otherwise the run would load a whole copy, wait beside it until its time is over, and throw it away. A client that does not answer does not hold up a show that downloads with the other one, with one exception: the episode
+  has an old grab without an end, a torrent for example, and Sonarr's health page says that it does not reach a client.
+  **The cost:** the engine works on one run of a show at a time. So one stray job in SABnzbd with the name of an episode holds the whole show for 24 hours once somebody presses Fix on that episode, and a Fix of another episode that is
+  pressed meanwhile can end as never begun. Staff take the job out (OPS-020 section 5).
 - *Right before the exchange, and before the delete of the old file*, nothing is left out for its age either, and a client that does not answer counts like one that has something, unless Sonarr has switched it off. Before the exchange the
   run waits with the old file on the episode, and ends after its 24 hours. Before the delete it waits for at most 24 hours, and then staff have both files.
 
@@ -2142,6 +2145,7 @@ recycle bin (Q-15) is the net for it.
 | A download that comes after the delete of the old file. Nothing unusual is needed | The other download's copy instead of the new one, as on any day after a Fix. The run ends with staff when it sees that, and as `completed` when it comes later |
 | A torrent that Sonarr sent for more than 12 hours ago and that this run has never seen, **and** Sonarr does not list it at every look of the run, **and** Sonarr's health page is clean at every one. That page says nothing in the first minutes of an outage | The other copy |
 | "Mark as failed" on the history page for a download that waits, **and** no look of the run while Sonarr's queue still has it after that, **and** more than 10 minutes in which Sonarr is away or cannot read that client | The other copy |
+| Somebody adds a torrent by hand, so that Sonarr's history has no grab of it, **and** Sonarr cannot read its client at any look of the run. This app does not read qBittorrent, and nothing else knows of the torrent | The other copy |
 | The run takes a refused download out of Sonarr's queue itself before the grab. Sonarr says that it is done, **and** its client, one that this app cannot read, keeps the job, **and** Sonarr lists it again only after the delete | The other copy |
 | SABnzbd calls a job failed because the disk was full while it unpacked. Sonarr keeps that one in its queue as a warning. The run looks while Sonarr's queue is empty, so that only the client's "failed" is left to read, **and** after the delete somebody makes room and has SABnzbd try again | The other copy |
 

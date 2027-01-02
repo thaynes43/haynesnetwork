@@ -743,6 +743,25 @@ describe('while it works', () => {
     expect(await shown()).toMatchObject({ runId, phase: 'on_its_way', text: 'A new copy is already on its way. Your current copy is still there. We wait for that one first.' });
   });
 
+  it('says so too while the engine looks at that copy every two minutes', async () => {
+    const runId = await started();
+    s.grab('Some.Show.S01E03.1080p.WEB-DL-OTHER', content('NEW9', 2_000_009, '25:00'), [E], 'theirs');
+    for (let i = 0; i < 20; i += 1) await pass();
+    expect((await read(runId)).run).toMatchObject({ state: 'diagnosing', finishedAt: null });
+    expect((await shown()).phase).toBe('on_its_way');
+  });
+
+  it('says that it takes longer while it waits for another copy before the delete, however often it looks', async () => {
+    const runId = await started();
+    await until(runId, 'cleaning');
+    s.grab('Some.Show.S01E03.1080p.WEB-DL-OTHER', content('NEW9', 2_000_009, '25:00'), [E], 'theirs');
+    await pass();
+    expect((await shown()).phase).toBe('swapping');
+    for (let i = 0; i < 20; i += 1) await pass();
+    expect((await read(runId)).run).toMatchObject({ state: 'cleaning', finishedAt: null });
+    expect(await shown()).toMatchObject({ phase: 'slow', text: "This takes longer than usual. We're still on it." });
+  });
+
   it('says that it is on hold while the engine is off', async () => {
     const runId = await started();
     await until(runId, 'downloading');

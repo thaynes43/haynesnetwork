@@ -390,13 +390,15 @@ export interface EpisodeFixRunPatch {
 const withSeen = (run: EpisodeFixRunRow, set: EpisodeFixRunPatch = {}): EpisodeFixRunPatch =>
   set.diagnosis && run.diagnosis.seen !== undefined ? { ...set, diagnosis: { ...set.diagnosis, seen: run.diagnosis.seen } } : set;
 
-/** Other downloads that were seen waiting for the episode (`episode-fix-waiting.ts`). They stay on the record: nothing takes one off. A later look only brings its time. */
+/** Other downloads that were seen waiting for the episode (`episode-fix-waiting.ts`). They stay on the record: nothing takes one off. A later look only
+ * brings its time, and that is no news of the run: the page goes by `updatedAt` for how long a run has been quiet. */
 export async function noteEpisodeFixSeen(input: Owned & { seen: SeenDownload[] }): Promise<void> {
   const now = input.now ?? new Date();
   await inTransaction(input.db, async (tx) => {
     const run = await owned(tx, input);
-    await tx.update(episodeFixRuns).set({ diagnosis: { ...run.diagnosis, seen: [...seenDownloads(run).filter((s) => !input.seen.some((x) => x.id === s.id)), ...input.seen] }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
     const first = input.seen.filter((x) => !seenDownloads(run).some((s) => s.id === x.id));
+    const seen = [...seenDownloads(run).filter((s) => !input.seen.some((x) => x.id === s.id)), ...input.seen];
+    await tx.update(episodeFixRuns).set({ diagnosis: { ...run.diagnosis, seen }, ...(first.length > 0 ? { updatedAt: now } : {}) }).where(eq(episodeFixRuns.id, run.id));
     if (first.length > 0) await audit(tx, run, 'facts', now, { seen: first });
   });
 }
