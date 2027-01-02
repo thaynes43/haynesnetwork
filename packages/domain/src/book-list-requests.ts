@@ -755,12 +755,14 @@ export async function runListBookRequests(input: {
         format,
       );
       if (held) {
-        await changeRequest(input.db, row, 'll_reconciled', {
+        const [landed] = await changeRequest(input.db, row, 'll_reconciled', {
           ...statusSet('landed'),
           matchedBooksItemId: held.id,
           lastReconciledAt: now,
           updatedAt: now,
         });
+        // OP1648 (D-11): kept as landed, so a twin whose add fails in this run leaves it alone.
+        row = landed ?? row;
         report.landed++;
         note(row, 'library_held');
         continue;

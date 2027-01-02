@@ -2725,6 +2725,34 @@ describe('a failed add is tried again sooner (OP1648, D-11)', () => {
       },
     );
 
+    it.each(['first', 'second'] as const)(
+      'a twin that lands from the library in the same run, reached %s, takes on nothing',
+      async (order) => {
+        await holdInLibrary('ebook');
+        const made = (date: string) => ({ createdAt: new Date(date) });
+        await legacyRequest(
+          'ebook',
+          userId,
+          book,
+          made(order === 'first' ? '2026-12-20T10:00:00Z' : '2026-12-22T10:00:00Z'),
+        );
+        await legacyRequest('audiobook', userId, book, made('2026-12-21T10:00:00Z'));
+        const f = fixture([]);
+        f.add.mockResolvedValue('false');
+        await runListBookRequests({ db: t.db, ...f, now });
+        expect(f.add).toHaveBeenCalledTimes(1);
+        const after = await rowsOf();
+        expect(after.audiobook).toMatchObject({ mintBackoffUntil: now, listAddFailures: 1 });
+        expect(after.ebook.ebookStatus).toBe('landed');
+        expect(backoff(after.ebook)).toEqual({
+          mintBackoffCount: 0,
+          mintBackoffUntil: null,
+          mintBackoffKey: null,
+          listAddFailures: 0,
+        });
+      },
+    );
+
     it('a format that took on its twin’s failed-add count starts at 0 when its own lookup chooses a book', async () => {
       await ordered();
       const f = fixture([]);
