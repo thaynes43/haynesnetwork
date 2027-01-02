@@ -128,6 +128,9 @@ describe("Sonarr's queue", () => {
     expect(of({ queue: [q(o as Partial<SonarrQueueRecord>)] })).toEqual(waits ? [['queue', 'q1']] : []);
   });
   it('does not count our own', () => expect(of({ queue: [q({})], ours: ['q1'] })).toEqual([]));
+  it('has the last word on a download of this episode that it lists: failed, imported or ignored is over, whatever the history and the client still say', () => {
+    for (const o of [{ status: 'failed' }, { trackedDownloadState: 'imported' }, { trackedDownloadState: 'ignored' }]) expect(of({ queue: [q({ ...o, downloadId: 'j1' } as Partial<SonarrQueueRecord>)], history: [h({})], jobs: [job()] })).toEqual([]);
+  });
 });
 
 describe("Sonarr's history", () => {
