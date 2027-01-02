@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.139.1](https://github.com/thaynes43/haynesnetwork/compare/v0.139.0...v0.139.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **owed-checks:** count only rows that were asked, and allow `moved` (OP1645) ([#1191](https://github.com/thaynes43/haynesnetwork/issues/1191)) ([8a1d99e](https://github.com/thaynes43/haynesnetwork/commit/8a1d99e5d2b7ce47ca7cbbff692559b117d74c8e))
+
 ## [0.139.0](https://github.com/thaynes43/haynesnetwork/compare/v0.138.3...v0.139.0) (2027-01-02)
 
 
