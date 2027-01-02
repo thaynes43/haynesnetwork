@@ -1,0 +1,82 @@
+.preview {
+  max-width: 440px;
+  margin: 0 auto;
+  padding: var(--space);
+  overflow: auto;
+  max-height: 100%;
+}
+
+.header,
+.setting {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.header {
+  justify-content: space-between;
+  margin-bottom: var(--space);
+}
+
+.bell {
+  width: 42px;
+  height: 42px;
+  padding: 9px;
+  color: var(--color-accent-text);
+  background: color-mix(in srgb, var(--color-accent) 12%, var(--color-surface));
+  border-radius: var(--radius-sm);
+}
+
+.label {
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--color-border);
+  border-radius: 99px;
+  padding: 4px 10px;
+}
+
+.preview h1 {
+  margin: 0 0 8px;
+}
+
+.preview p {
+  font-size: 15px;
+  line-height: 1.45;
+  margin: 0;
+}
+
+.setting {
+  margin: 18px 0 8px;
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space);
+  font-weight: 600;
+}
+
+.setting span {
+  margin-left: auto;
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.setting input {
+  appearance: none;
+  margin: 0;
+  width: 42px;
+  height: 24px;
+  padding: 3px;
+  border-radius: 99px;
+  background: var(--color-border);
+}
+
+.setting input::before {
+  content: '';
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color-surface);
+}
+
+.setting + p {
+  font-size: 14px;
+}
