@@ -1296,6 +1296,7 @@ checks:
       - name: the census no longer flags it
         source: loki
         query: sum(count_over_time({namespace="downloads", container="main", pod=~"books-census-.*"} |= "books_census_finding" |= "wrong_file:VNalCwAAQBAJ" [$SINCE]))
+        since: 2026-12-01T00:00:00Z
         expect: {max: 0}
         mismatch: fail
       - name: the app's want reads landed again
@@ -1307,6 +1308,7 @@ checks:
     evidence:
       - "2026-10-07 14:20Z WRONG BOOK LANDED AGAIN, handled by this check's rule: grab 9616 ('John Grisham - John Grisham - JB 03.5 - Sparring Partners', a release the block on 9567 did not cover) delivered Sparring Partners into Partners/ at 05:29Z, md5-identical to Sparring Partners/. fix_census_scan_1007.py held the 102 tracks `duplicate`, blocked 9616 with a Failed row, re-queued the audiobook (Wanted) and put `.ll_ignore` in Sparring Partners/ (the scan matches it to Partners by title). Every Sparring Partners release matches a search for Partners: if a third one lands, hold and block it, set the audiobook Skipped (the Catwings precedent) and close this check."
       - "2027-01-01 15:13Z Still open, new date: the right audio is there (26 parts, 1.6 h, tags Partners: A Rogue Lawyer Short Story, read 2026-12-31 21:25Z), but Audiobookshelf shows the folder as Sparring Partners (item 63f66171), which most likely is why want e94468f2 does not read landed. Correcting that title is work, tracker story OP1639; no search is needed."
+      - "2027-01-02 01:00Z The census check counts from 2026-12-01 now, because Loki keeps 90 days and the old start of 7 October leaves them on 5 January. Nothing is hidden by it: counted over the whole time, the census flagged this book once, on 2026-10-07 (the finding above, repaired that day), and not once from 2026-10-08 to 2027-01-01."
     links:
       followup: OP1639
       issues: ['#795']
@@ -1461,10 +1463,12 @@ checks:
       - name: the census no longer flags it
         source: loki
         query: sum(count_over_time({namespace="downloads", container="main", pod=~"books-census-.*"} |= "books_census_finding" |= "wrong_file:8CzFswEACAAJ:audiobook" [$SINCE]))
+        since: 2026-12-01T00:00:00Z
         expect: {max: 0}
         mismatch: fail
     evidence:
       - "2027-01-01 15:13Z Still open, new date: one file without tags, 17.8 h, where Fifty Shades Darker has 19.8 h, so it is likely the 2017 book, not proved (read 2026-12-31 21:25Z). Somebody has to listen to the first minute, and Audiobookshelf shows the folder as Fifty Shades 2 - Fifty Shades Darker, 2012 (item 919634b2). Both are tracker story OP1639."
+      - "2027-01-02 01:00Z The census check counts from 2026-12-01 now, because Loki keeps 90 days and the old start of 7 October leaves them on 5 January. Nothing is hidden by it: counted over the whole time, the census flagged this book once, on 2026-10-07 before this check began, and not once from 2026-10-08 to 2027-01-01."
     links:
       followup: OP1639
       issues: ['#795']
