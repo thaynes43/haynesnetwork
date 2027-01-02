@@ -185,7 +185,7 @@ exercise those actions with interleaved manual defects and owned reminders; they
 
 **Status, 2027-01-02.** Proposed. A1, A3 and B1 to B4 (OP1645) are live since v0.139.0, 2027-01-02. A2, A4 and part C are
 working rules, not code; the weekly reading is not set up. One part of "Accepted when" below is open: the month without an
-old overdue row, observed from 2027-01-02 to 2027-02-02.
+old overdue row, observed from 2027-01-02 to 2027-02-02. OC-057 reads the result.
 
 **What happened.** On 2026-12-31, 28 rows were 7 to 12 weeks overdue. The audit had to correct two
 queries (OC-054, OC-055), but the cause was the way around the checks:
