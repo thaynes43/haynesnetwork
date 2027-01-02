@@ -1277,7 +1277,8 @@ export function formatFixPlan(plan: EpisodeFixPlan, answers?: string): string {
       const names = (eps: typeof p.episodes) => eps.map((e) => `${e.label} (episode ${e.episodeId})`).join(' and ');
       lines.push(
         `Every episode of this show has a file, so the copy would be checked on the staging show, ${p.title}: ${names(p.episodes)}.`,
-        `  The current file is copied to ${names(p.safe)} there first, before anything is downloaded. That copy goes last, once the new file is on the episode.`,
+        `  The current file is copied to ${names(p.safe)} there first, before anything is searched or downloaded. Until that copy is read back, Sonarr can replace the current file as on any other day.`,
+        '  That copy goes last, once the new file is on the episode and no other download waits for the episode. If one does, or nobody can tell, it stays and staff are told.',
         '  During the swap the episode has no file for a moment, or for about two minutes if something stops just then.',
         ...(p.inUseBy ? [`  Fix run ${p.inUseBy} is using the staging show now, so this one would wait for it.`] : []),
       );

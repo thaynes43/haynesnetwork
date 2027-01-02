@@ -199,9 +199,8 @@ describe('repair-guide.ts arguments', () => {
     no('staging-show', '--apply');
     no('staging-show', '--season', '1');
     no('staging-clear');
-    no('staging-clear', '--run', RUN, '--give-up');
     no('staging-show', '--give-up', '/x/a.mkv');
-    no('fix-show', '--run', RUN, '--give-up', '/x/a.mkv');
+    for (const args of [['staging-clear', '--run', RUN, '--give-up'], ['fix-show', '--run', RUN, '--give-up', '/x/a.mkv']]) expect(() => parseRepairGuideArgs(args)).toThrow(/--give-up/);
     no('staging-clear', '--run', RUN, '--tvdb', '1');
     no('fix-show', '--run', RUN, '--series', '1');
     no('settings', '--switch', 'on');
@@ -770,7 +769,8 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
     const show = { kind: 'show' as const, seriesId: 88, title: 'Hot Show', episodes: [on(1)], safe: [on(2)], inUseBy: null };
     const text = formatFixPlan({ ...plan, place: show });
     expect(text).toContain('Every episode of this show has a file, so the copy would be checked on the staging show, Hot Show: S01E01 (episode 8801).');
-    expect(text).toContain('The current file is copied to S01E02 (episode 8802) there first, before anything is downloaded.');
+    expect(text).toContain('The current file is copied to S01E02 (episode 8802) there first, before anything is searched or downloaded.');
+    expect(text).toContain('once the new file is on the episode and no other download waits for the episode');
     expect(text).toContain('has no file for a moment, or for about two minutes if something stops just then');
     expect(text).not.toContain('would wait for it');
     expect(formatFixPlan({ ...plan, place: { ...show, inUseBy: 'run-1' } })).toContain('Fix run run-1 is using the staging show now, so this one would wait for it.');
