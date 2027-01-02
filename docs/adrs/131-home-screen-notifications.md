@@ -15,7 +15,7 @@ The batch may have closed and the person's access may have changed since the ale
 
 - Reach the current page with its usual sign-in and permission checks.
 - Keep existing notifications, delivery windows and recipients unchanged.
-- Expose little on the lock screen. A tap must never authorize or perform a change.
+- Limit lock-screen detail to what the recipient already sees in Pushover. A tap must never authorize or perform a change.
 - Test navigation independently of delivery before considering an installation.
 
 ## Considered options
@@ -29,7 +29,10 @@ The batch may have closed and the person's access may have changed since the ale
 
 ## Decision outcome
 
-Propose one Home Screen app per service. Its server selects an absolute, same-origin
+Chosen option: **Each service sends declarative Web Push to its own Home Screen app**
+because the tap can stay on the service's origin and open its current page directly.
+
+The server selects an absolute, same-origin
 `navigate` destination from fixed paths. Use the [declarative Push API payload](https://w3c.github.io/push-api/#declarative-push-message)
 with `web_push: 8030` over [RFC 8030](https://www.rfc-editor.org/rfc/rfc8030.html#section-5).
 There are no action buttons or service worker. **Pushover stays on and unchanged throughout**,
@@ -46,9 +49,11 @@ separate decision.
 | ID | Consequence |
 | --- | --- |
 | C-01 | A stale alert leads to the current tab. It carries neither an action nor authority to see a batch. |
-| C-02 | A person could receive two alerts while both channels operate. An unavailable phone channel never suppresses Pushover. |
+| C-02 | A person could receive two alerts while both channels operate. Phone delivery has its own record and drain pass. Neither channel depends on the other’s credentials, attempts or result. |
 | C-03 | Reusing an existing window could discard an unsaved filter or dialog. [Notification activation](https://notifications.spec.whatwg.org/#activating-a-notification) also permits a fresh window. Only a phone test can establish what the user sees. |
-| C-04 | Each installation requires revocable, single-user enrollment. Key custody and outbound network access require separate approval. |
+| C-04 | Only accounts mapped to today’s single Pushover recipient may enroll, subject to section access. Each installation has one revocable binding. Key custody and outbound network access require separate approval. |
+| C-05 | Trash and SMART show the same facts as Pushover on the lock screen. Helpdesk omits the author and ticket content. An account switch revokes the previous binding at sign-in. |
+| C-06 | A tap after session expiry may open a separate sign-in view with different cookies. The iPhone trial must check every step back to the intended tab. |
 
 ## More information
 
