@@ -2566,9 +2566,10 @@ strictest form, and there is no other version of it: the end of a run, the delet
 then E and the safe copy, in Sonarr **and on the disk**, and then the delete is sent. What was imported in between is on none of the lists and shows on E. In every other case, a client that does not answer included, **the safe copy
 stays, the run ends with staff, and the report says why.** That covers another copy of the episode, the same release a second time, and a job that only the client knows.
 
-- **A pack counts until it has an import of this episode.** That its other episodes were imported says nothing about E: Sonarr asks for each episode too (`AlreadyImportedSpecification`). An empty or shorter queue, right after Sonarr
-  started or after it could not read a client, is no answer: the grab in the history and the job in the client still count. Seen on the rig on 2027-01-02, with the code from before this rule: a pack with one episode imported and E
-  refused, Sonarr started again, SABnzbd silent for one round. The run took the mark off and deleted the old file, and then Sonarr imported the pack over the new one. Neither file was left.
+- **What ends a download is written in decision 7:** for each episode, the last record in Sonarr's history, a job that is gone from a client that answered, or the run's own removal. An empty or shorter queue is no answer. Seen on the rig
+  on 2027-01-02, with the code from before this rule: a pack with one episode imported and E refused, and then Sonarr started again, or SABnzbd silent for one round, or the same pack as a torrent and qBittorrent silent for one round. The
+  run took the mark off and deleted the old file, and then Sonarr imported the pack over the new one. Neither file was left.
+- *Right before the exchange* it is asked too, because that import makes Sonarr delete the old file on E. The run waits with the old file on E and on the staging show, and ends after its 24 hours.
 - *At the end of a run without a new copy* it is asked twice: while the mark is still on the old file, and again after the mark is off, right before the delete. A yes is written down (`ending.keepsSafeCopy`) and is not taken back.
   The mark then comes off, so that the episode is not held for good. A client that does not answer is asked to the end of the pass, which is about a minute. While the run cannot even tell whether its own download is gone, it waits
   with the mark on, as with a spare episode.
