@@ -2625,6 +2625,261 @@ describe('a failed add is tried again sooner (OP1648, D-11)', () => {
     expect(await waits()).toEqual(both(0, null, 0));
   });
 
+  describe('a lost book’s add back that throws (OP1649)', () => {
+    const lost = async () => {
+      await save();
+      const f = fixture();
+      await runListBookRequests({ db: t.db, ...f, now });
+      f.snapshot.delete(volume.volumeId);
+      f.queue.mockClear();
+      f.search.mockClear();
+      return f;
+    };
+    const failure = () => Object.assign(new Error('fixture add failure'), { status: 503 });
+
+    it.each([
+      ['throws', 'throws', 'throws'],
+      ['throws', 'false', 'ok'],
+      ['false', 'throws', 'false'],
+    ])(
+      'three due tries (%s, %s, %s) end recovery; hourly runs between make no add',
+      async (...answers) => {
+        const f = await lost();
+        let run = at(2 * day);
+        const error = vi.fn();
+        for (const [i, answer] of answers.entries()) {
+          if (answer === 'throws') f.add.mockRejectedValue(failure());
+          else f.add.mockResolvedValue(answer);
+          const report = await runListBookRequests({ db: t.db, ...f, now: run, logger: { error } });
+          expect(report.failed).toBe(answer === 'throws' ? 1 : 0);
+          expect(f.add).toHaveBeenCalledTimes(i + 1);
+          const gap = [day, 3 * day, 7 * day][i]!;
+          expect(await request()).toMatchObject({
+            audioStatus: 'missing',
+            mintBackoffCount: i + 1,
+            mintBackoffUntil: at(gap, run),
+            listAddFailures: 0,
+            llRerequestFailures: i + 1,
+            llRerequestFailedAt: run,
+            llRerequestedAt: i === 2 ? run : null,
+          });
+          if (i < 2) {
+            for (let elapsed = hour; elapsed < gap; elapsed += hour) {
+              const waiting = await runListBookRequests({ db: t.db, ...f, now: at(elapsed, run) });
+              expect(waiting.failed).toBe(0);
+              expect(f.add).toHaveBeenCalledTimes(i + 1);
+            }
+            run = at(gap, run);
+          }
+        }
+        for (const elapsed of [hour, day, 7 * day, 30 * day])
+          await runListBookRequests({ db: t.db, ...f, now: at(elapsed, run) });
+        expect(f.add).toHaveBeenCalledTimes(3);
+        expect(error).toHaveBeenCalledTimes(answers.filter((a) => a === 'throws').length);
+        expect(f.queue).not.toHaveBeenCalled();
+        expect(f.search).not.toHaveBeenCalled();
+        expect(await labels()).toEqual(['In your library', 'Not found yet']);
+      },
+    );
+
+    it.each([
+      ['ebook', 'before'],
+      ['ebook', 'after'],
+      ['audiobook', 'before'],
+      ['audiobook', 'after'],
+    ] as const)(
+      'the %s goes first, another person %s: a throw shares exactly a refusal’s counts, wait and labels',
+      async (first, when) => {
+        const outcomes = [];
+        const run = at(2 * day);
+        for (const answer of ['false', 'throws']) {
+          await t.db.delete(bookRequestEvents);
+          await t.db.delete(bookRequests);
+          for (const [i, format] of [first, otherOf(first)].entries())
+            await legacyRequest(format, userId, book, {
+              createdAt: at((-5 + i) * day),
+              llBookId: volume.volumeId,
+              lastReconciledAt: now,
+              [statusKey(format)]: 'wanted',
+            });
+          await ordered(otherId, when === 'before' ? -10 : 10);
+          const f = fixture([]);
+          if (answer === 'throws') f.add.mockRejectedValue(failure());
+          else f.add.mockResolvedValue(answer);
+          const info = vi.fn(),
+            error = vi.fn();
+          const report = await runListBookRequests({
+            db: t.db,
+            ...f,
+            now: run,
+            logger: { info, error },
+          });
+          expect(f.add.mock.calls).toEqual([[volume.volumeId], [volume.volumeId]]);
+          expect(report.failed).toBe(answer === 'throws' ? 2 : 0);
+          expect(error).toHaveBeenCalledTimes(report.failed);
+          const rows = await rowsOf();
+          expect(rows[first]).toMatchObject({
+            [statusKey(first)]: 'missing',
+            llRerequestFailures: 1,
+            llRerequestFailedAt: run,
+            listAddFailures: 0,
+          });
+          // The twin shares only the Mint Backoff, as after a refusal; it made no re-request of its own.
+          expect(rows[otherOf(first)].llRerequestFailures).toBe(0);
+          expect(await waits()).toEqual(both(1, at(day, run).toISOString(), 0));
+          expect(await waits(otherId)).toEqual(both(0, run.toISOString(), 1));
+          expect(f.queue).not.toHaveBeenCalled();
+          if (answer === 'throws')
+            expect(heldBack(info).filter((fields) => fields.requestId === rows[first].id)).toEqual(
+              [],
+            );
+          outcomes.push({
+            own: await waits(),
+            other: await waits(otherId),
+            keys: [rows.ebook.mintBackoffKey, rows.audiobook.mintBackoffKey],
+            ownLabels: await labels(),
+            otherLabels: await labels(otherId),
+          });
+        }
+        expect(outcomes[1]).toEqual(outcomes[0]);
+      },
+    );
+
+    it('an add that seats the book and throws continues from the next snapshot, inside the wait, with no second add', async () => {
+      const f = await lost();
+      f.add.mockImplementation(async (id) => {
+        f.snapshot.set(id, llBook({ bookId: id }));
+        throw failure();
+      });
+      const run = at(2 * day);
+      expect((await runListBookRequests({ db: t.db, ...f, now: run })).failed).toBe(1);
+      expect(await request()).toMatchObject({
+        llRerequestFailures: 1,
+        mintBackoffUntil: at(day, run),
+      });
+      expect(f.queue).not.toHaveBeenCalled();
+      const next = at(hour, run);
+      expect((await runListBookRequests({ db: t.db, ...f, now: next })).failed).toBe(0);
+      expect(await request()).toMatchObject({
+        audioStatus: 'wanted',
+        lastReconciledAt: next,
+        mintBackoffCount: 0,
+        mintBackoffUntil: null,
+        listAddFailures: 0,
+      });
+      expect(f.add).toHaveBeenCalledTimes(1);
+      expect(f.queue).toHaveBeenCalledExactlyOnceWith(volume.volumeId, 'audiobook');
+      expect(f.search).not.toHaveBeenCalled();
+    });
+
+    it.each(['wait', 'count'] as const)(
+      'recording the %s fails: the attempted record never replaces the original add error',
+      async (stage) => {
+        await ordered();
+        const f = fixture();
+        await runListBookRequests({ db: t.db, ...f, now });
+        f.snapshot.delete(volume.volumeId);
+        const writers = await import('../src/book-request-events');
+        const writes = vi.spyOn(writers, 'updateBookRequests');
+        f.add.mockImplementation(async () => {
+          await t.pool.query(
+            stage === 'wait'
+              ? 'ALTER TABLE book_requests ADD CONSTRAINT fixture_no_recovery CHECK (mint_backoff_count = 0)'
+              : 'ALTER TABLE book_requests ADD CONSTRAINT fixture_no_recovery CHECK (ll_rerequest_failures = 0)',
+          );
+          throw failure();
+        });
+        const error = vi.fn(),
+          info = vi.fn();
+        try {
+          const report = await runListBookRequests({
+            db: t.db,
+            ...f,
+            now: at(2 * day),
+            logger: { error, info },
+          });
+          expect(report.failed).toBe(1);
+          expect(writes).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({
+              reason: stage === 'wait' ? 'list_lookup_missed' : 'll_rerequest',
+            }),
+            expect.anything(),
+            expect.objectContaining(
+              stage === 'wait' ? { mintBackoffCount: 1 } : { llRerequestFailures: 1 },
+            ),
+          );
+          const row = (await rowsOf()).ebook;
+          expect(error).toHaveBeenCalledExactlyOnceWith(
+            'goodreads-sync: list request failed; retained for the next run',
+            { requestId: row.id, reason: 'upstream_or_write_failure', failure: 'http_503' },
+          );
+          expect(heldBack(info).filter((fields) => fields.requestId === row.id)).toEqual([]);
+          expect(row).toMatchObject({
+            llRerequestFailures: 0,
+            llRerequestFailedAt: null,
+            llRerequestedAt: null,
+            listAddFailures: 0,
+          });
+          // If miss() committed before the counter write failed, the in-memory row must keep its wait so the twin
+          // takes it on in this run, just as after an answered failure whose counter write fails.
+          expect(await waits()).toEqual(
+            stage === 'wait' ? both(0, null, 0) : both(1, at(3 * day).toISOString(), 0),
+          );
+        } finally {
+          writes.mockRestore();
+          await t.pool.query(
+            'ALTER TABLE book_requests DROP CONSTRAINT IF EXISTS fixture_no_recovery',
+          );
+        }
+      },
+    );
+
+    it.each(['read before', 'read after', 'queue', 'database', 'pace'] as const)(
+      'a later %s error adds no re-request failure',
+      async (stage) => {
+        const f = await lost();
+        const add = f.add.getMockImplementation()!;
+        f.add.mockRejectedValue(failure());
+        const run = at(2 * day);
+        await runListBookRequests({ db: t.db, ...f, now: run });
+        expect((await request()).llRerequestFailures).toBe(1);
+        f.add.mockImplementation(add);
+        let reads = 0;
+        if (stage === 'read before' || stage === 'read after')
+          f.get.mockImplementation(async () => {
+            if (++reads === (stage === 'read before' ? 2 : 3))
+              throw new Error('fixture read failure');
+            return new Map(f.snapshot);
+          });
+        if (stage === 'queue') f.queue.mockRejectedValue(new Error('fixture queue failure'));
+        if (stage === 'pace') f.pacer.mockRejectedValue(new Error('fixture pace failure'));
+        if (stage === 'database') {
+          f.add.mockResolvedValue('false');
+          await t.pool.query(
+            'ALTER TABLE book_requests ADD CONSTRAINT fixture_no_more_misses CHECK (mint_backoff_count <= 1)',
+          );
+        }
+        try {
+          await runListBookRequests({ db: t.db, ...f, now: at(day, run) });
+          expect(await request()).toMatchObject({
+            llRerequestFailures: 1,
+            llRerequestFailedAt: run,
+            llRerequestedAt: null,
+            listAddFailures: 0,
+            // An unusable post-add snapshot still takes miss(), without counting a re-request failure.
+            mintBackoffCount: stage === 'read after' ? 2 : stage === 'queue' ? 0 : 1,
+          });
+        } finally {
+          if (stage === 'database')
+            await t.pool.query(
+              'ALTER TABLE book_requests DROP CONSTRAINT IF EXISTS fixture_no_more_misses',
+            );
+        }
+      },
+    );
+  });
+
   describe('what a failed add leaves alone', () => {
     type Insert = Partial<typeof bookRequests.$inferInsert>;
     const key = mintBackoffKey({
@@ -2813,7 +3068,7 @@ describe('a failed add is tried again sooner (OP1648, D-11)', () => {
       expect(f.queue).toHaveBeenCalledExactlyOnceWith('court-two-alt', 'audiobook');
     });
 
-    it('a lost book whose add back throws keeps no failed-add count and no wait, as before', async () => {
+    it('a lost book whose add back throws counts a re-request and waits, with list_add_failures still 0 (OP1649)', async () => {
       await save();
       const f = fixture();
       await runListBookRequests({ db: t.db, ...f, now });
@@ -2827,16 +3082,21 @@ describe('a failed add is tried again sooner (OP1648, D-11)', () => {
       expect(await request()).toMatchObject({
         llBookId: volume.volumeId,
         audioStatus: 'missing',
-        mintBackoffCount: 0,
-        mintBackoffUntil: null,
-        mintBackoffKey: null,
+        mintBackoffCount: 1,
+        mintBackoffUntil: at(day, run),
+        mintBackoffKey: mintBackoffKey({
+          title: book.title,
+          author: book.authors.join(', '),
+          isbn: book.edition!.isbn13,
+        }),
         listAddFailures: 0,
-        llRerequestFailures: 0,
+        llRerequestFailures: 1,
+        llRerequestFailedAt: run,
         llRerequestedAt: null,
       });
-      // So it is tried again at the next hour's run (OP1649).
+      // OP1649: the next hour's run waits, just as it does after an answered failure.
       await runListBookRequests({ db: t.db, ...f, now: at(hour, run) });
-      expect(f.add).toHaveBeenCalledTimes(2);
+      expect(f.add).toHaveBeenCalledTimes(1);
     });
 
     it.each(['before', 'after'] as const)(

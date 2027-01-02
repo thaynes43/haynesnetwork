@@ -651,7 +651,7 @@ export async function runListBookRequests(input: {
   const failedThisRun = new Set<string>();
   const miss = async (
     row: BookRequestRow,
-    reason: string,
+    reason: string | null,
     previousCount = row.mintBackoffCount,
     extra: Record<string, string | null> = {},
   ): Promise<BookRequestRow> => {
@@ -663,8 +663,19 @@ export async function runListBookRequests(input: {
       updatedAt: now,
     });
     failedThisRun.add(`${workOf(row)} ${keyOf(row)}`);
-    note(row, reason, extra);
+    if (reason) note(row, reason, extra);
     return missed ?? row;
+  };
+  /** OP1649 (D-11): count a lost book's failed add after miss() records its wait, keeping this run's row current. */
+  const rerequestFailed = async (row: BookRequestRow): Promise<BookRequestRow> => {
+    const failures = row.llRerequestFailures + 1;
+    const [failed] = await changeRequest(input.db, row, 'll_rerequest', {
+      llRerequestFailures: failures,
+      llRerequestFailedAt: now,
+      ...(failures >= 3 ? { llRerequestedAt: now } : {}),
+      updatedAt: now,
+    });
+    return failed ?? row;
   };
   // OP1648 (D-11): the books whose add failed in this run (nobody's request adds one of them again in it), and the
   // requests that recorded such a failure (so a format the pass reached first still takes on the wait).
@@ -1057,9 +1068,17 @@ export async function runListBookRequests(input: {
             reply = await input.ll.write.addBook(row.llBookId!);
           } catch (error) {
             failedThisRun.add(`${workOf(row)} ${keyOf(row)}`);
-            // OP1648 (D-11): an add that throws counts and waits like any failed add, and the run still reports the
-            // request as failed. If recording it fails too, the add's own error is the one that surfaces.
-            if (firstAdd) row = await addFailed(row, previousMisses, null).catch(() => row);
+            // D-11 (OP1648, OP1649): only the add's own throw counts. Keep each saved row, even if the next write
+            // fails, so its twin sees the wait. The run still reports the original add error.
+            try {
+              if (firstAdd) row = await addFailed(row, previousMisses, null);
+              else if (recovering) {
+                row = await miss(row, null, previousMisses);
+                row = await rerequestFailed(row);
+              }
+            } catch {
+              // Recording must never replace the add's error.
+            }
             throw error;
           }
           const answer: LlAddAnswer = readLlAddAnswer(reply);
@@ -1082,13 +1101,7 @@ export async function runListBookRequests(input: {
             row = firstAdd
               ? await addFailed(row, previousMisses, reason, addFields)
               : await miss(row, reason, previousMisses, addFields);
-            if (recovering)
-              await changeRequest(input.db, row, 'll_rerequest', {
-                llRerequestFailures: row.llRerequestFailures + 1,
-                llRerequestFailedAt: now,
-                ...(row.llRerequestFailures + 1 >= 3 ? { llRerequestedAt: now } : {}),
-                updatedAt: now,
-              });
+            if (recovering) row = await rerequestFailed(row);
             continue;
           }
         }
