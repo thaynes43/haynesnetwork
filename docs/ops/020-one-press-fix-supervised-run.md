@@ -706,7 +706,7 @@ As sections 1 to 3, with these differences:
 - **The safe copy by hand stays** (section 1, step 8). The run's own safe copy is on the same server as the old file, as a second name for
   the same bytes, so it protects from a delete and not from the loss of that disk.
 - **Switch it on only for this run**, and after the plan was read: `guide staging-show --switch on`. It is refused when something about the show is not right. Then the engine, and the start.
-- With `--max-steps=1` the steps are: the safe copy; the mark; the grab; the import onto the staging show; the exchange; the scan and the last
+- With `--max-steps=1` the steps are: the diagnosis; the safe copy; the search, with the mark on the old file; the grab; the import onto the staging show; the exchange; the scan and the last
   look; the delete of the safe copy. `fix-show` names the next one, and both copies with their places.
 - **Before the exchange** look at the disk once (`stat`, section 4): the old file at its place and the safe copy, both at the size that `fix-show` prints. Go on at once: from here to the
   delete no step should wait.
@@ -716,8 +716,8 @@ As sections 1 to 3, with these differences:
 
 ### Every way back
 
-Nothing is lost at any step, as long as nobody deletes the staging show's files by hand and **no other download for the episode is in Sonarr's queue or in SABnzbd**. With one, Sonarr can replace the old file by itself
-before the safe copy is made, or after the run has ended (DESIGN-055 D-16 decision 16, "OPEN"). So look at both before the start, and do not start while there is one. **Never delete anything in `Fix Staging` by hand while a run is open or `staging-show` says `LEFT by`.**
+**The old file is safe from the safe copy on, not before.** Until `fix-show` says that the safe copy was read back, Sonarr can replace the old file by another download, as on any day. So look at Sonarr's queue and at
+both SABnzbds before the start, and do not start while something for this episode is there. The run looks too, and waits. From the safe copy on nothing is lost, as long as nobody deletes the staging show's files by hand. **Never delete anything in `Fix Staging` by hand while a run is open or `staging-show` says `LEFT by`.**
 
 | Where the run is | The way back |
 | --- | --- |
@@ -725,6 +725,8 @@ before the safe copy is made, or after the run has ended (DESIGN-055 D-16 decisi
 | The episode is empty after the exchange | Nothing to do: the next pass puts the new file on once more, and if that fails the safe copy goes back onto the episode. Both switches may be off for that. With no worker: start one pass |
 | The new file is on the episode, and the run is not over | `fix-stop` no longer ends it. Let it end, then put the old file back from the safe copy made by hand (section 4) |
 | The run ended as `needs_staff`, and its report names a safe copy | Below |
+| The report says `The safe copy of the old file was kept (...), because another download was waiting for the episode` | The episode still had its old file when the run ended, and Sonarr will probably replace it, or has done so. Look at that download in Sonarr and in both SABnzbds. Not wanted: remove it there first. Then below |
+| ... `because a download client did not answer` | The same look, once that client answers again |
 | The run completed, and the new copy is wrong | The safe copy made by hand (section 4, after the delete) |
 | The whole thing should go off | `guide staging-show --switch off`. A run that is open waits, and ends at its 24 hours with the old file in place. One whose exchange has begun goes on until the episode has a whole file |
 
@@ -734,8 +736,9 @@ before the safe copy is made, or after the run has ended (DESIGN-055 D-16 decisi
 2. **Put the episode right first.** If the file there is the right one, leave it. If not, or if it is empty: in Sonarr, the show of the episode, Manual Import, the folder
    `/data/haynestower/Media/Fix Staging`, the safe copy, this episode, and **Copy, not Move**. A file on the episode is deleted by that.
 3. Take marks off that were left (section 5).
-4. `guide staging-clear --run "$RUN"` says which files it would delete. It takes only what this run put there, by path and exact size, and it deletes nothing while the episode has no file.
-   Then the same with `--apply`.
+4. `guide staging-clear --run "$RUN"` says which files it would delete, and whether another download waits for the episode. It takes only what this run put there, by path and exact size, and it deletes nothing while the
+   episode has no file. Then the same with `--apply`. While a download waits, or a client does not answer, it refuses: put that right first. Only when you have decided that the old file is not needed any more, name it:
+   `--give-up "<path of the safe copy>"`, together with `--apply`.
 5. What it lists as `Not from this run` a person looks at and removes. A subtitle file means that step 4 of adding the show was forgotten, or that Bazarr gave it a profile again.
 
 6. When the run ended as `needs_staff`, close it for the alert: `fix-close --run "$RUN" --apply` (section 9). It is refused before step 4.

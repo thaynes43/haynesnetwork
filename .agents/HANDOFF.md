@@ -67,6 +67,7 @@
 - **Shows with no empty episode: the staging show is built, and off (OP1646, PR 1181).** The owner said yes to Q-16 on 2027-01-01 ("Yes, build it (Recommended)"): DESIGN-055 D-16 decision 16. Nothing is
   added to Sonarr yet. In this order: release, haynes-ops alert rule, add the show and run the read-only checks, one supervised run, then the switch (OPS-020 section 10 has every command). The 13 files above wait for it.
   A rollback to v0.138.3 or older with such a run open is refused by `fix-open --to`.
+  The old file is safe from the safe copy on, not before. That copy goes only when the episode has the file it should and no other download waits for it (decision 16, "The rule for the last delete").
 - **The language of a new copy (OP1629, PR 1171, live since v0.138.3):** the first choice for one episode was a Swedish dub. Every replacement now needs English or the show's own language.
   Start no Fix on a show with the profile "Any" (Franklin, Are You Afraid of the Dark?) on an older image. A file without
   a language label passes; the five so far (Franklin 4, Are You Afraid of the Dark? S01E01) were listened to with a speech recognizer: all English.
