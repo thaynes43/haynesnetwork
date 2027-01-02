@@ -122,7 +122,7 @@ Before, a failed add waited like a lookup miss: 1, 3, 7, then 30 days, counted o
 
 **What counts as a failed add.** The pass has chosen a book that LazyLibrarian has never listed for this request (`last_reconciled_at` is empty), calls `addBook`, and the book is still not there: refused, not listed, an unusable read after the add, or an `addBook` that throws. A quota stop, an unusable read before the add and a lookup that found nothing are not failed adds.
 
-**The count.** `book_requests.list_add_failures` (integer, not null, default 0) counts failed adds in a row for the chosen book. A failed add never raises `mint_backoff_count`, which counts lookups that found no usable book and keeps the value it had before the book was chosen.
+**The count.** `book_requests.list_add_failures` (integer, not null, default 0) counts failed adds in a row for the chosen book. A failed add never raises `mint_backoff_count`, which counts lookups that found no usable book and keeps the value it holds when the add is made.
 
 **The waits**, kept in `mint_backoff_until`, where `n` is the count after this failure and `m` is `mint_backoff_count`, the lookup misses it still holds:
 
