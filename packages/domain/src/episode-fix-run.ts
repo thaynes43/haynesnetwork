@@ -902,6 +902,8 @@ export async function finishEpisodeFixRun(
     oldFileInDoubt?: boolean;
     /** Did the episode have a file when a run without a new copy ended? Undefined: nobody could look. */
     hasFile?: boolean;
+    /** Another download of the episode was there, or nobody could look, and nothing keeps it off that file. */
+    otherWaits?: boolean;
     adminEmail?: string;
   },
 ): Promise<{ ticketId: string | null }> {
@@ -918,7 +920,7 @@ export async function finishEpisodeFixRun(
     const ending: EpisodeFixEnding = {
       ...(run.ending ?? { state: input.state, reason: input.reason, tellStaff: input.report !== null, at: now.toISOString() }),
       ...(input.oldFileInDoubt ? { oldFileInDoubt: true as const } : {}),
-      ...(input.hasFile === undefined ? {} : { hasFile: input.hasFile }),
+      ...(input.hasFile === undefined ? {} : { hasFile: input.hasFile, ...(input.otherWaits ? { otherWaits: true as const } : {}) }),
     };
 
     await tx

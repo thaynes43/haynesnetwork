@@ -5,6 +5,8 @@ import type { EpisodeFixFinalState } from '@hnet/db';
 
 const DETAILS = 'The details are on the Fixes page for admins.';
 const COPY_IS_THERE = 'The current copy is still there.';
+const COPY_IS_THERE_FOR_NOW = 'The current copy is still there for now, but another download of this episode is waiting and will probably replace it. Nobody has checked that one.';
+const COPY_IS_THERE_AS_FAR_AS_KNOWN = 'The current copy is still there, but it could not be read whether another download is waiting to replace it.';
 const HANDS_OFF = 'Please change nothing about this episode until then.';
 const text = (...parts: Array<string | false>) => parts.filter(Boolean).join(' ');
 
@@ -28,8 +30,9 @@ const MAY_BE_FINE =
  * `held`: the file still has its Keep Mark. `copies`: how many were tried. `hasFile` undefined: nobody could look.
  * `cause`: of the diagnosis. `longAfterAll`: it stopped because another copy was far too long as well.
  * `otherLanguage`: at least one copy was left out or turned away for its language.
+ * `otherWaits`: another download of the episode is there, and nothing keeps it off the file any more.
  */
-export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean; copies: number; downloaded: boolean; hasFile?: boolean; unchecked: boolean; oldInDoubt: boolean; held: boolean; cause?: string; longAfterAll?: boolean; otherLanguage?: boolean }): string {
+export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean; copies: number; downloaded: boolean; hasFile?: boolean; unchecked: boolean; oldInDoubt: boolean; held: boolean; cause?: string; longAfterAll?: boolean; otherLanguage?: boolean; otherWaits?: boolean | 'unread' }): string {
   const over = o.settled ? '. Nothing is left to do.' : ', and something about it still needs a person.';
   const what: Record<EpisodeFixFinalState, string> = {
     completed: `Fix put a new copy of this episode in place${over}`,
@@ -42,7 +45,7 @@ export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean;
           : o.downloaded
             ? 'Fix could not get another copy of this episode.'
             : 'Fix could not repair this episode, and nothing was downloaded.',
-      o.hasFile === true ? COPY_IS_THERE : o.hasFile === false && 'The episode has no copy right now.',
+      o.hasFile === true ? (o.otherWaits === 'unread' ? COPY_IS_THERE_AS_FAR_AS_KNOWN : o.otherWaits ? COPY_IS_THERE_FOR_NOW : COPY_IS_THERE) : o.hasFile === false && 'The episode has no copy right now.',
       ...(o.longAfterAll && o.hasFile === true
         ? [MAY_BE_FINE]
         : o.cause === 'show_filed_wrong'
