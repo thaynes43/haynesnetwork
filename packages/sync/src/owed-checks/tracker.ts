@@ -90,6 +90,23 @@ const linksSchema = z
   })
   .strict();
 
+/** The OpenProject story or epic that carries a pending row (D-09 A1). */
+const OWNER_ITEM = /^OP[1-9]\d*$/;
+
+/** A row gets this many new due dates; a further one names who decided it (D-09 A3). */
+export const MOVES_WITHOUT_DECISION = 2;
+
+const movedSchema = z
+  .object({
+    /** The day the row got a new `due`. */
+    day: isoDate,
+    /** Why it has no result yet. */
+    reason: z.string().trim().min(1),
+    /** Who decided it. Needed from the third entry on. */
+    decided_by: z.string().trim().min(1).optional(),
+  })
+  .strict();
+
 const rowSchema = z
   .object({
     id: z.string().regex(/^OC-\d{3}$/, 'OC-NNN'),
@@ -103,6 +120,9 @@ const rowSchema = z
     not_before: utcInstant.optional(),
     /** The result must be recorded by this instant; a pending row past it is overdue. */
     due: utcInstant,
+    /** Every new `due` the row got, oldest first (D-09 A3). */
+    moved: z.array(movedSchema).min(1).optional(),
+    /** A pending row: the OpenProject item that carries it, `OP<number>`. A closed row keeps what it had. */
     owner: z.string().min(1),
     status: z.enum(OWED_CHECK_STATUSES),
     /** The exact check, by hand: the query or command and the expected result. */
@@ -129,6 +149,22 @@ const rowSchema = z
         message: 'a failed row names its follow-up (links.issues or links.followup)',
       });
     }
+    if (r.status === 'pending' && !OWNER_ITEM.test(r.owner)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['owner'],
+        message: `a pending row (${r.id}) belongs to an OpenProject story or epic: OP<number>, not "${r.owner}"`,
+      });
+    }
+    r.moved?.forEach((move, i) => {
+      if (i >= MOVES_WITHOUT_DECISION && !move.decided_by) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['moved', i],
+          message: `new date ${i + 1} of ${r.id} needs \`decided_by\`: a row gets ${MOVES_WITHOUT_DECISION} without a decision`,
+        });
+      }
+    });
     if (r.not_before && Date.parse(r.not_before) > Date.parse(r.due)) {
       ctx.addIssue({ code: 'custom', message: '`not_before` is after `due`' });
     }
