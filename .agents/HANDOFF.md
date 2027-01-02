@@ -95,12 +95,18 @@
   unchanged; the lookup now goes on past a result it refuses, and refuses one part of a split book.
 - First natural run (2026-12-30 02:41Z, 5 waiting books): 1 found and delivered in both formats, the right work; 1 found
   but LazyLibrarian did not add it (`ll_add_not_listed`, no warning in its log); 3 still without an edition the check
-  accepts. No duplicates. The 4 others retry on their own at 2027-01-02 02:41Z; do not force them.
-- That failed add is OP1593, live since v0.133.9 (2026-12-30, PR 1149, DESIGN-056 D-05, D-06): LazyLibrarian got no usable
-  Google reply and answered `false`, which the pass ignored. A person now reads "Found, trying again" and the job log has
-  `ll_add_refused`, `ll_add_not_listed` or `ll_add_unacknowledged_snapshot` with LazyLibrarian's answer.
-- Read that answer after the 2027-01-02 02:41Z run. Only then decide whether to retry a failed add sooner (D-11, not
-  built). Five other callers of `addBook` still ignore the answer (listed in D-11). OP1594 is a duplicate of OP1593.
+  accepts. No duplicates.
+- Second natural run (2027-01-02 03:41Z, v0.138.3): the book whose add had failed is now in LazyLibrarian (ebook
+  Snatched, audiobook Wanted, neither delivered yet). The other 3 books missed a third time and retry on their own at
+  2027-01-09 03:41:10Z, so in the 03:41Z or 04:41Z run. Do not force them. Read that run's counts on OP1567.
+- OP1593 is closed: live since v0.133.9 (2026-12-30, PR 1149, DESIGN-056 D-05, D-06). When LazyLibrarian does not add a
+  matched book, a person reads "Found, trying again" and the job log has `ll_add_refused`, `ll_add_not_listed` or
+  `ll_add_unacknowledged_snapshot` with its answer. No add has failed since, so those log lines are proven by tests only.
+- A failed add is tried again sooner since v0.139.0 (2027-01-02, PR 1189, OP1648, DESIGN-056 D-11): at the next hourly run,
+  then after 6 and 24 hours, then on the old waits. It has its own count, `book_requests.list_add_failures`. Not seen live
+  yet: when an add fails, the `ll_add_*` log line has `listAddFailures` and `nextTryAt`. Write what it did on OP1648.
+- OP1649 (ungroomed): adding back a book LazyLibrarian lost is tried every hour without end when the add ends in an error.
+  Five other callers of `addBook` still ignore the answer (listed in D-11). OP1594 is a duplicate of OP1593.
 - Part B (accept a subtitled edition its ISBN proves) is parked: draft PR 1111, ADR-129. Its evidence does not show it is
   safe. New Google Books measurements need the coordinator's word: the key is shared with LazyLibrarian.
 - Evidence and limits: OP1567.

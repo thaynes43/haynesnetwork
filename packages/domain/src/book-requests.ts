@@ -2090,7 +2090,8 @@ export async function switchRequestToEnglishEdition(input: {
         // LazyLibrarian): left as it was, the English id (which LazyLibrarian cannot hold yet) would read as a book
         // LazyLibrarian lost and settle `missing` before the force-search ever adds it. NULL = never handed over.
         ...(row.origin === 'collection' || row.origin === 'list' ? { lastSearchedAt: null } : {}),
-        ...(row.origin === 'list' ? { lastReconciledAt: null } : {}),
+        // OP1648 (DESIGN-056 D-11): a list request's failed adds were for its old book.
+        ...(row.origin === 'list' ? { lastReconciledAt: null, listAddFailures: 0 } : {}),
         updatedAt: now,
       },
     );
