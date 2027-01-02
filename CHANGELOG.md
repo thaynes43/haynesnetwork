@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.139.0](https://github.com/thaynes43/haynesnetwork/compare/v0.138.3...v0.139.0) (2027-01-02)
+
+
+### Features
+
+* **book-lists:** a failed LazyLibrarian add is tried again sooner ([#1189](https://github.com/thaynes43/haynesnetwork/issues/1189)) ([9a3a708](https://github.com/thaynes43/haynesnetwork/commit/9a3a708a156bfdc85bfaa7f496e19c0be4d7e4b6))
+* **owed-checks:** log overdue rows first, end on time and count past 30 days (OP1645) ([#1183](https://github.com/thaynes43/haynesnetwork/issues/1183)) ([963dd0b](https://github.com/thaynes43/haynesnetwork/commit/963dd0bbe6ccc303973604b7d3fa0b7645f82489))
+
 ## [0.138.3](https://github.com/thaynes43/haynesnetwork/compare/v0.138.2...v0.138.3) (2026-12-31)
 
 
