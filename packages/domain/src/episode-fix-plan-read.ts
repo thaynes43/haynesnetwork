@@ -118,7 +118,7 @@ export type FixPlace =
    * The show has no episode without a file, and the Staging Show is on (D-16 decision 16): `episodes` take the new copy and `safe` the old
    * file. `inUseBy`: another open Fix Run has it now, and this one has to wait for it.
    */
-  | { kind: 'show'; seriesId: number; title: string; episodes: PlannedPlace[]; safe: PlannedPlace[]; inUseBy: string | null }
+  | { kind: 'show'; seriesId: number; title: string; path: string; episodes: PlannedPlace[]; safe: PlannedPlace[]; inUseBy: string | null }
   /** No spare episode can be used now: nothing is downloaded. Another real show is never borrowed. `because`: see `NoPlace`. */
   | { kind: 'none'; why: string; because: NoPlace }
   /** The remedy needs no new file. */
@@ -187,7 +187,7 @@ export interface PlanEpisodeFixInput {
   /** The Fix Request of the run that asks: it is not an earlier Fix. */
   exceptFixRequestId?: string;
   /** The run that asks. It checks every copy in one place: on the Staging Show once it has used that, and never there after a spare episode. */
-  stagingRun?: Pick<EpisodeFixRunRow, 'stagingSeriesId' | 'stagingEpisodeIds' | 'safeEpisodeIds'>;
+  stagingRun?: Pick<EpisodeFixRunRow, 'stagingSeriesId' | 'stagingFolder' | 'stagingEpisodeIds' | 'safeEpisodeIds'>;
   now?: Date;
 }
 
@@ -591,7 +591,7 @@ export function whyNoPlace(usable: readonly FixPlanEpisode[], excluded: Readonly
 }
 
 /** Decision 16. Null: the Staging Show is off, and everything is as without it. `run`: the one that uses it already, and then it stays there. */
-async function placeOnStagingShow(o: { db: DbClient; sonarr: ArrClientBundle['read']['sonarr']; count: number; run: Pick<EpisodeFixRunRow, 'stagingSeriesId' | 'stagingEpisodeIds' | 'safeEpisodeIds'> | null; now: Date }): Promise<FixPlace | null> {
+async function placeOnStagingShow(o: { db: DbClient; sonarr: ArrClientBundle['read']['sonarr']; count: number; run: Pick<EpisodeFixRunRow, 'stagingSeriesId' | 'stagingFolder' | 'stagingEpisodeIds' | 'safeEpisodeIds'> | null; now: Date }): Promise<FixPlace | null> {
   const named = await getFixStagingShow(o.db);
   const at = (episodes: readonly SonarrEpisode[]) => episodes.map((e) => placeOf(planEpisodeFacts(e, {}), o.now));
   const none = (why: string): FixPlace => ({ kind: 'none', because: 'staging', why: `every episode of this show has a file, and the staging show cannot be used. ${why}` });
@@ -599,7 +599,7 @@ async function placeOnStagingShow(o: { db: DbClient; sonarr: ArrClientBundle['re
     const seriesId = o.run.stagingSeriesId!;
     const all = await guardArrCall('sonarr staging show', () => o.sonarr.listEpisodes(seriesId));
     const [episodes, safe] = [o.run.stagingEpisodeIds, o.run.safeEpisodeIds].map((ids) => at(all.filter((e) => ids.includes(e.id)))) as [PlannedPlace[], PlannedPlace[]];
-    return episodes.length === o.count && safe.length === o.count ? { kind: 'show', seriesId, title: '', episodes, safe, inUseBy: null } : none('Its episodes are no longer in Sonarr.');
+    return episodes.length === o.count && safe.length === o.count ? { kind: 'show', seriesId, title: '', path: o.run.stagingFolder ?? '', episodes, safe, inUseBy: null } : none('Its episodes are no longer in Sonarr.');
   }
   if (!named.enabled) return null;
   const user = await readStagingShowUser(o.db);
@@ -609,7 +609,7 @@ async function placeOnStagingShow(o: { db: DbClient; sonarr: ArrClientBundle['re
   // More episodes in one file than it has room for: as without it.
   const places = placesOnStagingShow(show.episodes, o.count);
   if (!places) return null;
-  return { kind: 'show', seriesId: show.seriesId, title: show.title, episodes: at(places.staging), safe: at(places.safe), inUseBy: user?.run.id ?? null };
+  return { kind: 'show', seriesId: show.seriesId, title: show.title, path: show.path, episodes: at(places.staging), safe: at(places.safe), inUseBy: user?.run.id ?? null };
 }
 
 const placeOf = (e: FixPlanEpisode, now: Date): PlannedPlace => ({

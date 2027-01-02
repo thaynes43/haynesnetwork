@@ -13,7 +13,7 @@ import { copiesOfFixes, episodeFixErrorText, jobsOfGrabs, seriesIsBusy, type Epi
 import { readEpisodeFixRun, recordStagingClear } from './episode-fix-run';
 import { whatMayLand, type WaitingDownload } from './episode-fix-waiting';
 import { InvalidFixTransitionError } from './errors';
-import { filesUnder } from './fix-staging-show';
+import { filesUnder, folderAnswers } from './fix-staging-show';
 
 type Lying = { path: string; size: number | null };
 export interface ClearStagingShowResult {
@@ -23,6 +23,8 @@ export interface ClearStagingShowResult {
   gone: 'show' | 'episode' | null;
   /** The run's own files on the Staging Show. */
   deletes: Array<{ id: number; path: string; size: number }>;
+  /** The run's own files that Sonarr has no record of, so this cannot delete them: the show has left Sonarr, or a record is gone. */
+  ownUnlisted: Lying[];
   /** Everything else there. This never deletes it. */
   leaves: Lying[];
   /** What else Sonarr may still put on the episode. A string: why that could not be read. */
@@ -42,12 +44,15 @@ const orGone = <T>(read: Promise<T>): Promise<T | null> =>
     throw err;
   });
 
-/** `apply: false` reads only. `giveUp`: the path of the safe copy, which staff let go although something waits for the episode. */
+/**
+ * `apply: false` reads only. `giveUp`: the paths of the files that staff let go although something waits for the episode. Then every file that this
+ * would delete has to be named.
+ */
 /** One that no list has any more says so: only a look in its download client can tell. */
 export const stagingClearWaits = (w: WaitingDownload) =>
   `"${w.title}" (${w.id ?? 'no download id'})${w.client ? ` in ${w.client}` : ''}${w.ended ? ` - Sonarr's history says ${w.ended}, and that alone does not stop its import` : w.unread ? ' - nobody can tell whether this one is still there: look in its download client' : ''}`;
 
-export async function clearStagingShow(input: { db?: DbClient; arr: Pick<ArrClientBundle, 'read' | 'write'>; downloadClients: EpisodeFixEngineDeps['downloadClients']; runId: string; apply: boolean; giveUp?: string; now?: Date }): Promise<ClearStagingShowResult> {
+export async function clearStagingShow(input: { db?: DbClient; arr: Pick<ArrClientBundle, 'read' | 'write'>; downloadClients: EpisodeFixEngineDeps['downloadClients']; runId: string; apply: boolean; giveUp?: readonly string[]; now?: Date }): Promise<ClearStagingShowResult> {
   const { sonarr } = input.arr.read;
   const { run, attempts } = await readEpisodeFixRun({ db: input.db, runId: input.runId });
   const showId = run.stagingSeriesId;
@@ -57,18 +62,22 @@ export async function clearStagingShow(input: { db?: DbClient; arr: Pick<ArrClie
   const made = run.safeCopy?.file ?? null;
   const own = [...(made ? [made] : []), ...attempts.flatMap((a) => (a.stagedPath !== null && a.stagedSize !== null ? [{ path: a.stagedPath, size: a.stagedSize }] : []))];
 
+  // A copy that was asked for and never read back is known only by its size. That is enough to say so, and not to delete it.
+  const unproved = !made && run.safeCopy?.calls.some((c) => c.kind === 'save') === true;
   const read = async () => {
     const at = await orGone(sonarr.getSeriesById(showId));
     const [episodes, files]: [SonarrEpisode[], SonarrEpisodeFileRelease[]] = at ? await Promise.all([sonarr.listEpisodes(showId), sonarr.listEpisodeFileReleases(showId)]) : [[], []];
     const show = at && { path: at.path.replace(/[/\\]+$/, ''), episodes, files };
-    // Gone from Sonarr, its folder can still hold the safe copy.
-    const folder = show?.path ?? (own[0] ? own[0].path.slice(0, own[0].path.lastIndexOf('/')) : null);
-    if (folder === null) throw new InvalidFixTransitionError(`The staging show ${showId} is not in Sonarr, and this run has no file on record there`);
+    // Gone from Sonarr, its folder can still hold the safe copy, or a part of one that was never read back.
+    const folder = show?.path ?? run.stagingFolder;
+    if (folder === null) throw new InvalidFixTransitionError(`The staging show ${showId} is not in Sonarr, and this run has no folder of it on record`);
     const onDisk = await filesUnder(sonarr, folder);
+    if (onDisk.length === 0 && !(await folderAnswers(sonarr, folder))) throw new InvalidFixTransitionError(`The folder of the staging show could not be read: ${folder}. Nothing was deleted. Try again when Sonarr can read its disk.`);
     const records = (show?.files ?? []).map((f) => ({ id: f.id, path: `${show!.path}/${f.relativePath ?? ''}`, size: f.size ?? null }));
     const deletes = records.flatMap((f) => (own.some((x) => x.path === f.path && x.size === f.size) && onDisk.some((x) => x.path === f.path && x.size === f.size) ? [{ ...f, size: f.size! }] : []));
-    const rest = new Map<string, Lying>([...records, ...onDisk].filter((f) => !deletes.some((d) => d.path === f.path)).map((f) => [f.path, { path: f.path, size: f.size }]));
-    return { deletes, leaves: [...rest.values()], empty: records.length === 0 && onDisk.length === 0 && (show?.episodes ?? []).every((e) => !e.hasFile) };
+    const ownUnlisted = onDisk.filter((f) => (own.some((x) => x.path === f.path && x.size === f.size) || (unproved && f.size === run.oldSize)) && !records.some((r) => r.path === f.path));
+    const rest = new Map<string, Lying>([...records, ...onDisk].filter((f) => ![...deletes, ...ownUnlisted].some((d) => d.path === f.path)).map((f) => [f.path, { path: f.path, size: f.size }]));
+    return { deletes, ownUnlisted, leaves: [...rest.values()], empty: records.length === 0 && onDisk.length === 0 && (show?.episodes ?? []).every((e) => !e.hasFile) };
   };
 
   // Before the episode is read: what is imported in between shows there.
@@ -91,14 +100,17 @@ export async function clearStagingShow(input: { db?: DbClient; arr: Pick<ArrClie
   const said = { episodeHas, gone, waiting, ofFixes, notLookedInto } as const;
 
   let now = await read();
-  if (!input.apply) return { ...said, deletes: now.deletes, leaves: now.leaves, cleared: false };
+  if (!input.apply) return { ...said, deletes: now.deletes, ownUnlisted: now.ownUnlisted, leaves: now.leaves, cleared: false };
   if (!gone && !episodeHas) throw new InvalidFixTransitionError('The episode has no file, or not one file for all of its episodes, or it is not on the disk. The safe copy may be the only one there is, so nothing was deleted. Put the episode right first.');
   const commands = await sonarr.listCommands();
   if (seriesIsBusy(commands, run.seriesId) || seriesIsBusy(commands, showId)) throw new InvalidFixTransitionError('Sonarr is at work on the files of one of the two shows. Try again in a minute.');
   const { deletes } = now;
   // The file that staff have to name when it may be the last one. Without a safe copy that is the run's new copy.
   const safe = deletes.find((f) => f.path === made?.path) ?? (gone ? deletes[0] : undefined);
-  if (input.giveUp !== undefined && input.giveUp !== safe?.path) throw new InvalidFixTransitionError(`The file to give up is not the safe copy of this run${safe ? `: that is ${safe.path}` : ', and it has none there'}`);
+  const giveUp = input.giveUp ?? [];
+  const list = (files: readonly Lying[]) => files.map((f) => `"${f.path}" (${f.size} bytes)`).join(', ');
+  const stranger = giveUp.find((p) => !deletes.some((f) => f.path === p));
+  if (stranger !== undefined) throw new InvalidFixTransitionError(`This run has no file at ${stranger} that could be deleted${deletes.length > 0 ? `. It has: ${list(deletes)}` : ''}. Nothing was deleted.`);
   const why = gone
     ? `The ${gone} is no longer in Sonarr, so nobody can say whether another copy of the file exists. This may be the last one: ${safe?.path} (${safe?.size} bytes).`
     : typeof waiting === 'string'
@@ -108,12 +120,20 @@ export async function clearStagingShow(input: { db?: DbClient; arr: Pick<ArrClie
         : ofFixes.length > 0
           ? `A download of a Fix for this episode is there again, and Sonarr can still replace its file with it: ${ofFixes.join(', ')}.`
           : null;
-  if (safe && input.giveUp === undefined && why) throw new InvalidFixTransitionError(`${why} Nothing was deleted. ${gone ? 'Keep it by copying it away first.' : 'Put that right first.'} To give up the ${safe.path === made?.path ? 'safe copy' : 'file'} all the same, name it: --give-up "${safe.path}"`);
+  // What is given up is given up by name, each file of it.
+  const unnamed = (safe && why) || giveUp.length > 0 ? deletes.filter((f) => !giveUp.includes(f.path)) : [];
+  if (unnamed.length > 0) {
+    throw new InvalidFixTransitionError(
+      giveUp.length > 0
+        ? `This would also delete ${list(unnamed)}. Nothing was deleted. Name each file with a --give-up of its own.`
+        : `${why} Nothing was deleted. ${gone ? 'Keep it by copying it away first.' : 'Put that right first.'} To give up ${unnamed.length > 1 ? 'all of it' : safe!.path === made?.path ? 'the safe copy' : 'the file'} all the same, name ${unnamed.length > 1 ? 'each file' : 'it'}: ${unnamed.map((f) => `--give-up "${f.path}"`).join(' ')}`,
+    );
+  }
   for (const f of deletes) {
-    await recordStagingClear({ db: input.db, runId: run.id, step: 'delete', file: f, ...(input.giveUp === f.path ? { givenUp: true as const } : {}), now: input.now });
+    await recordStagingClear({ db: input.db, runId: run.id, step: 'delete', file: f, ...(giveUp.includes(f.path) ? { givenUp: true as const } : {}), now: input.now });
     await input.arr.write.sonarr.deleteEpisodeFile(f.id);
   }
   if (deletes.length > 0) now = await read();
   if (now.empty) await recordStagingClear({ db: input.db, runId: run.id, step: 'cleared', episodeHas, now: input.now });
-  return { ...said, deletes, leaves: now.leaves, cleared: now.empty };
+  return { ...said, deletes, ownUnlisted: now.ownUnlisted, leaves: now.leaves, cleared: now.empty };
 }

@@ -63,8 +63,14 @@ export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean;
 }
 
 /** A run that is past its end and still open. */
-export const fixOverdueTicket = (o: { swapping: boolean }): string =>
-  text('This Fix should have ended by now, and it is still open. It goes on by itself once it can. Someone should look at what holds it up.', o.swapping && HANDS_OFF, DETAILS);
+export const fixOverdueTicket = (o: { swapping: boolean; bare?: 'none' | 'unknown' | null }): string =>
+  text(
+    o.bare
+      ? `${o.bare === 'none' ? 'This episode has no file just now, because this Fix stopped half way while it swapped the new copy in.' : 'This Fix stopped while it swapped the new copy in, and it cannot see just now whether the episode has a file.'} It goes on by itself for two days. Someone should look whether the library's disk can be reached.`
+      : 'This Fix should have ended by now, and it is still open. It goes on by itself once it can. Someone should look at what holds it up.',
+    o.swapping && HANDS_OFF,
+    DETAILS,
+  );
 
 /** A run that waited for its turn until its time was up. */
 export const fixNeverBeganTicket = (o: { hasFile?: boolean }): string =>

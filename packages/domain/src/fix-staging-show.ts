@@ -102,6 +102,14 @@ export type StagingShowReader = Pick<SonarrClient, 'getSeriesById' | 'listEpisod
 const plain = (p: string) => p.replace(/[/\\]+$/, '');
 const parent = (p: string) => plain(p).slice(0, plain(p).lastIndexOf('/'));
 
+/** Can this folder be read? One whose share is away answers like an empty one, so an empty folder counts only when the one above it lists something. */
+export async function folderAnswers(sonarr: { listFolder(path: string): Promise<ArrFolder> }, path: string): Promise<boolean> {
+  for (const at of [plain(path), parent(path) || '/']) {
+    const { directories, files } = await sonarr.listFolder(at);
+    if (directories.length + files.length > 0) return true;
+  }
+  return false;
+}
 /** Every file under a folder, three levels deep. A folder that is not there answers like an empty one. */
 export async function filesUnder(sonarr: { listFolder(path: string): Promise<ArrFolder> }, path: string): Promise<Array<{ path: string; size: number | null }>> {
   const found: Array<{ path: string; size: number | null }> = [];

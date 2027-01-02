@@ -4286,6 +4286,6 @@ describe('migration journal integrity (_journal.json — the incremental-apply i
     const keys = (file: string) => readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, file), 'utf8').match(/"app_settings_key_enum" CHECK[^;]*ARRAY\[([^\]]*)\]/)![1]!.split(',');
     expect(keys('0124_fix_staging_show.sql')).toEqual([...keys('0121_one_press_fix.sql'), "'fix_staging_show'"]);
     const rest = readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, '0124_fix_staging_show.sql'), 'utf8').split('\n').filter((l) => l !== '' && !l.startsWith('--') && !l.includes('app_settings_key_enum'));
-    expect(rest.map((l) => l.replace(/^(ALTER TABLE "episode_fix_runs" ADD (?:COLUMN|CONSTRAINT)|CREATE UNIQUE INDEX) "(\w+)".*$/, '$2'))).toEqual(['staging_series_id', 'safe_episode_ids', 'safe_copy', 'staging_cleared_at', 'lease_knows', 'episode_fix_runs_lease_knows', 'episode_fix_runs_staging_show_uq']);
+    expect(rest.map((l) => l.replace(/^(ALTER TABLE "episode_fix_runs" ADD (?:COLUMN|CONSTRAINT)|CREATE UNIQUE INDEX) "(\w+)".*$/, '$2'))).toEqual(['staging_series_id', 'staging_folder', 'safe_episode_ids', 'safe_copy', 'staging_cleared_at', 'lease_knows', 'episode_fix_runs_lease_knows', 'episode_fix_runs_staging_show_uq']);
   });
 });

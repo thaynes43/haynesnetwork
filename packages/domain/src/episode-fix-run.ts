@@ -436,7 +436,7 @@ export class StagingShowInUseError extends Error {
  * Decision 16: take the Staging Show for this run alone, before anything is sent, and go on to `choosing`. No other run may use it until it was
  * read empty again (`StagingShowInUseError`). A run that already checks its copies somewhere cannot change that.
  */
-export async function reserveStagingShow(input: Owned & { seriesId: number; stagingEpisodeIds: number[]; safeEpisodeIds: number[]; diagnosis?: Record<string, unknown> }): Promise<void> {
+export async function reserveStagingShow(input: Owned & { seriesId: number; folder: string; stagingEpisodeIds: number[]; safeEpisodeIds: number[]; diagnosis?: Record<string, unknown> }): Promise<void> {
   const now = input.now ?? new Date();
   await inTransaction(input.db, async (tx) => {
     const run = await owned(tx, input);
@@ -446,9 +446,9 @@ export async function reserveStagingShow(input: Owned & { seriesId: number; stag
     await assertStagingShowOn(tx, input.seriesId);
     const user = await readStagingShowUser(tx);
     if (user) throw new StagingShowInUseError({ runId: user.run.id, open: user.run.finishedAt === null });
-    const { seriesId: stagingSeriesId, stagingEpisodeIds, safeEpisodeIds, diagnosis } = input;
-    await tx.update(episodeFixRuns).set({ ...withSeen(run, diagnosis ? { diagnosis } : {}), state: 'choosing', stateAt: now, updatedAt: now, stagingSeriesId, stagingEpisodeIds, safeEpisodeIds }).where(eq(episodeFixRuns.id, run.id));
-    await audit(tx, run, 'state', now, { from: run.state, to: 'choosing', stagingShow: { seriesId: stagingSeriesId, safeEpisodeIds }, stagingEpisodeIds, ...(diagnosis ? { diagnosis } : {}) });
+    const { seriesId: stagingSeriesId, folder: stagingFolder, stagingEpisodeIds, safeEpisodeIds, diagnosis } = input;
+    await tx.update(episodeFixRuns).set({ ...withSeen(run, diagnosis ? { diagnosis } : {}), state: 'choosing', stateAt: now, updatedAt: now, stagingSeriesId, stagingFolder, stagingEpisodeIds, safeEpisodeIds }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'state', now, { from: run.state, to: 'choosing', stagingShow: { seriesId: stagingSeriesId, folder: stagingFolder, safeEpisodeIds }, stagingEpisodeIds, ...(diagnosis ? { diagnosis } : {}) });
   });
 }
 
@@ -828,7 +828,7 @@ export async function closeEpisodeFixRun(input: StaffUnmark & { apply: boolean }
     const run = await endedRun(tx, input.runId);
     const left = leftForAPerson(run);
     if (left.includes('mark_left')) throw new InvalidFixTransitionError(`Fix run ${run.id} left a file marked. Take the mark off first: fix-unmark --run ${run.id} --apply`);
-    if (left.includes('staging_show')) throw new InvalidFixTransitionError(`Fix run ${run.id} left the safe copy of the old file on the staging show. First see to the episode, then: staging-clear --apply`);
+    if (left.includes('staging_show')) throw new InvalidFixTransitionError(`Fix run ${run.id} left ${run.safeCopy?.file ? 'the safe copy of the old file' : 'something'} on the staging show, or nobody could look there. First see to the episode, then: staging-clear --apply`);
     if (left.length === 0 || !input.apply) return { closes: left };
     const now = input.now ?? new Date();
     await tx.update(episodeFixRuns).set({ ending: { ...endingOf(run), closedAt: now.toISOString() }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));

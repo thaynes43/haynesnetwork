@@ -153,6 +153,8 @@ export const episodeFixRuns = pgTable(
      * show's and the two columns below count. Null: the Staging Episodes are of the show itself.
      */
     stagingSeriesId: integer('staging_series_id'),
+    /** The folder of that show when the run took it. Staff clear it by this once the show has left Sonarr. */
+    stagingFolder: text('staging_folder'),
     /** The episodes of the Staging Show that take the safe copy, one per episode of the file. */
     safeEpisodeIds: integer('safe_episode_ids').array().notNull().default(sql`'{}'::integer[]`),
     safeCopy: jsonb('safe_copy').$type<EpisodeFixSafeCopy>(),

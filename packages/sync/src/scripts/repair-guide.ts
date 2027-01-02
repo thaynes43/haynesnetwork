@@ -235,7 +235,7 @@ const USAGE = `Usage:
   repair-guide.ts fix-unmark --run <id> [--file <sonarr file id>] [--apply]
   repair-guide.ts fix-close --run <id> [--apply]
   repair-guide.ts staging-show [--tvdb <id> [--series <sonarr id>] | --forget] [--switch on|off]
-  repair-guide.ts staging-clear --run <id> [--give-up "<path of the safe copy>"] [--apply]
+  repair-guide.ts staging-clear --run <id> [--give-up "<path>"]... [--apply]
   repair-guide.ts title-check (--backfill [--dry-run] [--json] | --flags <sonarr series id>)
   repair-guide.ts remap-plan --tvdb <id> --season <n> [--shift <from>:<+1|-1>[:<through>] | --move <from>:<to>]
   repair-guide.ts remap-run  --tvdb <id> --season <n> (--shift ... | --move ...) --digest <the remap-plan digest>
@@ -306,7 +306,7 @@ setting, whether it is as it has to be and empty, and the run that uses it. --tv
 lists it; --tvdb with --series again once it is there. --switch on is refused while something about it is not right. --forget takes the name away.
 staging-clear takes away what an ended run left there: the safe copy of the old file and its own copy, each by path and exact size, and nothing
 else. Look at the episode first. It deletes nothing while the episode has no file, and without --apply it only says what it would do. It is
-refused while another download waits for the episode, or a download client does not answer: --give-up names the safe copy to delete it all the same.
+refused while another download waits for the episode, or a download client does not answer: --give-up names a file to delete it all the same, once for each file.
 Remedies: ${REPAIR_GUIDE_REMEDIES.join(', ')}.`;
 
 export interface RepairGuideArgs {
@@ -414,8 +414,8 @@ export interface RepairGuideArgs {
   series?: number;
   switch?: boolean;
   forget?: boolean;
-  /** staging-clear: the path of the safe copy that staff let go although another download waits for the episode. */
-  giveUp?: string;
+  /** staging-clear: the paths of the files that staff let go although another download waits for the episode. */
+  giveUp?: string[];
   /** fix-show / fix-stop / fix-unmark / fix-close / staging-clear: the Fix Run's id. */
   run?: string;
   /** title-check: the one-off backfill (with `dryRun`: write nothing), or one series' open flags. */
@@ -584,8 +584,8 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
         i += 1;
         break;
       case '--give-up':
-        if (!value || value.startsWith('--')) throw new Error('--give-up needs the path of the safe copy');
-        args.giveUp = value;
+        if (!value || value.startsWith('--')) throw new Error('--give-up needs the path of a file');
+        args.giveUp = [...(args.giveUp ?? []), value];
         i += 1;
         break;
       case '--forget':
@@ -1206,7 +1206,8 @@ export function formatStagingClear(r: ClearStagingShowResult, apply: boolean): s
     ...(r.ofFixes.length > 0 ? ['A DOWNLOAD OF A FIX FOR THIS EPISODE IS THERE AGAIN, and Sonarr can still replace its file with it:', ...r.ofFixes.map((id) => `  ${id}`)] : []),
     ...(r.notLookedInto.length > 0 ? [`Not looked into for other downloads of this episode: ${r.notLookedInto.join(', ')}.`] : []),
     ...(r.deletes.length > 0 ? [apply ? 'Deleted:' : 'This would delete:', ...r.deletes.map(at)] : ['There is no file of this run to delete.']),
-    ...(r.leaves.length > 0 ? ['Not from this run, or changed since, and left alone. A person has to see to it in Sonarr:', ...r.leaves.map(at)] : []),
+    ...(r.ownUnlisted.length > 0 ? ["OF THIS RUN, and Sonarr has no record of it, so this cannot delete it. It can be the last copy of the old file. Look at the episode first, then remove it on the disk, and run this again:", ...r.ownUnlisted.map(at)] : []),
+    ...(r.leaves.length > 0 ? ['Not from this run, or changed since, and left alone. A person has to see to it:', ...r.leaves.map(at)] : []),
     apply ? (r.cleared ? 'The staging show is empty. The next Fix may use it.' : 'NOT CLEARED: the staging show is not empty.') : 'Nothing was written. Look at the episode first, then add --apply.',
   ];
 }
@@ -1277,6 +1278,7 @@ export function formatFixPlan(plan: EpisodeFixPlan, answers?: string): string {
         `  The current file is copied to ${names(p.safe)} there first, before anything is searched or downloaded. Until that copy is read back, Sonarr can replace the current file as on any other day.`,
         '  That copy goes last, once the new file is on the episode and no other download waits for the episode. If one does, or nobody can tell, it stays and staff are told.',
         '  During the swap the episode has no file for a moment, or for about two minutes if something stops just then.',
+        "  If the library's disk goes away just then, it has none until the disk is back: the run waits for up to two days and tells staff within the hour.",
         ...(p.inUseBy ? [`  Fix run ${p.inUseBy} is using the staging show now, so this one would wait for it.`] : []),
       );
     } else if (p.because === 'staging') {

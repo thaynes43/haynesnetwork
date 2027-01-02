@@ -583,7 +583,7 @@ The second one is for a run that has only `mark_left`, `held` or `staging_show`:
 | `mark_left` | One of its files still reads as the best quality in Sonarr, so Sonarr takes no upgrade for it | "Marks that were left" in section 5. `fix-unmark --apply` ends this one by itself, but not when the marked file is gone from the show: then it becomes an `old_file` |
 | `staging_show` | The run ended, and something is left on the staging show: the safe copy of the old file, or a file that is not this run's. Alone it is not urgent: no other run uses the show until it is cleared | "A run that left its safe copy" in section 10 |
 | `held` | The engine is off, the run has exchanged its two files, and its 24 hours were over a day ago. Both files are kept, the new one on the episode and the old one on the spare episode, and nothing goes on until the engine is on | Find out why the engine is off. Turn it on, and the run ends by itself. `fix-stop` does not put the old file back (section 5) |
-| `overdue` | The run is still open an hour after its 24 hours. It goes on by itself once it can | `fix-show` says what it waits for; section 5 has a row for each. When every pass breaks off, look at the newest jobs' logs for `episode-fix run broke off` and report the error. `fix-stop` ends a run that has not exchanged yet |
+| `overdue` | The run is still open an hour after its 24 hours, **or its exchange with the staging show has left the episode without a file for 45 minutes** (the report's first line says which). It goes on by itself once it can | `fix-show` says what it waits for; section 5 has a row for each. When every pass breaks off, look at the newest jobs' logs for `episode-fix run broke off` and report the error. `fix-stop` ends a run that has not exchanged yet |
 
 When it is put right, close the run. Without this the alert goes on for ever. The command looks at nothing itself: it prints what it would close and where the old
 file was, and closes only with `--apply`:
@@ -706,6 +706,7 @@ These are what the rig could not show. Run them once after step 5, and the lines
 | Seerr * | The show's page in Seerr, after its next Sonarr scan (Settings, Jobs) | Not requested. While a copy lies there it can read "partially available" for a while. Nobody gets a message, because nobody asked for it |
 | Bazarr * | Bazarr, Series, Hot Properties; its History | No language profile, and no subtitle fetched for it |
 | The folder | `guide staging-show` | `It is as it has to be, and empty.` |
+| Sonarr's own settings that matter for that folder (read on 2027-01-02: all as they should be) | Sonarr, Settings, Metadata and Media Management | Every metadata consumer off, "Import Extra Files" off, "Create Empty Series Folders" and "Delete Empty Folders" off, "Use Hardlinks instead of Copy" on. With another value a run can leave a file there, or Sonarr removes the folder |
 | Messages * | Discord and the other connections of Sonarr | A run sends the usual messages for the episode, and some that name Hot Properties. That is expected |
 
 ### The supervised run
@@ -734,6 +735,7 @@ both SABnzbds before the start, and do not start while something for this episod
 | --- | --- |
 | Before the exchange | `fix-stop`. The run takes its copies and the mark away by itself. The old file was never touched |
 | The episode is empty after the exchange | Nothing to do: the next pass puts the new file on once more, and if that fails the safe copy goes back onto the episode. Both switches may be off for that. With no worker: start one pass |
+| It is empty, and the run waits for `Sonarr to read the disk again` | The share with the library is away for Sonarr. Bring it back: the run goes on by itself for two days, and sends nothing meanwhile. Do not stop it, and do not touch `Fix Staging` |
 | The new file is on the episode, and the run is not over | `fix-stop` no longer ends it. Let it end, then put the old file back from the safe copy made by hand (section 4) |
 | The run ended as `needs_staff`, and its report names a safe copy | Below |
 | The report says `The safe copy of the old file was kept (...), because another download was waiting for the episode` | The episode still had its old file when the run ended, and Sonarr will probably replace it, or has done so. Look at that download in Sonarr and in both SABnzbds. Not wanted: remove it there first. Then below |
@@ -756,10 +758,10 @@ both SABnzbds before the start, and do not start while something for this episod
 3. Take marks off that were left (section 5).
 4. `guide staging-clear --run "$RUN"` says which files it would delete, and whether another download waits for the episode. It takes only what this run put there, by path and exact size, and it deletes nothing while the
    episode has no file. Then the same with `--apply`. While a download waits, or a client does not answer, it refuses: put that right first. Only when you have decided that the old file is not needed any more, name it:
-   `--give-up "<path of the safe copy>"`, together with `--apply`. A download with `nobody can tell whether this one is still there` is one that no list has any more, such as a torrent that was removed without the blocklist.
+   `--give-up "<path of the safe copy>"`, together with `--apply`. Would it delete a second file too, it says so and deletes nothing: name that one as well, with a `--give-up` of its own. A download with `nobody can tell whether this one is still there` is one that no list has any more, such as a torrent that was removed without the blocklist.
    Look in its download client. When it is not there, nothing can come any more, and the command cannot see that: then `--give-up` is the right way.
    **When the show or the episode is no longer in Sonarr,** it says so, with the file and its size. Nobody can say then whether another copy exists, so treat it as the last one. Wanted: copy it to a place of your own first. Then the
-   same with `--give-up` and `--apply`. Without this step no other Fix can use the staging show, and `--forget`, `--tvdb` and `fix-close` refuse.
+   same with `--give-up` and `--apply`. **When the staging show itself is no longer in Sonarr,** it lists the files of the run under `OF THIS RUN`, and cannot delete them. Look at the episode first, remove them on the disk, and run it again. Without this step no other Fix can use the staging show, and `--forget`, `--tvdb` and `fix-close` refuse.
 5. What it lists as `Not from this run` a person looks at and removes. A subtitle file means that step 4 of adding the show was forgotten, or that Bazarr gave it a profile again.
 
 6. When the run ended as `needs_staff`, close it for the alert: `fix-close --run "$RUN" --apply` (section 9). It is refused before step 4.

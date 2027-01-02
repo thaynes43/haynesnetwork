@@ -90,7 +90,7 @@ import {
   type EpisodeFixRunRecord,
   type FixGrabError,
 } from './episode-fix-run';
-import { filesUnder, getFixStagingShow, readStagingShow } from './fix-staging-show';
+import { filesUnder, folderAnswers, getFixStagingShow, readStagingShow } from './fix-staging-show';
 import { fixEndTicket, fixNeverBeganTicket, fixOverdueTicket } from './episode-fix-ticket';
 import { FixAlreadyOpenError, NotFoundError } from './errors';
 import { normalizeReleaseName } from './fix-guards';
@@ -183,6 +183,12 @@ export const FIX_STAGE_SENDS = 3;
 export const FIX_EXCHANGE_SENDS = 2;
 export const FIX_PARK_SENDS = 2;
 export const FIX_UNDO_SENDS = 2;
+/** With the Staging Show (decision 16): a way back counts as a try only while both folders can be read. */
+export const FIX_WAY_BACK_TRIES = 3;
+/** Between two ways back: the longer it goes on, the longer. */
+export const FIX_WAY_BACK_PAUSES_MS = [1, 5, 15, 30, 60].map((n) => n * MINUTE);
+/** An episode that an exchange has left without a file for this long: staff hear of it, while the run goes on. */
+export const FIX_EMPTY_TELL_MS = 45 * MINUTE;
 /** Of the safe copy (decision 16). */
 export const FIX_SAVE_SENDS = 2;
 /** A removal or delete that failed is tried again after this long. Not so for a download that nothing holds. */
@@ -553,6 +559,8 @@ export async function listPausedEpisodeFixRuns(db?: DbClient, now = new Date()):
     .map(({ run, fix, current }) => ({ runId: run.id, state: run.state, episode: fix.targetLabel ?? `episode ${run.leadEpisodeId}`, release: current?.releaseTitle ?? null, downloadId: current?.downloadId ?? null }));
 }
 
+/** Staff were told that the exchange has left the episode without a file, and the run is still at it. */
+const toldOfNoFile = (r: EpisodeFixRunRow) => r.finishedAt === null && r.stagingSeriesId !== null && r.state === 'exchanging' && r.report !== null;
 /** A run that a person has to look at: DESIGN-055 D-16 decision 15. */
 export interface EpisodeFixRunForAPerson {
   runId: string;
@@ -560,7 +568,7 @@ export interface EpisodeFixRunForAPerson {
   episode: string;
   state: string;
   /**
-   * `overdue`: still open an hour after its deadline, and not because of the switch. `held`: because of the switch, a day after its
+   * `overdue`: still open an hour after its deadline, and not because of the switch, or its exchange has left the episode without a file for 45 minutes. `held`: because of the switch, a day after its
    * deadline. That is always a run that has exchanged its files: any other one ends then, also while the switch is off. The rest:
    * `EpisodeFixLeftover`.
    */
@@ -573,7 +581,7 @@ export interface EpisodeFixRunForAPerson {
  * there too. An open run that the switch holds is there after a day. An ended one is there whatever the switch says, until staff close it.
  */
 export async function listEpisodeFixRunsForAPerson(db?: DbClient, now = new Date()): Promise<EpisodeFixRunForAPerson[]> {
-  const late = (await listEpisodeFixRuns({ db, openOnly: true, limit: 1000 })).filter((r) => now.getTime() - r.deadlineAt.getTime() >= FIX_OVERDUE_TELL_MS);
+  const late = (await listEpisodeFixRuns({ db, openOnly: true, limit: 1000 })).filter((r) => now.getTime() - r.deadlineAt.getTime() >= FIX_OVERDUE_TELL_MS || toldOfNoFile(r));
   const ended = await listEpisodeFixRunsLeftForAPerson(db);
   if (late.length + ended.length === 0) return [];
   const shows = new Map(
@@ -588,7 +596,7 @@ export async function listEpisodeFixRunsForAPerson(db?: DbClient, now = new Date
     const open = !held ? (['overdue'] as const) : now.getTime() - run.deadlineAt.getTime() >= FIX_HELD_TELL_MS ? (['held'] as const) : [];
     const why = run.finishedAt === null ? open : leftForAPerson(run);
     if (why.length === 0) continue;
-    found.push({ runId: id, show: shows.get(run.mediaItemId) ?? 'a show', episode: fix.targetLabel ?? `episode ${run.leadEpisodeId}`, state: run.state, why: [...why], since: (run.finishedAt ?? run.deadlineAt).toISOString() });
+    found.push({ runId: id, show: shows.get(run.mediaItemId) ?? 'a show', episode: fix.targetLabel ?? `episode ${run.leadEpisodeId}`, state: run.state, why: [...why], since: (run.finishedAt ?? (toldOfNoFile(run) ? run.stateAt : run.deadlineAt)).toISOString() });
   }
   return found;
 }
@@ -961,6 +969,9 @@ class Pass {
     return this.onShow ? text.replaceAll('spare episode', 'staging show') : text;
   }
 
+  /** After an exchange with the Staging Show, by this pass: has the episode no file, or can nobody see it? Null: it has one. Undefined: this pass did not get so far. */
+  private bare: 'none' | 'unknown' | null | undefined;
+
   // ---- Small tools --------------------------------------------------------------------------------------------------
 
   now(): Date {
@@ -1012,11 +1023,20 @@ class Pass {
     const { current } = await readEpisodeFixRun({ db: this.deps.db, runId: this.runId });
     if (current && (current.missingSince !== null || current.unlistedSince !== null)) await this.patch({ missingSince: null, unlistedSince: null });
   }
-  /** Is the run past its end? Then staff hear of it, once, with what it waits for and what of it is where. */
+  /** Has an exchange with the Staging Show left the episode without a file for a while? By this pass, or by the last command that was read back. */
+  private bareFor(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow | null): 'none' | 'unknown' | null {
+    if (run.stagingSeriesId === null || run.state !== 'exchanging' || a === null) return null;
+    const sent = a.calls.filter((c) => c.kind === 'exchange' || c.kind === 'undo');
+    const last = sent.at(-1);
+    if (!last || this.since(sent[0]!.at) < FIX_EMPTY_TELL_MS || this.since(run.stateAt) < FIX_EMPTY_TELL_MS) return null;
+    return this.bare !== undefined ? this.bare : last.result === undefined ? 'unknown' : last.result.e === 'none' ? 'none' : null;
+  }
+  /** Is the run past its end, or its episode without a file? Then staff hear of it, once, with what it waits for and what of it is where. */
   async tellWhenOverdue(waiting: string | null): Promise<boolean> {
     const rec = await readEpisodeFixRun({ db: this.deps.db, runId: this.runId });
     const { run, current, fix } = rec;
-    if (run.finishedAt !== null || this.since(run.deadlineAt) < FIX_OVERDUE_TELL_MS) return false;
+    const bare = this.bareFor(run, current);
+    if (run.finishedAt !== null || (bare === null && this.since(run.deadlineAt) < FIX_OVERDUE_TELL_MS)) return false;
     if (run.report !== null) return true;
     const [item] = await resolveDb(this.deps.db).select({ title: mediaItems.title }).from(mediaItems).where(eq(mediaItems.id, run.mediaItemId));
     const numbers = /S(\d+)E(\d+)/.exec(fix.targetLabel ?? '');
@@ -1027,9 +1047,11 @@ class Pass {
     await tellStaffOfOpenEpisodeFixRun({
       ...this.own(),
       report: {
-        title: `Fix is past its end: ${item?.title ?? 'a show'} ${fix.targetLabel ?? ''}`.trim(),
+        title: `${bare === 'none' ? 'Fix has left an episode without a file for now' : bare ? 'Fix cannot see whether the episode has a file' : 'Fix is past its end'}: ${item?.title ?? 'a show'} ${fix.targetLabel ?? ''}`.trim(),
         body: [
-          `This Fix should have ended by ${run.deadlineAt.toISOString()} and is still open. It goes on by itself once it can.`,
+          bare === null
+            ? `This Fix should have ended by ${run.deadlineAt.toISOString()} and is still open. It goes on by itself once it can.`
+            : `${bare === 'none' ? 'THE EPISODE HAS NO FILE just now' : 'Nobody can see just now whether the episode has a file'}. The exchange stopped half way. The run goes on by itself for two days and puts the new file or the old one on the episode once both folders can be read. Look whether Sonarr can read its disk. Do not delete anything on the staging show.`,
           `It waits for: ${waiting ?? 'its next pass'}`,
           `Next step: ${episodeFixNextStep(rec, this.now())}`,
           ...(run.ending ? [`It will end as ${run.ending.state}: ${run.ending.reason}`] : []),
@@ -1041,11 +1063,13 @@ class Pass {
           ...(current?.stagedPath ? [`Its copy was put at: ${current.stagedPath} (${current.stagedSize} bytes)`] : []),
           ...leftFolders(rec.attempts),
           ...(run.keepMark && episodeFixIsMarked(run) ? [`Its old file is marked in Sonarr as ${qualityText(run.keepMark.marks.at(-1)!)}, so that nothing is imported over it. Its own quality is ${qualityText(run.keepMark.original)}, and goes back when the run ends.`] : []),
-          ...(current && calls(current, 'exchange').length > 0 ? ['The exchange of the two files has begun: the old file can be on the spare episode or without a place in Sonarr now, and the new copy can have the mark too.'] : []),
+          ...(run.safeCopy?.file ? [`The safe copy of the old file was put on the staging show: ${run.safeCopy.file.path} (${run.safeCopy.file.size} bytes)`] : []),
+          ...(run.stagingSeriesId !== null && bare === null && current && calls(current, 'exchange').length > 0 ? ['The exchange has begun: Sonarr deletes the old file on the episode and moves the new one there, and the new one can have the mark too.'] : []),
+          ...(run.stagingSeriesId === null && current && calls(current, 'exchange').length > 0 ? ['The exchange of the two files has begun: the old file can be on the spare episode or without a place in Sonarr now, and the new copy can have the mark too.'] : []),
           '',
           `Run ${run.id}`,
         ].join('\n'),
-        ticket: fixOverdueTicket({ swapping: current !== null && calls(current, 'exchange').length > 0 }),
+        ticket: fixOverdueTicket({ swapping: current !== null && calls(current, 'exchange').length > 0, bare }),
         season: run.seasonNumber,
         episode: Number(numbers?.[2] ?? 0),
       },
@@ -1296,7 +1320,7 @@ class Pass {
   }
   private async takeStagingShow(place: Extract<EpisodeFixPlan['place'], { kind: 'show' }>, diagnosis?: Record<string, unknown>): Promise<Step> {
     try {
-      await reserveStagingShow({ ...this.own(), seriesId: place.seriesId, stagingEpisodeIds: place.episodes.map((x) => x.episodeId), safeEpisodeIds: place.safe.map((x) => x.episodeId), diagnosis });
+      await reserveStagingShow({ ...this.own(), seriesId: place.seriesId, folder: place.path, stagingEpisodeIds: place.episodes.map((x) => x.episodeId), safeEpisodeIds: place.safe.map((x) => x.episodeId), diagnosis });
       return GO;
     } catch (err) {
       if (err instanceof StagingShowInUseError) return wait(STAGING_IN_USE);
@@ -2327,9 +2351,11 @@ class Pass {
       return { lines: [`The old file is not on the episode any more: ${run.oldPath} (${run.oldSize} bytes). ${copy}, and it did not touch the old file.`], oldInDoubt: true };
     }
     const copy = `${made.path} (${made.size} bytes)`;
-    const there = this.isSafe(run, sides.s) ? await this.onDisk(made) : 'gone';
-    if (there === 'there') return { lines: [`THE OLD FILE IS SAFE, on the staging show: ${copy}. It was ${run.safeCopy!.from}.`], oldInDoubt: false };
-    if (there === 'unknown') return { lines: [`It is not known whether the safe copy of the old file is still there: ${copy}. Its folder could not be read.`], oldInDoubt: true };
+    // Always the disk: without the show in Sonarr the file can still be there, and somebody may empty the folder on this word.
+    const there = await this.safeOnDisk(made);
+    if (there === 'there') return { lines: [`THE OLD FILE IS SAFE, ${sides.s?.kind === 'gone' ? 'in the folder of the staging show, which is no longer in Sonarr' : 'on the staging show'}: ${copy}. It was ${run.safeCopy!.from}.`], oldInDoubt: false };
+    if (there === 'changed') return { lines: [`The old file is not on the episode, and the file at the place of its safe copy has another size than it had: ${copy}.`], oldInDoubt: true };
+    if (there === 'unread') return { lines: [`It is not known whether the safe copy of the old file is still there: ${copy}. Its folder could not be read.`], oldInDoubt: true };
     const asked = sent('delete_safe').length > 0 || askedToDelete(attempts, made);
     return { lines: [`The old file is not on the episode, and its safe copy is not there any more: ${copy}. ${asked ? 'This run had asked Sonarr to delete it.' : 'This run did not delete it.'}`], oldInDoubt: true };
   }
@@ -2802,7 +2828,8 @@ class Pass {
     if (run.stagingSeriesId !== null) {
       const has = { old: 'The episode has the old file', new: 'The new copy is in place', none: 'The episode has no file', other: 'The episode has another file' }[this.onE(run, a, sides.e)];
       const also = this.holds(sides.p, old, staged) === 'new' ? ' The new copy is on the staging show as well.' : '';
-      return `${has}. ${this.isSafe(run, sides.s) ? 'The old file is safe on the staging show.' : 'The safe copy of the old file is NOT on the staging show.'}${also}`;
+      const safe = this.isSafe(run, sides.s) ? 'The old file is safe on the staging show.' : sides.s?.kind === 'gone' ? 'The staging show is no longer in Sonarr, and the safe copy of the old file can still be in its folder.' : 'Sonarr does not list the safe copy of the old file on the staging show.';
+      return `${has}. ${safe}${also}`;
     }
     const on = (side: Side) => ({ old: 'the old file', new: 'the new copy', none: 'no file', other: side.kind === 'mixed' ? 'more than one file' : 'another file' })[this.holds(side, old, staged)];
     const [e, p] = [on(sides.e), on(sides.p)];
@@ -2993,7 +3020,10 @@ class Pass {
     const e = this.onE(run, a, sides.e);
     const p: Holds = this.holds(sides.p, old, staged);
     const safe = this.isSafe(run, sides.s);
-    for (const c of [...sent, ...undone].filter((x) => x.result === undefined)) await this.settle(c.id, { e, p, safe });
+    // The way back needs the safe copy and the show's folder. A share that is away answers like an empty folder.
+    const way = e === 'none' && sent.length > 0 ? await this.wayBack(run) : null;
+    for (const c of [...sent, ...undone].filter((x) => x.result === undefined)) await this.settle(c.id, { e, p, safe, ...(way === 'unread' ? { away: true } : {}) });
+    this.bare = e === 'none' ? 'none' : null;
 
     if (e === 'new') {
       const file = sides.e.file!;
@@ -3023,10 +3053,12 @@ class Pass {
         return GO;
       }
       // A Sonarr that stops right after it deleted the file still has its record (rig, 2027-01-01). Only the disk says that the episode has it.
-      if ((await this.oldOnDisk(run)) !== 'there') {
+      const lies = await this.oldOnDisk(run);
+      if (lies !== 'there') {
+        this.bare = lies === 'gone' ? 'none' : 'unknown';
         const last = calls(a, 'rescan').at(-1);
         const again = !last || new Date(last.at) < new Date([...sent, ...undone].at(-1)!.at) || this.since(last.at) >= FIX_REMOVAL_RETRY_MS;
-        if (again && (await this.showFolderIsThere(run, run.seriesId))) {
+        if (again && (await this.homeAnswers(run))) {
           const scan = await this.scan(run, 'rescan');
           if (!('wait' in scan)) return GO;
         }
@@ -3043,21 +3075,55 @@ class Pass {
       await moveEpisodeFixRun({ ...this.own(), to: 'rejecting' });
       return GO;
     }
-    // The episode is empty. The new file is at its place on the staging show, or already in the show's folder without a record, or gone.
+    // The episode is empty. Nothing is sent before both folders can be read: it would fail, and the tries are counted.
+    if (way === 'unread') return over(2) ? give('The episode is empty, and for two days the folder of its show or the one with the safe copy could not be read.') : wait('Sonarr to read the disk again: the episode has no file until then');
+    // The new file is at its place on the staging show, or already in the show's folder without a record, or gone.
     if (undone.length === 0) {
       const there = p === 'new' && (await this.onDisk(staged)) === 'there';
       if (there && sent.length < FIX_EXCHANGE_SENDS && !run.stopRequestedAt && !over(1)) return this.swap(run, a, 'exchange', fresh, e);
-      if (!there && !this.lookedSince(run, a, 'rescan', sent.at(-1)!.at) && (await this.showFolderIsThere(run, run.seriesId))) {
+      if (!there && !this.lookedSince(run, a, 'rescan', sent.at(-1)!.at)) {
         const scan = await this.scan(run, 'rescan');
         if ('wait' in scan) return over(2) ? give('The exchange was still half done after two days.') : scan;
         // A scan that did not work says nothing about the file, and the episode does not wait for the next one.
         if (this.onE(run, a, scan.sides.e) !== 'none') return GO;
       }
     }
-    if (!safe) return give('The episode is empty, and the safe copy of the old file is not on the staging show any more.');
-    if (undone.length >= FIX_UNDO_SENDS) return give('The episode is empty, and the old file could not be put back on it.');
+    if (way === 'gone') return give('The episode is empty, and the safe copy of the old file is not in its folder any more.');
+    // One that failed while a folder could not be read says nothing about the next one.
+    if (undone.filter((c) => c.result?.away !== true).length >= FIX_WAY_BACK_TRIES) return give('The episode is empty, and the old file could not be put back on it.');
+    if (over(2)) return give('The episode is empty, and in two days the old file could not be put back on it.');
+    const before = undone.at(-1);
+    if (before && this.since(before.at) < FIX_WAY_BACK_PAUSES_MS[Math.min(undone.length, FIX_WAY_BACK_PAUSES_MS.length) - 1]!) return wait('the next try to put the old file back on the episode');
     const saved = (run.safeCopy!.calls.find((c) => c.kind === 'save')!.intent.files as SonarrManualImportFile[])[0]!;
     return this.swap(run, a, 'undo', { ...saved, path: run.safeCopy!.file!.path, seriesId: run.seriesId, episodeIds: run.episodeIds }, e);
+  }
+  /** Can Sonarr read the folder of the episode's show? */
+  private async homeAnswers(run: EpisodeFixRunRow): Promise<boolean> {
+    try {
+      return await folderAnswers(this.sonarr, (await this.sonarr.getSeriesById(run.seriesId)).path);
+    } catch (err) {
+      if (!isUpstream(err)) throw err;
+      return false;
+    }
+  }
+  /** The safe copy by the disk alone. Its folder can be empty without it, and then the one above says whether that is an answer. */
+  private async safeOnDisk(made: { path: string; size: number }): Promise<'there' | 'changed' | 'gone' | 'unread'> {
+    const folder = made.path.slice(0, made.path.lastIndexOf('/'));
+    try {
+      const { files } = await this.sonarr.listFolder(folder);
+      const file = files.find((f) => f.path === made.path);
+      return file ? (file.size === made.size ? 'there' : 'changed') : (await folderAnswers(this.sonarr, folder)) ? 'gone' : 'unread';
+    } catch (err) {
+      if (!isUpstream(err)) throw err;
+      return 'unread';
+    }
+  }
+  /** Before the old file goes back onto an empty episode, by the disk: Sonarr can have lost the staging show or its record. */
+  private async wayBack(run: EpisodeFixRunRow): Promise<'open' | 'unread' | 'gone'> {
+    const made = run.safeCopy?.file;
+    if (!made) return 'gone';
+    const [home, copy] = [await this.homeAnswers(run), await this.safeOnDisk(made)];
+    return !home || copy === 'unread' ? 'unread' : copy === 'there' ? 'open' : 'gone';
   }
   private async runNow(): Promise<EpisodeFixRunRow> {
     return (await readEpisodeFixRun({ db: this.deps.db, runId: this.runId })).run;
@@ -3244,6 +3310,7 @@ class Pass {
     try {
       const show = await this.sonarr.getSeriesById(run.stagingSeriesId!);
       const [episodes, files, onDisk] = await Promise.all([this.sonarr.listEpisodes(show.id), this.sonarr.listEpisodeFileReleases(show.id), filesUnder(this.sonarr, show.path)]);
+      if (onDisk.length === 0 && !(await folderAnswers(this.sonarr, show.path))) return 'unread';
       return files.length === 0 && onDisk.length === 0 && episodes.every((x) => !x.hasFile) ? 'nothing' : 'something';
     } catch (err) {
       if (!isUpstream(err)) throw err;
@@ -3540,7 +3607,10 @@ class Pass {
     const begun = rec.run.keepMark !== null || rec.run.safeCopy !== null || rec.attempts.some((a) => a.calls.length > 0);
     const hasFile = sides && state !== 'completed' ? sides.e.kind === 'file' : undefined;
     const shows = run.stagingSeriesId !== null;
-    const show = shows ? await this.stagingHolds(run) : 'nothing';
+    // A run that never asked for a copy or a download has put nothing there, also when nobody can look because the show has left Sonarr.
+    const used = rec.run.safeCopy?.calls.some((c) => c.kind === 'save') === true || rec.attempts.some((a) => calls(a, 'grab').length > 0);
+    const there = shows ? await this.stagingHolds(run) : 'nothing';
+    const show = there === 'unread' && !used ? 'nothing' : there;
     const stagingCleared = shows && show === 'nothing';
     const held = shows && !stagingCleared;
     // Staff who were told that it could not end hear that it did.
@@ -3671,7 +3741,7 @@ function episodeFixReport(rec: EpisodeFixRunRecord, state: EpisodeFixFinalState,
     reason,
     '',
     `Started with: ${run.oldPath ?? 'no file'}${run.oldSize === null ? '' : ` (${run.oldSize} bytes)`}`,
-    ...(sides ? [holds('The episode now', sides.e), ...(sides.s ? [holds('The new copy on the staging show', sides.p), holds('The safe copy on the staging show', sides.s)] : run.stagingEpisodeIds.length > 0 ? [holds(`The spare episode ${spare} now`, sides.p)] : [])] : sides === null ? safeCopyByRecord(rec) : []),
+    ...(sides ? [holds('The episode now', sides.e), ...(sides.s ? [...(attempts.length > 0 ? [holds('The new copy on the staging show', sides.p)] : []), ...(run.safeCopy ? [holds('The safe copy on the staging show', sides.s)] : [])] : run.stagingEpisodeIds.length > 0 ? [holds(`The spare episode ${spare} now`, sides.p)] : [])] : sides === null ? safeCopyByRecord(rec) : []),
     '',
     'What was read:',
     ...(d.evidence ?? []).map((e) => `- ${e.finding} (${e.proves})`),

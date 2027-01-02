@@ -2569,7 +2569,7 @@ cleared it. A run that waits for another one has sent nothing. A run that ended 
 | 1. When it is made | **The first thing the run does after the diagnosis**, before the search for a release. The proposal had it right before the grab | The old file is not safe before it. Costs: below |
 | 7. The delete | Only when nothing else waits for the episode ("The rule for the last delete", below). The same for the way back and for every run that ends without a new copy | Found on the rig: without it the old file was lost |
 | 4. The exchange | Not sent when the old and the new file have exactly the same size. The run ends with E as it was | After it only the size tells them apart |
-| 4. After a crash | The new file still on S1: sent once more. Not there: first a scan of E's show, because the file can lie at its place without a record. Then the way back, twice at the most. Then staff | A way back over a new file that is there would delete it |
+| 4. After a crash | The new file still on S1: sent once more. Not there: first a scan of E's show, because the file can lie at its place without a record. Then the way back. **While the disk cannot be read, nothing is sent and nothing counts** ("When the disk goes away", below). With both folders readable the way back is tried three times, 1 and 5 minutes apart. Then staff | A way back over a new file that is there would delete it |
 | 4. E has part of a file, or somebody else's | Staff, with the safe copy kept. Nothing is sent over it | Nobody knows what it is |
 | After the way back | The run ends as `not_fixed`. It does not try another release | One such moment is enough for one press |
 | The end | S1 and S2 are read once more after the last delete. Anything left there is named, and holds the show back | So that the next run starts on an empty one |
@@ -2582,6 +2582,24 @@ something. What is left is a download that comes between that last read and the 
 
 *What the early copy costs.* A run that finds no release has made a copy and takes it away again. The show is taken from the end of the diagnosis, so also while the run waits in `choosing`: up to an hour after an
 indexer refused releases, and at most its 24 hours. Other such runs wait for that long. On one server the copy is a hard link and takes no room.
+
+**When the disk goes away at the exchange.** Sonarr deletes the old file on E and then cannot write the new one. Until 2027-01-02 the run sent two ways back within seconds, both failed, and it ended with staff and with E empty: 12 seconds
+without the share were enough. Now, as long as E has no file:
+
+- Before each try the run asks the disk, through Sonarr: can the folder of E's show be read, and does the safe copy lie in its folder? An empty answer counts only when the folder above it lists something, because a share that is away
+  answers like an empty folder. While one of the two cannot be read, it sends nothing and waits. That is no try.
+- Then the new file goes on once more, or, when that is gone, the old one from the safe copy. A way back that failed while a folder could not be read does not count. The pauses get longer: 1, 5, 15, 30, then 60 minutes.
+- It goes on for **two days**, like every other wait of this step. Then it ends with staff.
+- After **45 minutes** without a file staff hear of it, once, with the place of the safe copy: the run's report, one reply or ticket when a viewer pressed Fix, and the `overdue` line that the alert reads. The run goes on meanwhile.
+- The safe copy is looked for on the disk, not in Sonarr's list. So the way back also works after somebody has removed the staging show from Sonarr and left its files.
+- *The viewer reads* "Swapping it in.", and once nothing has happened for 10 minutes "This takes longer than usual. We're still on it." While Sonarr does not answer: "The library isn't answering right now. We'll finish this when it's back."
+  None of them says that the current copy is still there: that sentence goes away with the exchange.
+
+*With a spare episode this cannot happen.* Both files lie in the show's own folder there. For such a file Sonarr writes only its database (`ImportApprovedEpisodes`, 4.0.20.3012: no upgrade, no move and no delete for an existing file), and E changes
+from one file to the other in that one write. So that path keeps its two tries.
+
+**What the run knows of the show's folder.** It writes the folder down when it takes the show (`staging_folder`). When the show has left Sonarr, `staging-clear` and the report look there, on the disk. A run that never asked for a copy
+or a download has put nothing there, and frees the show by itself. An empty answer is taken for an empty folder only when the folder above it can be read.
 
 **The rule for the last delete.** A run deletes the safe copy only when **E holds the file it should, and nothing else may still land on E**. The second half is the one question of decision 7 (`whatMayLand`), in its
 strictest form, and there is no other version of it: the end of a run, the delete after the exchange and `staging-clear` all ask it. It is asked for each episode. First Sonarr's queue, its history and both download clients are read,
@@ -2596,8 +2614,8 @@ stays, the run ends with staff, and the report says why.** That covers another c
   The mark then comes off, so that the episode is not held for good. A client that does not answer is asked to the end of the pass, which is about a minute. While the run cannot even tell whether its own download is gone, it waits
   with the mark on, as with a spare episode.
 - *After the exchange* the safe copy waits for at most 24 hours. Then the run ends with staff: the new, checked file is on E with its mark, and the safe copy is on the staging show.
-- *`staging-clear`* asks the same, and names a download of a Fix that is there again. It refuses while something may land on E or a client does not answer, unless staff name the file they give up (`--give-up`).
-  **When the show or the episode has left Sonarr,** nobody can say what E has. It then names the file and its size, and deletes it only when staff name it. After that the staging show is free, and `--forget`, `--tvdb` and `fix-close` work again.
+- *`staging-clear`* asks the same, and names a download of a Fix that is there again. It refuses while something may land on E or a client does not answer, unless staff name the file they give up (`--give-up`), and then **every** file that it would delete has to be named.
+  **When the show or the episode has left Sonarr,** nobody can say what E has. It then names the file and its size, and deletes it only when staff name it. When the staging show itself has left Sonarr, it names the run's own files in the folder, and a person removes them: without Sonarr's record it cannot. After that the staging show is free, and `--forget`, `--tvdb` and `fix-close` work again.
 - A job in a client counts by its name when Sonarr does not list it: this show's title, and this episode, its season or a range with it. A name that says neither is no evidence, so a job like that is not seen.
 - **After the delete** the Fix has nothing more to protect with. A download that comes later can replace the new file, as on any day.
 
@@ -2637,6 +2655,8 @@ either, because of decision 7, which comes in the same release: `fix-open --to` 
 | Sonarr stops inside step 4, and nobody comes | Both files are kept. `inside the exchange with nobody there leaves both files, ...` |
 | Sonarr stops while the safe copy is made | E is as it was, and part of a copy is never taken for a whole one. `while the safe copy is made leaves the episode alone, ...` |
 | The new file is gone while E is empty | The way back, also when Sonarr still lists the old file (it writes the delete down after it). Tests: describe `the way back from an empty episode` |
+| The disk goes away while E is empty, for 12 seconds, 3 minutes, an hour or three days | "When the disk goes away at the exchange". Tests: describe `the disk goes away at the moment of the exchange` |
+| The staging show leaves Sonarr before a safe copy is on record | The run ends as `not_fixed`. Nothing sent: the show is free. A copy asked for: staff look into the folder. Tests: describe `the staging show leaves Sonarr before a safe copy is on record` |
 | Another download for the episode, at any moment | The rule above. Tests: describe `another download for the episode`; its first two stop the run after every step to the very end, with such a download and without |
 | A size that is not the exact one, at any read | Nothing goes on from there. Tests: describe `a size that is not the exact one` |
 | Somebody else's file on S1, S2, E or at the new file's name | It stays. Tests: describe `a file of somebody else` |

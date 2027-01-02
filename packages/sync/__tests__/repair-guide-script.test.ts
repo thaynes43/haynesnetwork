@@ -175,7 +175,8 @@ describe('repair-guide.ts arguments', () => {
     ok('staging-show', '--forget').toMatchObject({ forget: true });
     ok('staging-clear', '--run', RUN).toMatchObject({ run: RUN });
     ok('staging-clear', '--run', RUN, '--apply').toMatchObject({ run: RUN, apply: true });
-    ok('staging-clear', '--run', RUN, '--give-up', '/x/a.mkv', '--apply').toMatchObject({ run: RUN, giveUp: '/x/a.mkv', apply: true });
+    ok('staging-clear', '--run', RUN, '--give-up', '/x/a.mkv', '--apply').toMatchObject({ run: RUN, giveUp: ['/x/a.mkv'], apply: true });
+    ok('staging-clear', '--run', RUN, '--give-up', '/x/a.mkv', '--give-up', '/x/b.mkv').toMatchObject({ giveUp: ['/x/a.mkv', '/x/b.mkv'] });
     no('staging-show', '--series', '2000');
     no('staging-show', '--forget', '--switch', 'off');
     no('staging-show', '--apply');
@@ -203,11 +204,12 @@ describe('repair-guide.ts arguments', () => {
     expect(text(named, show, user(new Date()))).toContain('staging-clear --run run-2');
 
     const safe = { id: 9, path: '/media/Hot Show/old.mkv', size: 5 } as never;
-    const clear = (r: object, apply: boolean) => formatStagingClear({ episodeHas: { path: '/tv/a.mkv', size: 7 }, gone: null, deletes: [safe], leaves: [], waiting: [], ofFixes: [], notLookedInto: [], cleared: false, ...r } as never, apply).join('\n');
+    const clear = (r: object, apply: boolean) => formatStagingClear({ episodeHas: { path: '/tv/a.mkv', size: 7 }, gone: null, deletes: [safe], ownUnlisted: [], leaves: [], waiting: [], ofFixes: [], notLookedInto: [], cleared: false, ...r } as never, apply).join('\n');
     expect(clear({}, false)).toMatch(/Nobody has checked here whether that is the right one[\s\S]*This would delete:\n {2}\/media\/Hot Show\/old.mkv \(5 bytes\)[\s\S]*Nothing was written/);
     expect(clear({ cleared: true }, true)).toMatch(/Deleted:[\s\S]*The next Fix may use it/);
     expect(clear({ episodeHas: null, deletes: [] }, true)).toMatch(/THE EPISODE HAS NO FILE[\s\S]*NOT CLEARED/);
     expect(clear({ leaves: [safe] }, false)).toContain('left alone');
+    expect(clear({ deletes: [], ownUnlisted: [safe] }, false)).toMatch(/OF THIS RUN, and Sonarr has no record of it[\s\S]*\n {2}\/media\/Hot Show\/old.mkv \(5 bytes\)/);
     expect(clear({}, false)).toContain('No other download waits for the episode.');
     expect(clear({ waiting: [{ id: 'abc', title: 'Some.Show.S01E03' }] }, false)).toMatch(/ANOTHER DOWNLOAD WAITS FOR THE EPISODE[\s\S]*"Some.Show.S01E03" \(abc\)/);
     expect(clear({ waiting: 'HTTP 503' }, false)).toContain('COULD NOT BE READ: HTTP 503');
@@ -754,12 +756,13 @@ describe('fix-plan and fix-census output (DESIGN-055 D-16 step 1)', () => {
 
   it('says what a run on the staging show would do, and when one could not start now (D-16 decision 16)', () => {
     const on = (n: number) => ({ episodeId: 8800 + n, seasonNumber: 1, label: `S01E0${n}`, monitored: false, aired: true });
-    const show = { kind: 'show' as const, seriesId: 88, title: 'Hot Show', episodes: [on(1)], safe: [on(2)], inUseBy: null };
+    const show = { kind: 'show' as const, seriesId: 88, title: 'Hot Show', path: '/Hot Show', episodes: [on(1)], safe: [on(2)], inUseBy: null };
     const text = formatFixPlan({ ...plan, place: show });
     expect(text).toContain('Every episode of this show has a file, so the copy would be checked on the staging show, Hot Show: S01E01 (episode 8801).');
     expect(text).toContain('The current file is copied to S01E02 (episode 8802) there first, before anything is searched or downloaded.');
     expect(text).toContain('once the new file is on the episode and no other download waits for the episode');
     expect(text).toContain('has no file for a moment, or for about two minutes if something stops just then');
+    expect(text).toContain('it has none until the disk is back');
     expect(text).not.toContain('would wait for it');
     expect(formatFixPlan({ ...plan, place: { ...show, inUseBy: 'run-1' } })).toContain('Fix run run-1 is using the staging show now, so this one would wait for it.');
     const none = formatFixPlan({ ...plan, place: { kind: 'none', because: 'staging', why: 'The staging show is not ready.' } });

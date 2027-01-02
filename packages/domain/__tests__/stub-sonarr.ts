@@ -741,7 +741,8 @@ export class StubSonarr {
       }
       if (path === '/filesystem') {
         const at = q.get('path')!;
-        const below = this.folderGone && (at.startsWith(ROOT) || at.startsWith(STAGING.path)) ? [] : [...this.disk].filter(([p]) => p.startsWith(at));
+        const away = (p: string) => this.folderGone && (p.startsWith(`${ROOT}/`) || p.startsWith(`${STAGING.path}/`));
+        const below = [...this.disk].filter(([p]) => p.startsWith(at) && !away(p));
         const here = below.filter(([p]) => !p.slice(at.length).includes('/'));
         const folders = new Set(below.filter((f) => !here.includes(f)).map(([p]) => `${at}${p.slice(at.length).split('/')[0]}/`));
         return json({ parent: '/', directories: [...folders].map((p) => ({ type: 'folder', path: p })), files: here.map(([p, c]) => ({ type: 'file', path: p, size: c.size })) });
