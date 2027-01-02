@@ -235,8 +235,17 @@ const sabHistorySlotSchema = z
     completed: z.number().optional(),
   })
   .passthrough();
+/**
+ * SABnzbd answers 200 with a total of -1 and no slots when it cannot read its own history (5.2.0, `database.py`). The total counts every job that
+ * fits, also those beyond the page and those still unpacked. So no slots, a total below what is listed, or jobs in total and none listed is no answer.
+ */
 const sabHistorySchema = z
-  .object({ history: z.object({ slots: z.array(sabHistorySlotSchema).optional() }).passthrough() })
+  .object({
+    history: z
+      .object({ slots: z.array(sabHistorySlotSchema), noofslots: z.coerce.number().optional() })
+      .passthrough()
+      .refine((h) => h.noofslots === undefined || (h.noofslots >= h.slots.length && !(h.slots.length === 0 && h.noofslots > 0)), 'SABnzbd could not read its own history'),
+  })
   .passthrough();
 
 /** A normalized SAB queue entry (still-downloading). `percentage` is 0..100. */
@@ -395,7 +404,7 @@ export class SabnzbdReadClient {
       sabHistorySchema,
       signal,
     );
-    return (data.history.slots ?? []).map((s) => ({
+    return data.history.slots.map((s) => ({
       nzoId: s.nzo_id,
       name: s.name ?? '',
       status: s.status ?? '',
@@ -415,7 +424,7 @@ export class SabnzbdReadClient {
       { mode: 'history', limit: opts?.limit ?? 200, archive: 1 },
       sabHistorySchema,
     );
-    return (data.history.slots ?? []).map((s) => ({
+    return data.history.slots.map((s) => ({
       nzoId: s.nzo_id,
       name: s.name ?? '',
       status: s.status ?? '',

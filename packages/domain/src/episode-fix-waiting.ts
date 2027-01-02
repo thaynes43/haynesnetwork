@@ -20,6 +20,10 @@ export const FIX_RIVAL_UNSEEN_MS = 10 * 60_000;
  * longest after 9.5 hours. Three more took 6 to 17 days, and were stuck.
  */
 export const FIX_RIVAL_RUNS_MS = 12 * 60 * 60_000;
+/** Sonarr writes its history and its queue a moment apart. */
+const SLACK_MS = 2 * 60_000;
+/** The checks of Sonarr's health page that say it does not reach a client: it is leaving one out after errors, or cannot talk to one. */
+const NO_CLIENT: ReadonlySet<string> = new Set(['DownloadClientStatusCheck', 'DownloadClientCheck']);
 /** The states of a download in Sonarr's queue (`trackedDownloadState`) after which nothing of it is imported. */
 export const NEVER_IMPORTED: ReadonlySet<string> = new Set(['imported', 'failed', 'failedpending', 'ignored']);
 
@@ -40,6 +44,12 @@ export interface WaitingDownload {
   client?: string | null;
   /** No list has it, and none can say that it is over: its client did not answer, or this app cannot read it. */
   unread?: true;
+  /** Sonarr's queue has it now, for this episode or for another one, as one that it can still import. */
+  listed?: true;
+  /** Sonarr's history calls it this, and that is not the end of it (`waitingForEpisode`). */
+  ended?: 'failed' | 'ignored';
+  /** Counts only for as long as Sonarr does not reach a client. */
+  away?: true;
 }
 
 // ---- Names ----------------------------------------------------------------------------------------------------------
@@ -112,10 +122,10 @@ const NXN = new RegExp(`${B}(\\d{1,2})x(\\d{1,3})((?:-\\d{1,3}|[ ._+,&-]*(?:\\d{
 const PART = new RegExp(`${B}(?:(?:part|ep?)[ ._-]?(\\d{1,2})((?:[ ._+,&-]*(?:part[ ._-]?|ep?)\\d{1,2}|-\\d{1,2})*)|(\\d{1,2})[ ._-]?of[ ._-]?\\d+|part[ ._-](one|two|three|four|five|six|seven|eight|nine))${END}`, 'gi');
 const SPELLED = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
 /** `S01`, `S01-S03`, `S01-03`, `Season 1`, `Seasons 1-3`, and with an episode behind it `Season 1 Episode 3`. */
-const SEASON = new RegExp(`${B}(?:s|(?:seasons?|series)[ ._-]*)(\\d{1,4})${END}(?:[ ._]*(?:-|to|and|&|\\+)[ ._]*(?:s|season[ ._-]*)?(\\d{1,3})${END})?(?:[ ._-]+(?:e|ep|episodes?)[ ._-]*(\\d{1,4})(?:-e?(\\d{1,4}))?${END})?`, 'gi');
+const SEASON = new RegExp(`${B}(?:s|(?:seasons?|series|saison|stagione)[ ._-]*)(\\d{1,4})${END}(?:[ ._]*(?:-|to|and|&|\\+)[ ._]*(?:s|season[ ._-]*)?(\\d{1,3})${END})?(?:[ ._-]+(?:e|ep|episodes?)[ ._-]*(\\d{1,4})(?:-e?(\\d{1,4}))?${END})?`, 'gi');
 /** Every season there is. */
 const COMPLETE = new RegExp(`${B}complete${END}`, 'gi');
-const DATE = /(?<!\d)(\d{4})[ ._-](\d{1,2})[ ._-](\d{1,2})(?!\d)|(?<!\d)(\d{1,2})[ ._-](\d{1,2})[ ._-](\d{4})(?!\d)/g;
+const DATE = /(?<!\d)(\d{4})[ ._-](\d{1,2})[ ._-](\d{1,2})(?!\d)|(?<!\d)(\d{1,2})[ ._-](\d{1,2})[ ._-](\d{4})(?!\d)|(?<!\d)(\d{4})(\d\d)(\d\d)(?!\d)/g;
 /** `137`, `E137`, `01-12`, `05v2`. */
 const ABSOLUTE = new RegExp(`${B}(?:e|ep|episode|#)?[ ._]*(\\d{1,4})(?:v\\d)?(?:[ ._]*[-~][ ._]*(?:e|ep)?(\\d{1,4})(?:v\\d)?)?${END}`, 'gi');
 
@@ -146,7 +156,7 @@ export function nameMayBeFor(name: string, show: NamedShow, episodes: readonly N
       DATE,
       (m) => {
         const day = (y: string, a: string, b: string) => `${y}-${a.padStart(2, '0')}-${b.padStart(2, '0')}`;
-        const days = m[1] ? [day(m[1], m[2]!, m[3]!)] : [day(m[6]!, m[4]!, m[5]!), day(m[6]!, m[5]!, m[4]!)];
+        const days = m[1] ? [day(m[1], m[2]!, m[3]!)] : m[7] ? [day(m[7], m[8]!, m[9]!)] : [day(m[6]!, m[4]!, m[5]!), day(m[6]!, m[5]!, m[4]!)];
         return episodes.some((e) => e.airDate != null && days.includes(e.airDate.slice(0, 10)));
       },
     ],
@@ -174,6 +184,8 @@ export interface SeenDownload {
   /** Only its name said for which episode it is. */
   byName?: true;
   at: string;
+  /** When Sonarr's queue last had it as one that it can still import, to the minute. */
+  listed?: string;
 }
 
 export interface WaitingInput {
@@ -189,6 +201,8 @@ export interface WaitingInput {
   /** Sonarr's names of the clients that this app reads and that have answered. Only of those a missing job says that it is gone. */
   answered: readonly string[];
   seen?: readonly SeenDownload[];
+  /** Sonarr says that it does not reach a client. */
+  away?: boolean;
   /** Taken out by this run through Sonarr, which said that it was done. Sonarr writes nothing in its history for that. */
   removed?: ReadonlyArray<{ id: string; at: Date }>;
   /** Download ids that are not another download. */
@@ -203,13 +217,16 @@ const WORDS: Readonly<Record<string, LastWord>> = { grabbed: 'grabbed', download
  * "grabbed". Other episodes of a pack say nothing about this one, and an end before the same torrent was sent for again says nothing either.
  */
 export function lastWords(history: readonly ArrReleaseHistoryRecord[], id: string): Map<number, LastWord> {
-  const last = new Map<number, { row: number; word: LastWord }>();
+  return new Map([...lastRecords(history, id)].map(([episode, { word }]) => [episode, word]));
+}
+function lastRecords(history: readonly ArrReleaseHistoryRecord[], id: string): Map<number, { row: number; word: LastWord; at: string | null }> {
+  const last = new Map<number, { row: number; word: LastWord; at: string | null }>();
   for (const h of history) {
     const word = WORDS[h.eventType.toLowerCase()];
     if (!word || h.downloadId !== id || h.episodeId === null) continue;
-    if (h.id >= (last.get(h.episodeId)?.row ?? 0)) last.set(h.episodeId, { row: h.id, word });
+    if (h.id >= (last.get(h.episodeId)?.row ?? 0)) last.set(h.episodeId, { row: h.id, word, at: h.date });
   }
-  return new Map([...last].map(([episode, { word }]) => [episode, word]));
+  return last;
 }
 /** Was it imported onto every episode it was sent for? A pack of which one episode was refused was not. */
 export function importedWhole(history: readonly ArrReleaseHistoryRecord[], id: string): boolean {
@@ -219,22 +236,27 @@ export function importedWhole(history: readonly ArrReleaseHistoryRecord[], id: s
 
 /**
  * Everything that Sonarr may still put on the episode. A download counts until something says that it is over, for every episode of the file:
- * - Sonarr's history has an end for it after its last grab;
+ * - Sonarr's history has an end for it after its last grab. "Imported" is one. "Failed" and "ignored" are one when Sonarr's queue has not had it since
+ *   and 10 minutes have passed, or when its job is gone: "Mark as failed" on Sonarr's history page writes that word and stops nothing, so Sonarr
+ *   imports the download all the same, at the latest after its next start;
  * - its job is gone from a client that this app reads and that has answered;
  * - this run took it out itself.
  * That Sonarr's queue does not list it is never such a thing: the queue is empty after a start of Sonarr, and after one read of a client that
- * failed. When no list can say it, one that the run has seen counts to the end, and one that it has not seen for 12 hours after its grab.
+ * failed. When no list can say it, one that the run has seen counts to the end, and one that it has not seen for 12 hours after its grab, or for as
+ * long as Sonarr does not reach a client.
  */
 export function waitingForEpisode(input: WaitingInput): WaitingDownload[] {
   const ids = input.episodes.map((e) => e.id);
   const seasons = new Set(input.episodes.map((e) => e.seasonNumber));
   const ours = new Set(input.ours ?? []);
-  const known = new Map<string, Map<number, LastWord>>();
-  const words = (id: string) => known.get(id) ?? known.set(id, lastWords(input.history, id)).get(id)!;
+  const known = new Map<string, ReturnType<typeof lastRecords>>();
+  const words = (id: string) => known.get(id) ?? known.set(id, lastRecords(input.history, id)).get(id)!;
   const found = new Map<string, WaitingDownload>();
   const add = (w: WaitingDownload) => void (found.has(w.id ?? w.title) || found.set(w.id ?? w.title, w));
 
   const listed = new Set(input.queue.flatMap((q) => (q.downloadId ? [q.downloadId] : [])));
+  const dead = (q: SonarrQueueRecord) => queueRecordState(q) === 'failed' || NEVER_IMPORTED.has((q.trackedDownloadState ?? '').toLowerCase());
+  const live = new Set(input.queue.flatMap((q) => (q.downloadId && !dead(q) ? [q.downloadId] : [])));
   const doneHere = new Set<string>();
   for (const q of input.queue) {
     if (q.downloadId && ours.has(q.downloadId)) continue;
@@ -242,31 +264,43 @@ export function waitingForEpisode(input: WaitingInput): WaitingDownload[] {
     const here = q.episodeId != null ? ids.filter((e) => e === q.episodeId) : q.seasonNumber == null || seasons.has(q.seasonNumber) ? ids : [];
     if (here.length === 0) continue;
     const state = queueRecordState(q);
-    if (state === 'failed' || NEVER_IMPORTED.has((q.trackedDownloadState ?? '').toLowerCase())) {
+    if (state === 'failed' || dead(q)) {
       if (q.downloadId) doneHere.add(q.downloadId);
       continue;
     }
     // A client can keep a job that Sonarr has imported.
-    if (q.downloadId && here.every((e) => words(q.downloadId!).get(e) === 'imported')) continue;
-    add({ id: q.downloadId ?? null, title: q.title ?? 'unnamed', from: 'queue', placed: q.episodeId != null, state, client: q.downloadClient ?? null });
+    if (q.downloadId && here.every((e) => words(q.downloadId!).get(e)?.word === 'imported')) continue;
+    add({ id: q.downloadId ?? null, title: q.title ?? 'unnamed', from: 'queue', placed: q.episodeId != null, state, client: q.downloadClient ?? null, listed: true });
   }
 
   const jobs = input.jobs.filter((j) => !j.failed);
   const jobOf = (id: string) => jobs.find((j) => j.id === id);
   const seen = (input.seen ?? []).filter((s) => !ours.has(s.id));
+  /** Is that the end of it for this episode? */
+  const over = (id: string, { word, at }: { word: LastWord; at: string | null }) => {
+    if (word === 'grabbed') return false;
+    // The queue itself has it as failed or ignored: then Sonarr is through with the whole download.
+    if (word === 'imported' || (listed.has(id) && !live.has(id))) return true;
+    const last = live.has(id) ? input.now.toISOString() : seen.find((s) => s.id === id)?.listed;
+    return at !== null && input.now.getTime() - Date.parse(at) >= FIX_RIVAL_UNSEEN_MS && !(last && Date.parse(last) > Date.parse(at) + SLACK_MS);
+  };
   const sentFor = (h: ArrReleaseHistoryRecord) => h.eventType.toLowerCase() === 'grabbed';
   // Newest first: the last grab of a download is the one that counts.
   for (const h of input.history.filter(sentFor).sort((a, b) => b.id - a.id)) {
-    if (h.downloadId === null || ours.has(h.downloadId) || found.has(h.downloadId) || !ids.some((e) => e === h.episodeId && words(h.downloadId!).get(e) === 'grabbed')) continue;
+    if (h.downloadId === null || ours.has(h.downloadId) || found.has(h.downloadId) || !ids.some((e) => e === h.episodeId)) continue;
     const id = h.downloadId;
+    const word = words(id).get(h.episodeId!)!;
+    if (over(id, word)) continue;
+    const ended = word.word === 'failed' || word.word === 'ignored' ? { ended: word.word } : {};
     const grabbedAt = h.date === null ? undefined : new Date(h.date);
     const age = grabbedAt ? input.now.getTime() - grabbedAt.getTime() : 0;
     const job = jobOf(id);
     const removed = input.removed?.some((x) => x.id === id && !(grabbedAt && grabbedAt > x.at)) ?? false;
     const gone = !job && (removed || (h.downloadClientName !== undefined && input.answered.includes(h.downloadClientName)));
     const unsure = !gone && (age < FIX_RIVAL_RUNS_MS || seen.some((s) => s.id === id));
-    if (!job && !listed.has(id) && !unsure && (removed || age >= FIX_RIVAL_UNSEEN_MS)) continue;
-    add({ id, title: h.sourceTitle ?? 'unnamed', from: 'history', placed: true, grabbedAt, finishedAt: job?.finishedAt, client: h.downloadClientName ?? null, ...(!job && !listed.has(id) && !gone ? { unread: true as const } : {}) });
+    const away = !gone && !unsure && !job && !listed.has(id) && input.away === true;
+    if (!job && !listed.has(id) && !unsure && !away && (removed || ended.ended || age >= FIX_RIVAL_UNSEEN_MS)) continue;
+    add({ id, title: h.sourceTitle ?? 'unnamed', from: 'history', placed: true, grabbedAt, finishedAt: job?.finishedAt, client: h.downloadClientName ?? null, ...(!job && !listed.has(id) && !gone ? { unread: true as const } : {}), ...(live.has(id) ? { listed: true as const } : {}), ...ended, ...(away ? { away } : {}) });
   }
 
   const byName = (name: string, id: string) => input.episodes.some((e) => !words(id).has(e.id) && nameMayBeFor(name, input.show, [e]));
@@ -302,9 +336,17 @@ export function sonarrPassedOver(w: WaitingDownload, o: { now: Date; up: readonl
 
 /** What this run has seen waiting for its episode. */
 export const seenDownloads = (run: Pick<EpisodeFixRunRow, 'diagnosis'>): SeenDownload[] => (run.diagnosis as { seen?: SeenDownload[] }).seen ?? [];
-/** Of what was found now, what the run's record does not have yet. One without an id is Sonarr's own to remember: it has not been sent to a client. */
+/**
+ * Of what was found now, what the run's record does not have yet, or has as listed more than a minute ago. One without an id is Sonarr's own to
+ * remember: it has not been sent to a client. One that counts only while Sonarr does not reach a client is not written down.
+ */
 export const newlySeen = (run: Pick<EpisodeFixRunRow, 'diagnosis'>, found: readonly WaitingDownload[], now: Date): SeenDownload[] =>
-  found.flatMap((w) => (w.id === null || seenDownloads(run).some((s) => s.id === w.id) ? [] : [{ id: w.id, title: w.title, client: w.client ?? null, ...(w.from === 'client' ? { byName: true as const } : {}), at: now.toISOString() }]));
+  found.flatMap((w) => {
+    if (w.id === null || w.away) return [];
+    const known = seenDownloads(run).find((s) => s.id === w.id);
+    if (known && (!w.listed || (known.listed && now.getTime() - Date.parse(known.listed) < 60_000))) return [];
+    return [{ ...(known ?? { id: w.id, title: w.title, client: w.client ?? null, ...(w.from === 'client' ? { byName: true as const } : {}), at: now.toISOString() }), ...(w.listed ? { listed: now.toISOString() } : {}) }];
+  });
 
 export interface MayLand {
   found: WaitingDownload[];
@@ -318,8 +360,8 @@ export interface MayLand {
  * and for staff. Read now: Sonarr's queue, its history, and every download client this app reads. The run's own downloads are not meant. It throws
  * when Sonarr does not answer.
  *
- * `last`: before a delete, and before it is said that the file is still there. Otherwise, while nothing is at stake yet, one that Sonarr has had the time
- * to list and does not list is left out.
+ * `last`: before a download is asked for, before the exchange, before a delete, and before it is said that the file is still there. Otherwise, while
+ * nothing is at stake yet, one that Sonarr has had the time to list and does not list is left out.
  */
 export async function whatMayLand(o: {
   sonarr: ArrClientBundle['read']['sonarr'];
@@ -340,7 +382,7 @@ export async function whatMayLand(o: {
     }),
   );
   const blind = clients.filter((c) => c.enabled && !read.some((x) => x.address === at(c)));
-  let found = waitingForEpisode({
+  const asked: WaitingInput = {
     show: { titles: [series.title, ...(series.alternateTitles ?? []).map((a) => a.title)], year: series.year },
     seriesId: run.seriesId,
     episodes: episodes.filter((e) => run.episodeIds.includes(e.id)),
@@ -353,7 +395,12 @@ export async function whatMayLand(o: {
     // Sonarr said that it was done: with another answer its own list can have missed it.
     removed: o.attempts.flatMap((a) => a.calls.flatMap((c) => (c.kind === 'clear_queue' && c.result?.gone === true && c.result.error === undefined && typeof c.intent.downloadId === 'string' ? [{ id: c.intent.downloadId, at: new Date(c.at) }] : []))),
     now,
-  });
+  };
+  let found = waitingForEpisode(asked);
+  if (last) {
+    const more = waitingForEpisode({ ...asked, away: true });
+    if (more.length > found.length && (await sonarr.listHealth()).some((h) => NO_CLIENT.has(h.source ?? ''))) found = more;
+  }
   if (found.some((w) => w.from === 'client')) {
     // Only its name says so, and another show can have that name. Sonarr may have given it to that one.
     const elsewhere = new Set((await sonarr.getQueueAll()).filter((q) => q.seriesId != null && q.seriesId !== run.seriesId).map((q) => q.downloadId));
