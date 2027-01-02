@@ -114,8 +114,10 @@ A new binding requires fresh, explicit opt-in. Reject conflicting enrollment. Ne
 transfer a subscription or its pending deliveries to the next user.
 
 Use a separate drain pass with one Phone Delivery (T-366) per eligible (outbox row,
-Phone Binding) pair. Honor the row's earliest send time and delivery window. Claim and
-record phone attempts and outcomes against that unique pair. The pass runs even without
+Phone Binding) pair. Preserve the original due time at enqueue, including the delivery
+window or the deadline-relative last call. Pushover can move `earliestSendAt` on failure,
+so phone retries need their own schedule. Claim and record attempts and outcomes against
+the unique pair. The phone pass runs even without
 Pushover credentials and ignores Pushover attempts and `sentAt`. A Pushover retry cannot
 repeat a phone alert. Phone delivery never marks a row sent for Pushover or changes its
 retry state.

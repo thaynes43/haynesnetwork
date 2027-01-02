@@ -1,5 +1,6 @@
 // DESIGN-057 D-01. Fixture only. No sender, request context or dependency on the drainer.
 import type { NotificationOutboxRow } from '@hnet/db';
+import { renderAlertText } from './notify-alert-text';
 
 type OutboxRow = Pick<NotificationOutboxRow, 'channel' | 'eventType' | 'payload'>;
 type HomeScreenNotification = { title: string; body: string; navigate: string };
@@ -8,16 +9,15 @@ type HomeScreenNotification = { title: string; body: string; navigate: string };
 const APP_ORIGIN = 'https://app.invalid';
 const TICKET_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-function notification(body: string, path: string): HomeScreenNotification {
-  return { title: 'haynesnetwork', body, navigate: APP_ORIGIN + path };
-}
-
 // A new enum member needs a decision. A newer writer's unknown row yields nothing.
 function unknownEvent(_type: never): null {
   return null;
 }
 
-export function renderHomeScreenNotification(row: OutboxRow): HomeScreenNotification | null {
+export function renderHomeScreenNotification(
+  row: OutboxRow,
+  tz: string,
+): HomeScreenNotification | null {
   // A new ticket also has an email row. Only the Pushover event is a candidate.
   if (row.channel !== 'pushover') return null;
 
@@ -26,22 +26,23 @@ export function renderHomeScreenNotification(row: OutboxRow): HomeScreenNotifica
     case 'batch_leaving_soon':
     case 'batch_leaving_soon_reminder':
     case 'batch_final_warning':
-    case 'batch_swept':
-      if (row.payload?.mediaKind === 'movie') {
-        return notification('Open Movies in Trash.', '/trash?tab=movies');
-      }
-      if (row.payload?.mediaKind === 'tv') {
-        return notification('Open TV in Trash.', '/trash?tab=tv');
-      }
-      return null;
+    case 'batch_swept': {
+      const kind = row.payload?.mediaKind;
+      if (kind !== 'movie' && kind !== 'tv') return null;
+      const { title, message } = renderAlertText(row.eventType, row.payload, tz);
+      const path = kind === 'movie' ? '/trash?tab=movies' : '/trash?tab=tv';
+      return { title, body: message, navigate: APP_ORIGIN + path };
+    }
     case 'smart_degraded':
-    case 'smart_recovered':
-      return notification('Open Hardware in Metrics.', '/metrics?tab=hardware');
+    case 'smart_recovered': {
+      const { title, message } = renderAlertText(row.eventType, row.payload ?? {}, tz);
+      return { title, body: message, navigate: APP_ORIGIN + '/metrics?tab=hardware' };
+    }
     case 'ticket_created': {
       const id = row.payload?.ticketId;
       const path =
         typeof id === 'string' && TICKET_ID.test(id) ? `/bulletin/ticket/${id}` : '/bulletin';
-      return notification('Open Helpdesk.', path);
+      return { title: 'New Helpdesk ticket', body: 'Open Helpdesk.', navigate: APP_ORIGIN + path };
     }
     case 'mam_gate_paused':
     case 'mam_gate_resumed':
@@ -57,7 +58,9 @@ export function renderHomeScreenNotification(row: OutboxRow): HomeScreenNotifica
 }
 
 /** Encode only a server-rendered notification. Callers cannot provide a navigation URL. */
-export function encodeHomeScreenPush(row: OutboxRow): string | null {
-  const notification = renderHomeScreenNotification(row);
-  return notification && JSON.stringify({ web_push: 8030, notification });
+export function encodeHomeScreenPush(row: OutboxRow, tz: string): string | null {
+  const notification = renderHomeScreenNotification(row, tz);
+  if (!notification) return null;
+  const json = JSON.stringify({ web_push: 8030, notification });
+  return new TextEncoder().encode(json).byteLength <= 1024 ? json : null;
 }

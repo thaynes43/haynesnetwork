@@ -12,7 +12,10 @@ const HEADING = 'Notifications on this phone';
 const TICKET = '00000000-0000-4000-8000-000000000123';
 
 function destination(eventType: NotifyOutboxEventType, payload: Record<string, unknown> = {}) {
-  const candidate = renderHomeScreenNotification({ channel: 'pushover', eventType, payload });
+  const candidate = renderHomeScreenNotification(
+    { channel: 'pushover', eventType, payload },
+    'UTC',
+  );
   if (!candidate) throw new Error('Expected a navigation target');
   const target = new URL(candidate.navigate);
   expect(target.origin).toBe('https://app.invalid');
@@ -40,8 +43,34 @@ test('the same window goes from TV to Movies and back to TV', async ({ page }) =
   }
 });
 
+test('navigating to TV leaves Start a batch unconfirmed and sends no Trash mutation', async ({
+  page,
+}) => {
+  await signIn(page, 'admin');
+  await page.goto(trash.movies);
+  await expectTrash(page, 'movies');
+
+  // Queries use GET. A tRPC mutation uses POST and may share a batch with other procedures.
+  const writes: string[] = [];
+  page.context().on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'POST' && path.startsWith('/api/trpc/') && path.includes('trash.')) {
+      writes.push(path);
+    }
+  });
+  await page.getByTestId('batch-start').click();
+  await expect(page.getByTestId('batch-start-modal')).toBeVisible();
+  await expect(page.getByTestId('batch-start-submit')).toBeEnabled();
+
+  await page.goto(trash.tv);
+  await expectTrash(page, 'tv');
+  expect(writes).toEqual([]);
+});
+
 for (const tab of ['movies', 'tv'] as const) {
-  test(`an open Trash filter gives way to ${tab}`, async ({ page }) => {
+  test(`navigating to ${tab} clears the search and closes the Genre filter editor`, async ({
+    page,
+  }) => {
     await signIn(page, 'admin');
     await page.goto('/trash');
     await expect(page.getByRole('tab', { name: 'Overview', selected: true })).toBeVisible();
