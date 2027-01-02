@@ -43,7 +43,7 @@ import {
   sumInstantResult,
   type Sources,
 } from '../src/owed-checks/sources';
-import { parseTracker, type OwedCheckRow } from '../src/owed-checks/tracker';
+import { parseTracker, type OwedAutoCheck, type OwedCheckRow } from '../src/owed-checks/tracker';
 import { parseOwedChecksArgs } from '../src/scripts/owed-checks';
 
 const TRACKER = new URL('../../../.agents/owed-checks.yaml', import.meta.url);
@@ -108,14 +108,6 @@ describe('the tracker file', () => {
     expect(cut).toEqual([]);
   });
 
-  // DELETE THIS TEST once the D-09 runner is deployed (DESIGN-053 D-09, "Order"). The live runner
-  // (v0.138.3) does not know `moved` and refuses the whole file, which stops every check, while this repo's schema
-  // accepts it. Until the new image runs, a new `due` is explained in an evidence line.
-  it('no row uses `moved` before the deployed runner knows it', async () => {
-    const tracker = parseTracker(await readFile(TRACKER, 'utf8'));
-    expect(tracker.checks.filter((r) => r.moved).map((r) => r.id)).toEqual([]);
-  });
-
   it('refuses a day or an instant that does not exist', () => {
     const due = (v: string) => yamlRow(BASE_ROW.replace('2026-10-07T12:00:00Z', v));
     const opened = (v: string) => yamlRow(BASE_ROW.replace('opened: 2026-10-06', `opened: ${v}`));
@@ -128,14 +120,20 @@ describe('the tracker file', () => {
   });
 
   it('refuses a `$SINCE` check that is pinned before its own start', () => {
-    const pinned = (at: string, query: string) =>
+    const pinned = (at: string, query: string, since = '') =>
       yamlRow(`${BASE_ROW}    auto_covers: all
     auto:
-      - {name: n, source: loki, query: '${query}', at: ${at}, expect: {max: 0}}
+      - {name: n, source: loki, query: '${query}', at: ${at}, ${since}expect: {max: 0}}
 `);
-    expect(() => parseTracker(pinned('2026-10-05T00:00:00Z', 'x[$SINCE]'))).toThrow(
-      /counts from 2026-10-06T00:00:00Z, which is not before its `at`/,
-    );
+    // At the start itself the period is empty, so that is refused too.
+    for (const at of ['2026-10-05T00:00:00Z', '2026-10-06T00:00:00Z'])
+      expect(() => parseTracker(pinned(at, 'x[$SINCE]')), at).toThrow(
+        /counts from 2026-10-06T00:00:00Z, which is not before its `at`/,
+      );
+    // The check's own `since` is its start, not the day the row was opened.
+    expect(() =>
+      parseTracker(pinned('2026-10-05T00:00:00Z', 'x[$SINCE]', 'since: 2026-10-01T00:00:00Z, ')),
+    ).not.toThrow();
     expect(() => parseTracker(pinned('2026-10-05T00:00:00Z', 'x[1h]'))).not.toThrow();
     expect(() => parseTracker(pinned('2026-10-07T00:00:00Z', 'x[$SINCE]'))).not.toThrow();
   });
@@ -528,9 +526,7 @@ describe('a run', () => {
     expect(log.lines.filter((l) => l.msg === 'owed_check_result')).toHaveLength(0);
     expect(summary.reports.find((r) => r.id === 'OC-002')?.auto).toBe('skipped');
     const md = renderMarkdown(summary.reports, now);
-    // The issue is written from main at once, so it names only lines that the deployed runner writes too.
     expect(md).toContain('`owed_check_result`');
-    expect(md).not.toContain('owed_check_verdict');
     expect(md.split('\n')[0]).toBe('<!-- owed-checks-overdue: OC-001 -->');
     expect(md).toContain('| OC-001 |  | overdue manual | 2026-10-07T00:00:00Z | 12 h | OP1 |');
     expect(md).toContain('## Pending, not yet due (1)');
@@ -625,6 +621,17 @@ describe('a period that is not there is never a 0', () => {
       kind: 'value',
       value: 7,
     });
+  });
+
+  it('an answer that is not a number is refused, never left out of the sum', () => {
+    const count = { kind: 'value' as const, value: 1 };
+    const rows = { kind: 'rows' as const, rows: [{ n: 1 }] };
+    for (const answers of [
+      [count, rows],
+      [rows, count],
+      [count, rows, count],
+    ])
+      expect(() => addUp(answers)).toThrow(/only numbers can be added up/);
   });
 });
 
@@ -1107,6 +1114,53 @@ describe('the summary line (D-09 B4)', () => {
         verdicts: { pass: 4, wait: 2, manual: 1 },
       },
     });
+  });
+});
+
+describe('the rows a pass evaluated (D-05)', () => {
+  const now = Date.parse('2026-10-20T12:00:00Z');
+  const check = (over: Partial<OwedAutoCheck> = {}): OwedAutoCheck => ({
+    name: 'n',
+    source: 'loki',
+    query: COUNT,
+    expect: { max: 0 },
+    mismatch: 'fail',
+    ...over,
+  });
+  const later = check({ at: '2026-10-21T00:00:00Z' });
+  const ahead = check({ since: '2026-10-21T00:00:00Z' });
+  const tooOld = check({ since: '2026-07-01T00:00:00Z' });
+  const broken = check({ source: 'prometheus' });
+
+  it.each([
+    ['waits for its `at`', [later], 'wait', 0, 0],
+    ['waits for its start', [ahead], 'wait', 0, 0],
+    ['waits for both', [later, ahead], 'wait', 0, 0],
+    ['has a period that is refused before the query', [tooOld], 'error', 0, 0],
+    ['was asked', [check()], 'pass', 1, 1],
+    ['was asked and got an error', [broken], 'error', 1, 1],
+    ['waits with one check and was asked with another', [later, check()], 'wait', 1, 1],
+  ] as const)('a row that %s', async (_, auto, verdict, evaluated, queries) => {
+    let asked = 0;
+    const summary = await runOwedChecks(
+      { version: 1, checks: [row({ auto_covers: 'all', auto: [...auto] })] },
+      {
+        now,
+        budget: NO_LIMIT,
+        log: captureLogger(),
+        sources: {
+          run: async (req) => {
+            asked += 1;
+            if (req.source === 'prometheus') throw new Error('HTTP 502');
+            return { kind: 'value', value: 0 };
+          },
+          close: async () => {},
+        },
+      },
+    );
+    expect(summary.verdicts).toEqual({ [verdict]: 1 });
+    expect(summary).toMatchObject({ evaluated, notRun: 0 });
+    expect(asked).toBe(queries);
   });
 });
 

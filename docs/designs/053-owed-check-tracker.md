@@ -1,7 +1,7 @@
 # DESIGN-053: The Owed Check tracker — dated, owned post-deploy checks with a runner and an overdue alert
 
 - **Status:** Accepted (2026-10-06)
-- **Last updated:** 2027-01-02 (D-09 parts A1, A3 and B built in source, OP1645, not deployed; D-01 to D-08 follow it); 2027-01-01 (D-09 proposed); 2026-10-09 (marker ownership protects separate defect issues; deployed in v0.108.0; the live verification, the issue de-duplication and
+- **Last updated:** 2027-01-02 (D-09 parts A1, A3 and B live since v0.139.0, OP1645; D-01 to D-08 follow it); 2027-01-01 (D-09 proposed); 2026-10-09 (marker ownership protects separate defect issues; deployed in v0.108.0; the live verification, the issue de-duplication and
   the test procedure recorded in D-06, D-08 and the test strategy)
 - **Satisfies:** issue #743 (adversarial review #731, finding W-08 and recommendation R-04,
   `.agents/context/2026-10-06-books-rollout-adversarial-review.md`); governed by the docs-first process
@@ -41,7 +41,7 @@ the real file, so a malformed row fails the required `test` check on its PR. One
 | `title`, `opened` | What is checked; the day it was written. |
 | `after`, `not_before` | The event the check follows, in words; the UTC instant its automated checks start. |
 | `due` | UTC instant the result must be recorded by. Required on every row (D-03). |
-| `moved` | One entry per new `due`, oldest first: `day` (of the decision, not the new date), `reason`, and `decided_by` from the third on (D-09 A3). Not before the deployed runner knows it (D-09, order). |
+| `moved` | One entry per new `due`, oldest first: `day` (of the decision, not the new date), `reason`, and `decided_by` from the third on (D-09 A3). |
 | `owner` | A pending row: the OpenProject story or epic that carries it, `OP<number>` (D-09 A1). A closed row keeps what it had. |
 | `status` | `pending`, `passed`, `failed` or `waived`. Not pending needs `evidence`; `failed` names its follow-up. |
 | `check` | The exact check by hand: the query or command and the expected result. |
@@ -53,8 +53,7 @@ the real file, so a malformed row fails the required `test` check on its PR. One
 `pending` → `passed` | `failed` | `waived`. Only a recorded result changes the status; the runner never does. A
 `failed` row links the issue or row that carries the fix (OC-012, Israel Potter, links #755 and OC-013). `waived`
 needs an evidence line saying why the check no longer matters. A check whose event has not happened by its due date
-is not failed: its `due` moves, with the day and the reason ("still waiting: Murtagh has no id") in `moved`, or in an
-evidence line until the deployed runner knows `moved` (D-09).
+is not failed: its `due` moves, with the day and the reason ("still waiting: Murtagh has no id") in `moved` (D-09 A3).
 
 ### D-03 Due times, events and overdue
 
@@ -115,8 +114,9 @@ JSON lines (the sync logger), namespace `downloads`, container `main`, pods `owe
 - `owed_check_verdict` per pending row, after its checks: `id`, `auto` (the row's verdict, or `manual` / `not_yet`),
   `autoCovers`.
 - `owed_checks_run` once per pass, last: `rows`, `pending`, `overdue`, `evaluated` (rows with at least one check that was
-  asked), `verdicts` (rows per verdict), `notRun` (checks without a turn), `closable` and `manualPartLeft` (row ids,
-  D-09 B4).
+  really asked), `verdicts` (rows per verdict), `notRun` (checks without a turn), `closable` and `manualPartLeft` (row
+  ids, D-09 B4). Not asked is a check that waits for its `at` or its start, one whose period is refused before the query,
+  and a `not_run`.
 - `owed_checks_run_failed` when the tracker cannot be read or is invalid (exit 1).
 
 Findings are not job failures: the job exits 0 whatever the checks found.
@@ -181,22 +181,22 @@ exercise those actions with interleaved manual defects and owned reminders; they
   (`gh workflow run owed-checks.yml --ref <branch>` needs `actions: write`, which the dev bot's token lacks; the
   2026-10-06 test instead added the branch to the workflow's `push` trigger on that branch). Delete the branch after.
 
-### D-09 The list must not silt up (amendment, Proposed 2027-01-01, OP1635; built in source, not deployed)
+### D-09 The list must not silt up (amendment, Proposed 2027-01-01, OP1635; parts A1, A3 and B live since v0.139.0)
 
-**Status, 2027-01-02.** A1, A3 and B1 to B4 are built in source (OP1645). Nothing of it is deployed: the live runner is
-v0.138.3, which refuses a tracker with `moved`. A2, A4 and part C are working rules, not code; the weekly reading is not
-set up.
+**Status, 2027-01-02.** Proposed. A1, A3 and B1 to B4 (OP1645) are live since v0.139.0, 2027-01-02. A2, A4 and part C are
+working rules, not code; the weekly reading is not set up. One part of "Accepted when" below is open: the month without an
+old overdue row, observed from 2027-01-02 to 2027-02-02. OC-057 reads the result.
 
 **What happened.** On 2026-12-31, 28 rows were 7 to 12 weeks overdue. The audit had to correct two
 queries (OC-054, OC-055), but the cause was the way around the checks:
 
-1. **Nobody had the rows.** `owner` names a role ("haynesnetwork coordinator"). The sessions behind it ended in the
+1. **Nobody had the rows.** `owner` named a role ("haynesnetwork coordinator"). The sessions behind it ended in the
    autumn, the overdue issue has no assignee, and a warning reaches nobody by design (D-06).
 2. **A result told nobody, and then aged away.** 14 of the 28 rows passed their automated part, some since October. A
-   change from `wait` to `pass` only writes a log line. Because `$SINCE` looks back 30 days at most (D-04), one pass went
+   change from `wait` to `pass` only writes a log line. Because `$SINCE` looked back 30 days at most, one pass went
    back to `wait` (OC-023), and a failed census part of three rows turned into a pass (OC-034, OC-035, OC-038).
-3. **A slow Loki hides rows.** The runner logs a row after its queries. At its 3-minute limit it had logged 10 of 28 rows
-   (2026-12-30 22:50Z) and 4 of 28 (2026-12-31 20:50Z). The overdue alert looks back 75 minutes, so the other rows drop
+3. **A slow Loki hid rows.** The runner logged a row after its queries. At its 3-minute limit it had logged 10 of 28 rows
+   (2026-12-30 22:50Z) and 4 of 28 (2026-12-31 20:50Z). The overdue alert looks back 75 minutes, so the other rows dropped
    out of it until the next full pass, although nothing was done.
 
 **Part A, the rows (rules and the schema; no new access).**
@@ -269,10 +269,10 @@ queries (OC-054, OC-055), but the cause was the way around the checks:
 into the weekly fleet report (OP625). That report has no schedule yet and reads neither the tracker nor Loki; both are
 part of this work. Q-02 is the stronger form.
 
-**Order.** The schema is strict, so a new field before the new image makes the whole tracker invalid and stops every
-check. First every pending row gets its `OP` owner, which the present schema allows. Then the schema and the runner are
-merged and deployed. Only then a row uses `moved`. Until then a test refuses it in the real tracker, because CI would
-otherwise pass a file that the live runner refuses. Once the new runner is deployed, that test is removed.
+**Order.** The schema is strict: a new field that the live runner does not know makes the whole tracker invalid and stops
+every check, while CI passes it. So every pending row got its `OP` owner first (#1182), which the old schema allowed; then
+the schema and the runner were merged (#1183) and deployed (v0.139.0). Only since then may a row use `moved`; until then a
+test refused it. A later new field goes the same way.
 
 **What stays as it is.** The three alerts and their severity, the issue, the read-only sources. No row and no history is
 deleted, and nothing is silenced.
@@ -316,6 +316,9 @@ days overdue without a written reason.
   shape through Grafana; the deployed runner's first pass over today's rows (7 rows evaluated, all `wait`, none
   `fail` or `error`, 0 overdue); a dummy overdue row with a failing check, on a branch, fired `OwedCheckOverdue` and
   `OwedCheckFailing` (Alertmanager, receiver `null`) and opened issue #774, which closed when the row was removed.
+- Live (2027-01-02, v0.139.0), the first two scheduled passes, 07:50Z and 08:50Z: the timing lines of all 9 pending rows
+  came before the first result, `notRun` was 0, the passes began at different rows (OC-035, then OC-039), and the Jobs
+  took 19 and 9 seconds.
 
 ## Open questions
 
