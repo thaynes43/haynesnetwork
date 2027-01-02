@@ -4684,7 +4684,7 @@ describe('another download that only a download client knows', () => {
   });
 
   describe('a pack of which Sonarr has imported the other episodes, and not this one', () => {
-    const PACK = 'Some.Show.S01.720p.WEB-DL-PACK';
+    const PACK = 'Some.Show.S01E02-E03.720p.WEB-DL-PACK';
     /** Sent for by hand while the mark is on, and done. In the client the file of this episode is still there. */
     const pack = () => {
       const at = clock - 30 * MIN;
@@ -4700,7 +4700,9 @@ describe('another download that only a download client knows', () => {
       const runId = await press();
       await before(runId, 'cleaning');
       pack();
-      for (let i = 0; i < 4; i += 1) expect((await pass())?.waiting).toContain(nzo('pack'));
+      let waiting: string | null | undefined;
+      for (let i = 0; i < 4; i += 1) waiting = (await pass())?.waiting;
+      expect(waiting).toContain(nzo('pack'));
       happens();
       const { passes } = await advanceEpisodeFixRuns(deps());
       expect(passes[0]?.waiting).toContain(nzo('pack'));
@@ -4738,7 +4740,7 @@ describe('another download that only a download client knows', () => {
       if (s.commands.some((c) => c.name === 'RescanSeries')) scanned = true;
       if (scanned && at.endsWith('/downloadclient') && s.holds(E) === 'NEW1') {
         s.disk.delete(s.onDisk('NEW1')[0]!);
-        s.put([E], content('THEIRS', 9_000, '1:00'));
+        s.put([E], content('THEIRS', 9_000, '1:00'), '/tv/Some Show/Season 1/theirs.mkv');
       }
       return answer;
     }) as typeof fetch;
@@ -7563,15 +7565,15 @@ describe('the Keep Mark (D-16, decision 14)', () => {
       expect((await toEnd(runId)).run.state).toBe('completed');
     });
 
-    it('a job with the name of the release that was there before the grab is somebody\'s own: it does not hold the delete back', async () => {
+    it('a job with the name of the release that was there before the grab is somebody\'s own, and may land on the episode: it holds the delete back', async () => {
       const runId = await press();
       await before(runId, 'cleaning');
       // The client of the stub refuses a second job of that name, so it is written into the record of the grab here.
       const [a] = (await read(runId)).attempts;
       await t.db.update(episodeFixAttempts).set({ calls: a!.calls.map((c) => (c.kind === 'grab' ? { ...c, intent: { ...c.intent, queued: [nzo('before')] } } : c)) });
       s.jobs.push({ queueId: 77, downloadId: nzo('before'), title: release(1).title, file: { path: '/dl/x/x.mkv', content: content('COPY', 1_900_000, '25:00') }, sizeLeft: 0, state: 'done', agedOut: true });
-      await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
-      expect(sent('DELETE /episodefile')).toHaveLength(1);
+      expect((await pass())?.waiting).toContain(nzo('before'));
+      expect(sent('DELETE /episodefile')).toEqual([]);
       s.jobs = s.jobs.filter((j) => j.downloadId !== nzo('before'));
       expect((await toEnd(runId)).run.state).toBe('completed');
     });

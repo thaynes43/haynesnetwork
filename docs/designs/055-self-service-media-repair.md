@@ -2077,7 +2077,7 @@ Sonarr's own word about a download comes before its name. Left out are our own d
 - *Before the delete of the old file* nothing is left out for its age: it counts like one in the queue (at most 24 hours, then staff with both files). A client that does not answer counts the same, unless Sonarr has switched it off.
   **It is asked by the episode, and a queue that does not list something is no answer.** Sonarr's queue is empty for about a minute after its start, and loses a client's downloads after one read of that client that fails. So a
   season pack of which Sonarr has imported the other episodes and refused this one still counts, by its job in the client or by its grab without an import of this episode. Sonarr can hold that back for days and then import it. In a
-  client that only Sonarr can read (qBittorrent), such a grab counts until Sonarr has been up for 10 minutes, has no trouble with a client, and does not list it.
+  client that only Sonarr can read (qBittorrent), such a grab counts until Sonarr has been up for 10 minutes, has no trouble with a client, and does not list it. One that staff remove while the run waits for it counts until 10 minutes after Sonarr sent for it.
 - *At the end of a run without a new copy* the mark comes off, and Sonarr can then import the rival. **The run does not prevent that, and says what it knows:**
 
 | What is there | The report | "Still there" for staff and viewer |
