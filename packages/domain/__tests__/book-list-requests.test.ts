@@ -32,7 +32,7 @@ import {
   runListBookRequests,
 } from '../src/book-list-requests';
 import { listRequestEvents, updateBookRequests } from '../src/book-request-events';
-import { heldBookIdentities, pairingTitleKey } from '../src/format-pairing';
+import { heldBookIdentities, mintBackoffKey, pairingTitleKey } from '../src/format-pairing';
 import { llAcquiredFormats } from '../src/ll-release-record';
 import { liveLlFormatOwners } from '../src/ll-release';
 import { getBookRequestDetail } from '../src/book-requests';
@@ -2623,6 +2623,222 @@ describe('a failed add is tried again sooner (OP1648, D-11)', () => {
       },
     );
     expect(await waits()).toEqual(both(0, null, 0));
+  });
+
+  describe('what a failed add leaves alone', () => {
+    type Insert = Partial<typeof bookRequests.$inferInsert>;
+    const key = mintBackoffKey({
+      title: book.title,
+      author: book.authors.join(', '),
+      isbn: book.edition!.isbn13,
+    });
+    const backoff = (r: typeof bookRequests.$inferSelect) => ({
+      mintBackoffCount: r.mintBackoffCount,
+      mintBackoffUntil: r.mintBackoffUntil,
+      mintBackoffKey: r.mintBackoffKey,
+      listAddFailures: r.listAddFailures,
+    });
+    /** Its own failed add of another book, waiting for its third try. */
+    const ownWait = {
+      llBookId: 'ebook-edition',
+      mintBackoffCount: 0,
+      mintBackoffUntil: at(5 * hour),
+      mintBackoffKey: key,
+      listAddFailures: 2,
+    };
+    // The ebook is the twin; the audiobook makes the failed add. `first` says which the pass reaches first.
+    it.each<[string, 'first' | 'second', () => Promise<[Insert, Insert]>]>([
+      ['with its own book id', 'first', async () => [ownWait, { llBookId: volume.volumeId }]],
+      ['with its own book id', 'second', async () => [ownWait, { llBookId: volume.volumeId }]],
+      [
+        'parked',
+        'first',
+        async () => [{ llBookId: volume.volumeId, unroutableReason: 'wrong_volume' }, {}],
+      ],
+      [
+        'parked',
+        'second',
+        async () => [{ llBookId: volume.volumeId, unroutableReason: 'wrong_volume' }, {}],
+      ],
+      [
+        'landed in an earlier run',
+        'first',
+        async () => {
+          const copy = await holdInLibrary('ebook');
+          return [
+            { ebookStatus: 'landed', matchedBooksItemId: copy.id, lastReconciledAt: at(-day) },
+            {},
+          ];
+        },
+      ],
+      [
+        'landed in an earlier run',
+        'second',
+        async () => {
+          const copy = await holdInLibrary('ebook');
+          return [
+            { ebookStatus: 'landed', matchedBooksItemId: copy.id, lastReconciledAt: at(-day) },
+            {},
+          ];
+        },
+      ],
+      [
+        // LazyLibrarian lost its book an hour ago, inside the day's grace, so it is not yet settled.
+        'wanted',
+        'first',
+        async () => [
+          { ebookStatus: 'wanted', llBookId: volume.volumeId, lastReconciledAt: at(-hour) },
+          {},
+        ],
+      ],
+    ])(
+      'a twin %s, reached %s, takes on nothing from the other format’s failed add',
+      async (_state, order, rows) => {
+        const [ebook, audiobook] = await rows();
+        const made = (date: string) => ({ createdAt: new Date(date) });
+        await legacyRequest('ebook', userId, book, {
+          ...made(order === 'first' ? '2026-12-20T10:00:00Z' : '2026-12-22T10:00:00Z'),
+          ...ebook,
+        });
+        await legacyRequest('audiobook', userId, book, {
+          ...made('2026-12-21T10:00:00Z'),
+          ...audiobook,
+        });
+        const before = (await rowsOf()).ebook;
+        const f = fixture([]);
+        f.add.mockResolvedValue('false');
+        await runListBookRequests({ db: t.db, ...f, now });
+        expect(f.add).toHaveBeenCalledExactlyOnceWith(volume.volumeId);
+        const after = await rowsOf();
+        expect(backoff(after.audiobook)).toEqual({
+          mintBackoffCount: 0,
+          mintBackoffUntil: now,
+          mintBackoffKey: key,
+          listAddFailures: 1,
+        });
+        expect(backoff(after.ebook)).toEqual(backoff(before));
+        expect(after.ebook).toMatchObject({
+          llBookId: before.llBookId,
+          ebookStatus: before.ebookStatus,
+          unroutableReason: before.unroutableReason,
+        });
+      },
+    );
+
+    it('a format that took on its twin’s failed-add count starts at 0 when its own lookup chooses a book', async () => {
+      await ordered();
+      const f = fixture([]);
+      f.add.mockResolvedValue('false');
+      await runListBookRequests({ db: t.db, ...f, now });
+      expect(await waits()).toEqual(both(0, now.toISOString(), 1));
+      expect((await rowsOf()).audiobook.llBookId).toBeNull();
+      // Staff park the ebook, so the audiobook has no twin's book to take and looks for its own.
+      const { ebook } = await rowsOf();
+      await t.db.transaction((tx) =>
+        updateBookRequests(
+          tx,
+          { writer: 'fixture', reason: 'll_reconciled' },
+          eq(bookRequests.id, ebook.id),
+          { unroutableReason: 'wrong_volume' },
+        ),
+      );
+      const run = at(hour);
+      await runListBookRequests({ db: t.db, ...f, now: run });
+      expect(f.gb.resolveVolume).toHaveBeenCalledTimes(2);
+      expect(f.add).toHaveBeenCalledTimes(2);
+      // Its own add of that book fails: the first failure, tried at the next run.
+      expect((await rowsOf()).audiobook).toMatchObject({
+        llBookId: volume.volumeId,
+        mintBackoffCount: 0,
+        mintBackoffUntil: run,
+        listAddFailures: 1,
+      });
+    });
+
+    it('a count kept through a library copy is 0 once the lost book is found under another id', async () => {
+      await save();
+      const f = fixture([]);
+      f.add.mockResolvedValue('false');
+      await runListBookRequests({ db: t.db, ...f, now });
+      expect(await request()).toMatchObject({ llBookId: volume.volumeId, listAddFailures: 1 });
+      // The library gets the audiobook: it lands, and keeps its count.
+      const copy = await holdInLibrary('audiobook');
+      await runListBookRequests({ db: t.db, ...f, now: at(hour) });
+      expect(await request()).toMatchObject({
+        audioStatus: 'landed',
+        lastReconciledAt: at(hour),
+        listAddFailures: 1,
+      });
+      // The copy goes away, and LazyLibrarian now lists the same book under another id.
+      await t.db.update(booksItems).set({ deletedAt: now }).where(eq(booksItems.id, copy.id));
+      f.snapshot.set('court-two-alt', llBook({ bookId: 'court-two-alt' }));
+      const run = at(2 * hour);
+      await runListBookRequests({ db: t.db, ...f, now: run });
+      expect(await request()).toMatchObject({
+        llBookId: 'court-two-alt',
+        audioStatus: 'wanted',
+        llRerequestedAt: run,
+        mintBackoffCount: 0,
+        listAddFailures: 0,
+      });
+      expect(f.add).toHaveBeenCalledTimes(1);
+      expect(f.queue).toHaveBeenCalledExactlyOnceWith('court-two-alt', 'audiobook');
+    });
+
+    it('a lost book whose add back throws keeps no failed-add count and no wait, as before', async () => {
+      await save();
+      const f = fixture();
+      await runListBookRequests({ db: t.db, ...f, now });
+      expect(await request()).toMatchObject({ audioStatus: 'wanted' });
+      f.snapshot.delete(volume.volumeId);
+      f.add.mockRejectedValue(Object.assign(new Error('fixture add failure'), { status: 503 }));
+      const run = at(2 * day);
+      const report = await runListBookRequests({ db: t.db, ...f, now: run });
+      expect(report.failed).toBe(1);
+      expect(f.add).toHaveBeenCalledTimes(1);
+      expect(await request()).toMatchObject({
+        llBookId: volume.volumeId,
+        audioStatus: 'missing',
+        mintBackoffCount: 0,
+        mintBackoffUntil: null,
+        mintBackoffKey: null,
+        listAddFailures: 0,
+        llRerequestFailures: 0,
+        llRerequestedAt: null,
+      });
+      // So it is tried again at the next hour's run (OP1649).
+      await runListBookRequests({ db: t.db, ...f, now: at(hour, run) });
+      expect(f.add).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['before', 'after'] as const)(
+      'another person’s failed first add %s a lost book: two adds, and each keeps its own rule',
+      async (when) => {
+        await ordered();
+        const f = fixture();
+        await runListBookRequests({ db: t.db, ...f, now });
+        expect(await rowsOf()).toMatchObject({
+          ebook: { ebookStatus: 'wanted' },
+          audiobook: { audioStatus: 'wanted' },
+        });
+        // The other person asks for the same book; LazyLibrarian loses it, and every add is refused.
+        await ordered(otherId, when === 'before' ? -5 : 5);
+        f.snapshot.delete(volume.volumeId);
+        f.add.mockResolvedValue('false');
+        const run = at(2 * day);
+        await runListBookRequests({ db: t.db, ...f, now: run });
+        expect(f.add.mock.calls).toEqual([[volume.volumeId], [volume.volumeId]]);
+        // The lost book: the Mint Backoff as before and its own limit, no failed-add count.
+        expect((await rowsOf()).ebook).toMatchObject({
+          ebookStatus: 'missing',
+          llRerequestFailures: 1,
+          llRerequestFailedAt: run,
+        });
+        expect(await waits()).toEqual(both(1, at(day, run).toISOString(), 0));
+        // The other person's first add: one failed add, tried at the next run.
+        expect(await waits(otherId)).toEqual(both(0, run.toISOString(), 1));
+      },
+    );
   });
 });
 
