@@ -96,6 +96,8 @@ export interface Job {
   failed?: string;
   /** When SABnzbd was done with it; none: when it was first asked about it after that. */
   doneAt?: Date;
+  /** In SABnzbd; none: the one that Sonarr has set for its own. */
+  category?: string;
 }
 interface Command {
   id: number;
@@ -226,12 +228,14 @@ export class StubSonarr {
   bazarr = 0;
   /** Sonarr's download clients. The second one is for shows with its tag. This app reads the first, and the second when a test says so. */
   clients = [
-    { id: 1, name: 'SABnzbd', implementation: 'Sabnzbd', enable: true, protocol: 'usenet', priority: 1, host: 'sab.downloads', port: 8080, tags: [] as number[] },
-    { id: 2, name: 'SABnzbd-Fast', implementation: 'Sabnzbd', enable: true, protocol: 'usenet', priority: 1, host: 'sab-fast.downloads', port: 8080, tags: [5] },
+    { id: 1, name: 'SABnzbd', implementation: 'Sabnzbd', enable: true, protocol: 'usenet', priority: 1, host: 'sab.downloads', port: 8080, tags: [] as number[], category: 'tv' },
+    { id: 2, name: 'SABnzbd-Fast', implementation: 'Sabnzbd', enable: true, protocol: 'usenet', priority: 1, host: 'sab-fast.downloads', port: 8080, tags: [5], category: 'tv' },
   ];
   showTags: number[] = OURS === 2 ? [5] : [];
   /** The download client the indexer of every release is set to. 0: none. */
   indexerClient = 0;
+  /** Since when Sonarr has been up. */
+  startedAt: string | undefined = '2026-12-01T00:00:00Z';
   /** Sonarr says that it avoids a client after errors. */
   avoidsAClient = false;
   clientsDown = new Set<number>();
@@ -373,12 +377,12 @@ export class StubSonarr {
     if (mode === 'queue') {
       const slots = own.map((j) => {
         const { mb, left } = this.fetching(j);
-        return { nzo_id: j.downloadId, filename: j.title, percentage: String(Math.floor(((mb - left) / mb) * 100)), mb: mb.toFixed(2), mbleft: left.toFixed(2), status: j.state === 'paused' ? 'Paused' : 'Downloading', cat: 'tv' };
+        return { nzo_id: j.downloadId, filename: j.title, percentage: String(Math.floor(((mb - left) / mb) * 100)), mb: mb.toFixed(2), mbleft: left.toFixed(2), status: j.state === 'paused' ? 'Paused' : 'Downloading', cat: j.category ?? 'tv' };
       });
       return json({ queue: { kbpersec: (own[0] ? this.fetching(own[0]).speed * 1024 : 0).toFixed(2), slots } });
     }
     const status = (j: Job) => (this.busy(j) ? 'Extracting' : j.state === 'failed' ? 'Failed' : 'Completed');
-    return json({ history: { slots: own.map((j) => ({ nzo_id: j.downloadId, name: j.title, status: status(j), category: 'tv', storage: status(j) === 'Completed' ? j.file.path : status(j) === 'Failed' ? `/incomplete/${j.title}` : '', fail_message: status(j) === 'Failed' ? whyFailed(j) : '', completed: Math.floor((j.doneAt ??= this.now()).getTime() / 1000) })) } });
+    return json({ history: { slots: own.map((j) => ({ nzo_id: j.downloadId, name: j.title, status: status(j), category: j.category ?? 'tv', storage: status(j) === 'Completed' ? j.file.path : status(j) === 'Failed' ? `/incomplete/${j.title}` : '', fail_message: status(j) === 'Failed' ? whyFailed(j) : '', completed: Math.floor((j.doneAt ??= this.now()).getTime() / 1000) })) } });
   }) as typeof fetch;
   /** What the download client itself lists. Sonarr's queue is a view of it that can be late. */
   first = sabnzbdFixClient(new SabnzbdWriteClient({ baseUrl: SAB_URL, apiKey: 'test', fetchImpl: this.sab(1) }), SAB_URL);
@@ -413,8 +417,9 @@ export class StubSonarr {
         if (this.removesFailed) this.jobs = this.jobs.filter((x) => x !== j);
       }
       if (j.state !== 'done' || !this.lists(j)) continue;
-      // It knows from its history what it has imported, and does not take that twice.
-      if (this.history.some((h) => h.eventType === 'downloadFolderImported' && h.downloadId === j.downloadId)) continue;
+      // It knows from its history what it has imported, by the episode, and does not take that twice (AlreadyImportedSpecification).
+      const imported = this.history.filter((h) => h.eventType === 'downloadFolderImported' && h.downloadId === j.downloadId).map((h) => h.episodeId);
+      if (imported.length > 0 && grabs.every((h) => imported.includes(h.episodeId))) continue;
       const named = this.namedBy(j.file.path) ?? this.namedBy(j.title);
       const grabbed = grabs.map((h) => h.episodeId);
       const onto = named ?? (grabbed.length > 0 ? grabbed : null);
@@ -730,8 +735,9 @@ export class StubSonarr {
         return c ? json({ ...c, result: c.status === 'completed' ? 'successful' : 'unknown' }) : json({}, 404);
       }
       if (path === '/config/mediamanagement') return json({ recycleBin: '', enableMediaInfo: this.mediaInfoOn, autoUnmonitorPreviouslyDownloadedEpisodes: false, copyUsingHardlinks: true, downloadPropersAndRepacks: this.propers });
+      if (path === '/system/status') return json({ appName: 'Sonarr', version: '4.0.19.2979', startTime: this.startedAt });
       if (path === '/downloadclient') {
-        return json(this.clients.map(({ host, port, ...c }) => ({ ...c, fields: [{ name: 'host', value: host }, { name: 'port', value: port }, { name: 'apiKey', value: 'a secret' }] })));
+        return json(this.clients.map(({ host, port, category, ...c }) => ({ ...c, fields: [{ name: 'tvCategory', value: category }, { name: 'host', value: host }, { name: 'port', value: port }, { name: 'apiKey', value: 'a secret' }] })));
       }
       if (path === '/filesystem') {
         const at = q.get('path')!;

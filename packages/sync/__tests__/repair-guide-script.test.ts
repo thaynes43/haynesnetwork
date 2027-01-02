@@ -221,7 +221,7 @@ describe('repair-guide.ts arguments', () => {
     expect(text(named, show, user(new Date()))).toContain('staging-clear --run run-2');
 
     const safe = { id: 9, path: '/media/Hot Show/old.mkv', size: 5 } as never;
-    const clear = (r: object, apply: boolean) => formatStagingClear({ episodeHas: { path: '/tv/a.mkv', size: 7 }, deletes: [safe], leaves: [], waiting: [], cleared: false, ...r } as never, apply).join('\n');
+    const clear = (r: object, apply: boolean) => formatStagingClear({ episodeHas: { path: '/tv/a.mkv', size: 7 }, gone: null, deletes: [safe], leaves: [], waiting: [], ofFixes: [], notLookedInto: [], cleared: false, ...r } as never, apply).join('\n');
     expect(clear({}, false)).toMatch(/Nobody has checked here whether that is the right one[\s\S]*This would delete:\n {2}\/media\/Hot Show\/old.mkv \(5 bytes\)[\s\S]*Nothing was written/);
     expect(clear({ cleared: true }, true)).toMatch(/Deleted:[\s\S]*The next Fix may use it/);
     expect(clear({ episodeHas: null, deletes: [] }, true)).toMatch(/THE EPISODE HAS NO FILE[\s\S]*NOT CLEARED/);
@@ -229,6 +229,11 @@ describe('repair-guide.ts arguments', () => {
     expect(clear({}, false)).toContain('No other download waits for the episode.');
     expect(clear({ waiting: [{ id: 'abc', title: 'Some.Show.S01E03' }] }, false)).toMatch(/ANOTHER DOWNLOAD WAITS FOR THE EPISODE[\s\S]*"Some.Show.S01E03" \(abc\)/);
     expect(clear({ waiting: 'HTTP 503' }, false)).toContain('COULD NOT BE READ: HTTP 503');
+    expect(clear({ ofFixes: ['nzo1'] }, false)).toMatch(/A DOWNLOAD OF A FIX FOR THIS EPISODE IS THERE AGAIN[\s\S]*\n {2}nzo1/);
+    expect(clear({ notLookedInto: ['qBittorrent (this app cannot read it)'] }, false)).toContain('Not looked into for other downloads of this episode: qBittorrent (this app cannot read it).');
+    const away = clear({ gone: 'show', episodeHas: null }, false);
+    expect(away).toMatch(/THE SHOW IS NO LONGER IN SONARR[\s\S]*--give-up/);
+    expect(away).not.toContain('No other download waits');
   });
 
   it('says for an image from before the button that it has to be off too, as long as a run can be open', () => {

@@ -195,6 +195,7 @@ import {
   setEpisodeFixEngine,
   startEpisodeFix,
   clearStagingShow,
+  episodeFixErrorText,
   episodeFixHeldBy,
   getFixStagingShow,
   readStagingShow,
@@ -1202,12 +1203,16 @@ export function formatStagingShow(named: FixStagingShowSetting, show: StagingSho
 export function formatStagingClear(r: ClearStagingShowResult, apply: boolean): string[] {
   const at = (f: { path: string; size: number | null }) => `  ${f.path} (${f.size ?? 'unknown'} bytes)`;
   return [
-    r.episodeHas ? `The episode has: ${r.episodeHas.path} (${r.episodeHas.size ?? 'unknown'} bytes). Nobody has checked here whether that is the right one.` : 'THE EPISODE HAS NO FILE, so the safe copy may be the only one. Nothing is deleted until it has one.',
-    ...(typeof r.waiting === 'string'
+    r.gone ? `THE ${r.gone.toUpperCase()} IS NO LONGER IN SONARR, so nobody can say whether another copy of the file exists. What is here may be the last one. To delete it, name it: --give-up "<path>"` : r.episodeHas ? `The episode has: ${r.episodeHas.path} (${r.episodeHas.size ?? 'unknown'} bytes). Nobody has checked here whether that is the right one.` : 'THE EPISODE HAS NO FILE, so the safe copy may be the only one. Nothing is deleted until it has one.',
+    ...(r.gone
+      ? []
+      : typeof r.waiting === 'string'
       ? [`WHETHER ANOTHER DOWNLOAD WAITS FOR THE EPISODE COULD NOT BE READ: ${r.waiting}`]
       : r.waiting.length > 0
         ? ['ANOTHER DOWNLOAD WAITS FOR THE EPISODE, and Sonarr can still replace its file with it:', ...r.waiting.map((w) => `  "${w.title}" (${w.id ?? 'no download id'})`)]
         : ['No other download waits for the episode.']),
+    ...(r.ofFixes.length > 0 ? ['A DOWNLOAD OF A FIX FOR THIS EPISODE IS THERE AGAIN, and Sonarr can still replace its file with it:', ...r.ofFixes.map((id) => `  ${id}`)] : []),
+    ...(r.notLookedInto.length > 0 ? [`Not looked into for other downloads of this episode: ${r.notLookedInto.join(', ')}.`] : []),
     ...(r.deletes.length > 0 ? [apply ? 'Deleted:' : 'This would delete:', ...r.deletes.map(at)] : ['There is no file of this run to delete.']),
     ...(r.leaves.length > 0 ? ['Not from this run, or changed since, and left alone. A person has to see to it in Sonarr:', ...r.leaves.map(at)] : []),
     apply ? (r.cleared ? 'The staging show is empty. The next Fix may use it.' : 'NOT CLEARED: the staging show is not empty.') : 'Nothing was written. Look at the episode first, then add --apply.',
@@ -1558,14 +1563,25 @@ async function main(): Promise<number> {
     const same = named.seriesId === before.seriesId && named.tvdbId === before.tvdbId;
     // Another show is another question: it starts off.
     const next = { ...named, enabled: args.switch ?? (same && before.enabled) };
-    const show = next.seriesId === null ? null : await readStagingShow(arr.read.sonarr, next);
+    const off = args.switch === false && same;
+    // Off needs nobody: it is written before Sonarr is asked, which may be away just then.
+    if (off && before.enabled) await setFixStagingShow({ db, set: next, actorId: null });
     const user = await readStagingShowUser(db);
+    let show: StagingShow | null = null;
+    try {
+      show = next.seriesId === null ? null : await readStagingShow(arr.read.sonarr, next);
+    } catch (err) {
+      if (!off) throw err;
+      console.log(`The switch is off. What is on the staging show could not be read: ${episodeFixErrorText(err)}`);
+      if (user) console.log(`Fix run ${user.run.id} (${user.episode}) ${user.run.finishedAt === null ? 'uses it and goes on.' : 'has left something on it.'}`);
+      return 0;
+    }
     if (args.switch === true && (show === null || (show.problems.length > 0 && !user))) {
       console.log(formatStagingShow(before, show, user).join('\n'));
       console.log('NOT SWITCHED ON: the show is not as it has to be. Nothing was written.');
       return 1;
     }
-    if (!same || next.enabled !== before.enabled) await setFixStagingShow({ db, set: next, actorId: null });
+    if (!off && (!same || next.enabled !== before.enabled)) await setFixStagingShow({ db, set: next, actorId: null });
     console.log(formatStagingShow(await getFixStagingShow(db), show, user).join('\n'));
     return 0;
   }

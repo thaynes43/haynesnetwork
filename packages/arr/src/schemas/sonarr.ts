@@ -113,6 +113,9 @@ export const sonarrEpisodeSchema = z.object({
   episodeNumber: z.number().int(),
   title: z.string(),
   airDateUtc: z.string().optional(),
+  /** DESIGN-055 D-16: the day it aired where it is from, and its number through all seasons. Names of daily shows and of anime have these. */
+  airDate: z.string().nullish().catch(undefined),
+  absoluteEpisodeNumber: z.number().int().nullish().catch(undefined),
   hasFile: z.boolean(),
   monitored: z.boolean(),
   episodeFileId: z.number().int().optional(),

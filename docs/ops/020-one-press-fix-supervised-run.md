@@ -415,9 +415,13 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | `A marked file of unknown origin` | The engine cannot tell which file it is, so it writes nothing to it. Compare its sum with the one of the old file. Play it. This is the only case in which a person sets the quality by hand in Sonarr: after no download of the run is left. Then run `fix-unmark` once more to close the record. |
 | `Another download for this episode appeared`, or `for the spare episode` | Somebody else's download. Before the exchange the run ends and the old file is in place. Leave that download or remove it by hand; it is not ours. |
 | `Another download for this episode is waiting, and Sonarr will probably replace the current file with it` | The run has ended and its mark is off, so Sonarr imports that download as on any day and deletes the old file. Nobody has checked it. Not wanted: remove it in Sonarr at once. Wanted: play the episode afterwards. A safe copy made by hand (section 1) is the only way back. |
-| `Whether another download is waiting for this episode could not be read` | A download client did not answer at the end. Look at Sonarr's queue and at both SABnzbds. |
-| The run waits for `a download that may be for this episode and that Sonarr does not list yet` | A download client has a job with this show and episode in its name. Sonarr lists it within a minute or two, or never. Look at that job in SABnzbd. Not wanted: remove it there, and the run goes on. |
-| The run waits at `THE DELETE` for `another download that may be for the episode to go` | Both files are safe. That download may still replace the new copy, so the old file is kept, for at most 24 hours. Remove that download in Sonarr if it is not wanted, or wait for `needs_staff`. |
+| `Another download for this episode is in Sonarr's queue and does not move` | Sonarr has refused it, or it is paused or stalled, or Sonarr does not know for which episode it is. The current file stays as long as nobody changes that. Wanted: import it by hand in Sonarr. Not wanted: remove it there. |
+| `A download client has a download that may be for this episode, and Sonarr does not list it for this show` | It counts by its name only. Look at it in SABnzbd. Not wanted: remove it there. Otherwise Sonarr can still take it and replace the current file. |
+| `Whether another download is waiting for this episode could not be read` | The text names who did not answer at the end: a download client or Sonarr. Look at Sonarr's queue and at both SABnzbds. |
+| `Not looked into for other downloads of this episode` | The download clients that Sonarr uses and nobody has looked into: this app has no key for them, or they did not answer. Look there yourself when it matters. |
+| The run waits for `an answer of SABnzbd`, or of another client, before the delete | The client is down. The old file stays until it answers. After 24 hours the run ends with staff and both files. |
+| The run waits for `a download that may be for this episode and that Sonarr does not list yet` | A download client has a job with this show and episode in its name. Sonarr lists it within a minute or two, or never; 10 minutes after it is done the run goes on by itself. Look at that job in SABnzbd. Not wanted: remove it there, and the run goes on. |
+| The run waits at `THE DELETE` for `another download that may be for the episode to go` | Both files are safe. That download may still replace the new copy, so the old file is kept, for at most 24 hours. Remove that download in Sonarr if it is not wanted, or wait for `needs_staff`. After that the run goes on within a minute, or 10 minutes after Sonarr sent for that download when that is later. |
 | After a stop the run waits for `our download to leave the queue`, and the download is in neither Sonarr nor SABnzbd | It ends by itself: after a minute of looks when Sonarr had recorded the grab, otherwise after 10 minutes. |
 | `Sonarr did not answer after the grab, so its download was taken out again` | As designed. The engine waits for Sonarr only while the download certainly has some way to go, for 10 minutes at most. It takes the same release again or the next one. |
 | `the staging show cannot be used`, or the run waits for the staging show | Section 10. `staging-show` says what is not right, or which run uses it. |
@@ -709,8 +713,9 @@ As sections 1 to 3, with these differences:
 - **The safe copy by hand stays** (section 1, step 8). The run's own safe copy is on the same server as the old file, as a second name for
   the same bytes, so it protects from a delete and not from the loss of that disk.
 - **Switch it on only for this run**, and after the plan was read: `guide staging-show --switch on`. It is refused when something about the show is not right. Then the engine, and the start.
-- With `--max-steps=1` the steps are: the diagnosis; the safe copy; the search, with the mark on the old file; the grab; the import onto the staging show; the exchange; the scan and the last
-  look; the delete of the safe copy. `fix-show` names the next one, and both copies with their places.
+- With `--max-steps=1` it takes about **15 passes** (15 on the rig, with one release that was good). They are, in this order: the diagnosis; the safe copy, and reading it back; the search, with the mark on the old file; the grab,
+  and finding its download; waiting for it; the import onto the staging show, and its check; the exchange, and reading it back; the scan and the last look; the delete of the safe copy, and the end. A download that takes long needs
+  more. `fix-show` names the next one, and both copies with their places.
 - **Before the exchange** look at the disk once (`stat`, section 4): the old file at its place and the safe copy, both at the size that `fix-show` prints. Go on at once: from here to the
   delete no step should wait.
 - Time how long the episode has no file. On the rig it was 0.02 seconds on one disk. Over NFS nobody has measured it. Nobody should be playing the episode: whether a player is cut off is not known.
@@ -731,7 +736,7 @@ both SABnzbds before the start, and do not start while something for this episod
 | The report says `The safe copy of the old file was kept (...), because another download was waiting for the episode` | The episode still had its old file when the run ended, and Sonarr will probably replace it, or has done so. Look at that download in Sonarr and in both SABnzbds. Not wanted: remove it there first. Then below |
 | ... `because a download client did not answer` | The same look, once that client answers again |
 | The run completed, and the new copy is wrong | The safe copy made by hand (section 4, after the delete) |
-| The whole thing should go off | `guide staging-show --switch off`. A run that is open waits, and ends at its 24 hours with the old file in place. One whose exchange has begun goes on until the episode has a whole file |
+| The whole thing should go off | `guide staging-show --switch off`. It works while Sonarr is away too: the switch is written first. A run that is open waits, and ends at its 24 hours with the old file in place. One whose exchange has begun goes on until the episode has a whole file |
 
 **A run that left its safe copy.** No other run uses the show until this is done:
 
@@ -742,6 +747,8 @@ both SABnzbds before the start, and do not start while something for this episod
 4. `guide staging-clear --run "$RUN"` says which files it would delete, and whether another download waits for the episode. It takes only what this run put there, by path and exact size, and it deletes nothing while the
    episode has no file. Then the same with `--apply`. While a download waits, or a client does not answer, it refuses: put that right first. Only when you have decided that the old file is not needed any more, name it:
    `--give-up "<path of the safe copy>"`, together with `--apply`.
+   **When the show or the episode is no longer in Sonarr,** it says so, with the file and its size. Nobody can say then whether another copy exists, so treat it as the last one. Wanted: copy it to a place of your own first. Then the
+   same with `--give-up` and `--apply`. Without this step no other Fix can use the staging show, and `--forget`, `--tvdb` and `fix-close` refuse.
 5. What it lists as `Not from this run` a person looks at and removes. A subtitle file means that step 4 of adding the show was forgotten, or that Bazarr gave it a profile again.
 
 6. When the run ended as `needs_staff`, close it for the alert: `fix-close --run "$RUN" --apply` (section 9). It is refused before step 4.
