@@ -38,6 +38,7 @@ import { InvalidFixTransitionError, NotFoundError } from './errors';
 import { normalizeReleaseName } from './fix-guards';
 import { getFixStagingShow, lockStagingShow, readStagingShowUser } from './fix-staging-show';
 import { assertNothingOpen, createFixRequest, lockForNewRequest, lockTitleRequests, OPEN_FIX_STATUSES, recordFixAction } from './fix-requests';
+import { seenDownloads, type SeenDownload } from './episode-fix-waiting';
 import { addTicketReply, createTicket } from './tickets';
 
 /** Time per press (D-16's bounds, starting values). */
@@ -385,6 +386,20 @@ export interface EpisodeFixRunPatch {
   oldPath?: string;
 }
 
+/** A new diagnosis never drops what the run has seen waiting for its episode: one look may be all the evidence there is. */
+const withSeen = (run: EpisodeFixRunRow, set: EpisodeFixRunPatch = {}): EpisodeFixRunPatch =>
+  set.diagnosis && run.diagnosis.seen !== undefined ? { ...set, diagnosis: { ...set.diagnosis, seen: run.diagnosis.seen } } : set;
+
+/** Other downloads that were seen waiting for the episode (`episode-fix-waiting.ts`). They stay on the record: nothing takes one off. */
+export async function noteEpisodeFixSeen(input: Owned & { seen: SeenDownload[] }): Promise<void> {
+  const now = input.now ?? new Date();
+  await inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    await tx.update(episodeFixRuns).set({ diagnosis: { ...run.diagnosis, seen: [...seenDownloads(run), ...input.seen] }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'facts', now, { seen: input.seen });
+  });
+}
+
 /** Move the run to another open state. */
 export async function moveEpisodeFixRun(input: Owned & { to: EpisodeFixOpenState; set?: EpisodeFixRunPatch; note?: Record<string, unknown> }): Promise<void> {
   const now = input.now ?? new Date();
@@ -393,7 +408,7 @@ export async function moveEpisodeFixRun(input: Owned & { to: EpisodeFixOpenState
     if (!isOpenState(run.state) || !NEXT[run.state].includes(input.to)) {
       throw new InvalidFixTransitionError(`Fix run ${run.id} cannot go '${run.state}' → '${input.to}'`);
     }
-    await tx.update(episodeFixRuns).set({ ...input.set, state: input.to, stateAt: now, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await tx.update(episodeFixRuns).set({ ...withSeen(run, input.set), state: input.to, stateAt: now, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'state', now, { from: run.state, to: input.to, ...input.set, ...input.note });
   });
 }
@@ -403,7 +418,7 @@ export async function patchEpisodeFixRun(input: Owned & { set: EpisodeFixRunPatc
   const now = input.now ?? new Date();
   await inTransaction(input.db, async (tx) => {
     const run = await owned(tx, input);
-    await tx.update(episodeFixRuns).set({ ...input.set, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await tx.update(episodeFixRuns).set({ ...withSeen(run, input.set), updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'facts', now, { ...input.set });
   });
 }
@@ -431,7 +446,7 @@ export async function reserveStagingShow(input: Owned & { seriesId: number; stag
     const user = await readStagingShowUser(tx);
     if (user) throw new StagingShowInUseError({ runId: user.run.id, open: user.run.finishedAt === null });
     const { seriesId: stagingSeriesId, stagingEpisodeIds, safeEpisodeIds, diagnosis } = input;
-    await tx.update(episodeFixRuns).set({ ...(diagnosis ? { diagnosis } : {}), state: 'choosing', stateAt: now, updatedAt: now, stagingSeriesId, stagingEpisodeIds, safeEpisodeIds }).where(eq(episodeFixRuns.id, run.id));
+    await tx.update(episodeFixRuns).set({ ...withSeen(run, diagnosis ? { diagnosis } : {}), state: 'choosing', stateAt: now, updatedAt: now, stagingSeriesId, stagingEpisodeIds, safeEpisodeIds }).where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'state', now, { from: run.state, to: 'choosing', stagingShow: { seriesId: stagingSeriesId, safeEpisodeIds }, stagingEpisodeIds, ...(diagnosis ? { diagnosis } : {}) });
   });
 }
