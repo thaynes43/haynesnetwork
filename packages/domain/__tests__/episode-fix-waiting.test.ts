@@ -156,6 +156,13 @@ describe('a grab that Sonarr sent to a client this app cannot read', () => {
 });
 
 describe('a download that Sonarr is through with', () => {
+  it('counts when the queue has it for its other episodes alone', () => {
+    const others = { queue: [q({ downloadId: 'j1', episodeId: 102 })], history: [h({}), h({ episodeId: 102 }), h({ eventType: 'downloadFolderImported', episodeId: 102 })] };
+    expect(of(others)).toEqual([['history', 'j1']]);
+    expect(of({ ...others, history: [...others.history, h({ eventType: 'downloadFolderImported' })] })).toEqual([]);
+    // Sonarr has it, and never sent for it for this episode: then its name says nothing.
+    expect(of({ queue: others.queue, history: [h({ episodeId: 102 })], jobs: [job()] })).toEqual([]);
+  });
   it('was imported onto every episode it was sent for', () => {
     const both = [h({}), h({ id: 2, episodeId: 104 })];
     const onto = (episodeId: number) => h({ id: 10 + episodeId, episodeId, eventType: 'downloadFolderImported' });

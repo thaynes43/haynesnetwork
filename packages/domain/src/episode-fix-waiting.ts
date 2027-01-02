@@ -199,27 +199,30 @@ export function waitingForEpisode(input: WaitingInput): WaitingDownload[] {
   const add = (w: WaitingDownload) => void (found.has(w.id ?? w.title) || found.set(w.id ?? w.title, w));
 
   const listed = new Set(input.queue.flatMap((q) => (q.downloadId ? [q.downloadId] : [])));
+  // A download can be in the queue for its other episodes alone. That is no answer for this one.
+  const judged = new Set<string>();
   for (const q of input.queue) {
     if (q.downloadId && ours.has(q.downloadId)) continue;
     if (q.seriesId != null && q.seriesId !== input.seriesId) continue;
     if (q.episodeId != null ? !ids.has(q.episodeId) : q.seasonNumber != null && !seasons.has(q.seasonNumber)) continue;
+    if (q.downloadId) judged.add(q.downloadId);
     const state = queueRecordState(q);
     if (state === 'failed' || NEVER_IMPORTED.has((q.trackedDownloadState ?? '').toLowerCase()) || by('downloadfolderimported', q.downloadId, true)) continue;
     add({ id: q.downloadId ?? null, title: q.title ?? 'unnamed', from: 'queue', placed: q.episodeId != null, state });
   }
-  const jobs = input.jobs.filter((j) => !j.failed && !ours.has(j.id) && !listed.has(j.id) && !over(j.id));
+  const jobs = input.jobs.filter((j) => !j.failed && !ours.has(j.id) && !judged.has(j.id) && !over(j.id));
   for (const h of input.history) {
     if (h.eventType.toLowerCase() !== 'grabbed' || h.downloadId === null || h.episodeId === null || !ids.has(h.episodeId)) continue;
-    if (ours.has(h.downloadId) || listed.has(h.downloadId) || over(h.downloadId)) continue;
+    if (ours.has(h.downloadId) || judged.has(h.downloadId) || over(h.downloadId)) continue;
     const grabbedAt = h.date === null ? undefined : new Date(h.date);
     const job = jobs.find((j) => j.id === h.downloadId);
     const fresh = grabbedAt !== undefined && input.now.getTime() - grabbedAt.getTime() < FIX_RIVAL_UNSEEN_MS;
     const unread = !fresh && !job && h.downloadClientName !== undefined && (input.unread ?? []).includes(h.downloadClientName);
-    if (job || fresh || unread) add({ id: h.downloadId, title: h.sourceTitle ?? 'unnamed', from: 'history', placed: true, grabbedAt, finishedAt: job?.finishedAt, ...(unread ? { unread } : {}) });
+    if (job || fresh || unread || listed.has(h.downloadId)) add({ id: h.downloadId, title: h.sourceTitle ?? 'unnamed', from: 'history', placed: true, grabbedAt, finishedAt: job?.finishedAt, ...(unread ? { unread } : {}) });
   }
   for (const j of jobs) {
     // Sent for by Sonarr, and for other episodes: that counts, whatever its name says.
-    if (j.notSonarrs || by('grabbed', j.id)) continue;
+    if (j.notSonarrs || listed.has(j.id) || by('grabbed', j.id)) continue;
     if (nameMayBeFor(j.name, input.show, input.episodes)) add({ id: j.id, title: j.name, from: 'client', placed: false, finishedAt: j.finishedAt });
   }
   return [...found.values()];

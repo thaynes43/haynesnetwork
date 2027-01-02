@@ -4683,6 +4683,17 @@ describe('another download that only a download client knows', () => {
     expect((await read(runId)).run.diagnosis).not.toHaveProperty('waitsFor');
   });
 
+  it('the download of this run is not another one, when it is in the queue again under the name of this episode', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    const { attempts } = await read(runId);
+    s.jobs.push({ queueId: 72, downloadId: attempts[0]!.downloadId!, title: release(1).title, file: { path: '/dl/again/x.mkv', content: content('AGAIN', 2_000_001, '25:00') }, sizeLeft: 0, state: 'done' });
+    let waiting: string | null | undefined;
+    for (let i = 0; i < 3; i += 1) waiting = (await pass())?.waiting;
+    expect(waiting ?? '').not.toContain('another download');
+    s.jobs = [];
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
   describe('a pack of which Sonarr has imported the other episodes, and not this one', () => {
     const PACK = 'Some.Show.S01E02-E03.720p.WEB-DL-PACK';
     /** Sent for by hand while the mark is on, and done. In the client the file of this episode is still there. */
