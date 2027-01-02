@@ -25,6 +25,7 @@ import {
   mintBackoffKey,
   mintBackoffUntil,
   pairingBooksItemIdentity,
+  PAIRING_MINT_BACKOFF_GRACE_MS,
 } from './format-pairing';
 import { llSeriesPositions } from './ll-book-check';
 import { pairingCreditsAgree, pairingTitleKey } from './pairing-work-identity';
@@ -310,6 +311,12 @@ export type ListBookState = {
 };
 
 /**
+ * In Mint Backoff: a lookup found no usable book, or (OP1648, D-11) an add failed. A failed add keeps the lookup count
+ * as it was, so its own count alone is enough.
+ */
+const listBackingOff = (row: BookRequestRow) => row.mintBackoffCount > 0 || row.listAddFailures > 0;
+
+/**
  * OP1593 (D-06): a request still to be added and backing off. Its own format is `requested`, or `missing` because an
  * earlier book was named as another work (the pass then clears the book id and keeps `missing` through the next
  * resolve). It is not parked, and it is in Mint Backoff.
@@ -319,7 +326,7 @@ function listAwaitsAdd(row: BookRequestRow): boolean {
   return (
     (status === 'requested' || status === 'missing') &&
     row.unroutableReason === null &&
-    row.mintBackoffCount > 0
+    listBackingOff(row)
   );
 }
 
@@ -366,7 +373,7 @@ function listBookState(
         ? 'Downloading'
         : request && (listAddFailed(request) || listWaitsOnFailedAdd(request, twin))
           ? 'Found, trying again'
-          : status === 'missing' || (request?.mintBackoffCount ?? 0) > 0
+          : status === 'missing' || (request !== undefined && listBackingOff(request))
             ? 'Not found yet'
             : status === 'requested' || status === 'wanted'
               ? 'Looking for it'
@@ -539,6 +546,23 @@ async function changeRequest(
   });
 }
 
+const HOUR_MS = 3_600_000;
+
+/**
+ * OP1648 (D-11): when a list request tries its add again after `failures` failed adds in a row for its chosen book and
+ * `misses` lookups before the book was chosen. The first wait is the run's own start, which every later run is past.
+ * The 6 and 24 hour waits end 10 minutes early (`PAIRING_MINT_BACKOFF_GRACE_MS`), so a run that starts a little early
+ * still tries. From the fourth on, the Mint Backoff step for `misses + failures - 3`: 1, 3, 7, then 30 days with no miss.
+ */
+export function listAddRetryAt(failures: number, misses: number, now: Date): Date {
+  if (failures <= 1) return new Date(now.getTime());
+  if (failures <= 3)
+    return new Date(
+      now.getTime() + (failures === 2 ? 6 : 24) * HOUR_MS - PAIRING_MINT_BACKOFF_GRACE_MS,
+    );
+  return mintBackoffUntil(misses + failures - 3, now);
+}
+
 export interface ListBookRequestsReport {
   /** Other-format rows added for one-format requests from before ADR-128. */
   twins: number;
@@ -609,7 +633,11 @@ export async function runListBookRequests(input: {
         index === 0 ? Promise.resolve() : new Promise<void>((resolve) => setTimeout(resolve, 250)))
     )(writeIndex++);
   // `extra` carries ids and coded values only, never a title or an author.
-  const note = (row: BookRequestRow, reason: string, extra: Record<string, string | null> = {}) =>
+  const note = (
+    row: BookRequestRow,
+    reason: string,
+    extra: Record<string, string | number | null> = {},
+  ) =>
     input.logger?.info?.('goodreads-sync: list request held back', {
       requestId: row.id,
       reason,
@@ -638,6 +666,38 @@ export async function runListBookRequests(input: {
     note(row, reason, extra);
     return missed ?? row;
   };
+  // OP1648 (D-11): the books whose add failed in this run (nobody's request adds one of them again in it), and the
+  // requests that recorded such a failure (so a format the pass reached first still takes on the wait).
+  const addFailedBooks = new Set<string>();
+  const addFailedRows = new Set<string>();
+  /**
+   * OP1648 (D-11): a failed add for a chosen book LazyLibrarian never listed for this request. `mint_backoff_count` keeps
+   * the lookup misses from before the book was chosen (`misses`); `list_add_failures` counts this failure and
+   * `mint_backoff_until` holds its wait. `reason` null records it with no held-back line (an add that threw is logged as
+   * a failed request instead).
+   */
+  const addFailed = async (
+    row: BookRequestRow,
+    misses: number,
+    reason: string | null,
+    extra: Record<string, string | null> = {},
+  ): Promise<BookRequestRow> => {
+    const failures = row.listAddFailures + 1;
+    const until = listAddRetryAt(failures, misses, now);
+    failedThisRun.add(`${workOf(row)} ${keyOf(row)}`);
+    addFailedBooks.add(row.llBookId!);
+    const [failed] = await changeRequest(input.db, row, 'list_lookup_missed', {
+      mintBackoffCount: misses,
+      mintBackoffUntil: until,
+      mintBackoffKey: keyOf(row),
+      listAddFailures: failures,
+      updatedAt: now,
+    });
+    addFailedRows.add(row.id);
+    if (reason)
+      note(row, reason, { ...extra, listAddFailures: failures, nextTryAt: until.toISOString() });
+    return failed ?? row;
+  };
   const recent = await recentlySearchedLlBookIds(input.db, now);
   const coverage = input.searchCoverage ?? new Map<string, Set<ListBookFormat>>();
   const pending = new Map<
@@ -655,6 +715,27 @@ export async function runListBookRequests(input: {
     );
     return twin ? latest.get(twin.id)! : undefined;
   };
+  const listed = (r: BookRequestRow) =>
+    r.llBookId !== null && snapshotUsable && snapshot.has(r.llBookId);
+  /** OP1648 (D-11): its chosen book, never listed for this request, had its add fail, and it waits to add it again. */
+  const awaitsAddAgain = (r: BookRequestRow) =>
+    r.llBookId !== null &&
+    r.lastReconciledAt === null &&
+    r.listAddFailures > 0 &&
+    r.unroutableReason === null &&
+    !listed(r);
+  /** What a format that made no add takes on from its twin's failed add (D-11): the count, the wait and the key. */
+  const addWaitOf = (r: BookRequestRow) => ({
+    mintBackoffCount: r.mintBackoffCount,
+    mintBackoffUntil: r.mintBackoffUntil,
+    mintBackoffKey: r.mintBackoffKey,
+    listAddFailures: r.listAddFailures,
+  });
+  const sameAddWait = (a: BookRequestRow, b: BookRequestRow) =>
+    a.mintBackoffCount === b.mintBackoffCount &&
+    (a.mintBackoffUntil?.getTime() ?? null) === (b.mintBackoffUntil?.getTime() ?? null) &&
+    a.mintBackoffKey === b.mintBackoffKey &&
+    a.listAddFailures === b.listAddFailures;
   for (let row of rows) {
     report.examined++;
     const format = row.listFormat!;
@@ -665,7 +746,7 @@ export async function runListBookRequests(input: {
     };
     let recovering = false;
     let viaAdd = false;
-    const previousMisses = row.mintBackoffCount;
+    let previousMisses = row.mintBackoffCount;
     const statusSet = (status: BookRequestStatus) =>
       format === 'ebook' ? { ebookStatus: status } : { audioStatus: status };
     try {
@@ -708,6 +789,7 @@ export async function runListBookRequests(input: {
           mintBackoffCount: 0,
           mintBackoffUntil: null,
           mintBackoffKey: null,
+          listAddFailures: 0,
           updatedAt: now,
         });
         row = resolved!;
@@ -719,8 +801,6 @@ export async function runListBookRequests(input: {
       // together. On an unreadable snapshot nothing can be added this run, so a format with no id waits, with no
       // backoff, while the other already holds one.
       const sibling = twinOf(row);
-      const listed = (r: BookRequestRow) =>
-        r.llBookId !== null && snapshotUsable && snapshot.has(r.llBookId);
       if (
         sibling &&
         !listed(row) &&
@@ -737,11 +817,27 @@ export async function runListBookRequests(input: {
           sibling.mintBackoffKey === keyOf(row);
         const waiting = !snapshotUsable && !row.llBookId && sibling.llBookId !== null;
         if (failed || backingOff || waiting) {
-          if (backingOff && !(row.mintBackoffUntil && row.mintBackoffUntil >= until)) {
+          // OP1648 (D-11): after the other format's failed add this one takes on its count, wait and key at once, also
+          // when that wait is this run's own start (the next run).
+          const addWait =
+            (failed || backingOff) &&
+            awaitsAddAgain(sibling) &&
+            sibling.mintBackoffKey === keyOf(row);
+          if (
+            addWait
+              ? !sameAddWait(row, sibling)
+              : backingOff && !(row.mintBackoffUntil && row.mintBackoffUntil >= until)
+          ) {
             const [shared] = await changeRequest(input.db, row, 'list_lookup_missed', {
-              mintBackoffCount: sibling.mintBackoffCount,
-              mintBackoffUntil: until,
-              mintBackoffKey: sibling.mintBackoffKey,
+              ...(addWait
+                ? addWaitOf(sibling)
+                : {
+                    mintBackoffCount: sibling.mintBackoffCount,
+                    mintBackoffUntil: until,
+                    mintBackoffKey: sibling.mintBackoffKey,
+                    // OP1648: a failed-add count from an earlier book goes with it (0 after a miss clears the book).
+                    listAddFailures: sibling.listAddFailures,
+                  }),
               updatedAt: now,
             });
             row = shared ?? row;
@@ -755,6 +851,30 @@ export async function runListBookRequests(input: {
           note(row, 'mint_backoff');
           continue;
         }
+        // OP1648 (D-11): the other format chose a book under the same lookup key and its add failed. With the wait over,
+        // this format takes that book, with its count, wait and key, instead of a lookup, so the two make one add. The
+        // strict check runs again once LazyLibrarian lists it.
+        const chosen = twinOf(row);
+        if (
+          chosen &&
+          snapshotUsable &&
+          awaitsAddAgain(chosen) &&
+          keyOf(chosen) === keyOf(row) &&
+          chosen.mintBackoffKey === keyOf(row)
+        ) {
+          const [took] = await changeRequest(input.db, row, 'list_want_resolved', {
+            llBookId: chosen.llBookId,
+            lastReconciledAt: null,
+            lastSearchedAt: null,
+            ...addWaitOf(chosen),
+            updatedAt: now,
+          });
+          row = took!;
+          previousMisses = chosen.mintBackoffCount;
+          report.resolved++;
+        }
+      }
+      if (!row.llBookId) {
         const acceptHit = listBookHitAcceptor(identity);
         const lookup = async (english: boolean) => {
           if (input.budget && !(await gbBudgetCanStart(input.budget))) {
@@ -839,6 +959,7 @@ export async function runListBookRequests(input: {
           mintBackoffCount: 0,
           mintBackoffUntil: null,
           mintBackoffKey: null,
+          listAddFailures: 0,
           updatedAt: now,
         });
         row = resolved!;
@@ -870,6 +991,7 @@ export async function runListBookRequests(input: {
           if (!candidate || !listBookIdentityMatches(identity, candidate)) continue;
           const [rekeyed] = await changeRequest(input.db, row, 'list_want_resolved', {
             llBookId: decision.toLlBookId,
+            listAddFailures: 0,
             updatedAt: now,
           });
           row = rekeyed!;
@@ -891,6 +1013,7 @@ export async function runListBookRequests(input: {
             if (!candidate || !listBookIdentityMatches(identity, candidate)) continue;
             const [rekeyed] = await changeRequest(input.db, row, 'list_want_resolved', {
               llBookId: recovery.toLlBookId,
+              listAddFailures: 0,
               updatedAt: now,
             });
             row = rekeyed!;
@@ -917,32 +1040,46 @@ export async function runListBookRequests(input: {
         }
         book = beforeAdd.get(row.llBookId!);
         if (!book) {
-          let answer: LlAddAnswer;
+          // OP1648 (D-11): a book LazyLibrarian never listed for this request. A book it once listed and lost is the
+          // re-request, which keeps its own limit and the Mint Backoff as before.
+          const firstAdd = !recovering && row.lastReconciledAt === null;
+          // OP1648 (D-11): this run's add of the same book failed for another request: no second add, the same failure.
+          if (firstAdd && addFailedBooks.has(row.llBookId!)) {
+            row = await addFailed(row, previousMisses, 'll_add_failed_this_run', {
+              llBookId: row.llBookId,
+            });
+            continue;
+          }
+          let reply: unknown;
           try {
-            answer = readLlAddAnswer(await input.ll.write.addBook(row.llBookId!));
+            reply = await input.ll.write.addBook(row.llBookId!);
           } catch (error) {
             failedThisRun.add(`${workOf(row)} ${keyOf(row)}`);
+            // OP1648 (D-11): an add that throws counts and waits like any failed add, and the run still reports the
+            // request as failed. If recording it fails too, the add's own error is the one that surfaces.
+            if (firstAdd) row = await addFailed(row, previousMisses, null).catch(() => row);
             throw error;
           }
+          const answer: LlAddAnswer = readLlAddAnswer(reply);
           viaAdd = true;
           // OP1593: what to look at next time. The volume id and the coded answer, never the answer's own text.
           const addFields = { llBookId: row.llBookId, llAnswer: answer };
           const fresh = await readSnapshot();
           if (!llSnapshotUsable(fresh)) {
             snapshotUsable = false;
-            row = await miss(row, 'll_add_unacknowledged_snapshot', previousMisses, addFields);
+            row = firstAdd
+              ? await addFailed(row, previousMisses, 'll_add_unacknowledged_snapshot', addFields)
+              : await miss(row, 'll_add_unacknowledged_snapshot', previousMisses, addFields);
             continue;
           }
           // The snapshot decides: a listed book goes on whatever the answer was. Unlisted after `false`,
           // LazyLibrarian refused it (Google Books gave it no usable reply); after anything else, it is only unlisted.
           book = fresh.get(row.llBookId!);
           if (!book) {
-            row = await miss(
-              row,
-              answer === 'refused' ? 'll_add_refused' : 'll_add_not_listed',
-              previousMisses,
-              addFields,
-            );
+            const reason = answer === 'refused' ? 'll_add_refused' : 'll_add_not_listed';
+            row = firstAdd
+              ? await addFailed(row, previousMisses, reason, addFields)
+              : await miss(row, reason, previousMisses, addFields);
             if (recovering)
               await changeRequest(input.db, row, 'll_rerequest', {
                 llRerequestFailures: row.llRerequestFailures + 1,
@@ -964,6 +1101,7 @@ export async function runListBookRequests(input: {
           mintBackoffCount: previousMisses + 1,
           mintBackoffUntil: mintBackoffUntil(previousMisses + 1, now),
           mintBackoffKey: keyOf(row),
+          listAddFailures: 0,
           updatedAt: now,
         });
         failedThisRun.add(`${workOf(row)} ${keyOf(row)}`);
@@ -975,11 +1113,12 @@ export async function runListBookRequests(input: {
         note(row, 'foreign_or_parked');
         continue;
       }
-      if (row.mintBackoffCount > 0)
+      if (row.mintBackoffCount > 0 || row.listAddFailures > 0)
         await changeRequest(input.db, row, 'll_reconciled', {
           mintBackoffCount: 0,
           mintBackoffUntil: null,
           mintBackoffKey: null,
+          listAddFailures: 0,
           updatedAt: now,
         });
       const llStatus = llReconcileStatus(book, format);
@@ -1063,6 +1202,37 @@ export async function runListBookRequests(input: {
       latest.set(row.id, row);
     }
   }
+  // OP1648 (D-11): a format the pass reached before its twin's failed add takes on that add's count, wait and key now,
+  // so both read "Found, trying again" and try again together.
+  for (const id of addFailedRows) {
+    const failed = latest.get(id)!;
+    const twin = twinOf(failed);
+    if (
+      !twin ||
+      !awaitsAddAgain(failed) ||
+      twin.unroutableReason !== null ||
+      (statusOf(twin) !== 'requested' && statusOf(twin) !== 'missing') ||
+      (twin.llBookId !== null && twin.llBookId !== failed.llBookId) ||
+      keyOf(twin) !== keyOf(failed) ||
+      sameAddWait(twin, failed)
+    )
+      continue;
+    try {
+      const [shared] = await changeRequest(input.db, twin, 'list_lookup_missed', {
+        ...addWaitOf(failed),
+        updatedAt: now,
+      });
+      if (shared) latest.set(twin.id, shared);
+      note(twin, 'other_format_attempt_failed');
+    } catch (error) {
+      report.failed++;
+      input.logger?.error?.('goodreads-sync: list request failed; retained for the next run', {
+        requestId: twin.id,
+        reason: 'upstream_or_write_failure',
+        failure: bookListFailureCode(error),
+      });
+    }
+  }
   // Queue every requested format first: LL ignores the search's format argument.
   for (const [id, entries] of pending) {
     if (!snapshotUsable) break;
@@ -1107,6 +1277,7 @@ export async function runListBookRequests(input: {
                 mintBackoffUntil: mintBackoffUntil(current.mintBackoffCount + 1, now),
                 // Keyed, so a format that ended this run with no book and no backoff waits with it next run.
                 mintBackoffKey: keyOf(current),
+                listAddFailures: 0,
                 updatedAt: now,
               });
           }
