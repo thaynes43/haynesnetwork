@@ -233,7 +233,7 @@ describe('one that Sonarr does not list', () => {
  * EVERY COMBINATION, against the rule in plain words. The answer "nothing waits" needs something that says so:
  *   1. Sonarr's history says last that it imported the download onto this episode. Then a queue that still has it does not matter.
  *   2. Sonarr's history says last that it failed or is ignored, for this episode, and the queue does not have it for this episode again.
- *   3. It is open, Sonarr does not list it, and the client that has to have it has answered and does not have it.
+ *   3. It is open, Sonarr does not list it, the client that has to have it has answered and does not have it, and the grab is more than 10 minutes old.
  *   4. It is open, nobody lists it, nobody can tell, the grab is more than 12 hours old, and this run has never seen it waiting.
  * Everything else waits. Open: the last word for this episode is "grabbed", whatever happened to other episodes or before that.
  */
@@ -250,7 +250,7 @@ describe('every combination', () => {
   type Story = keyof typeof STORIES;
   const LISTED = ['not listed', 'listed for this episode', 'listed for another episode'] as const;
   const CLIENTS = ['answers and has it', 'answers and does not have it', 'silent', 'not readable', 'renamed, and has it', 'renamed, and does not have it', 'not named'] as const;
-  const AGES = ['an hour old', 'five days old', 'five days old, and seen'] as const;
+  const AGES = ['five minutes old', 'an hour old', 'five days old', 'five days old, and seen'] as const;
   const stories = Object.keys(STORIES) as Story[];
   const OPEN: readonly string[] = stories.filter((x) => STORIES[x].at(-1) === 'grabbed');
 
@@ -258,7 +258,7 @@ describe('every combination', () => {
   const NOTHING: Array<{ story: readonly string[]; listed: readonly string[] | 'any'; client: readonly string[] | 'any'; age: readonly string[] | 'any' }> = [
     { story: ['imported'], listed: 'any', client: 'any', age: 'any' },
     { story: ['failed', 'ignored'], listed: ['not listed', 'listed for another episode'], client: 'any', age: 'any' },
-    { story: OPEN, listed: ['not listed'], client: ['answers and does not have it'], age: 'any' },
+    { story: OPEN, listed: ['not listed'], client: ['answers and does not have it'], age: ['an hour old', 'five days old', 'five days old, and seen'] },
     { story: OPEN, listed: ['not listed'], client: ['silent', 'not readable', 'renamed, and does not have it', 'not named'], age: ['five days old'] },
   ];
   const nothing = (story: Story, listed: string, client: string, age: string) =>
@@ -266,7 +266,7 @@ describe('every combination', () => {
 
   const OTHER = 102;
   const ask = (file: ReadonlyArray<{ id: number; story: Story }>, listedFor: number | null, client: (typeof CLIENTS)[number], age: (typeof AGES)[number]) => {
-    const at = age === 'an hour old' ? 60 : 5 * 24 * 60;
+    const at = age === 'five minutes old' ? 5 : age === 'an hour old' ? 60 : 5 * 24 * 60;
     const name = client === 'not named' ? undefined : client === 'not readable' ? 'qBittorrent' : client.startsWith('renamed') ? 'SAB before' : 'SABnzbd';
     let id = 0;
     const history = file.flatMap((e) => STORIES[e.story].map((eventType) => h({ id: (id += 1), date: ago(at).toISOString(), episodeId: e.id, eventType, downloadClientName: name })));
