@@ -68,10 +68,18 @@ owner can decide that separately.
 
 Use the [ADR-103](../adrs/103-e2e-serves-a-production-build.md) guard on a fixture under
 `/e2e`. Regular production builds return 404. Confine the manifest (scope `/`, start
-`/trash`, display `standalone`) to this fixture. Leave the real layout alone. Show
+`/trash`, display `standalone`) to this fixture. The page attaches a local manifest blob
+on mount and revokes it on unmount. Leave the real layout alone. Show
 “Notifications on this phone” only in standalone mode, with a disabled control and
 an explicit preview label. No permission prompt, subscription, storage, service worker,
 sender, settings, schema or sign-in changes. No call to a delivery service.
+
+The [Playwright fixture](../../apps/web/e2e/phone-notifications.spec.ts) simulates
+standalone mode at 390 CSS pixels. Both captures use only sample copy.
+
+| Light | Dark |
+| --- | --- |
+| ![Disabled Trash alerts in light mode](assets/057/phone-light.png) | ![Disabled Trash alerts in dark mode](assets/057/phone-dark.png) |
 
 ### D-04. Enrollment and removal would require separate work
 
