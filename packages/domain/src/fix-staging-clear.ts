@@ -43,6 +43,10 @@ const orGone = <T>(read: Promise<T>): Promise<T | null> =>
   });
 
 /** `apply: false` reads only. `giveUp`: the path of the safe copy, which staff let go although something waits for the episode. */
+/** One that no list has any more says so: only a look in its download client can tell. */
+export const stagingClearWaits = (w: WaitingDownload) =>
+  `"${w.title}" (${w.id ?? 'no download id'})${w.unread ? ' - nobody can tell whether this one is still there: look in its download client' : ''}`;
+
 export async function clearStagingShow(input: { db?: DbClient; arr: Pick<ArrClientBundle, 'read' | 'write'>; downloadClients: EpisodeFixEngineDeps['downloadClients']; runId: string; apply: boolean; giveUp?: string; now?: Date }): Promise<ClearStagingShowResult> {
   const { sonarr } = input.arr.read;
   const { run, attempts } = await readEpisodeFixRun({ db: input.db, runId: input.runId });
@@ -100,7 +104,7 @@ export async function clearStagingShow(input: { db?: DbClient; arr: Pick<ArrClie
     : typeof waiting === 'string'
       ? `Whether another download waits for the episode could not be read (${waiting}).`
       : waiting.length > 0
-        ? `Another download waits for the episode, and Sonarr can still replace its file with it: ${waiting.map((w) => `"${w.title}" (${w.id ?? 'no download id'})`).join(', ')}.`
+        ? `Another download waits for the episode, and Sonarr can still replace its file with it: ${waiting.map(stagingClearWaits).join(', ')}.`
         : ofFixes.length > 0
           ? `A download of a Fix for this episode is there again, and Sonarr can still replace its file with it: ${ofFixes.join(', ')}.`
           : null;

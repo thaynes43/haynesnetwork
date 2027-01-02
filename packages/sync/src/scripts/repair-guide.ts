@@ -195,6 +195,7 @@ import {
   setEpisodeFixEngine,
   startEpisodeFix,
   clearStagingShow,
+  stagingClearWaits,
   episodeFixErrorText,
   episodeFixHeldBy,
   getFixStagingShow,
@@ -1209,7 +1210,7 @@ export function formatStagingClear(r: ClearStagingShowResult, apply: boolean): s
       : typeof r.waiting === 'string'
       ? [`WHETHER ANOTHER DOWNLOAD WAITS FOR THE EPISODE COULD NOT BE READ: ${r.waiting}`]
       : r.waiting.length > 0
-        ? ['ANOTHER DOWNLOAD WAITS FOR THE EPISODE, and Sonarr can still replace its file with it:', ...r.waiting.map((w) => `  "${w.title}" (${w.id ?? 'no download id'})`)]
+        ? ['ANOTHER DOWNLOAD WAITS FOR THE EPISODE, and Sonarr can still replace its file with it:', ...r.waiting.map((w) => `  ${stagingClearWaits(w)}`)]
         : ['No other download waits for the episode.']),
     ...(r.ofFixes.length > 0 ? ['A DOWNLOAD OF A FIX FOR THIS EPISODE IS THERE AGAIN, and Sonarr can still replace its file with it:', ...r.ofFixes.map((id) => `  ${id}`)] : []),
     ...(r.notLookedInto.length > 0 ? [`Not looked into for other downloads of this episode: ${r.notLookedInto.join(', ')}.`] : []),

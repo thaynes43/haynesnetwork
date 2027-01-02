@@ -947,6 +947,7 @@ describe('another download for the episode', () => {
     expect(run).toMatchObject(keptItFor(/SABnzbd\S* did not answer, so nobody knows/));
     expect(s.onDisk('OLD')).toContain(S2_PATH);
     expect(s.qualityOf(E)).toBe('WEBDL-1080p v1 r0');
+    await expect(clearStagingShow({ db: t.db, arr: deps().arr, downloadClients: [s.client], runId, apply: true, now: new Date(clock) })).rejects.toThrow('did not answer');
   });
 
   it('it is the other client that has it, or that does not answer: the same', async () => {
@@ -1089,6 +1090,7 @@ describe('another download for the episode', () => {
         for (const id of [102, E]) s.event('grabbed', PACK, HASH, id, { downloadClientName: 'qBittorrent' }, at);
         s.event('downloadFolderImported', PACK, HASH, 102, {}, at + 5 * MIN);
         theirs({ downloadId: HASH, title: PACK, client: 3, file: { path: '/dl/pack/Some.Show.S01E03.mkv', content: content('THEIRS', 9_000, '1:00', { reads: 'Bluray-1080p' }) }, agedOut: false });
+        s.alsoQueued.push({ downloadId: HASH, episodeId: E, seasonNumber: 1 });
       };
       it('Sonarr fails to read that client once, and its health page is clean: the safe copy stays', async () => {
         const runId = await press();
@@ -1113,12 +1115,14 @@ describe('another download for the episode', () => {
         expect([s.holds(E), s.onDisk('OLD')]).toEqual(['NEW1', [S2_PATH]]);
         const clear = await clearStagingShow({ db: t.db, arr: deps().arr, downloadClients: [s.client], runId, apply: false, now: new Date(clock) });
         expect(clear.waiting).toMatchObject([{ id: HASH, unread: true }]);
+        await expect(clearStagingShow({ db: t.db, arr: deps().arr, downloadClients: [s.client], runId, apply: true, now: new Date(clock) })).rejects.toThrow(`(${HASH}) - nobody can tell whether this one is still there`);
       });
       it('seen before the safe copy was made, and lost since: it still counts before the exchange', async () => {
-        const runId = await press();
+        await press();
         torrent();
-        for (let i = 0; i < 3; i += 1) expect((await pass())[0]?.waiting).toContain(HASH);
-        // Sonarr loses the torrents, and the grab is from days ago: only the run's own record knows it.
+        Object.assign(s.jobs.at(-1)!, { state: 'downloading', sizeLeft: 9 });
+        for (let i = 0; i < 3; i += 1) expect((await pass())[0]?.waiting).toContain('downloading now: Some.Show.S01E02-E03');
+        // Sonarr loses the torrents, and the grab is from yesterday: only the run's own record knows it.
         s.jobs = s.jobs.filter((j) => j.downloadId !== HASH);
         clock += 20 * 60 * MIN;
         for (let i = 0; i < 3; i += 1) expect((await pass())[0]?.waiting).toContain(HASH);
@@ -1430,7 +1434,8 @@ describe('another download for the episode', () => {
     await expect(clear({ apply: true })).rejects.toThrow(`--give-up "${S2_PATH}"`);
     await expect(clear({ apply: true, giveUp: OLD_PATH })).rejects.toThrow('is not the safe copy of this run');
     s.appHears.set(OURS, 'nothing');
-    await expect(clear({ apply: true })).rejects.toThrow('did not answer');
+    // The run has seen it, and a client that does not answer says nothing about it.
+    await expect(clear({ apply: true })).rejects.toThrow('nobody can tell whether this one is still there');
     s.appHears.clear();
     expect(s.onDisk('OLD')).toContain(S2_PATH);
     const jobs = s.jobs;

@@ -755,7 +755,8 @@ both SABnzbds before the start, and do not start while something for this episod
 3. Take marks off that were left (section 5).
 4. `guide staging-clear --run "$RUN"` says which files it would delete, and whether another download waits for the episode. It takes only what this run put there, by path and exact size, and it deletes nothing while the
    episode has no file. Then the same with `--apply`. While a download waits, or a client does not answer, it refuses: put that right first. Only when you have decided that the old file is not needed any more, name it:
-   `--give-up "<path of the safe copy>"`, together with `--apply`.
+   `--give-up "<path of the safe copy>"`, together with `--apply`. A download with `nobody can tell whether this one is still there` is one that no list has any more, such as a torrent that was removed without the blocklist.
+   Look in its download client. When it is not there, nothing can come any more, and the command cannot see that: then `--give-up` is the right way.
    **When the show or the episode is no longer in Sonarr,** it says so, with the file and its size. Nobody can say then whether another copy exists, so treat it as the last one. Wanted: copy it to a place of your own first. Then the
    same with `--give-up` and `--apply`. Without this step no other Fix can use the staging show, and `--forget`, `--tvdb` and `fix-close` refuse.
 5. What it lists as `Not from this run` a person looks at and removes. A subtitle file means that step 4 of adding the show was forgotten, or that Bazarr gave it a profile again.
