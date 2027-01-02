@@ -72,7 +72,7 @@ export interface EpisodeFixSafeCopy {
   from: string;
   /** The copy as it was read back, complete. Null until then. */
   file: { id: number; path: string; size: number } | null;
-  /** Each `save` and `delete_safe`. They belong to the run: the copy outlives a release. */
+  /** Each `save` and `delete_safe`, and each `look` at the Staging Show while the run has no release. They belong to the run: the copy outlives a release. */
   calls: EpisodeFixCall[];
 }
 
@@ -94,6 +94,16 @@ export interface EpisodeFixEnding {
    * ended it. "Your current copy is still there" needs true.
    */
   hasFile?: boolean;
+  /**
+   * Written with it: another download of the episode was there when the run ended, or nobody could look, and nothing keeps it off the file any
+   * more. So nobody is told that the current copy stays.
+   */
+  otherWaits?: true;
+  /**
+   * Decision 16: why the safe copy stays although the episode has its old file. Written while the mark is still on that file, or right before the
+   * delete, and never taken back: what was seen can come again.
+   */
+  keepsSafeCopy?: string;
   /** The file was far too long, and another copy was so as well: it may be right. A new press ends the same way, so staff look first. */
   longAfterAll?: true;
   /** It found nothing, and at least one other copy was left out or turned away for its language. */

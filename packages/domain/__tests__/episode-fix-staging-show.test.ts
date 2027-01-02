@@ -28,9 +28,9 @@ import {
   type EpisodeFixEngineDeps,
   type SeerrRequestReader,
 } from '../src/index';
-import { openEpisodeFixAttempt } from '../src/episode-fix-run';
+import { reserveStagingShow } from '../src/episode-fix-run';
 import { bootMigratedDb, createUser, type TestDb } from './helpers';
-import { Q, StubSonarr, STAGING, type Content, type Release } from './stub-sonarr';
+import { nzo, Q, StubSonarr, STAGING, type Content, type Release } from './stub-sonarr';
 
 const E = 103;
 const S1 = 8801;
@@ -370,7 +370,7 @@ describe('a stop', () => {
       for (const table of [episodeFixAttempts, episodeFixRuns, fixRequests]) await t.db.delete(table);
       fresh();
       const runId = await press();
-      await before(runId, 'grabbing');
+      await before(runId, 'choosing');
       s.crash = crash;
       await pass({ passMs: 60_000 }, true);
       expect([s.holds(E), sent('POST /release')]).toEqual(['OLD', []]);
@@ -460,7 +460,7 @@ describe('a size that is not the exact one', () => {
 
   it('of the safe copy, when it is read back: nothing is downloaded, and the short copy goes', async () => {
     const runId = await press();
-    await before(runId, 'grabbing', ({ run }) => (run.safeCopy?.calls.length ?? 0) > 0);
+    await before(runId, 'choosing', ({ run }) => (run.safeCopy?.calls.length ?? 0) > 0);
     resize(S2_PATH, 900, 'PART');
     const { run } = await toEnd(runId);
     expect(run.state).toBe('not_fixed');
@@ -470,7 +470,7 @@ describe('a size that is not the exact one', () => {
 
   it('of the safe copy on the disk alone: Sonarr has the right size written down, and it does not count', async () => {
     const runId = await press();
-    await before(runId, 'grabbing', ({ run }) => (run.safeCopy?.calls.length ?? 0) > 0);
+    await before(runId, 'choosing', ({ run }) => (run.safeCopy?.calls.length ?? 0) > 0);
     s.disk.set(S2_PATH, { ...s.disk.get(S2_PATH)!, size: 900, what: 'PART' });
     const { run } = await toEnd(runId);
     expect(run.state).toBe('not_fixed');
@@ -567,9 +567,9 @@ describe('a file of somebody else', () => {
     expect((await plan()).place).toMatchObject({ kind: 'none', because: 'staging', why: expect.stringContaining('It is not empty') as string });
   });
 
-  it('on S2, which came while the release was chosen: nothing is copied or downloaded', async () => {
+  it('on S2, which came before the safe copy was sent: nothing is copied or downloaded', async () => {
     const runId = await press();
-    await before(runId, 'grabbing');
+    await before(runId, 'choosing');
     s.put([S2], stranger());
     const { run } = await toEnd(runId);
     expect(run).toMatchObject({ state: 'not_fixed', stagingClearedAt: null });
@@ -635,7 +635,7 @@ describe('a file of somebody else', () => {
 });
 
 describe('the switch', () => {
-  it.each(['grabbing', 'staging', 'exchanging', 'cleaning'])('turned off in %s: the run waits where it is and says so, and goes on when it is on again', async (state) => {
+  it.each(['choosing', 'grabbing', 'staging', 'exchanging', 'cleaning'])('turned off in %s: the run waits where it is and says so, and goes on when it is on again', async (state) => {
     const runId = await press();
     await before(runId, state);
     await setShow(false);
@@ -697,12 +697,22 @@ describe('one run at a time', () => {
 
   it('the run that took the show between the plan and the save keeps it, and the other one is told who has it', async () => {
     const runId = await press();
-    await before(runId, 'choosing');
     const other = await otherRun();
     await own(runId);
-    const open = openEpisodeFixAttempt({ db: t.db, runId, owner: 'worker', stagingEpisodeIds: [S1], stagingSeasonNumber: null, stagingShow: { seriesId: STAGING.id, safeEpisodeIds: [S2] }, release: { guid: 'g1', indexerId: 1, title: 'x', body: {} } });
-    await expect(open).rejects.toMatchObject({ code: 'STAGING_SHOW_IN_USE', by: { runId: other, open: true } });
-    expect((await read(runId)).run).toMatchObject({ state: 'choosing', stagingSeriesId: null });
+    const take = reserveStagingShow({ db: t.db, runId, owner: 'worker', seriesId: STAGING.id, stagingEpisodeIds: [S1], safeEpisodeIds: [S2] });
+    await expect(take).rejects.toMatchObject({ code: 'STAGING_SHOW_IN_USE', by: { runId: other, open: true } });
+    expect((await read(runId)).run).toMatchObject({ state: 'diagnosing', stagingSeriesId: null });
+  });
+
+  it('a run that checks its copies on a spare episode cannot take the show after its first release, nor the other way round', async () => {
+    withSpares();
+    const runId = await press();
+    await before(runId, 'downloading');
+    await own(runId);
+    await expect(reserveStagingShow({ db: t.db, runId, owner: 'worker', seriesId: STAGING.id, stagingEpisodeIds: [S1], safeEpisodeIds: [S2] })).rejects.toThrow('cannot take the staging show');
+    expect((await read(runId)).run.stagingSeriesId).toBeNull();
+    await lapse();
+    await toEnd(runId);
   });
 
   it('the database itself refuses a second one, whatever the code says', async () => {
@@ -729,12 +739,12 @@ describe('one run at a time', () => {
     expect((await readStagingShowUser(t.db))?.run.id).toBe(runId);
 
     const arr = deps().arr;
-    const dry = await clearStagingShow({ db: t.db, arr, runId, apply: false });
+    const dry = await clearStagingShow({ db: t.db, arr, downloadClients: [s.client], runId, apply: false });
     expect(dry).toMatchObject({ cleared: false, deletes: [{ path: S2_PATH, size: 1_300_000 }], leaves: [], episodeHas: { path: OLD_PATH, size: 5_000 } });
     expect(onStaging()).toEqual([S2_PATH]);
     promise = false; // From here on the person decides.
     await setEpisodeFixEngine({ db: t.db, on: true, actorId: null });
-    const done = await clearStagingShow({ db: t.db, arr, runId, apply: true });
+    const done = await clearStagingShow({ db: t.db, arr, downloadClients: [s.client], runId, apply: true });
     expect(done).toMatchObject({ cleared: true });
     expect(onStaging()).toEqual([]);
     expect(await readStagingShowUser(t.db)).toBeNull();
@@ -752,12 +762,290 @@ describe('one run at a time', () => {
     const arr = deps().arr;
     s.disk.delete(OLD_PATH);
     s.rescan();
-    await expect(clearStagingShow({ db: t.db, arr, runId, apply: true })).rejects.toThrow('has no file');
+    await expect(clearStagingShow({ db: t.db, arr, downloadClients: [s.client], runId, apply: true })).rejects.toThrow('has no file');
     s.put([E], content('STRANGER', 5_000, '20:00'));
     s.put([8805], content('WHOSE', 6_000, '20:00'));
-    const left = await clearStagingShow({ db: t.db, arr, runId, apply: true });
+    const left = await clearStagingShow({ db: t.db, arr, downloadClients: [s.client], runId, apply: true });
     expect(left).toMatchObject({ cleared: false, leaves: [{ path: '/Hot Show/Hot Show - S01E05.mkv' }] });
     expect(onStaging()).toEqual(['/Hot Show/Hot Show - S01E05.mkv']);
+    s.sent = s.sent.filter((x) => !x.what.startsWith('DELETE /episodefile/'));
+  });
+});
+
+/**
+ * The rule of the owner's coordinator (OpenProject #1646): the safe copy goes only when the episode holds the file it should AND nothing else waits
+ * for the episode. On the rig Sonarr took a rival over the old file half a second after the run had let it go and deleted the safe copy.
+ */
+describe('another download for the episode', () => {
+  const TITLE = 'Some.Show.S01E03.720p-THEIRS';
+  const theirs = (o: Partial<(typeof s.jobs)[number]> = {}) =>
+    void s.jobs.push({ queueId: 70, downloadId: nzo('theirs'), title: TITLE, file: { path: `/dl/theirs/${TITLE}.mkv`, content: content('THEIRS', 9_000, '1:00') }, sizeLeft: 0, state: 'done', agedOut: true, ...o });
+  /** Somebody searched in Sonarr: it lists that one, and takes it as soon as it is done and is an upgrade. */
+  const grabbed = (reads?: string) => {
+    s.grab(TITLE, content('THEIRS', 9_000, '1:00', reads ? { reads } : {}), [E], nzo('theirs'));
+    s.finish(TITLE);
+  };
+  /** Of a worse quality than either file, so Sonarr tries it every minute and never takes it. */
+  const stuck = () => grabbed('HDTV-720p');
+  const waiting = () => s.jobs.some((j) => j.downloadId === nzo('theirs'));
+  /** What may be after the safe copy was read back: the old bytes are somewhere, or the checked new file is on the episode and nothing waits for it. */
+  const kept = () => s.onDisk('OLD').length > 0 || (/^NEW/.test(s.holds(E) ?? '') && s.onDisk(s.holds(E)!).length > 0 && !waiting());
+  const keptItFor = (why: RegExp) => ({ state: 'needs_staff', stagingClearedAt: null, outcomeReason: expect.stringMatching(new RegExp(`The safe copy of the old file was kept \\(${S2_PATH.replaceAll('/', '.')}\\), because ${why.source}`)) as string });
+
+  it.each([true, false])('a stop after every step to the very end, with a rival that arrives there (%s), never loses the old file from the safe copy on', async (rival) => {
+    const table: string[] = [];
+    for (let n = 1; ; n += 1) {
+      for (const each of [episodeFixAttempts, episodeFixRuns, fixRequests]) await t.db.delete(each);
+      fresh();
+      promise = false;
+      const runId = await press();
+      for (let i = 0; i < n; i += 1) {
+        s.finish();
+        await pass({ maxSteps: 1 });
+      }
+      const at = await read(runId);
+      const over = at.run.finishedAt !== null;
+      const safeCopy = at.run.safeCopy?.file != null;
+      // The checked new file was on the episode, nothing waited for it, and the safe copy was deleted. What comes later comes as on any day.
+      const deleted = at.current?.calls.some((c) => c.kind === 'delete_old' && c.result?.gone === true) === true;
+      const promised = safeCopy && !deleted && !over;
+      if (rival) grabbed();
+      // Sonarr goes on alone for an hour.
+      for (let i = 0; i < 3; i += 1) {
+        s.work();
+        s.round();
+      }
+      if (promised) expect([n, kept()]).toEqual([n, true]);
+      for (let i = 0; i < 900 && !(await read(runId)).run.finishedAt; i += 1) {
+        // The person who wanted that one removes it after half a day.
+        if (i === 400) s.jobs = s.jobs.filter((j) => j.downloadId !== nzo('theirs'));
+        s.finish();
+        await pass();
+        if (promised) expect([n, i, kept()]).toEqual([n, i, true]);
+      }
+      const { run } = await read(runId);
+      table.push(`${n} ${at.run.state}: ${run.state}, on the episode ${s.holds(E)}, the old file ${s.onDisk('OLD').length > 0 ? 'is there' : 'is gone'}`);
+      if (!over && rival && !safeCopy) {
+        // The same as without a Fix: Sonarr takes an upgrade whenever it comes. The report says that the old file is gone.
+        // One that was sent and not read back can be there all the same.
+        expect([n, run.state, s.holds(E), s.onDisk('OLD')]).toEqual([n, 'superseded', 'THEIRS', at.run.safeCopy ? [S2_PATH] : []]);
+        if (run.stagingSeriesId !== null) expect(run.report).toContain('The old file is not on the episode any more');
+      } else if (promised) expect([n, kept()]).toEqual([n, true]);
+      else if (rival && !over) {
+        // After the delete: the same as on any day after a Fix. If the run was still open, it says that the episode lost the new file.
+        expect([n, s.holds(E)]).toEqual([n, 'THEIRS']);
+        expect(run.state === 'completed' || /now the episode does not hold the new one/.test(run.outcomeReason!)).toBe(true);
+      }
+      if (!rival) expect([n, run.state, s.holds(E)]).toEqual([n, 'completed', 'NEW1']);
+      if (over) break;
+    }
+    expect(table.length).toBeGreaterThan(12);
+  }, 400_000);
+
+  it('only the client knows it, before the safe copy: the run waits, and writes nothing', async () => {
+    const runId = await press();
+    await before(runId, 'choosing');
+    theirs({ doneAt: new Date(clock - 60 * MIN) });
+    for (let i = 0; i < 20; i += 1) expect((await pass())?.[0]?.waiting).toContain(nzo('theirs'));
+    expect(s.sent).toEqual([]);
+    s.jobs = [];
+    expect((await toEnd(runId)).run.state).toBe('completed');
+    replaced();
+  });
+
+  it('a client that does not answer before the safe copy: nothing is copied, and the run goes on when it is back', async () => {
+    const runId = await press();
+    await before(runId, 'choosing');
+    s.appHears.set(1, 'nothing');
+    for (let i = 0; i < 5; i += 1) await pass();
+    expect([(await read(runId)).run.state, imports()]).toEqual(['choosing', []]);
+    s.appHears.clear();
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  /** A run that ends without a new copy, one step before it takes the mark off. */
+  async function ending() {
+    const runId = await press();
+    await before(runId, 'downloading');
+    await requestEpisodeFixStop({ db: t.db, runId, actorId: null });
+    await before(runId, 'downloading', ({ run }) => run.ending !== null);
+    return runId;
+  }
+  /** Right after Sonarr has answered the write that takes the mark off: the safe copy goes in the very same step. */
+  const afterTheMark = (then: () => void) => {
+    const real = s.fetch;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const answer = await real(input as never, init);
+      if (init.method === 'PUT') {
+        s.fetch = real;
+        then();
+      }
+      return answer;
+    }) as typeof fetch;
+  };
+
+  it.each<[string, () => void]>([
+    ['Sonarr has it in its queue', () => grabbed()],
+    ['only the client knows it', () => theirs()],
+    ['it is stuck for good', stuck],
+  ])('waits at the end of a run: the mark goes, the safe copy stays, and staff read why (%s)', async (_, comes) => {
+    const runId = await ending();
+    comes();
+    const { run } = await toEnd(runId);
+    expect(run).toMatchObject(keptItFor(/another download was waiting for the episode: "Some.Show.S01E03.720p-THEIRS"/));
+    expect(s.onDisk('OLD')).toContain(S2_PATH);
+    expect(s.sent.filter((x) => x.what.startsWith('DELETE /episodefile/'))).toEqual([]);
+    expect(run.keepMark!.calls.at(-1)).toMatchObject({ kind: 'unmark', result: { off: true } });
+    expect(run.report).toContain(`staging-clear --run ${runId}`);
+  });
+
+  it('comes after the mark is off and before the delete: the safe copy stays', async () => {
+    const runId = await ending();
+    afterTheMark(() => theirs());
+    const { run } = await toEnd(runId);
+    expect(run).toMatchObject(keptItFor(/another download was waiting/));
+    expect(s.onDisk('OLD')).toContain(S2_PATH);
+  });
+
+  it('is imported between the last look at the lists and the delete: the episode is read after them, and the safe copy stays', async () => {
+    const runId = await ending();
+    const real = s.fetch;
+    let off = false;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const answer = await real(input as never, init);
+      if (init.method === 'PUT') off = true;
+      else if (off && new URL(String(input)).pathname.endsWith('/history/series')) {
+        s.fetch = real;
+        off = false;
+        grabbed();
+        s.round();
+      }
+      return answer;
+    }) as typeof fetch;
+    const { run } = await toEnd(runId);
+    expect(s.holds(E)).toBe('THEIRS');
+    expect(run).toMatchObject({ state: 'superseded', stagingClearedAt: null });
+    expect(s.onDisk('OLD')).toEqual([S2_PATH]);
+    expect(run.report).toContain(`THE OLD FILE IS SAFE, on the staging show: ${S2_PATH}`);
+  });
+
+  it('a client does not answer at that moment: it is asked to the end of the pass, and the safe copy stays', async () => {
+    const runId = await ending();
+    afterTheMark(() => void s.appHears.set(1, 'nothing'));
+    const { run } = await toEnd(runId);
+    expect(run).toMatchObject(keptItFor(/a download client did not answer/));
+    expect(run.outcomeReason).toContain('could not be read');
+    expect(s.onDisk('OLD')).toContain(S2_PATH);
+    expect(s.qualityOf(E)).toBe('WEBDL-1080p v1 r0');
+  });
+
+  it('a client that answers again within the pass does not keep it', async () => {
+    const runId = await ending();
+    let naps = 0;
+    afterTheMark(() => void s.appHears.set(1, 'nothing'));
+    for (let i = 0; i < 20 && !(await read(runId)).run.finishedAt; i += 1) {
+      await pass({
+        sleep: async (ms) => {
+          clock += ms;
+          s.work();
+          if (s.appHears.size > 0 && (naps += 1) === 3) s.appHears.clear();
+        },
+      });
+    }
+    expect([naps, (await read(runId)).run.state]).toEqual([3, 'stopped']);
+    untouched();
+  });
+
+  it('a client that does not answer before the mark is off: the run waits with the mark on the old file, and ends when it is back', async () => {
+    const runId = await ending();
+    s.appHears.set(1, 'nothing');
+    for (let i = 0; i < 20; i += 1) await pass();
+    expect((await read(runId)).run.finishedAt).toBeNull();
+    expect([s.qualityOf(E), s.onDisk('OLD').length]).toEqual(['Bluray-2160p Remux v99 r99', 2]);
+    s.appHears.clear();
+    expect((await toEnd(runId)).run.finishedAt).not.toBeNull();
+    expect(s.holds(E)).toBe('OLD');
+  });
+
+  it('the same release a second time, at the end: the safe copy stays', async () => {
+    const runId = await ending();
+    theirs({ title: release(1).title });
+    const { run } = await toEnd(runId);
+    expect(run.state).toBe('needs_staff');
+    expect(s.onDisk('OLD')).toContain(S2_PATH);
+  });
+
+  it.each<[string, () => void, string]>([
+    ['is stuck for good', stuck, 'another download that may be for the episode to go: "Some.Show.S01E03.720p-THEIRS"'],
+    ['cannot be ruled out, because a client does not answer', () => void s.appHears.set(1, 'nothing'), 'a download client to say whether it has another download for the episode'],
+  ])('after the exchange, one that %s: the safe copy waits 24 hours, and then staff have both files', async (_, comes, why) => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    comes();
+    const from = clock;
+    for (let i = 0; i < 10; i += 1) expect((await pass())?.[0]?.waiting).toContain(why);
+    clock = from + 23 * 60 * MIN;
+    await pass();
+    expect((await read(runId)).run).toMatchObject({ state: 'cleaning', finishedAt: null });
+    clock = from + 24 * 60 * MIN + 1;
+    const { run } = await toEnd(runId, 10);
+    expect(run).toMatchObject({ state: 'needs_staff', stagingClearedAt: null, outcomeReason: expect.stringContaining(`The safe copy of the old file was not deleted in 24 hours.`) as string });
+    expect(run.outcomeReason).toContain(why);
+    expect([s.holds(E), s.onDisk('OLD')]).toEqual(['NEW1', [S2_PATH]]);
+    expect(s.sent.filter((x) => x.what.startsWith('DELETE /episodefile/'))).toEqual([]);
+  });
+
+  describe('a report is from the run record or from a read, never from what was meant to happen', () => {
+    it('the safe copy was asked for and not read back yet: it does not say that there is none', async () => {
+      const runId = await press();
+      await before(runId, 'choosing', ({ run }) => (run.safeCopy?.calls.length ?? 0) > 0);
+      promise = false;
+      s.disk.delete(OLD_PATH);
+      s.put([E], content('THEIRS', 9_000, '1:00'));
+      const { run } = await toEnd(runId);
+      expect(run.report).toContain('This run had asked Sonarr for a safe copy of it, and never read a complete one back.');
+      expect(run.report).not.toContain('had made no safe copy');
+    });
+    it('the run had asked Sonarr to delete the safe copy: it does not say that it did not', async () => {
+      const runId = await ending();
+      promise = false;
+      // It is sent, and the episode gets another file before the run reads again.
+      const real = s.fetch;
+      s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+        const answer = await real(input as never, init);
+        if (init.method === 'DELETE' && onStaging().length === 0) {
+          s.disk.delete(OLD_PATH);
+          s.put([E], content('THEIRS', 9_000, '1:00'));
+        }
+        return answer;
+      }) as typeof fetch;
+      const { run } = await toEnd(runId);
+      s.fetch = real;
+      expect(run.state).toBe('superseded');
+      expect(run.report).toContain('This run had asked Sonarr to delete it.');
+      expect(run.report).not.toContain('did not delete it');
+    });
+  });
+
+  it('staging-clear refuses while it waits or a client does not answer, and deletes the safe copy only when staff name it', async () => {
+    const runId = await ending();
+    theirs();
+    await toEnd(runId);
+    const arr = deps().arr;
+    const clear = (o: { apply: boolean; giveUp?: string }) => clearStagingShow({ db: t.db, arr, downloadClients: [s.client], runId, now: new Date(clock), ...o });
+    expect(await clear({ apply: false })).toMatchObject({ waiting: [{ title: TITLE, from: 'client' }], deletes: [{ path: S2_PATH }] });
+    await expect(clear({ apply: true })).rejects.toThrow(`--give-up "${S2_PATH}"`);
+    await expect(clear({ apply: true, giveUp: OLD_PATH })).rejects.toThrow('is not the safe copy of this run');
+    s.appHears.set(1, 'nothing');
+    await expect(clear({ apply: true })).rejects.toThrow('could not be read');
+    s.appHears.clear();
+    expect(s.onDisk('OLD')).toContain(S2_PATH);
+    const jobs = s.jobs;
+    s.jobs = [];
+    expect(await clear({ apply: false })).toMatchObject({ waiting: [] });
+    s.jobs = jobs;
+    expect(await clear({ apply: true, giveUp: S2_PATH })).toMatchObject({ cleared: true });
+    expect(onStaging()).toEqual([]);
     s.sent = s.sent.filter((x) => !x.what.startsWith('DELETE /episodefile/'));
   });
 });

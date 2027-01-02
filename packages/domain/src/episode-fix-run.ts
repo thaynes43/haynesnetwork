@@ -279,7 +279,7 @@ export async function listEpisodeFixRuns(input: { db?: DbClient; openOnly?: bool
 }
 
 /**
- * End a run that no worker has begun: no release, no mark, nobody holds it, so nothing of it can be anywhere. False: it is not one of those.
+ * End a run that no worker has begun: no release, no mark, no staging show, nobody holds it, so nothing of it can be anywhere. False: it is not one of those.
  * The row is locked from the look to the end, and a worker that wants it waits for that lock and then finds the run ended.
  */
 export async function endUntouchedEpisodeFixRun(input: Omit<Owned, 'owner'> & { state: 'stopped' | 'not_fixed' | 'superseded'; reason: string; report: EpisodeFixReport | null; hasFile?: boolean; adminEmail?: string }): Promise<boolean> {
@@ -287,7 +287,7 @@ export async function endUntouchedEpisodeFixRun(input: Omit<Owned, 'owner'> & { 
     const [run] = await tx.select().from(episodeFixRuns).where(eq(episodeFixRuns.id, input.runId)).for('update');
     if (!run) throw new NotFoundError(`Fix run ${input.runId} not found`);
     const held = run.leaseUntil !== null && run.leaseUntil > (await databaseTime(tx));
-    if (run.finishedAt !== null || run.ending !== null || run.keepMark !== null || held) return false;
+    if (run.finishedAt !== null || run.ending !== null || run.keepMark !== null || run.stagingSeriesId !== null || held) return false;
     if ((await tx.$count(episodeFixAttempts, eq(episodeFixAttempts.runId, run.id))) > 0) return false;
     const owner = `end:${run.id}`;
     await tx.update(episodeFixRuns).set(leaseOf(owner)).where(eq(episodeFixRuns.id, run.id));
@@ -417,16 +417,34 @@ export class StagingShowInUseError extends Error {
 }
 
 /**
+ * Decision 16: take the Staging Show for this run alone, before anything is sent, and go on to `choosing`. No other run may use it until it was
+ * read empty again (`StagingShowInUseError`). A run that already checks its copies somewhere cannot change that.
+ */
+export async function reserveStagingShow(input: Owned & { seriesId: number; stagingEpisodeIds: number[]; safeEpisodeIds: number[]; diagnosis?: Record<string, unknown> }): Promise<void> {
+  const now = input.now ?? new Date();
+  await inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    if (run.state !== 'diagnosing' && run.state !== 'choosing') throw new InvalidFixTransitionError(`Fix run ${run.id} cannot take the staging show while ${run.state}`);
+    if (run.stagingSeriesId !== null || (await tx.$count(episodeFixAttempts, eq(episodeFixAttempts.runId, run.id))) > 0) throw new InvalidFixTransitionError(`Fix run ${run.id} cannot change where it checks its copies`);
+    await lockStagingShow(tx);
+    await assertStagingShowOn(tx, input.seriesId);
+    const user = await readStagingShowUser(tx);
+    if (user) throw new StagingShowInUseError({ runId: user.run.id, open: user.run.finishedAt === null });
+    const { seriesId: stagingSeriesId, stagingEpisodeIds, safeEpisodeIds, diagnosis } = input;
+    await tx.update(episodeFixRuns).set({ ...(diagnosis ? { diagnosis } : {}), state: 'choosing', stateAt: now, updatedAt: now, stagingSeriesId, stagingEpisodeIds, safeEpisodeIds }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'state', now, { from: run.state, to: 'choosing', stagingShow: { seriesId: stagingSeriesId, safeEpisodeIds }, stagingEpisodeIds, ...(diagnosis ? { diagnosis } : {}) });
+  });
+}
+
+/**
  * Save the next release, before anything is sent for it. The run is then `grabbing`, and holds its Staging Episodes: refused
- * (`FixAlreadyOpenError`) when a Fix or a repair was opened on one since the plan was made. `stagingShow`: they are of that show, which this
- * run alone uses from here on (`StagingShowInUseError`), until it was read empty again.
+ * (`FixAlreadyOpenError`) when a Fix or a repair was opened on one since the plan was made. Those of the Staging Show it has already.
  */
 export async function openEpisodeFixAttempt(
   input: Owned & {
     stagingEpisodeIds: number[];
-    /** Of a spare episode of the show itself. */
+    /** Of a spare episode of the show itself. Null: they are of the Staging Show that the run has taken. */
     stagingSeasonNumber: number | null;
-    stagingShow?: { seriesId: number; safeEpisodeIds: number[] };
     release: { guid: string; indexerId: number; title: string; body: Record<string, unknown> };
     note?: Record<string, unknown>;
   },
@@ -439,18 +457,12 @@ export async function openEpisodeFixAttempt(
     await lockTitleRequests(tx, title.mediaItemId);
     const run = await owned(tx, input);
     if (run.state !== 'choosing') throw new InvalidFixTransitionError(`Fix run ${run.id} is not choosing`);
-    if ((input.stagingShow?.seriesId ?? null) !== run.stagingSeriesId && (run.stagingSeriesId !== null || (await tx.$count(episodeFixAttempts, eq(episodeFixAttempts.runId, run.id))) > 0)) {
-      throw new InvalidFixTransitionError(`Fix run ${run.id} cannot change where it checks its copies`);
-    }
-    if (input.stagingShow) {
-      await lockStagingShow(tx);
-      await assertStagingShowOn(tx, input.stagingShow.seriesId);
-      const user = await readStagingShowUser(tx);
-      if (user && user.run.id !== run.id) throw new StagingShowInUseError({ runId: user.run.id, open: user.run.finishedAt === null });
-    }
+    const withShow = input.stagingSeasonNumber === null;
+    if (withShow !== (run.stagingSeriesId !== null)) throw new InvalidFixTransitionError(`Fix run ${run.id} cannot change where it checks its copies`);
+    if (withShow) await assertStagingShowOn(tx, run.stagingSeriesId!);
     const episodeSeasons = new Map(input.stagingEpisodeIds.map((id) => [id, input.stagingSeasonNumber ?? run.seasonNumber]));
     // Nobody can ask for a Fix or a repair of the Staging Show: this app does not have it.
-    for (const targetArrChildId of input.stagingShow ? [] : input.stagingEpisodeIds) {
+    for (const targetArrChildId of withShow ? [] : input.stagingEpisodeIds) {
       await assertNothingOpen(tx, { mediaItemId: run.mediaItemId, scope: 'episode', targetArrChildId, seasonNumber: null, reason: 'auto', episodeSeasons, askingRunId: run.id });
     }
     const [last] = await tx
@@ -471,7 +483,7 @@ export async function openEpisodeFixAttempt(
     });
     await tx
       .update(episodeFixRuns)
-      .set({ state: 'grabbing', stateAt: now, updatedAt: now, stagingEpisodeIds: input.stagingEpisodeIds, stagingSeasonNumber: input.stagingSeasonNumber, ...(input.stagingShow ? { stagingSeriesId: input.stagingShow.seriesId, safeEpisodeIds: input.stagingShow.safeEpisodeIds } : {}) })
+      .set({ state: 'grabbing', stateAt: now, updatedAt: now, stagingEpisodeIds: input.stagingEpisodeIds, stagingSeasonNumber: input.stagingSeasonNumber })
       .where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'state', now, {
       from: run.state,
@@ -479,7 +491,6 @@ export async function openEpisodeFixAttempt(
       attemptNo,
       release: input.release.title,
       stagingEpisodeIds: input.stagingEpisodeIds,
-      ...(input.stagingShow ? { stagingShow: input.stagingShow } : {}),
       ...input.note,
     });
   });
@@ -576,9 +587,9 @@ export async function settleEpisodeFixCall(input: Owned & { callId: string; resu
 const safeCopyOf = (run: EpisodeFixRunRow): EpisodeFixSafeCopy => run.safeCopy ?? { from: run.oldPath!, file: null, calls: [] };
 /**
  * Decision 16: save a write to the safe copy that is about to be sent. `save` makes it and goes `forward`. `delete_safe` takes it away at the
- * end of a run whose episode has its old file.
+ * end of a run whose episode has its old file. `look` is a scan of the Staging Show while the run has no release that it could be written to.
  */
-export async function beginEpisodeFixSafeCall(input: Owned & { kind: 'save' | 'delete_safe'; intent: Record<string, unknown> }): Promise<string> {
+export async function beginEpisodeFixSafeCall(input: Owned & { kind: 'save' | 'delete_safe' | 'look'; intent: Record<string, unknown> }): Promise<string> {
   const now = input.now ?? new Date();
   return inTransaction(input.db, async (tx) => {
     const run = await owned(tx, input);
@@ -814,12 +825,12 @@ export async function closeEpisodeFixRun(input: StaffUnmark & { apply: boolean }
  * Staff clear what an ended run left on the Staging Show (`repair-guide.ts staging-clear`). Each delete is on record before it is sent, and
  * the show is free for the next run once it was read empty.
  */
-export async function recordStagingClear(input: StaffUnmark & ({ step: 'delete'; file: { id: number; path: string; size: number } } | { step: 'cleared'; episodeHas: { path: string; size: number | null } | null })): Promise<void> {
+export async function recordStagingClear(input: StaffUnmark & ({ step: 'delete'; file: { id: number; path: string; size: number }; givenUp?: true } | { step: 'cleared'; episodeHas: { path: string; size: number | null } | null })): Promise<void> {
   await inTransaction(input.db, async (tx) => {
     const run = await endedRun(tx, input.runId);
     if (run.stagingSeriesId === null || run.stagingClearedAt !== null) throw new InvalidFixTransitionError(`Fix run ${run.id} has nothing on the staging show`);
     const now = input.now ?? new Date();
-    if (input.step === 'delete') return audit(tx, run, 'staging_delete', now, { by: 'staff', file: input.file });
+    if (input.step === 'delete') return audit(tx, run, 'staging_delete', now, { by: 'staff', file: input.file, ...(input.givenUp ? { givenUp: true } : {}) });
     await tx.update(episodeFixRuns).set({ stagingClearedAt: now, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'staging_cleared', now, { by: 'staff', episodeHas: input.episodeHas });
   });
@@ -904,6 +915,18 @@ export async function setEpisodeFixEnding(input: Owned & { ending: Omit<EpisodeF
     await tx.update(episodeFixRuns).set({ ending, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'ending', now, { from: run.state, to: ending.state, reason: ending.reason });
     return ending;
+  });
+}
+
+/** Decision 16: the safe copy stays when the run ends, and why. The first reason stands. */
+export async function keepSafeCopyAtEnd(input: Owned & { why: string }): Promise<void> {
+  const now = input.now ?? new Date();
+  await inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    if (!run.ending || run.stagingSeriesId === null) throw new InvalidFixTransitionError(`Fix run ${run.id} is not at its end, or has no safe copy`);
+    if (run.ending.keepsSafeCopy) return;
+    await tx.update(episodeFixRuns).set({ ending: { ...run.ending, keepsSafeCopy: input.why }, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await audit(tx, run, 'facts', now, { keepsSafeCopy: input.why });
   });
 }
 
@@ -997,6 +1020,8 @@ export async function finishEpisodeFixRun(
     hasFile?: boolean;
     /** Decision 16: the Staging Show was read empty right before this, so the next run may use it. */
     stagingCleared?: boolean;
+    /** Another download of the episode was there, or nobody could look, and nothing keeps it off that file. */
+    otherWaits?: boolean;
     adminEmail?: string;
   },
 ): Promise<{ ticketId: string | null }> {
@@ -1013,7 +1038,7 @@ export async function finishEpisodeFixRun(
     const ending: EpisodeFixEnding = {
       ...(run.ending ?? { state: input.state, reason: input.reason, tellStaff: input.report !== null, at: now.toISOString() }),
       ...(input.oldFileInDoubt ? { oldFileInDoubt: true as const } : {}),
-      ...(input.hasFile === undefined ? {} : { hasFile: input.hasFile }),
+      ...(input.hasFile === undefined ? {} : { hasFile: input.hasFile, ...(input.otherWaits ? { otherWaits: true as const } : {}) }),
     };
 
     await tx

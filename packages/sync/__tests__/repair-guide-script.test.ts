@@ -193,11 +193,15 @@ describe('repair-guide.ts arguments', () => {
     ok('staging-show', '--forget').toMatchObject({ forget: true });
     ok('staging-clear', '--run', RUN).toMatchObject({ run: RUN });
     ok('staging-clear', '--run', RUN, '--apply').toMatchObject({ run: RUN, apply: true });
+    ok('staging-clear', '--run', RUN, '--give-up', '/x/a.mkv', '--apply').toMatchObject({ run: RUN, giveUp: '/x/a.mkv', apply: true });
     no('staging-show', '--series', '2000');
     no('staging-show', '--forget', '--switch', 'off');
     no('staging-show', '--apply');
     no('staging-show', '--season', '1');
     no('staging-clear');
+    no('staging-clear', '--run', RUN, '--give-up');
+    no('staging-show', '--give-up', '/x/a.mkv');
+    no('fix-show', '--run', RUN, '--give-up', '/x/a.mkv');
     no('staging-clear', '--run', RUN, '--tvdb', '1');
     no('fix-show', '--run', RUN, '--series', '1');
     no('settings', '--switch', 'on');
@@ -218,11 +222,14 @@ describe('repair-guide.ts arguments', () => {
     expect(text(named, show, user(new Date()))).toContain('staging-clear --run run-2');
 
     const safe = { id: 9, path: '/media/Hot Show/old.mkv', size: 5 } as never;
-    const clear = (r: object, apply: boolean) => formatStagingClear({ episodeHas: { path: '/tv/a.mkv', size: 7 }, deletes: [safe], leaves: [], cleared: false, ...r } as never, apply).join('\n');
+    const clear = (r: object, apply: boolean) => formatStagingClear({ episodeHas: { path: '/tv/a.mkv', size: 7 }, deletes: [safe], leaves: [], waiting: [], cleared: false, ...r } as never, apply).join('\n');
     expect(clear({}, false)).toMatch(/Nobody has checked here whether that is the right one[\s\S]*This would delete:\n {2}\/media\/Hot Show\/old.mkv \(5 bytes\)[\s\S]*Nothing was written/);
     expect(clear({ cleared: true }, true)).toMatch(/Deleted:[\s\S]*The next Fix may use it/);
     expect(clear({ episodeHas: null, deletes: [] }, true)).toMatch(/THE EPISODE HAS NO FILE[\s\S]*NOT CLEARED/);
     expect(clear({ leaves: [safe] }, false)).toContain('left alone');
+    expect(clear({}, false)).toContain('No other download waits for the episode.');
+    expect(clear({ waiting: [{ id: 'abc', title: 'Some.Show.S01E03' }] }, false)).toMatch(/ANOTHER DOWNLOAD WAITS FOR THE EPISODE[\s\S]*"Some.Show.S01E03" \(abc\)/);
+    expect(clear({ waiting: 'HTTP 503' }, false)).toContain('COULD NOT BE READ: HTTP 503');
   });
 
   it('says for an image from before the button that it has to be off too, as long as a run can be open', () => {

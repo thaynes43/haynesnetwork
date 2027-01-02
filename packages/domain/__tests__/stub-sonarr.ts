@@ -94,6 +94,8 @@ export interface Job {
   busyUntil?: Date;
   /** What SABnzbd says of a failed one. */
   failed?: string;
+  /** When SABnzbd was done with it; none: when it was first asked about it after that. */
+  doneAt?: Date;
 }
 interface Command {
   id: number;
@@ -376,7 +378,7 @@ export class StubSonarr {
       return json({ queue: { kbpersec: (own[0] ? this.fetching(own[0]).speed * 1024 : 0).toFixed(2), slots } });
     }
     const status = (j: Job) => (this.busy(j) ? 'Extracting' : j.state === 'failed' ? 'Failed' : 'Completed');
-    return json({ history: { slots: own.map((j) => ({ nzo_id: j.downloadId, name: j.title, status: status(j), category: 'tv', storage: status(j) === 'Completed' ? j.file.path : status(j) === 'Failed' ? `/incomplete/${j.title}` : '', fail_message: status(j) === 'Failed' ? whyFailed(j) : '', completed: Math.floor(this.now().getTime() / 1000) })) } });
+    return json({ history: { slots: own.map((j) => ({ nzo_id: j.downloadId, name: j.title, status: status(j), category: 'tv', storage: status(j) === 'Completed' ? j.file.path : status(j) === 'Failed' ? `/incomplete/${j.title}` : '', fail_message: status(j) === 'Failed' ? whyFailed(j) : '', completed: Math.floor((j.doneAt ??= this.now()).getTime() / 1000) })) } });
   }) as typeof fetch;
   /** What the download client itself lists. Sonarr's queue is a view of it that can be late. */
   first = sabnzbdFixClient(new SabnzbdWriteClient({ baseUrl: SAB_URL, apiKey: 'test', fetchImpl: this.sab(1) }), SAB_URL);
