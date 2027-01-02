@@ -1,7 +1,7 @@
 # DESIGN-056: Native book lists and requests
 
 - **Status:** Accepted
-- **Last updated:** 2026-12-30 (OP1593: a failed LazyLibrarian add is recorded and shown as one; D-05, D-06, D-09, D-11). Prior: 2026-12-29 (ADR-128, owner ruling of 2026-12-29: a request looks for both formats; D-04 to D-06, D-08, D-09), 2026-12-28
+- **Last updated:** 2027-01-02 (OP1648: a failed add is tried again sooner; D-11, D-05, D-06). Prior: 2026-12-30 (OP1593: a failed LazyLibrarian add is recorded and shown as one; D-05, D-06, D-09, D-11). Prior: 2026-12-29 (ADR-128, owner ruling of 2026-12-29: a request looks for both formats; D-04 to D-06, D-08, D-09), 2026-12-28
 - **Satisfies:** PRD-001 R-273; governed by ADR-127 (C-04 in part superseded by ADR-128), ADR-128, ADR-055, ADR-101
 
 ## Overview
@@ -116,17 +116,40 @@ Before a change to search merges, `HNET_LIVE_OPENLIBRARY=1 pnpm --filter web e2e
 
 After each release that touches search, `packages/sync/src/scripts/book-search-live.ts` runs in **every** web pod (OPS-004 §3). It runs the released search code with the app's database and limit against the real Open Library, past the cache, for "Foundation", "Educated", "Stephen King", a title with its author, and an ISBN, and each must return its known work. It signs nobody in and saves and requests nothing. What it cannot cover, the signed-in page, is for a person to try.
 
-### D-11 Option, not built: retry a failed add sooner
+### D-11 A failed add is tried again sooner (OP1648)
 
-A separate decision, recorded with OP1593 and not built by it.
+Before, a failed add waited like a lookup miss: 1, 3, 7, then 30 days, counted on from the work's earlier misses. The one real case (OP1593) was a passing fault: the first retry worked on 2027-01-02, after the book had waited three days.
 
-**Today.** A failed add (refused, not listed or not acknowledged) waits like a lookup miss: Mint Backoff of 1, 3, 7 and then 30 days, counted on from the work's earlier misses, so a book found after two misses whose add then fails waits 7 days. LazyLibrarian's own pause after a Google Books error is 30 seconds, and the hourly pass is the soonest any retry can come, so the wait is days longer than LazyLibrarian needs before it asks Google again. Whether Google then answers is not known until a retry asks.
+**What counts as a failed add.** The pass has chosen a book that LazyLibrarian has never listed for this request (`last_reconciled_at` is empty), calls `addBook`, and the book is still not there: refused, not listed, an unusable read after the add, or an `addBook` that throws. A quota stop, an unusable read before the add and a lookup that found nothing are not failed adds.
 
-**Cost of one retry.** One `addBook`, which costs LazyLibrarian one Google Books call from the key it shares with the app (1,000 calls a day for LazyLibrarian and every app slice together). The pass already stops adds while that key's quota gate is open (`quota_blocks_add`). The pass takes rows oldest first, and the two rows one press makes, which share their creation time, in id order. So when the format with no book id comes first it also makes a lookup of its own before the add (by ISBN, then in English if needed: a few Google Books calls on the app's `goodreads` slice); otherwise the retry is the add alone.
+**The count.** `book_requests.list_add_failures` (integer, not null, default 0) counts failed adds in a row for the chosen book. A failed add never raises `mint_backoff_count`, which counts lookups that found no usable book and keeps the value it had before the book was chosen.
 
-**Recommended.** For a row whose book is chosen and never listed, retry the add at the next hourly run, then 6 hours later, then 24 hours later; after those three, go on with the ladder at the count it has today. That is at most three more `addBook` calls, so three Google Books calls, per failed book over about 31 hours, plus the app lookups above when they happen; ten failed books a day would cost 30 calls, 3% of the shared 1,000. It needs a choice this story does not make: a failed add keeps a count of its own (a new column and a migration), or a resolve starts the count again at zero (a change to how misses count).
+**The waits**, kept in `mint_backoff_until`, where `n` is the count after this failure and `m` the lookup misses before it:
 
-**Not changed by OP1593.** These callers also make an `addBook` and drop its answer, going on from their own reads as before: `goodreads-sync.ts` (the shelf push and a person's Search again), `format-pairing.ts`, `book-fix.ts` (both adds), `book-force-search.ts` and `collection-force-search.ts`.
+| n | Next try |
+|---|---|
+| 1 | the next run, whenever it starts |
+| 2 | 6 hours later |
+| 3 | 24 hours later |
+| 4 and on | the Mint Backoff step for `m + n - 3`: with no earlier miss 1, 3, 7, then 30 days |
+
+So a book that keeps failing gets three tries more than before, over about 31 hours, and then the waits it had before. For the first wait the run's own start time is stored, which every later run is past. The 6 and 24 hour waits are stored 10 minutes short (`PAIRING_MINT_BACKOFF_GRACE_MS`): each run starts a little earlier or later, and without the slack a run that starts a fraction of a second early would put the try off by an hour (seen on 2027-01-02, 0.2 s).
+
+**One add for both formats.** The format that made no add takes on the count, the wait and the key in the same run, whichever of the two comes first. When the wait ends and one format has no book id of its own, it takes its twin's chosen book instead of making a lookup: the same lookup key chose that book through the strict check, and the check runs again once LazyLibrarian lists it. A retry is therefore one `addBook` and no Google Books call by the app. A book whose add failed in this run is not added again in the same run for anyone else who asked for it; that request counts the same failure.
+
+**Back to zero.** The count goes back to 0 when LazyLibrarian lists the book, and whenever the request's book id is cleared or changes to another book.
+
+**An add that throws** used to leave no wait, so it was tried every hour without end. It now counts like the others. The run still reports the request as failed and logs the error.
+
+**What a person sees** does not change: "Found, trying again" from the first failed add on (D-06), now also while the count alone is above 0.
+
+**Cost.** At most three more `addBook` calls, so three Google Books calls by LazyLibrarian on the shared key, per failed book and person. Ten failed books a day would be 30 of its 1,000 calls. The quota gate still stops adds first, and no budget changes.
+
+**Not changed.** The waits after a lookup that found nothing; a book LazyLibrarian once listed and then lost, which has its own limit of three tries (`ll_rerequest_failures`, `ll-gone.ts`); the strict check; existing rows, which start at 0. These callers also make an `addBook` and drop its answer, going on from their own reads as before: `goodreads-sync.ts` (the shelf push and a person's Search again), `format-pairing.ts`, `book-fix.ts` (both adds), `book-force-search.ts` and `collection-force-search.ts`.
+
+**Rollback.** An older image does not read the column. It reads a waiting request as "Looking for it" or "Not found yet", and a further failed add waits as it did before.
+
+**Tests.** Next run, 6 hours, 24 hours, then the old waits, with and without earlier misses; `mint_backoff_count` unchanged by a failed add; each of the four kinds of failure; a run that starts a second early still tries; both formats share one add and one wait in either order, with no lookup on a retry; two people with the same book make one add per run; a listed book is never added again; the quota gate stops an add without counting it; the count returns to 0 on success and on another book; a lost book's re-request is unchanged; a lookup miss is unchanged.
 
 ## Not in this version
 
