@@ -2066,7 +2066,7 @@ is removed before `completed`.
 
 **A rival: another download for the episode** (OpenProject #1646). On a day without a Fix, Sonarr imports every finished download that it takes for an upgrade, and deletes the episode's file first. A Fix does not change that, except
 while the Keep Mark is on. So the run looks for one in three places, because each has a gap: Sonarr's queue, its history, and **every download client this app reads**. A job that only a client knows is one that Sonarr has not
-listed yet, for example right after Sonarr's start. It counts by its name: this show's title, and this episode, a range or a season with it, the whole show ("COMPLETE"), its date, or its number through all seasons. What posters put in
+listed yet, for example right after Sonarr's start. It counts by its name: this show's title, and this episode, a range or a season with it, the whole show ("COMPLETE"), its date, its number through all seasons, or a part of a series without seasons ("Part 3", "3of8"), which Sonarr takes for season 1. What posters put in
 front of the title does not matter. A year or a country in the name that is neither the show's nor, for a year, the episode's own makes it another show. A name that can be read both ways counts.
 Sonarr's own word about a download comes before its name. Left out are our own downloads, failed ones, those that Sonarr has imported, those in its queue for another show, and jobs of a category that Sonarr does not take from that client.
 
@@ -2074,10 +2074,28 @@ Sonarr's own word about a download comes before its name. Left out are our own d
   Sonarr has had the time to list and does not list is left out: done for 10 minutes, all of them while Sonarr was up (its own start time; a Sonarr that gives none counts from the start of the run), or sent for by Sonarr 12 hours
   ago and still not done. Of the 2,053 grabs in Sonarr's history on 2027-01-02, 99 of 100 had ended after 6.6 hours and the longest normal one after 9.5 hours; three more stood still for 6 to 17 days. A client that does not
   answer does not hold up a show that downloads with the other one.
-- *Before the delete of the old file* nothing is left out for its age: it counts like one in the queue (at most 24 hours, then staff with both files). A client that does not answer counts the same, unless Sonarr has switched it off.
-  **It is asked by the episode, and a queue that does not list something is no answer.** Sonarr's queue is empty for about a minute after its start, and loses a client's downloads after one read of that client that fails. So a
-  season pack of which Sonarr has imported the other episodes and refused this one still counts, by its job in the client or by its grab without an import of this episode. The same when the queue has the pack for its other episodes alone. Sonarr can hold that back for days and then import it. In a
-  client that only Sonarr can read (qBittorrent), such a grab counts until Sonarr has been up for 10 minutes, has no trouble with a client, and does not list it. One that staff remove while the run waits for it counts until 10 minutes after Sonarr sent for it.
+- *Right before the exchange, and before the delete of the old file*, nothing is left out for its age, and a client that does not answer counts like one that has something, unless Sonarr has switched it off. Before the exchange the
+  run waits with the old file on the episode, and ends after its 24 hours. Before the delete it waits for at most 24 hours, and then staff have both files.
+
+**It is asked by the episode, and only something that says so ends it.** A download counts until, for each episode of the file, one of these is there:
+
+| What says that nothing of it can land on this episode any more | Example |
+|---|---|
+| Sonarr's history, in its last record of this download for this episode: imported, failed or ignored | The other episodes of a season pack say nothing about this one. An end from before the same torrent was sent for again says nothing either |
+| Its job is gone from a client that this app reads and that has answered | SABnzbd after somebody removed the job there |
+| This run took it out of the queue itself, and Sonarr said that it was done | A refused download that was in the way before the grab. Sonarr writes nothing in its history for that |
+
+That Sonarr's queue does not list it says nothing. The queue is empty for about a minute after Sonarr's start, and loses a client's downloads after one read of that client that fails; its health page shows nothing of that for the first
+five minutes. Nor does it say anything that the queue has a pack for its other episodes alone. Sonarr can hold a refused episode back for days and then import it.
+
+Some downloads leave no such word: a torrent (this app cannot read qBittorrent) that somebody took out without the blocklist, or one that went to a client whose name has changed in Sonarr since. For those:
+
+- what this run has seen waiting for the episode, in any of the three lists, is on its record (`diagnosis.seen`) and counts to the end of the run. After 24 hours staff have both files, and the report names it;
+- one that the run has never seen counts for 12 hours after its grab. Without that limit one old grab would hold up every Fix of the episode for good.
+
+The engine asks this in one function (`whatMayLand`). What else it reads for other reasons, such as any download of the show whose import could start a scan, goes by the same last record by episode (`lastWords`). A test goes through every combination of
+what the history says, what the queue lists and what the client answers, for files of one and of two episodes, against these sentences.
+
 - *At the end of a run without a new copy* the mark comes off, and Sonarr can then import the rival. **The run does not prevent that, and says what it knows:**
 
 | What is there | The report | "Still there" for staff and viewer |
@@ -2085,6 +2103,7 @@ Sonarr's own word about a download comes before its name. Left out are our own d
 | One on its way, or one that Sonarr refused while this run's mark was on the file | It names it: Sonarr will probably replace the current file with it | "For now"; the viewer reads only "We couldn't fix this one. We've told the staff." |
 | One in Sonarr's queue that does not move: refused without this run's mark, paused, stalled, or matched to no episode | It names it: it is in the queue and does not move | Yes |
 | One that Sonarr does not list, known by its name or by an old grab | It names it: it may be for this episode, and can replace the file if Sonarr takes it after all | Could not be told; the viewer as in the first line |
+| One that no list has, and that nothing ends (above) | It names it: nobody can tell whether it is still there | Could not be told; the viewer as in the first line |
 | A client that Sonarr uses did not answer, or Sonarr itself | It says so | Could not be told; the viewer as in the first line |
 
   Every report that says "still there" also names the clients nobody has looked into: silent ones, and those that Sonarr uses and this app has no key for (today qBittorrent). When the mark has to stay on, nothing can replace the

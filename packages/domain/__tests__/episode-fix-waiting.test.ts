@@ -2,15 +2,15 @@
 import type { ArrReleaseHistoryRecord, SonarrQueueRecord } from '@hnet/arr';
 import { describe, expect, it } from 'vitest';
 import type { FixJob } from '../src/index';
-import { FIX_RIVAL_RUNS_MS, importedWhole, nameMayBeFor, sonarrPassedOver, waitingForEpisode, type NamedEpisode, type NamedShow, type WaitingDownload, type WaitingInput } from '../src/episode-fix-waiting';
+import { FIX_RIVAL_RUNS_MS, importedWhole, lastWords, nameMayBeFor, sonarrPassedOver, waitingForEpisode, type NamedEpisode, type NamedShow, type WaitingDownload, type WaitingInput } from '../src/episode-fix-waiting';
 
 const now = new Date('2027-01-01T12:00:00Z');
 const ago = (minutes: number) => new Date(now.getTime() - minutes * 60_000);
 const SHOW: NamedShow = { titles: ['Some Show', 'Another Name'], year: 2020 };
 const E = { id: 103, seasonNumber: 1, episodeNumber: 3 };
-const of = (o: Partial<WaitingInput> = {}) => waitingForEpisode({ show: SHOW, seriesId: 77, episodes: [E], queue: [], history: [], jobs: [], now, ...o }).map((w) => [w.from, w.id]);
+const of = (o: Partial<WaitingInput> = {}) => waitingForEpisode({ show: SHOW, seriesId: 77, episodes: [E], queue: [], history: [], jobs: [], answered: ['SABnzbd'], now, ...o }).map((w) => [w.from, w.id]);
 const q = (o: Partial<SonarrQueueRecord>) => ({ id: 1, seriesId: 77, episodeId: 103, seasonNumber: 1, downloadId: 'q1', title: 'x', status: 'completed', trackedDownloadState: 'importPending', trackedDownloadStatus: 'ok', ...o }) as SonarrQueueRecord;
-const h = (o: Partial<ArrReleaseHistoryRecord>) => ({ id: 1, eventType: 'grabbed', date: ago(60).toISOString(), downloadId: 'j1', episodeId: 103, sourceTitle: 'x', ...o }) as ArrReleaseHistoryRecord;
+const h = (o: Partial<ArrReleaseHistoryRecord>) => ({ id: 1, eventType: 'grabbed', date: ago(60).toISOString(), downloadId: 'j1', episodeId: 103, sourceTitle: 'x', downloadClientName: 'SABnzbd', ...o }) as ArrReleaseHistoryRecord;
 const job = (o: Partial<FixJob> = {}): FixJob => ({ id: 'j1', name: 'Some.Show.S01E03.720p-THEIRS', ...o });
 
 describe('a name', () => {
@@ -36,6 +36,22 @@ describe('a name', () => {
     ['Some.Show.1x01-04.720p-X', true],
     ['Some.Show.S01.E03.1080p-X', true],
     ['Some.Show.S01E04-720p-X', false],
+    ['Some.Show.S01E01+E02+E03.1080p-X', true],
+    ['Some.Show.S01E01,E02,E03.1080p-X', true],
+    ['Some.Show.S01E01+E02.1080p-X', false],
+    ['Some.Show.1x01x02x03.720p-X', true],
+    ['Some.Show.1x01+1x02.720p-X', false],
+    // Without a season, which Sonarr takes for the first.
+    ['Some.Show.E03.1080p-X', true],
+    ['Some.Show.Ep03.1080p-X', true],
+    ['Some.Show.E01-E04.1080p-X', true],
+    ['Some.Show.E04.1080p-X', false],
+    ['Some.Show.Part.3.1080p-X', true],
+    ['Some.Show.Part03.1080p-X', true],
+    ['Some.Show.Part.Three.1080p-X', true],
+    ['Some.Show.Part.4.1080p-X', false],
+    ['Some.Show.3of8.1080p-X', true],
+    ['Some.Show.4of8.1080p-X', false],
     // Whole seasons.
     ['Some.Show.S01-03.1080p-X', true],
     ['Some.Show.S02-04.1080p-X', false],
@@ -137,29 +153,35 @@ describe("Sonarr's history", () => {
     expect(of({ history: [h({})], jobs: [job({ name: 'a1b2c3' })] })).toEqual([['history', 'j1']]);
   });
   it.each(['downloadFolderImported', 'downloadFailed', 'downloadIgnored'])('does not count one that is over: %s', (eventType) => {
-    expect(of({ history: [h({ date: ago(1).toISOString() }), h({ id: 2, eventType })], jobs: [job()] })).toEqual([]);
+    expect(of({ history: [h({ date: ago(60).toISOString() }), h({ id: 2, date: ago(1).toISOString(), eventType })], jobs: [job()] })).toEqual([]);
   });
   it('counts one of two episodes of which only the other was imported', () => {
     expect(of({ history: [h({}), h({ id: 2, episodeId: 104 }), h({ id: 3, episodeId: 104, eventType: 'downloadFolderImported' })], jobs: [job()] })).toEqual([['history', 'j1']]);
-    expect(of({ history: [h({ date: ago(1).toISOString() }), h({ id: 3, episodeId: 104, eventType: 'downloadFolderImported' })] })).toEqual([['history', 'j1']]);
+    expect(of({ history: [h({ date: ago(1).toISOString() }), h({ id: 3, date: ago(0).toISOString(), episodeId: 104, eventType: 'downloadFolderImported' })] })).toEqual([['history', 'j1']]);
   });
 });
 
 describe('a grab that Sonarr sent to a client this app cannot read', () => {
   const torrent = h({ downloadClientName: 'qBittorrent' });
   it('counts without a job, until this episode is imported from it', () => {
-    expect(of({ history: [torrent], unread: ['qBittorrent'] })).toEqual([['history', 'j1']]);
-    expect(of({ history: [torrent] })).toEqual([]);
-    expect(of({ history: [torrent, h({ id: 2, eventType: 'downloadFolderImported' })], unread: ['qBittorrent'] })).toEqual([]);
-    expect(of({ history: [torrent, h({ id: 2, episodeId: 104, eventType: 'downloadFolderImported' })], unread: ['qBittorrent'] })).toEqual([['history', 'j1']]);
+    expect(of({ history: [torrent] })).toEqual([['history', 'j1']]);
+    expect(of({ history: [torrent], answered: ['SABnzbd', 'qBittorrent'] })).toEqual([]);
+    expect(of({ history: [torrent, h({ id: 2, eventType: 'downloadFolderImported' })] })).toEqual([]);
+    expect(of({ history: [torrent, h({ id: 2, episodeId: 104, eventType: 'downloadFolderImported' })] })).toEqual([['history', 'j1']]);
+  });
+  it('is not over because this run took another one out, and is when it took this one out', () => {
+    const took = (id: string, minutes: number) => of({ history: [torrent], removed: [{ id, at: ago(minutes) }] });
+    expect([took('j2', 5), took('j1', 5)]).toEqual([[['history', 'j1']], []]);
+    // Sent for again after that.
+    expect(took('j1', 90)).toEqual([['history', 'j1']]);
   });
 });
 
 describe('a download that Sonarr is through with', () => {
   it('counts when the queue has it for its other episodes alone', () => {
-    const others = { queue: [q({ downloadId: 'j1', episodeId: 102 })], history: [h({}), h({ episodeId: 102 }), h({ eventType: 'downloadFolderImported', episodeId: 102 })] };
+    const others = { queue: [q({ downloadId: 'j1', episodeId: 102 })], history: [h({}), h({ id: 2, episodeId: 102 }), h({ id: 3, eventType: 'downloadFolderImported', episodeId: 102 })] };
     expect(of(others)).toEqual([['history', 'j1']]);
-    expect(of({ ...others, history: [...others.history, h({ eventType: 'downloadFolderImported' })] })).toEqual([]);
+    expect(of({ ...others, history: [...others.history, h({ id: 4, eventType: 'downloadFolderImported' })] })).toEqual([]);
     // Sonarr has it, and never sent for it for this episode: then its name says nothing.
     expect(of({ queue: others.queue, history: [h({ episodeId: 102 })], jobs: [job()] })).toEqual([]);
   });
@@ -205,4 +227,112 @@ describe('one that Sonarr does not list', () => {
     expect(past({})).toBe(false);
   });
   it('never when it is in the queue', () => expect(past({ from: 'queue', finishedAt: ago(5_000) })).toBe(false));
+});
+
+/**
+ * EVERY COMBINATION, against the rule in plain words. The answer "nothing waits" needs something that says so:
+ *   1. Sonarr's history says last that it imported the download onto this episode. Then a queue that still has it does not matter.
+ *   2. Sonarr's history says last that it failed or is ignored, for this episode, and the queue does not have it for this episode again.
+ *   3. It is open, Sonarr does not list it, and the client that has to have it has answered and does not have it.
+ *   4. It is open, nobody lists it, nobody can tell, the grab is more than 12 hours old, and this run has never seen it waiting.
+ * Everything else waits. Open: the last word for this episode is "grabbed", whatever happened to other episodes or before that.
+ */
+describe('every combination', () => {
+  const STORIES = {
+    grabbed: ['grabbed'],
+    imported: ['grabbed', 'downloadFolderImported'],
+    'refused, and the other episode of the pack imported': ['grabbed'],
+    failed: ['grabbed', 'downloadFailed'],
+    ignored: ['grabbed', 'downloadIgnored'],
+    'failed, then sent for again': ['grabbed', 'downloadFailed', 'grabbed'],
+    'imported, then sent for again': ['grabbed', 'downloadFolderImported', 'grabbed'],
+  } as const;
+  type Story = keyof typeof STORIES;
+  const LISTED = ['not listed', 'listed for this episode', 'listed for another episode'] as const;
+  const CLIENTS = ['answers and has it', 'answers and does not have it', 'silent', 'not readable', 'renamed, and has it', 'renamed, and does not have it', 'not named'] as const;
+  const AGES = ['an hour old', 'five days old', 'five days old, and seen'] as const;
+  const stories = Object.keys(STORIES) as Story[];
+  const OPEN: readonly string[] = stories.filter((x) => STORIES[x].at(-1) === 'grabbed');
+
+  /** The combinations in which nothing waits, by name. `any`: whatever it is. */
+  const NOTHING: Array<{ story: readonly string[]; listed: readonly string[] | 'any'; client: readonly string[] | 'any'; age: readonly string[] | 'any' }> = [
+    { story: ['imported'], listed: 'any', client: 'any', age: 'any' },
+    { story: ['failed', 'ignored'], listed: ['not listed', 'listed for another episode'], client: 'any', age: 'any' },
+    { story: OPEN, listed: ['not listed'], client: ['answers and does not have it'], age: 'any' },
+    { story: OPEN, listed: ['not listed'], client: ['silent', 'not readable', 'renamed, and does not have it', 'not named'], age: ['five days old'] },
+  ];
+  const nothing = (story: Story, listed: string, client: string, age: string) =>
+    NOTHING.some((n) => n.story.includes(story) && [[n.listed, listed], [n.client, client], [n.age, age]].every(([set, x]) => set === 'any' || (set as readonly string[]).includes(x as string)));
+
+  const OTHER = 102;
+  const ask = (file: ReadonlyArray<{ id: number; story: Story }>, listedFor: number | null, client: (typeof CLIENTS)[number], age: (typeof AGES)[number]) => {
+    const at = age === 'an hour old' ? 60 : 5 * 24 * 60;
+    const name = client === 'not named' ? undefined : client === 'not readable' ? 'qBittorrent' : client.startsWith('renamed') ? 'SAB before' : 'SABnzbd';
+    let id = 0;
+    const history = file.flatMap((e) => STORIES[e.story].map((eventType) => h({ id: (id += 1), date: ago(at).toISOString(), episodeId: e.id, eventType, downloadClientName: name })));
+    if (file.some((e) => e.story.startsWith('refused'))) for (const eventType of ['grabbed', 'downloadFolderImported']) history.push(h({ id: (id += 1), date: ago(at).toISOString(), episodeId: OTHER, eventType, downloadClientName: name }));
+    // Sonarr gives the newest first.
+    history.reverse();
+    return of({
+      episodes: file.map((e) => ({ id: e.id, seasonNumber: 1, episodeNumber: e.id - 100 })),
+      queue: listedFor === null ? [] : [q({ downloadId: 'j1', episodeId: listedFor })],
+      history,
+      jobs: client.endsWith('and has it') ? [job({ name: 'a1b2c3' })] : [],
+      answered: client === 'silent' ? [] : ['SABnzbd'],
+      seen: age.endsWith('seen') ? [{ id: 'j1', title: 'x', client: name ?? null, at: ago(at).toISOString() }] : [],
+    });
+  };
+  const all = <T,>(each: (client: (typeof CLIENTS)[number], age: (typeof AGES)[number]) => T[]) => CLIENTS.flatMap((client) => AGES.flatMap((age) => each(client, age)));
+
+  it('of a file with one episode', () => {
+    const wrong = all((client, age) =>
+      stories.flatMap((story) =>
+        LISTED.flatMap((listed) => {
+          const got = ask([{ id: 103, story }], listed === 'not listed' ? null : listed === 'listed for this episode' ? 103 : OTHER, client, age).length === 0;
+          return got === nothing(story, listed, client, age) ? [] : [[story, listed, client, age, got ? 'nothing' : 'waits'].join(' | ')];
+        }),
+      ),
+    );
+    expect(wrong).toEqual([]);
+  });
+
+  // Nothing waits for the file only when nothing waits for either of its episodes. Listed for one of them is "for another episode" for the other.
+  it('of a file with two episodes', () => {
+    const wrong = all((client, age) =>
+      stories.flatMap((a) =>
+        stories.flatMap((b) =>
+          [null, 103, 104, OTHER].flatMap((listedFor) => {
+            const one = (id: number, story: Story) => nothing(story, listedFor === null ? 'not listed' : listedFor === id ? 'listed for this episode' : 'listed for another episode', client, age);
+            const got = ask([{ id: 103, story: a }, { id: 104, story: b }], listedFor, client, age).length === 0;
+            return got === (one(103, a) && one(104, b)) ? [] : [[a, b, listedFor, client, age, got ? 'nothing' : 'waits'].join(' | ')];
+          }),
+        ),
+      ),
+    );
+    expect(wrong).toEqual([]);
+  });
+});
+
+describe('one that this run has seen', () => {
+  const seen = (o: object = {}) => [{ id: 'j1', title: 'x', client: 'qBittorrent', at: ago(600).toISOString(), ...o }];
+  it('counts to the end when Sonarr never sent for it, unless the client that had it has answered without it', () => {
+    expect(of({ seen: seen() })).toEqual([['history', 'j1']]);
+    expect(of({ seen: seen({ client: null }) })).toEqual([['history', 'j1']]);
+    expect(of({ seen: seen({ client: 'SABnzbd' }) })).toEqual([]);
+    expect(of({ seen: seen({ client: 'SABnzbd' }), jobs: [job({ name: 'a1b2c3' })] })).toEqual([['history', 'j1']]);
+    expect(of({ seen: seen(), history: [h({ eventType: 'downloadFolderImported' })] })).toEqual([]);
+    expect(of({ seen: seen(), queue: [q({ downloadId: 'j1', trackedDownloadState: 'imported' })] })).toEqual([]);
+    expect(of({ seen: seen(), ours: ['j1'] })).toEqual([]);
+  });
+  it('by its name alone does not count when Sonarr has it for something else', () => {
+    const byName = seen({ byName: true });
+    expect(of({ seen: byName })).toEqual([['client', 'j1']]);
+    expect(of({ seen: byName, queue: [q({ downloadId: 'j1', episodeId: 104 })] })).toEqual([]);
+    expect(of({ seen: byName, history: [h({ episodeId: 104 })] })).toEqual([]);
+  });
+});
+
+it('the last word is the one of the newest record, whatever the order of the list', () => {
+  const rows = [h({ id: 3 }), h({ id: 1 }), h({ id: 2, eventType: 'downloadFailed' }), h({ id: 4, episodeId: 104, eventType: 'downloadIgnored' }), h({ id: 5, eventType: 'episodeFileDeleted' }), h({ id: 6, downloadId: 'j2', eventType: 'downloadFailed' })];
+  expect([...lastWords(rows, 'j1')].sort()).toEqual([[103, 'grabbed'], [104, 'ignored']]);
 });
