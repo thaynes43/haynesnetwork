@@ -1154,7 +1154,7 @@ describe('another download for the episode', () => {
       await before(runId, 'exchanging');
       const n = imports().length;
       theirs();
-      for (let i = 0; i < 4; i += 1) expect((await pass())[0]?.waiting).toBe(`another download that may be for the episode to go: "${TITLE}" (${nzo('theirs')}) in SABnzbd`);
+      for (let i = 0; i < 4; i += 1) expect((await pass())[0]?.waiting).toBe(`another download that may be for the episode to go: "${TITLE}" (${nzo('theirs')}) in SABnzbd${TWO_CLIENTS === 'second' ? '-Fast' : ''}`);
       expect([imports().length, s.holds(E), (await read(runId)).run.state]).toEqual([n, 'OLD', 'exchanging']);
       s.jobs = s.jobs.filter((j) => j.downloadId !== nzo('theirs'));
       expect((await toEnd(runId)).run.state).toBe('completed');
