@@ -17,6 +17,7 @@ import {
   type AutoVerdict,
   type CheckResult,
   type Observation,
+  type PlannedQuery,
   type RowReport,
 } from './evaluate';
 import type { Sources } from './sources';
@@ -35,7 +36,7 @@ export interface RunSummary {
   rows: number;
   pending: number;
   overdue: number;
-  /** Rows with at least one check that was asked. */
+  /** Rows with at least one check that was really asked (`CheckOutcome.asked`). */
   evaluated: number;
   verdicts: Record<string, number>;
   /** Checks this pass had no time for. */
@@ -62,15 +63,23 @@ class NotRunError extends Error {}
 
 type DataRun = RunOptions & { sources: Sources };
 
+interface CheckOutcome {
+  result: CheckResult;
+  /**
+   * The source was asked and had its time to answer, or to fail. Not so for a check that waits for its `at` or its
+   * start, for one whose period is refused before the query, and for `not_run`.
+   */
+  asked: boolean;
+}
+
 /** Ask one check's queries, one at a time, each within its own limit and the time that is left. */
 async function observe(
-  row: OwedCheckRow,
   check: OwedAutoCheck,
-  at: number,
+  queries: readonly PlannedQuery[],
   opts: DataRun,
 ): Promise<Observation> {
   const answers: Observation[] = [];
-  for (const planned of planQueries(row, check, at, opts.now)) {
+  for (const planned of queries) {
     const left = opts.budget.left();
     if (left <= 0) throw new NotRunError('the time of this pass was spent');
     const limit = QUERY_LIMIT_MS[check.source];
@@ -103,8 +112,9 @@ async function runCheck(
   row: OwedCheckRow,
   check: OwedAutoCheck,
   opts: DataRun,
-): Promise<CheckResult> {
-  const report = (result: CheckResult, fields: Record<string, unknown>): CheckResult => {
+): Promise<CheckOutcome> {
+  let asked = false;
+  const report = (result: CheckResult, fields: Record<string, unknown>): CheckOutcome => {
     opts.log.info('owed_check_result', {
       id: row.id,
       check: check.name,
@@ -112,7 +122,7 @@ async function runCheck(
       result,
       ...fields,
     });
-    return result;
+    return { result, asked: asked && result !== 'not_run' };
   };
   const at = check.at ? Date.parse(check.at) : opts.now;
   if (at > opts.now) return report('wait', { unmet: [`evaluates at ${check.at}`] });
@@ -121,7 +131,9 @@ async function runCheck(
   if (start > at)
     return report('wait', { unmet: [`counts from ${new Date(start).toISOString()}`] });
   try {
-    const j = judge(check, await observe(row, check, at, opts));
+    const queries = planQueries(row, check, at, opts.now);
+    asked = true;
+    const j = judge(check, await observe(check, queries, opts));
     return report(j.result, { unmet: j.unmet, observed: j.observed });
   } catch (error) {
     if (error instanceof NotRunError) return report('not_run', { reason: error.message });
@@ -171,14 +183,13 @@ export async function runOwedChecks(
   let evaluated = 0;
   let notRun = 0;
   for (const row of rotateForPass(due, opts.now)) {
-    const results: CheckResult[] = [];
+    const outcomes: CheckOutcome[] = [];
     for (const check of row.auto ?? []) {
-      results.push(await runCheck(row, check, { ...opts, sources: opts.sources! }));
+      outcomes.push(await runCheck(row, check, { ...opts, sources: opts.sources! }));
     }
-    const unread = results.filter((r) => r === 'not_run').length;
-    notRun += unread;
-    if (unread < results.length) evaluated += 1;
-    settle(row, combineResults(results));
+    notRun += outcomes.filter((o) => o.result === 'not_run').length;
+    if (outcomes.some((o) => o.asked)) evaluated += 1;
+    settle(row, combineResults(outcomes.map((o) => o.result)));
   }
 
   const reports = rows.map((entry): RowReport => ({

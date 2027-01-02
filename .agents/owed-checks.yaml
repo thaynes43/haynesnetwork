@@ -9,10 +9,8 @@
 #   after, not_before        the event the check follows, in words; and the UTC instant its automated checks start
 #   due                      UTC instant the result must be recorded by. A pending row past it is OVERDUE: the GitHub
 #                            Action opens or updates the "Owed checks overdue" issue, and Loki fires OwedCheckOverdue.
-#                            A check waiting on an event that has not happened gets a review date. Moving it needs the
-#                            day and the reason: in an evidence line for now, in `moved` once the runner knows it.
-#   moved                    NOT YET: the deployed runner (v0.138.3) refuses the whole file when a row has it. Use it only
-#                            after the D-09 runner is deployed (DESIGN-053 D-09). One entry per new `due`, oldest first:
+#                            A check waiting on an event that has not happened gets a review date.
+#   moved                    a new `due` gets an entry here, not an evidence line (DESIGN-053 D-09 A3). Oldest first:
 #                            {day, reason}; from the third on also decided_by, who decided it. `day` is the day of the
 #                            decision, not the new date: that one is in `due`.
 #   owner                    a pending row: the OpenProject story or epic that carries it, `OP<number>` (D-09 A1), so the
@@ -27,9 +25,8 @@
 #                            or since the check's own `since`; `at` pins the evaluation instant). expect: rows /
 #                            min_rows / max_rows / eq / min / max / paths_exist. mismatch: fail (a defect) | wait (not
 #                            happened yet). Results are Loki lines `owed_check_result`; a fail fires OwedCheckFailing.
-#                            Loki keeps 90 days of logs. From the release with the D-09 runner on, a Loki check that
-#                            starts before that reads `error`; give it a later `since` in time. Until then the
-#                            runner counts the last 30 days only.
+#                            Loki keeps 90 days of logs. A Loki check that starts before that reads `error`; give it a
+#                            later `since` in time.
 #   evidence, links          dated results, newest last; prs / issues / the HANDOFF block / the follow-up
 #
 # History before 2026-10-06 (checks (a), (c), (f), (g) and earlier) stays in HANDOFF.
