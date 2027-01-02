@@ -1084,6 +1084,23 @@ describe('another download for the episode', () => {
 
     describe('as a torrent, in a client that only Sonarr can read', () => {
       const HASH = 'A'.repeat(40);
+      it('marked as failed on the history page, and Sonarr starts again: the safe copy stays, and staging-clear keeps it too', async () => {
+        const runId = await press();
+        await before(runId, 'cleaning');
+        torrent();
+        for (let i = 0; i < 3; i += 1) await pass();
+        for (const id of [102, E]) s.event('downloadFailed', PACK, HASH, id, { message: 'Manually marked as failed' });
+        for (let i = 0; i < 8; i += 1) await pass();
+        s.restart();
+        expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting).toContain(`(${HASH}) in qBittorrent. Sonarr's history says failed, and that alone does not stop its import`);
+        expect(s.onDisk('OLD')).toContain(S2_PATH);
+        clock += 24 * 60 * MIN;
+        for (let i = 0; i < 4 && !(await read(runId)).run.finishedAt; i += 1) await pass();
+        expect((await read(runId)).run.state).toBe('needs_staff');
+        s.restart();
+        await expect(clearStagingShow({ db: t.db, arr: deps().arr, downloadClients: [s.client], runId, apply: true, now: new Date(clock) })).rejects.toThrow(`(${HASH}) in qBittorrent - Sonarr's history says failed`);
+        expect(s.onDisk('OLD')).toContain(S2_PATH);
+      });
       const torrent = () => {
         s.clients.push({ id: 3, name: 'qBittorrent', implementation: 'QBittorrent', enable: true, protocol: 'torrent', priority: 1, host: 'qb.downloads', port: 8080, tags: [], category: 'tv' });
         const at = clock - 30 * MIN;
@@ -1099,7 +1116,7 @@ describe('another download for the episode', () => {
         torrent();
         for (let i = 0; i < 3; i += 1) await pass();
         s.clientsDown.add(3);
-        for (let i = 0; i < 3; i += 1) expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting).toContain(`(${HASH}). Nothing lists it any more`);
+        for (let i = 0; i < 3; i += 1) expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting).toContain(`(${HASH}) in qBittorrent. Nothing lists it any more`);
         expect([s.holds(E), s.onDisk('OLD'), sent('DELETE /episodefile/')]).toEqual(['NEW1', [S2_PATH], []]);
       });
       it('and somebody takes it out by hand: after 24 hours staff have both files, and staging-clear names it too', async () => {
@@ -1115,7 +1132,7 @@ describe('another download for the episode', () => {
         expect([s.holds(E), s.onDisk('OLD')]).toEqual(['NEW1', [S2_PATH]]);
         const clear = await clearStagingShow({ db: t.db, arr: deps().arr, downloadClients: [s.client], runId, apply: false, now: new Date(clock) });
         expect(clear.waiting).toMatchObject([{ id: HASH, unread: true }]);
-        await expect(clearStagingShow({ db: t.db, arr: deps().arr, downloadClients: [s.client], runId, apply: true, now: new Date(clock) })).rejects.toThrow(`(${HASH}) - nobody can tell whether this one is still there`);
+        await expect(clearStagingShow({ db: t.db, arr: deps().arr, downloadClients: [s.client], runId, apply: true, now: new Date(clock) })).rejects.toThrow(`(${HASH}) in qBittorrent - nobody can tell whether this one is still there`);
       });
       it('seen before the safe copy was made, and lost since: it still counts before the exchange', async () => {
         await press();
@@ -1137,7 +1154,7 @@ describe('another download for the episode', () => {
       await before(runId, 'exchanging');
       const n = imports().length;
       theirs();
-      for (let i = 0; i < 4; i += 1) expect((await pass())[0]?.waiting).toBe(`another download that may be for the episode to go: "${TITLE}" (${nzo('theirs')})`);
+      for (let i = 0; i < 4; i += 1) expect((await pass())[0]?.waiting).toBe(`another download that may be for the episode to go: "${TITLE}" (${nzo('theirs')}) in SABnzbd`);
       expect([imports().length, s.holds(E), (await read(runId)).run.state]).toEqual([n, 'OLD', 'exchanging']);
       s.jobs = s.jobs.filter((j) => j.downloadId !== nzo('theirs'));
       expect((await toEnd(runId)).run.state).toBe('completed');
