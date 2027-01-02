@@ -8,6 +8,8 @@ export const systemStatusSchema = z.object({
   appName: z.string().optional(),
   instanceName: z.string().optional(),
   version: z.string(),
+  /** DESIGN-055 D-16: since when this process has been up. */
+  startTime: z.string().nullish().catch(undefined),
 });
 export type ArrSystemStatus = z.infer<typeof systemStatusSchema>;
 
@@ -82,6 +84,7 @@ export const arrDownloadClientSchema = z
     const field = (name: string) => c.fields?.find((f) => f.name.toLowerCase() === name)?.value;
     const host = field('host');
     const port = Number(field('port') ?? NaN);
+    const category = field('tvcategory') ?? field('category');
     return {
       id: c.id,
       name: c.name,
@@ -92,6 +95,8 @@ export const arrDownloadClientSchema = z
       tags: c.tags,
       host: typeof host === 'string' && host.trim() !== '' ? host.trim() : null,
       port: Number.isInteger(port) ? port : null,
+      /** Sonarr only: it takes no job of this client in another category. Null: none is set. */
+      category: typeof category === 'string' && category.trim() !== '' ? category.trim() : null,
     };
   });
 export type ArrDownloadClient = z.infer<typeof arrDownloadClientSchema>;
