@@ -36,6 +36,7 @@ import { inTransaction, resolveDb } from './db-client';
 import { InvalidFixTransitionError, NotFoundError } from './errors';
 import { normalizeReleaseName } from './fix-guards';
 import { assertNothingOpen, createFixRequest, lockForNewRequest, lockTitleRequests, OPEN_FIX_STATUSES, recordFixAction } from './fix-requests';
+import { seenDownloads, type SeenDownload } from './episode-fix-waiting';
 import { addTicketReply, createTicket } from './tickets';
 
 /** Time per press (D-16's bounds, starting values). */
@@ -379,6 +380,23 @@ export interface EpisodeFixRunPatch {
   oldFileId?: number;
 }
 
+/** A new diagnosis never drops what the run has seen waiting for its episode: one look may be all the evidence there is. */
+const withSeen = (run: EpisodeFixRunRow, set: EpisodeFixRunPatch = {}): EpisodeFixRunPatch =>
+  set.diagnosis && run.diagnosis.seen !== undefined ? { ...set, diagnosis: { ...set.diagnosis, seen: run.diagnosis.seen } } : set;
+
+/** Other downloads that were seen waiting for the episode (`episode-fix-waiting.ts`). They stay on the record: nothing takes one off. A later look only
+ * brings its time, and that is no news of the run: the page goes by `updatedAt` for how long a run has been quiet. */
+export async function noteEpisodeFixSeen(input: Owned & { seen: SeenDownload[] }): Promise<void> {
+  const now = input.now ?? new Date();
+  await inTransaction(input.db, async (tx) => {
+    const run = await owned(tx, input);
+    const first = input.seen.filter((x) => !seenDownloads(run).some((s) => s.id === x.id));
+    const seen = [...seenDownloads(run).filter((s) => !input.seen.some((x) => x.id === s.id)), ...input.seen];
+    await tx.update(episodeFixRuns).set({ diagnosis: { ...run.diagnosis, seen }, ...(first.length > 0 ? { updatedAt: now } : {}) }).where(eq(episodeFixRuns.id, run.id));
+    if (first.length > 0) await audit(tx, run, 'facts', now, { seen: first });
+  });
+}
+
 /** Move the run to another open state. */
 export async function moveEpisodeFixRun(input: Owned & { to: EpisodeFixOpenState; set?: EpisodeFixRunPatch; note?: Record<string, unknown> }): Promise<void> {
   const now = input.now ?? new Date();
@@ -387,7 +405,7 @@ export async function moveEpisodeFixRun(input: Owned & { to: EpisodeFixOpenState
     if (!isOpenState(run.state) || !NEXT[run.state].includes(input.to)) {
       throw new InvalidFixTransitionError(`Fix run ${run.id} cannot go '${run.state}' → '${input.to}'`);
     }
-    await tx.update(episodeFixRuns).set({ ...input.set, state: input.to, stateAt: now, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await tx.update(episodeFixRuns).set({ ...withSeen(run, input.set), state: input.to, stateAt: now, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'state', now, { from: run.state, to: input.to, ...input.set, ...input.note });
   });
 }
@@ -397,7 +415,7 @@ export async function patchEpisodeFixRun(input: Owned & { set: EpisodeFixRunPatc
   const now = input.now ?? new Date();
   await inTransaction(input.db, async (tx) => {
     const run = await owned(tx, input);
-    await tx.update(episodeFixRuns).set({ ...input.set, updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
+    await tx.update(episodeFixRuns).set({ ...withSeen(run, input.set), updatedAt: now }).where(eq(episodeFixRuns.id, run.id));
     await audit(tx, run, 'facts', now, { ...input.set });
   });
 }
@@ -902,6 +920,8 @@ export async function finishEpisodeFixRun(
     oldFileInDoubt?: boolean;
     /** Did the episode have a file when a run without a new copy ended? Undefined: nobody could look. */
     hasFile?: boolean;
+    /** Another download of the episode was there, or nobody could look, and nothing keeps it off that file. */
+    otherWaits?: boolean;
     adminEmail?: string;
   },
 ): Promise<{ ticketId: string | null }> {
@@ -918,7 +938,7 @@ export async function finishEpisodeFixRun(
     const ending: EpisodeFixEnding = {
       ...(run.ending ?? { state: input.state, reason: input.reason, tellStaff: input.report !== null, at: now.toISOString() }),
       ...(input.oldFileInDoubt ? { oldFileInDoubt: true as const } : {}),
-      ...(input.hasFile === undefined ? {} : { hasFile: input.hasFile }),
+      ...(input.hasFile === undefined ? {} : { hasFile: input.hasFile, ...(input.otherWaits ? { otherWaits: true as const } : {}) }),
     };
 
     await tx

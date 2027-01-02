@@ -21,12 +21,13 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
       // The queue first, for a job that finishes in between. The queue once more, for one whose repair needs more blocks: that
       // goes from the history back to the queue, with its old id. The later answer about a job counts.
       const jobs = new Map<string, FixJob>();
-      for (const j of await sab.getQueue(signal)) jobs.set(j.nzoId, { id: j.nzoId, name: j.name });
+      const of = (j: { category: string | null }) => (j.category ? { category: j.category } : {});
+      for (const j of await sab.getQueue(signal)) jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...of(j) });
       // A job leaves the queue when it is fetched. The history also lists what is still verified, repaired or unpacked. Only a completed job keeps a folder.
-      for (const j of await sab.listHistory({ archive: false }, signal)) jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...(j.status === 'Completed' && j.storage ? { folder: j.storage } : {}) });
+      for (const j of await sab.listHistory({ archive: false }, signal)) jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...of(j), ...(j.status === 'Completed' && j.storage ? { folder: j.storage } : {}), ...(j.status === 'Completed' && j.completedAt ? { finishedAt: j.completedAt } : {}), ...(j.status === 'Failed' ? { failed: true as const } : {}) });
       for (const j of await sab.getQueue(signal)) {
         const sure = j.status === 'Downloading' && j.mb !== undefined && j.mbLeft !== undefined && j.mbPerSecond !== undefined;
-        jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...(sure ? { left: { mb: j.mbLeft!, ofMb: j.mb!, mbPerSecond: j.mbPerSecond! } } : {}) });
+        jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...of(j), ...(sure ? { left: { mb: j.mbLeft!, ofMb: j.mb!, mbPerSecond: j.mbPerSecond! } } : {}) });
       }
       return [...jobs.values()];
     },
@@ -41,11 +42,12 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
  * test fails when a release without the change came first.
  * The older janitor jobs and web pods run beside the new worker for a while, so say in the PR whether the switch has to be off for that.
  *
- * Another show of the same name (OpenProject #1629): an older image does not know this cause. It checks the new copy by the wider limit, so the
- * other show can come in again. From v0.135.0 back there is more: a grab says which of the two SABnzbds it named (#1623), and such an image looks
+ * What else waits for the episode (OpenProject #1646): an older image does not read what a run has seen waiting, and takes "one episode of the pack was
+ * imported" for the end of the pack. It would delete the old file, and Sonarr would then put the pack over the new one. Up to v0.138.1 there is more:
+ * such an image does not know another show of the same name (#1629), so that show can come in again. From v0.135.0 back there is more: a grab says which of the two SABnzbds it named (#1623), and such an image looks
  * for every download in the first one, finds none, and takes the mark off while the other one still has it.
  */
-export const EPISODE_FIX_LAST_IMAGE_BEFORE = { release: 'v0.138.1', change: 'recognise another show of the same name' } as const;
+export const EPISODE_FIX_LAST_IMAGE_BEFORE = { release: 'v0.139.0', change: 'a Fix sees every download that waits for its episode' } as const;
 /**
  * The last release without the Fix button (DESIGN-055 D-16 step 3). It can take a run over, but it does not know that a viewer waits for one: it
  * writes technical text into the ticket, which the whole Helpdesk reads, and ends a run that waits for its turn as not fixed.

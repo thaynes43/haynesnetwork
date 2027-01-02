@@ -81,6 +81,11 @@ export interface EpisodeFixEnding {
    * ended it. "Your current copy is still there" needs true.
    */
   hasFile?: boolean;
+  /**
+   * Written with it: another download of the episode was there when the run ended, or nobody could look, and nothing keeps it off the file any
+   * more. So nobody is told that the current copy stays.
+   */
+  otherWaits?: true;
   /** The file was far too long, and another copy was so as well: it may be right. A new press ends the same way, so staff look first. */
   longAfterAll?: true;
   /** It found nothing, and at least one other copy was left out or turned away for its language. */

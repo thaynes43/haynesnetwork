@@ -172,10 +172,12 @@ function llAdapter(opts: {
   sabCalls?: URL[];
   removed?: string[];
   fs?: DownloadFolderFs;
+  /** SABnzbd cannot read its own history: 200, no slots, a total of -1. */
+  noHistory?: boolean;
 }): QueueCleanupSourceAdapter {
   const fs = opts.fs ?? sampleFs(opts.removed);
   const llOpts = { baseUrl: 'http://ll.test', apiKey: 'k', fetchImpl: llFetch(opts.llCalls), retries: 0 };
-  const sabOpts = { baseUrl: 'http://sab.test', apiKey: 'k', fetchImpl: sabFetch(opts.sabCalls) };
+  const sabOpts = { baseUrl: 'http://sab.test', apiKey: 'k', fetchImpl: opts.noHistory ? ((async (input: string | URL | Request) => (String(input).includes('mode=history') ? (opts.sabCalls?.push(new URL(String(input))), json({ history: { slots: [], noofslots: -1 } })) : sabFetch()(input))) as typeof fetch) : sabFetch(opts.sabCalls) };
   return buildLazyLibrarianQueueCleanupAdapter({
     ll: new LazyLibrarianReadClient(llOpts),
     llWrite: new LazyLibrarianWriteClient(llOpts),
@@ -1162,6 +1164,17 @@ describe('the suite on embedded Postgres (D-15..D-20)', () => {
     const adapters = queueCleanupSourceAdaptersFromEnv({});
     await expect(adapters.lazylibrarian.observe()).rejects.toThrow(/not configured.*LAZYLIBRARIAN_API_KEY/);
     await expect(adapters.kapowarr.observe()).rejects.toThrow(/not configured.*KAPOWARR_API_KEY/);
+  });
+
+  it('a SABnzbd that cannot read its own history: the janitor does nothing for LazyLibrarian in that run, with every cell enforced', async () => {
+    const sabCalls: URL[] = [];
+    const removed: string[] = [];
+    const llCalls: string[] = [];
+    const adapter = llAdapter({ noHistory: true, sabCalls, removed, llCalls });
+    const enforced = Object.fromEntries(Object.keys(suiteCfg({}).modes.lazylibrarian).map((k) => [k, 'enforced']));
+    const report = await evaluateQueueCleanup({ db: t.db, clients: clients({ lazylibrarian: adapter }), config: suiteCfg({ age: 2, lazylibrarian: enforced }), now: new Date('2026-09-29T15:00:00Z') });
+    expect(report.instances.find((i) => i.instance === 'lazylibrarian')).toMatchObject({ read: false, actionsTaken: 0, readError: expect.stringContaining('unexpected SAB shape') as string });
+    expect([removed, sabCalls.filter((u) => u.searchParams.has('name')), llCalls.filter((c) => c === 'forceProcess'), await rows()]).toEqual([[], [], [], []]);
   });
 
   it('END TO END: the LazyLibrarian adapter over the samples, census, then the digest lists the fail loop and every ladder', async () => {

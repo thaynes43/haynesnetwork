@@ -219,7 +219,7 @@ async function describeRun(o: OnePressReader, rec: EpisodeFixRunRecord, engineOn
     phase: at.phase,
     look: words.as,
     chip: words.chip,
-    text: sentence(at.phase, { copyIsThere: open ? !exchangeSent(current) : run.ending?.hasFile === true, told: !open && run.ticketId !== null }),
+    text: sentence(at.phase, { copyIsThere: open ? !exchangeSent(current) : run.ending?.hasFile === true && run.ending.otherWaits !== true, told: !open && run.ticketId !== null }),
     again: at.phase === 'completed' ? PRESS_AGAIN : null,
     percent: at.percent,
     open,

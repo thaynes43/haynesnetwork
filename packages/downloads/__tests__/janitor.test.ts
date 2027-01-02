@@ -56,6 +56,19 @@ describe('SABnzbd janitor calls', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('a history that SABnzbd could not read is no answer, and never "no jobs"', async () => {
+    const read = (history: object) => {
+      const client = new SabnzbdReadClient({ baseUrl: 'http://sab.test/', apiKey: 'sab-secret', fetchImpl: sabStub({ history }) });
+      return Promise.all([client.listHistory({ archive: false }), client.getHistory()]).then(
+        ([a, b]) => [a.length, b.length],
+        (err: Error) => (err.message.includes('sab-secret') ? 'the key is in it' : err.name),
+      );
+    };
+    const slot = { nzo_id: 'n1', name: 'A', status: 'Completed' };
+    for (const history of [{}, { noofslots: -1 }, { slots: [], noofslots: -1 }, { slots: [slot], noofslots: 0 }, { slots: [], noofslots: 5 }]) expect(await read(history)).toBe('DownloadsHttpError');
+    for (const [history, n] of [[{ slots: [], noofslots: 0 }, 0], [{ slots: [] }, 0], [{ slots: [slot], noofslots: 9 }, 1]] as const) expect(await read(history)).toEqual([n, n]);
+  });
+
   it('deleteHistoryJob deletes one job (SABnzbd archives it), never del_files; a refusal throws with the key redacted', async () => {
     const calls: URL[] = [];
     await new SabnzbdWriteClient({ baseUrl: 'http://sab.test', apiKey: 'sab-secret', fetchImpl: sabStub({ status: true }, calls) }).deleteHistoryJob('SABnzbd_nzo_a1_b2');

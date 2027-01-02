@@ -45,7 +45,10 @@ import {
   fileOfRun,
   runsThatKeptTheirMark,
   takeKeepMarkOff,
+  readOnePressStatus,
+  setOnePressFix,
 } from '../src/index';
+import { whatMayLand } from '../src/episode-fix-waiting';
 import { bootMigratedDb, createUser, type TestDb } from './helpers';
 import { nzo, Q, StubSonarr, TWO_CLIENTS, type Content, type Release } from './stub-sonarr';
 
@@ -133,12 +136,15 @@ afterEach(async () => {
 
 /** `downloadClient`: instead of the client that the show's downloads go to. */
 type Deps = Partial<EpisodeFixEngineDeps> & { downloadClient?: FixDownloadClient };
-/** The clients of this app, and with FIX_TEST_CLIENTS the other one, which has a job with each of our names and may not be asked to remove one. */
+/**
+ * The clients of this app, and with FIX_TEST_CLIENTS the other one, which has a job with each of our names and may not be asked to remove one. Those
+ * are failed ones: a good one with our name would be another download for the episode, which a run looks for in both.
+ */
 function clientsWith(ours: FixDownloadClient): FixDownloadClient[] {
   if (!TWO_CLIENTS) return [ours];
   const other: FixDownloadClient = {
     address: (TWO_CLIENTS === 'second' ? s.first : s.second).address,
-    jobs: async () => (await s.client.jobs()).map((j) => ({ ...j, id: `other-${j.id}` })),
+    jobs: async () => (await s.client.jobs()).map((j) => ({ ...j, id: `other-${j.id}`, failed: true as const })),
     remove: async (id) => {
       throw new TypeError(`${id} was to be removed in the other client`);
     },
@@ -386,15 +392,18 @@ describe('found on the disposable Sonarr', () => {
     untouched();
   });
 
-  it('goes on when a job of that name was in the download client before the grab', async () => {
+  it('does not ask for a release while a job of that name lies in the download client, and goes on when that is gone', async () => {
     s.noDupes = false;
     const runId = await press();
     await before(runId, 'grabbing');
     oldJob();
+    // Nobody knows whose it is, and a copy that is loaded beside it could not take its place.
+    for (let i = 0; i < 4; i += 1) expect((await pass())?.waiting).toContain(nzo('old'));
+    expect([s.holds(E), s.holds(P), s.jobs.map((j) => j.downloadId)]).toEqual(['OLD', null, [nzo('old')]]);
+    s.jobs = [];
     const rec = await toEnd(runId);
     expect(rec.run.state).toBe('completed');
     expect(rec.attempts).toHaveLength(1);
-    expect(s.jobs.map((j) => j.downloadId)).toEqual([nzo('old')]);
   });
 
   it('ends without touching E when anything is grabbed for E while a download is held', async () => {
@@ -2314,7 +2323,7 @@ describe('the switch', () => {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /** An older job of the first release, which Sonarr no longer lists. */
-const oldJob = (id = nzo('old')) => void s.jobs.push({ queueId: 7, downloadId: id, title: s.releases[0]!.title, file: { path: `/dl/${id}/x.mkv`, content: content('OLDER', 5, '1:00') }, sizeLeft: 0, state: 'done', agedOut: true });
+const oldJob = (id = nzo('old')) => void s.jobs.push({ queueId: 7, downloadId: id, title: s.releases[0]!.title, file: { path: `/dl/${id}/x.mkv`, content: content('OLDER', 5, '1:00') }, sizeLeft: 0, state: 'done', agedOut: true, doneAt: new Date(clock - 60 * MIN) });
 /** Every pass until the run ends, or `max` of them. Downloads stay as they are. */
 async function follow(runId: string, max = 40, o: Deps = {}) {
   let passes = 0;
@@ -2359,6 +2368,17 @@ describe.skipIf(TWO_CLIENTS)('a show whose downloads go to the second SABnzbd', 
     }
     return read(runId);
   };
+  /** The client that is away comes back when the run is about to exchange the two files: before that nobody knows what it has. */
+  const endWhenItIsBack = async (runId: string) => {
+    for (let i = 0; i < 1_000 && (await read(runId)).run.state !== 'exchanging'; i += 1) {
+      s.finish();
+      await pass({ ...both(), maxSteps: 1 });
+    }
+    expect((await pass(both()))?.waiting).toContain('an answer of SABnzbd');
+    expect(s.holds(E)).toBe('OLD');
+    s.appHears.clear();
+    return end(runId);
+  };
   const to = async (runId: string, state: string) => {
     for (let i = 0; i < 100 && (await read(runId)).run.state !== state; i += 1) await pass({ ...both(), maxSteps: 1 });
     expect((await read(runId)).run.state).toBe(state);
@@ -2374,7 +2394,7 @@ describe.skipIf(TWO_CLIENTS)('a show whose downloads go to the second SABnzbd', 
     s.showTags = [...tags];
     s.appHears.set(down, 'nothing');
     const runId = await start();
-    expect((await end(runId)).run.state).toBe('completed');
+    expect((await endWhenItIsBack(runId)).run.state).toBe('completed');
     expect(sent('POST /release').map((x) => (x.body as { downloadClientId: unknown }).downloadClientId)).toEqual([client.id]);
     expect(await named(runId)).toEqual([client]);
   });
@@ -2386,7 +2406,7 @@ describe.skipIf(TWO_CLIENTS)('a show whose downloads go to the second SABnzbd', 
     s.appHears.set(1, 'nothing');
     s.showTags = [];
     s.clients[1]!.host = 'elsewhere.downloads';
-    expect((await end(runId)).run.state).toBe('completed');
+    expect((await endWhenItIsBack(runId)).run.state).toBe('completed');
     expect(await named(runId)).toEqual([FAST]);
   });
 
@@ -2396,7 +2416,7 @@ describe.skipIf(TWO_CLIENTS)('a show whose downloads go to the second SABnzbd', 
     const { current } = await read(runId);
     await t.db.update(episodeFixAttempts).set({ calls: current!.calls.map((c) => (c.kind === 'grab' ? { ...c, intent: { ...c.intent, client: { id: 1, name: 'SABnzbd' } } } : c)) }).where(eq(episodeFixAttempts.id, current!.id));
     s.appHears.set(2, 'nothing');
-    expect((await end(runId)).run.state).toBe('completed');
+    expect((await endWhenItIsBack(runId)).run.state).toBe('completed');
   });
 
   it('takes a download back through Sonarr when Sonarr sent it to the first one all the same', async () => {
@@ -2472,7 +2492,7 @@ describe.skipIf(TWO_CLIENTS)('a show whose downloads go to the second SABnzbd', 
     const runId = await start();
     await to(runId, 'grabbing');
     const theirs = nzo('theirs');
-    s.jobs.push({ queueId: 7, downloadId: theirs, title: s.releases[0]!.title, file: { path: `/dl/${theirs}/x.mkv`, content: content('OLDER', 5, '1:00') }, sizeLeft: 5, state: 'downloading', client: 1, agedOut: true });
+    s.jobs.push({ queueId: 7, downloadId: theirs, title: s.releases[0]!.title, file: { path: `/dl/${theirs}/x.mkv`, content: content('OLDER', 5, '1:00') }, sizeLeft: 5, state: 'failed', client: 1, agedOut: true });
     s.crash = 'unwritten';
     await pass(both());
     await pass(both());
@@ -2507,7 +2527,7 @@ describe.skipIf(TWO_CLIENTS)('a show whose downloads go to the second SABnzbd', 
     }
     const theirs = nzo('theirs');
     s.jobs.push({ queueId: 7, downloadId: theirs, title: 'Some.Show.S01E03.Theirs', file: { path: `/dl/${theirs}/x.mkv`, content: content('THEIRS', 5, '1:00') }, sizeLeft: 5, state: 'downloading', client: 2, agedOut: true });
-    s.event('grabbed', 'Some.Show.S01E03.Theirs', theirs, E, {}, clock - 30 * MIN);
+    s.event('grabbed', 'Some.Show.S01E03.Theirs', theirs, E, { downloadClientName: 'SABnzbd-Fast' }, clock - 30 * MIN);
     for (let i = 0; i < 4; i += 1) await pass(both());
     expect((await read(runId)).run).toMatchObject({ state: 'cleaning', finishedAt: null });
     expect(s.disk.has(OLD_PATH) || s.records.some((r) => r.what.what === 'OLD')).toBe(true);
@@ -4368,7 +4388,9 @@ describe('another download that may land on the episode or the spare one (edge c
     await before(runId, 'cleaning');
     send(what === 'one that has failed' ? [E] : [P]);
     if (what === 'one that has failed') {
+      // Sonarr writes that down in the same pass in which its queue says so.
       s.jobs.at(-1)!.state = 'failed';
+      s.event('downloadFailed', s.jobs.at(-1)!.title, nzo('theirs'), E);
       s.removesFailed = false;
     }
     clock += 10 * MIN;
@@ -4377,12 +4399,21 @@ describe('another download that may land on the episode or the spare one (edge c
     onlyTheirs();
   });
 
-  it('is not held up by one that Sonarr has imported, however new, onto the other episode it names', async () => {
+  it('is held up by one that Sonarr has imported onto the other episode it names only, for as long as it can still come', async () => {
     const runId = await press();
     await before(runId, 'cleaning');
     send([E, 104]);
     s.event('downloadFolderImported', 'THEIRS', nzo('theirs'), 104);
     s.jobs.pop();
+    for (let i = 0; i < 4; i += 1) expect((await pass())?.waiting).toContain(nzo('theirs'));
+    for (let i = 0; i < 3; i += 1) await pass();
+    expect((await read(runId)).run.state).toBe('completed');
+  });
+  it('is not held up by one that Sonarr has imported onto the episode', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    send([E, 104]);
+    s.event('downloadFolderImported', 'THEIRS', nzo('theirs'), E);
     await pass();
     expect((await read(runId)).run.state).toBe('completed');
   });
@@ -4477,6 +4508,675 @@ describe('another download that may land on the episode or the spare one (edge c
   });
 });
 
+/** OpenProject #1646: on the rig Sonarr imported such a download over the old file, before the run had its mark on it and after the run had taken the mark off. */
+describe('another download that only a download client knows', () => {
+  const TITLE = 'Some.Show.S01E03.720p-THEIRS';
+  /** Somebody put it into the client, and Sonarr has neither sent for it nor listed it yet. */
+  const theirs = (o: Partial<(typeof s.jobs)[number]> = {}) =>
+    void s.jobs.push({ queueId: 70, downloadId: nzo('theirs'), title: TITLE, file: { path: `/dl/theirs/${TITLE}.mkv`, content: content('THEIRS', 9_000, '1:00') }, sizeLeft: 0, state: 'done', agedOut: true, ...o });
+  const gone = () => void (s.jobs = s.jobs.filter((j) => j.downloadId !== nzo('theirs')));
+  /** How often something is read from now on. */
+  const count = (path: string) => {
+    const real = s.fetch;
+    const c = { n: 0 };
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      if ((init.method ?? 'GET') === 'GET' && new URL(String(input)).pathname.endsWith(path)) c.n += 1;
+      return real(input as never, init);
+    }) as typeof fetch;
+    return c;
+  };
+  const ticket = async () => (await t.db.select().from(tickets))[0]!.body;
+  const said = async (fixRequestId: string) => {
+    await setOnePressFix({ db: t.db, on: true, actorId: null });
+    const status = await readOnePressStatus({ db: t.db, arr: deps().arr, userId: viewer, mediaItemId, now: new Date(clock) });
+    await setOnePressFix({ db: t.db, on: false, actorId: null });
+    return status.runs.find((r) => r.fixRequestId === fixRequestId)?.text;
+  };
+
+  it('before anything is done: the run waits, writes nothing, and goes on when it is gone', async () => {
+    const runId = await press();
+    theirs();
+    for (let i = 0; i < 4; i += 1) expect((await pass())?.waiting).toBe(`a download that may be for this episode and that Sonarr does not list yet: "${TITLE}" (${nzo('theirs')})`);
+    expect((await read(runId)).run.state).toBe('diagnosing');
+    expect(s.sent).toEqual([]);
+    gone();
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it('that came during the search: no mark and no download before it is gone', async () => {
+    const runId = await press();
+    await before(runId, 'choosing');
+    afterRead('/release', 1, () => theirs());
+    expect((await pass())?.waiting).toContain(nzo('theirs'));
+    expect((await read(runId)).run.state).toBe('choosing');
+    expect(s.sent).toEqual([]);
+  });
+
+  it.each([['only a client knows it', true], ['it is in the queue', false]])('that loads for a long time while the next copy is chosen: no indexer is asked before it is gone: %s', async (_, agedOut) => {
+    const runId = await press();
+    await before(runId, 'choosing');
+    theirs({ state: 'downloading', sizeLeft: 9, agedOut });
+    const searches = count('/release');
+    for (let i = 0; i < 20; i += 1) await pass();
+    expect([searches.n, (await read(runId)).run.state]).toEqual([0, 'choosing']);
+    gone();
+    expect((await toEnd(runId)).run.state).toBe('completed');
+    expect(searches.n).toBe(1);
+  });
+
+  it('that came right before the grab: nothing is asked for', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    theirs();
+    expect((await pass())?.waiting).toContain(nzo('theirs'));
+    expect(besidesTheMark()).toEqual([]);
+    gone();
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it('that was done long ago holds the diagnosis up for 10 minutes only, and then the search: no copy is loaded that could not take its place', async () => {
+    const runId = await press({ requesterId: viewer });
+    theirs({ doneAt: new Date(clock - 60 * MIN) });
+    const [from, searches] = [clock, count('/release')];
+    expect((await pass())?.waiting).toContain(nzo('theirs'));
+    await before(runId, 'choosing');
+    expect(clock - from).toBeGreaterThanOrEqual(10 * MIN);
+    for (let i = 0; i < 4; i += 1) expect((await pass())?.waiting).toContain(nzo('theirs'));
+    expect([searches.n, s.sent, (await read(runId)).run.state]).toEqual([0, [], 'choosing']);
+    clock += 24 * 60 * MIN;
+    for (let i = 0; i < 4 && !(await read(runId)).run.finishedAt; i += 1) await pass();
+    const { run } = await read(runId);
+    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('It waited for a download that may be for this episode') as string });
+    expect([searches.n, s.sent, s.holds(E)]).toEqual([0, [], 'OLD']);
+    expect(await said(run.fixRequestId)).toBe("We couldn't fix this one. We've told the staff.");
+  });
+  it('that was done long ago and comes right before the grab: nothing is loaded, and the run goes on when it is gone', async () => {
+    const runId = await press();
+    await before(runId, 'grabbing');
+    clock += 30 * MIN;
+    theirs({ doneAt: new Date(clock - 60 * MIN) });
+    for (let i = 0; i < 4; i += 1) expect((await pass())?.waiting).toContain(nzo('theirs'));
+    expect(besidesTheMark()).toEqual([]);
+    gone();
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  it('that was done while Sonarr was away: the 10 minutes begin when Sonarr is back', async () => {
+    const runId = await press();
+    clock += 60 * MIN;
+    s.startedAt = new Date(clock - MIN).toISOString();
+    theirs({ doneAt: new Date(clock - 30 * MIN) });
+    for (let i = 0; i < 4; i += 1) expect((await pass())?.waiting).toContain(nzo('theirs'));
+    expect(s.sent).toEqual([]);
+    await pass();
+    await pass();
+    expect((await read(runId)).run.state).not.toBe('diagnosing');
+  });
+
+  it('that was done long ago, and Sonarr does not say since when it has been up: the 10 minutes begin with the run', async () => {
+    const runId = await press();
+    s.startedAt = undefined;
+    theirs({ doneAt: new Date(clock - 60 * MIN) });
+    for (let i = 0; i < 5; i += 1) expect((await pass())?.waiting).toContain(nzo('theirs'));
+    await pass({ maxSteps: 1 });
+    expect((await read(runId)).run.state).toBe('choosing');
+  });
+
+  it('an old grab of Sonarr with an unfinished job: one of 11 hours is waited for, one of 20 days stands still', async () => {
+    const grabbed = (hours: number) => {
+      s.grab(TITLE, content('THEIRS', 9_000, '1:00'), [E], nzo('theirs'));
+      Object.assign(s.jobs[0]!, { state: 'downloading', sizeLeft: 9, agedOut: true });
+      for (const h of s.history) h.date = new Date(clock - hours * 60 * MIN).toISOString();
+    };
+    grabbed(11);
+    const first = await press();
+    for (let i = 0; i < 8; i += 1) expect((await pass())?.waiting).toContain(nzo('theirs'));
+    await requestEpisodeFixStop({ db: t.db, runId: first, actorId: null });
+    await pass();
+    fresh();
+    grabbed(20 * 24);
+    const second = await press();
+    for (let i = 0; i < 9; i += 1) await pass({ maxSteps: 1 });
+    expect((await read(second)).run.state).not.toBe('diagnosing');
+  });
+
+  it('that is no job of Sonarr, by its category: it does not hold the run up', async () => {
+    const runId = await press();
+    theirs({ category: 'movies' });
+    await pass({ maxSteps: 1 });
+    expect((await read(runId)).run.state).toBe('choosing');
+  });
+
+  it('that failed, is for another episode, or is in the queue for another show does not hold it up', async () => {
+    theirs({ state: 'failed' });
+    theirs({ downloadId: nzo('b'), title: 'Some.Show.S01E04.720p-THEIRS' });
+    const runId = await press();
+    s.jobs.push({ queueId: 71, downloadId: nzo('c'), title: 'Some.Show.2019.S01E03.720p-X', file: { path: '/dl/c/c.mkv', content: content('C', 9, '1:00') }, sizeLeft: 9, state: 'downloading', agedOut: true });
+    const real = s.fetch;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const u = new URL(String(input));
+      if (!u.pathname.endsWith('/queue') || u.searchParams.get('seriesIds')) return real(input as never, init);
+      return new Response(JSON.stringify({ page: 1, pageSize: 1000, totalRecords: 1, records: [{ id: 1, seriesId: 78, episodeId: 9, seasonNumber: 1, downloadId: nzo('c'), title: 'x', status: 'downloading' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    await pass({ maxSteps: 1 });
+    s.fetch = real;
+    expect((await read(runId)).run.state).toBe('choosing');
+  });
+
+  it('that never goes: the run ends after its 24 hours and names it', async () => {
+    const runId = await press();
+    theirs({ state: 'downloading', sizeLeft: 9 });
+    await pass();
+    clock += 24 * 60 * MIN;
+    for (let i = 0; i < 4 && !(await read(runId)).run.finishedAt; i += 1) await pass();
+    const { run } = await read(runId);
+    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining(`It waited for a download that may be for this episode and that Sonarr does not list yet: "${TITLE}"`) as string });
+    expect(s.sent).toEqual([]);
+  });
+
+  it('the run ends after its 24 hours without having waited for one that came later: that one is not what it waited for', async () => {
+    const runId = await press();
+    s.down = true;
+    await pass();
+    clock += 24 * 60 * MIN;
+    s.down = false;
+    theirs({ state: 'downloading', sizeLeft: 9 });
+    for (let i = 0; i < 4 && !(await read(runId)).run.finishedAt; i += 1) await pass();
+    const { run } = await read(runId);
+    expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('It did not finish in its 24 hours.') as string });
+    expect(run.outcomeReason).not.toContain('It waited for');
+  });
+
+  it('what the run waits for is written down once, and goes when the wait is over', async () => {
+    const runId = await press();
+    theirs();
+    for (let i = 0; i < 4; i += 1) await pass();
+    const facts = async () => (await t.db.select().from(ledgerEvents)).filter((e) => JSON.stringify(e).includes('waitsFor')).length;
+    expect((await read(runId)).run.diagnosis).toMatchObject({ waitsFor: expect.stringContaining(nzo('theirs')) as string });
+    expect(await facts()).toBeLessThanOrEqual(1);
+    gone();
+    await pass({ maxSteps: 1 });
+    expect((await read(runId)).run.diagnosis).not.toHaveProperty('waitsFor');
+  });
+
+  it('the download of this run is not another one, when it is in the queue again under the name of this episode', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    const { attempts } = await read(runId);
+    s.jobs.push({ queueId: 72, downloadId: attempts[0]!.downloadId!, title: release(1).title, file: { path: '/dl/again/x.mkv', content: content('AGAIN', 2_000_001, '25:00') }, sizeLeft: 0, state: 'done' });
+    let waiting: string | null | undefined;
+    for (let i = 0; i < 3; i += 1) waiting = (await pass())?.waiting;
+    expect(waiting ?? '').not.toContain('another download');
+    s.jobs = [];
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+  describe('a pack of which Sonarr has imported the other episodes, and not this one', () => {
+    const PACK = 'Some.Show.S01E02-E03.720p.WEB-DL-PACK';
+    /** Sent for by hand while the mark is on, and done. In the client the file of this episode is still there. */
+    const pack = () => {
+      const at = clock - 30 * MIN;
+      for (const id of [102, E]) s.event('grabbed', PACK, nzo('pack'), id, { downloadClientName: TWO_CLIENTS === 'second' ? 'SABnzbd-Fast' : 'SABnzbd' }, at);
+      s.event('downloadFolderImported', PACK, nzo('pack'), 102, {}, at + 5 * MIN);
+      theirs({ queueId: 71, downloadId: nzo('pack'), title: PACK, file: { path: '/dl/pack/Some.Show.S01E03.mkv', content: content('THEIRS', 9_000, '1:00', { reads: 'Bluray-1080p' }) }, agedOut: false });
+      s.alsoQueued.push({ downloadId: nzo('pack'), episodeId: E, seasonNumber: 1 } as never);
+    };
+    it.each([
+      ['Sonarr has just started', () => s.restart()],
+      ['Sonarr could not read its client', () => void s.clientsDown.add(TWO_CLIENTS === 'second' ? 2 : 1)],
+    ])('its queue does not list the pack for a minute: the old file stays: %s', async (_, happens) => {
+      const runId = await press();
+      await before(runId, 'cleaning');
+      pack();
+      let waiting: string | null | undefined;
+      for (let i = 0; i < 4; i += 1) waiting = (await pass())?.waiting;
+      expect(waiting).toContain(nzo('pack'));
+      happens();
+      const { passes } = await advanceEpisodeFixRuns(deps());
+      expect(passes[0]?.waiting).toContain(nzo('pack'));
+      expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
+      expect(sent('DELETE /episodefile')).toEqual([]);
+    });
+    describe('it went to a client that only Sonarr can read', () => {
+      const HASH = 'A'.repeat(40);
+      /** `as`: what the grab calls the client. `days`: how long ago it was sent for. */
+      const torrent = (o: { as?: string; days?: number } = {}) => {
+        s.clients.push({ id: 3, name: 'qBittorrent', implementation: 'QBittorrent', enable: true, protocol: 'torrent', priority: 1, host: 'qb.downloads', port: 8080, tags: [], category: 'tv' });
+        const at = clock - (o.days ? o.days * 24 * 60 : 30) * MIN;
+        for (const id of [102, E]) s.event('grabbed', PACK, HASH, id, { downloadClientName: o.as ?? 'qBittorrent' }, at);
+        s.event('downloadFolderImported', PACK, HASH, 102, {}, at + 5 * MIN);
+        theirs({ queueId: 71, downloadId: HASH, title: PACK, client: 3, file: { path: '/dl/pack/Some.Show.S01E03.mkv', content: content('THEIRS', 9_000, '1:00', { reads: 'Bluray-1080p' }) }, agedOut: false });
+        s.alsoQueued.push({ downloadId: HASH, episodeId: E, seasonNumber: 1 });
+      };
+      const waits = async (passes: number) => {
+        let waiting: string | null | undefined;
+        for (let i = 0; i < passes; i += 1) waiting = (await pass())?.waiting;
+        return waiting;
+      };
+      const both = () => [s.holds(E), s.holds(P), sent('DELETE /episodefile').length];
+
+      it.each([
+        ['sent for half an hour ago', {}],
+        ['sent for five days ago, so only this run has seen that it waits', { days: 5 }],
+        ['under a name that no client of Sonarr has now', { as: 'qbit before' }],
+      ] as Array<[string, { as?: string; days?: number }]>)('Sonarr fails to read that client once, and its health page is clean: both files stay, and then it lists the pack again: %s', async (_, o) => {
+        const runId = await press();
+        await before(runId, 'cleaning');
+        s.startedAt = new Date(clock - 600 * MIN).toISOString();
+        torrent(o);
+        expect(await waits(3)).toContain(HASH);
+        s.clientsDown.add(3);
+        // No round of Sonarr in between: it has just lost the list.
+        for (let i = 0; i < 3; i += 1) expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting).toContain(`(${HASH}) in ${o.as ?? 'qBittorrent'}. Nothing lists it any more, and nothing says that it is over`);
+        expect(both()).toEqual(['NEW1', 'OLD', 0]);
+        s.clientsDown.clear();
+        expect(await waits(2)).not.toContain('Nothing lists it');
+        expect(both()).toEqual(['NEW1', 'OLD', 0]);
+      });
+      it('somebody takes it out of Sonarr with its blocklist: Sonarr writes down that it failed, and the run goes on', async () => {
+        const runId = await press();
+        await before(runId, 'cleaning');
+        torrent();
+        expect(await waits(3)).toContain(HASH);
+        s.jobs = s.jobs.filter((j) => j.downloadId !== HASH);
+        for (const id of [102, E]) s.event('downloadFailed', PACK, HASH, id);
+        expect((await toEnd(runId)).run.state).toBe('completed');
+      });
+      it('somebody takes it out by hand, and nothing says so: after 24 hours staff have both files, and the report names it', async () => {
+        const runId = await press();
+        await before(runId, 'cleaning');
+        torrent();
+        await waits(3);
+        s.jobs = s.jobs.filter((j) => j.downloadId !== HASH);
+        expect(await waits(3)).toContain(HASH);
+        clock += 24 * 60 * MIN;
+        for (let i = 0; i < 4 && !(await read(runId)).run.finishedAt; i += 1) await pass();
+        const { run } = await read(runId);
+        expect(run).toMatchObject({ state: 'needs_staff', outcomeReason: expect.stringContaining(`There was another download for this episode: "${PACK}" (${HASH}). Sonarr does not list it now, its history has no end for it, and this app cannot see in its download client whether it is still there. Look there.`) as string });
+        expect(both()).toEqual(['NEW1', 'OLD', 0]);
+      });
+      it('sent for five days ago, never seen by this run, and not listed: an old grab does not hold every Fix for good', async () => {
+        const runId = await press();
+        torrent({ days: 5 });
+        s.jobs = [];
+        expect((await toEnd(runId)).run.state).toBe('completed');
+      });
+      it('seen before the run had looked at the episode, and lost since: it still counts before the search', async () => {
+        const runId = await press();
+        torrent({ days: 5 });
+        Object.assign(s.jobs.at(-1)!, { state: 'downloading', sizeLeft: 9 });
+        expect(await waits(3)).toContain('downloading now: Some.Show.S01E02-E03');
+        s.clientsDown.add(3);
+        s.startedAt = new Date(clock - 600 * MIN).toISOString();
+        await before(runId, 'choosing');
+        for (let i = 0; i < 3; i += 1) expect((await pass())?.waiting).toContain(`"${PACK}" (${HASH})`);
+        expect([s.sent, s.holds(E)]).toEqual([[], 'OLD']);
+      });
+      it('the run ends without a new copy: it says that nobody can tell, and not that the file will be replaced', async () => {
+        const runId = await press({ requesterId: viewer });
+        await until(runId, 'downloading');
+        torrent();
+        s.clientsDown.add(3);
+        for (let i = 0; i < 30 && !(await read(runId)).run.finishedAt; i += 1) await pass();
+        const { run } = await read(runId);
+        expect(run.outcomeReason).toContain(`There was another download for this episode, and nobody can tell whether it is still there: "${PACK}" (${HASH}). Sonarr does not list it now, and this app cannot see in its download client (qBittorrent).`);
+        expect(run.outcomeReason).not.toContain('probably');
+      });
+    });
+    describe('somebody presses "Mark as failed" on Sonarr\'s history page: Sonarr writes that it failed, and goes on with it', () => {
+      const markFailed = () => [102, E].forEach((id) => s.event('downloadFailed', PACK, nzo('pack'), id, { message: 'Manually marked as failed' }));
+      it.each([
+        ['Sonarr starts again', () => s.restart()],
+        ['Sonarr misses its client once', () => void s.clientsDown.add(TWO_CLIENTS === 'second' ? 2 : 1)],
+      ])('and then %s: nothing is lost, and the run goes on when it is out of the queue and the client', async (_, happens) => {
+        const runId = await press();
+        await before(runId, 'cleaning');
+        pack();
+        for (let i = 0; i < 2; i += 1) expect((await pass())?.waiting).toContain(nzo('pack'));
+        markFailed();
+        for (let i = 0; i < 8; i += 1) await pass();
+        happens();
+        for (let i = 0; i < 2; i += 1) expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting).toContain(`(${nzo('pack')}) in SABnzbd${TWO_CLIENTS === 'second' ? '-Fast' : ''}. Sonarr's history says failed, and that alone does not stop its import`);
+        expect([s.onDisk('OLD').length, sent('DELETE /episodefile')]).toEqual([1, []]);
+        s.clientsDown.clear();
+        s.jobs = s.jobs.filter((j) => j.downloadId !== nzo('pack'));
+        expect((await toEnd(runId)).run.state).toBe('completed');
+      });
+      it('the run ends without a new copy a minute later: the report does not say that nothing waits', async () => {
+        const runId = await press();
+        await until(runId, 'downloading');
+        pack();
+        markFailed();
+        // Sonarr's list does not have it just now.
+        s.jobs.at(-1)!.agedOut = true;
+        await t.db.update(episodeFixRuns).set({ deadlineAt: new Date(clock) }).where(eq(episodeFixRuns.id, runId));
+        for (let i = 0; i < 8 && !(await read(runId)).run.finishedAt; i += 1) await advanceEpisodeFixRuns(deps());
+        const { run } = await read(runId);
+        expect(run.outcomeReason).toContain(`has a download that may be for this episode, and Sonarr does not list it for this show: "${PACK}"`);
+        expect(run.report).toContain('The current file is still there for now.');
+      });
+    });
+    it.each([['exchanging', 'DownloadClientStatusCheck'], ['cleaning', 'DownloadClientCheck']])('sent for five days ago, never seen, and Sonarr does not reach its client: nothing is done for as long as its health page says so: %s', async (state, source) => {
+      s.clients.push({ id: 3, name: 'qBittorrent', implementation: 'QBittorrent', enable: true, protocol: 'torrent', priority: 1, host: 'qb.downloads', port: 8080, tags: [], category: 'tv' });
+      for (const id of [102, E]) s.event('grabbed', PACK, 'A'.repeat(40), id, { downloadClientName: 'qBittorrent' }, clock - 5 * 24 * 60 * MIN);
+      const runId = await press();
+      await before(runId, state);
+      const real = s.fetch;
+      s.fetch = (async (input: unknown, init: RequestInit = {}) =>
+        new URL(String(input)).pathname.endsWith('/health') ? new Response(JSON.stringify([{ source, type: 'error', message: 'qBittorrent' }]), { status: 200, headers: { 'content-type': 'application/json' } }) : real(input as never, init)) as typeof fetch;
+      for (let i = 0; i < 3; i += 1) expect((await pass())?.waiting).toContain(`(${'A'.repeat(40)}) in qBittorrent. Nothing lists it any more`);
+      expect([s.onDisk('OLD').length, sent('DELETE /episodefile'), (await read(runId)).run.state]).toEqual([1, [], state]);
+      s.fetch = real;
+      expect((await toEnd(runId)).run.state).toBe('completed');
+    });
+    it('failed once and sent for again under the same id: the older end does not count', async () => {
+      const runId = await press();
+      await before(runId, 'cleaning');
+      s.event('grabbed', PACK, nzo('pack'), E, {}, clock - 90 * MIN);
+      s.event('downloadFailed', PACK, nzo('pack'), E, {}, clock - 80 * MIN);
+      pack();
+      s.restart();
+      expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting).toContain(nzo('pack'));
+      expect(sent('DELETE /episodefile')).toEqual([]);
+    });
+    it.each([['silent', true], ['silent, and switched off in Sonarr', false]])('its client is %s, and Sonarr does not list it: the run names it and keeps both files', async (_, enable) => {
+      const OURS = TWO_CLIENTS === 'second' ? 2 : 1;
+      const runId = await press();
+      await before(runId, 'cleaning');
+      pack();
+      for (let i = 0; i < 2; i += 1) await pass();
+      s.appHears.set(OURS, 'nothing');
+      s.clients.find((c) => c.id === OURS)!.enable = enable;
+      s.clientsDown.add(OURS);
+      expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting).toContain(`(${nzo('pack')}) in ${s.clients.find((c) => c.id === OURS)!.name}. Nothing lists it any more`);
+      expect([s.holds(E), s.holds(P), sent('DELETE /episodefile')]).toEqual(['NEW1', 'OLD', []]);
+    });
+    it('a file of two episodes: imported onto one of them long ago and refused for the other, it still waits', async () => {
+      pair();
+      s.releases = [release(2, { title: 'Some.Show.S01E03E04.1080p.WEB-DL-PAIR' })];
+      const TWO = 'Some.Show.S01E03-E04.720p.WEB-DL-PACK';
+      const at = clock - 5 * 24 * 60 * MIN;
+      for (const id of [103, 104]) s.event('grabbed', TWO, nzo('pack'), id, {}, at);
+      s.event('downloadFolderImported', TWO, nzo('pack'), 103, {}, at + 5 * MIN);
+      const runId = await press();
+      await before(runId, 'cleaning');
+      theirs({ queueId: 71, downloadId: nzo('pack'), title: TWO, file: { path: '/dl/pack/Some.Show.S01E04.mkv', content: content('THEIRS', 9_000, '1:00', { reads: 'Bluray-1080p' }) }, agedOut: false });
+      s.alsoQueued.push({ downloadId: nzo('pack'), episodeId: 104, seasonNumber: 1 });
+      expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting).toContain(nzo('pack'));
+      s.restart();
+      expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting).toContain(nzo('pack'));
+      expect([s.onDisk('OLD').length, sent('DELETE /episodefile').length]).toEqual([1, 0]);
+    });
+  });
+
+  describe('right before the exchange', () => {
+    it('only a client knows one: nothing is exchanged before it is gone', async () => {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      theirs();
+      for (let i = 0; i < 4; i += 1) expect((await pass())?.waiting).toBe(`another download that may be for the episode to go: "${TITLE}" (${nzo('theirs')}) in ${s.clients[TWO_CLIENTS === 'second' ? 1 : 0]!.name}`);
+      expect([swaps(), s.holds(E), (await read(runId)).run.state]).toEqual([[], 'OLD', 'exchanging']);
+      gone();
+      expect((await toEnd(runId)).run.state).toBe('completed');
+    });
+    it('a client does not answer: nothing is exchanged before it does', async () => {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      const other = TWO_CLIENTS === 'second' ? s.first : s.second;
+      const silent = { downloadClients: [s.client, { address: other.address, remove: async () => undefined, jobs: async () => Promise.reject(new TypeError('fetch failed')) }] as FixDownloadClient[] };
+      for (let i = 0; i < 3; i += 1) expect((await pass(silent))?.waiting).toContain('an answer of ');
+      expect([swaps(), s.holds(E)]).toEqual([[], 'OLD']);
+      expect((await toEnd(runId)).run.state).toBe('completed');
+    });
+    it('one that never goes: the run ends after its 24 hours with the old file, and names it', async () => {
+      const runId = await press();
+      await before(runId, 'exchanging');
+      theirs({ state: 'downloading', sizeLeft: 9 });
+      await pass();
+      clock += 24 * 60 * MIN;
+      for (let i = 0; i < 30 && !(await read(runId)).run.finishedAt; i += 1) await pass();
+      const { run } = await read(runId);
+      expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining(`It waited for another download that may be for the episode to go: "${TITLE}"`) as string });
+      expect([swaps(), s.holds(E)]).toEqual([[], 'OLD']);
+    });
+  });
+
+  it.each([
+    ['for the spare episode, right before the grab', 'grabbing', P, 'the queue to show a download that Sonarr has just taken'],
+    ['for two other episodes, right before the exchange', 'exchanging', 101, "a download of this show to leave Sonarr's queue"],
+  ])('one that Sonarr sent for a minute ago and has imported onto one of its two episodes only still counts: %s', async (_, state, open, waits) => {
+    const runId = await press();
+    await before(runId, state);
+    theirs({ title: 'Some.Show.S01.720p-TWO' });
+    for (const id of [102, open]) s.event('grabbed', 'Some.Show.S01.720p-TWO', nzo('theirs'), id, {}, clock - MIN);
+    s.event('downloadFolderImported', 'Some.Show.S01.720p-TWO', nzo('theirs'), 102);
+    expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting).toContain(waits);
+    s.event('downloadFolderImported', 'Some.Show.S01.720p-TWO', nzo('theirs'), open);
+    gone();
+    expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting ?? '').not.toContain(waits);
+  });
+  it("the run's own removal ends one only when Sonarr said that it was done", async () => {
+    const id = 'B'.repeat(40);
+    s.event('grabbed', TITLE, id, E, { downloadClientName: 'qBittorrent' }, clock - 60 * MIN);
+    const runId = await press();
+    const { run } = await read(runId);
+    const asked = (result?: Record<string, unknown>) =>
+      whatMayLand({ sonarr: deps().arr.read.sonarr, downloadClients: [s.client], run, last: true, now: new Date(clock), attempts: [{ downloadId: null, calls: [{ id: 'x', kind: 'clear_queue', at: new Date(clock - 5 * MIN).toISOString(), intent: { downloadId: id }, ...(result ? { result } : {}) }] }] as never }).then((m) => m.found.map((w) => w.id));
+    expect([await asked(), await asked({ gone: false }), await asked({ gone: true, error: 'timeout' }), await asked({ gone: true })]).toEqual([[id], [id], [id], []]);
+  });
+  it('a stuck torrent that the run itself took out of the queue does not hold it up: Sonarr writes nothing down for that', async () => {
+    s.clients.push({ id: 3, name: 'qBittorrent', implementation: 'QBittorrent', enable: true, protocol: 'torrent', priority: 1, host: 'qb.downloads', port: 8080, tags: [], category: 'tv' });
+    s.event('grabbed', TITLE, 'B'.repeat(40), E, { downloadClientName: 'qBittorrent' }, clock - 60 * MIN);
+    theirs({ downloadId: 'B'.repeat(40), client: 3, agedOut: false, file: { path: '/dl/theirs/Some.Show.S01E03.mkv', content: content('THEIRS', 9_000, '1:00', { reads: 'HDTV-720p' }) } });
+    const runId = await press();
+    const { run, attempts } = await toEnd(runId, 60);
+    expect([run.state, attempts[0]!.calls.filter((c) => c.kind === 'clear_queue').map((c) => c.intent.downloadId)]).toEqual(['completed', ['B'.repeat(40)]]);
+    expect(run.diagnosis.seen).toMatchObject([{ id: 'B'.repeat(40), client: 'qBittorrent' }]);
+  });
+
+  it('one that Sonarr imports while the lists are read before the delete: the old file stays', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    promise = false;
+    // The last list before the delete. By then the download is on none of them, and on the episode.
+    const real = s.fetch;
+    let scanned = false;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const answer = await real(input as never, init);
+      const at = new URL(String(input)).pathname;
+      if (s.commands.some((c) => c.name === 'RescanSeries')) scanned = true;
+      if (scanned && at.endsWith('/downloadclient') && s.holds(E) === 'NEW1') {
+        s.disk.delete(s.onDisk('NEW1')[0]!);
+        s.put([E], content('THEIRS', 9_000, '1:00'), '/tv/Some Show/Season 1/theirs.mkv');
+      }
+      return answer;
+    }) as typeof fetch;
+    for (let i = 0; i < 4 && !(await read(runId)).run.finishedAt; i += 1) await pass();
+    expect((await read(runId)).run.state).toBe('needs_staff');
+    expect(sent('DELETE /episodefile')).toEqual([]);
+    expect(s.onDisk('OLD')).toHaveLength(1);
+  });
+  it('the new file is in Sonarr and not on the disk before the delete: the old file stays', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    promise = false;
+    const real = s.fetch;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      const answer = await real(input as never, init);
+      if (!new URL(String(input)).pathname.endsWith('/filesystem')) return answer;
+      const body = (await answer.json()) as { directories: unknown[]; files: Array<{ size: number }> };
+      return new Response(JSON.stringify({ ...body, files: body.files.filter((f) => f.size !== 2_000_001) }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    expect((await pass())?.waiting).toBe('Sonarr to see the new file on the disk');
+    expect(sent('DELETE /episodefile')).toEqual([]);
+    s.fetch = real;
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  describe('a client that does not answer', () => {
+    const OTHER = TWO_CLIENTS === 'second' ? 1 : 2;
+    /** Both clients of this app. The one that this show does not download with does not answer. */
+    const both = () => ({
+      downloadClients: [s.client, { address: (OTHER === 1 ? s.first : s.second).address, remove: async () => false, jobs: async () => Promise.reject(new TypeError('fetch failed')) }] as FixDownloadClient[],
+    });
+    it('before the delete: the run waits, and after 24 hours staff have both files', async () => {
+      const runId = await press();
+      await before(runId, 'cleaning');
+      expect((await pass(both()))?.waiting).toContain(`an answer of ${s.clients[OTHER - 1]!.name}`);
+      clock += 24 * 60 * MIN;
+      for (let i = 0; i < 4 && !(await read(runId)).run.finishedAt; i += 1) await pass(both());
+      const { run } = await read(runId);
+      expect(run).toMatchObject({ state: 'needs_staff', outcomeReason: expect.stringContaining(`${s.clients[OTHER - 1]!.name} did not answer, so nobody knows whether another download for this episode is there.`) as string });
+      expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
+      expect(sent('DELETE /episodefile')).toEqual([]);
+    });
+    it('before the delete, and Sonarr has switched it off: it does not hold the run up', async () => {
+      const runId = await press();
+      await before(runId, 'cleaning');
+      s.clients[OTHER - 1]!.enable = false;
+      for (let i = 0; i < 4 && !(await read(runId)).run.finishedAt; i += 1) await pass(both());
+      expect((await read(runId)).run.state).toBe('completed');
+      expect(s.holds(P)).toBeNull();
+    });
+    it('before the exchange: it does not hold up a show that downloads with the other one', async () => {
+      const runId = await press();
+      for (let i = 0; i < 8 && (await read(runId)).run.state !== 'downloading'; i += 1) await pass(both());
+      expect((await read(runId)).run.state).toBe('downloading');
+    });
+    it('at the end: it is named, and so is one that this app has no key for', async () => {
+      const runId = await press();
+      s.releases = [];
+      s.clients.push({ id: 3, name: 'qBittorrent', implementation: 'QBittorrent', enable: true, protocol: 'torrent', priority: 1, host: 'qb.downloads', port: 8080, tags: [], category: 'tv' });
+      s.clients.push({ id: 4, name: 'Switched off', implementation: 'QBittorrent', enable: false, protocol: 'torrent', priority: 1, host: 'old.downloads', port: 8080, tags: [], category: 'tv' });
+      for (let i = 0; i < 400 && !(await read(runId)).run.finishedAt; i += 1) await pass(both());
+      const { run } = await read(runId);
+      expect(run.report).toContain(`- Not looked into for other downloads of this episode: ${s.clients[OTHER - 1]!.name} (it did not answer), qBittorrent (this app cannot read it).`);
+      expect(run.report).not.toContain('Switched off');
+    });
+  });
+
+  it('after the exchange: the old file stays until it is gone', async () => {
+    const runId = await press();
+    await before(runId, 'cleaning');
+    theirs();
+    for (let i = 0; i < 4; i += 1) expect((await pass())?.waiting).toContain(nzo('theirs'));
+    expect([s.holds(E), s.holds(P)]).toEqual(['NEW1', 'OLD']);
+    gone();
+    expect((await toEnd(runId)).run.state).toBe('completed');
+  });
+
+  describe('what is said at the end about the file that is there', () => {
+    it('another download waits: it will probably replace the file, and nobody is told that the file stays', async () => {
+      const runId = await press({ requesterId: viewer });
+      await until(runId, 'downloading');
+      s.finish();
+      s.grab(TITLE, content('THEIRS', 9_000, '1:00'), [E], nzo('theirs'));
+      s.finish(TITLE);
+      await advanceEpisodeFixRuns(deps());
+      const { run } = await read(runId);
+      expect(run.state).toBe('not_fixed');
+      expect(run.report).toContain('The Fix found no copy it could use. The current file is still there for now.\n');
+      expect(run.outcomeReason).toContain(`Another download for this episode is waiting, and Sonarr will probably replace the current file with it: "${TITLE}" (${nzo('theirs')}). Nobody has checked that one.`);
+      expect(run.report).not.toContain('The current file is still there.');
+      expect(await ticket()).toContain('The current copy is still there for now, but another download of this episode is waiting and will probably replace it.');
+      expect(await ticket()).not.toContain('The current copy is still there.');
+      expect(await said(run.fixRequestId)).toBe("We couldn't fix this one. We've told the staff.");
+      // And that is what Sonarr does.
+      promise = false;
+      s.round();
+      expect(s.holds(E)).toBe('THEIRS');
+    });
+    it('nothing waits: the file is still there, and that is said', async () => {
+      const runId = await press({ requesterId: viewer });
+      s.releases = [];
+      const { run } = await toEnd(runId);
+      expect(run.report).toContain('The Fix found no copy it could use. The current file is still there.\n');
+      expect(run.report).not.toMatch(/for now|waiting/);
+      expect(await ticket()).toContain('The current copy is still there.');
+      expect(await said(run.fixRequestId)).toBe("We couldn't fix this one. Your current copy is still there. We've told the staff.");
+    });
+    it('a client does not answer: that it is not known is said', async () => {
+      const runId = await press({ requesterId: viewer });
+      s.releases = [];
+      s.appHears.set(TWO_CLIENTS === 'second' ? 2 : 1, 'nothing');
+      const { run } = await toEnd(runId);
+      expect(run).toMatchObject({ state: 'not_fixed', outcomeReason: expect.stringContaining('Whether another download is waiting for this episode could not be read: ') as string });
+      expect(run.report).toContain('The current file is still there for now.');
+      expect(await ticket()).toContain('The current copy is still there. Whether another download may still replace it could not be told.');
+      expect(await said(run.fixRequestId)).not.toContain('still there');
+    });
+    const worse = (path: string) => ({ path, content: content('THEIRS', 9_000, '1:00', { reads: 'HDTV-720p' }) });
+    it.each([
+      ['Sonarr has refused it', () => theirs({ agedOut: false, file: worse('/dl/theirs/Some.Show.S01E03.mkv') }), 'for', TITLE],
+      ['it is paused', () => theirs({ agedOut: false, state: 'paused', sizeLeft: 5 }), 'for', TITLE],
+      ['Sonarr knows no episode for it', () => theirs({ agedOut: false, title: 'whatever-THEIRS', file: worse('/dl/x/whatever.mkv') }), 'that may be for', 'whatever-THEIRS'],
+    ])('one is in the queue and does not move: that is said, and that the file is still there: %s', async (_, comes, may, title) => {
+      const runId = await press({ requesterId: viewer });
+      s.releases = [];
+      comes();
+      for (let i = 0; i < 30 && !(await read(runId)).run.finishedAt; i += 1) await pass();
+      if (!(await read(runId)).run.finishedAt) clock += 24 * 60 * MIN;
+      for (let i = 0; i < 4 && !(await read(runId)).run.finishedAt; i += 1) await pass();
+      const { run } = await read(runId);
+      expect(run).toMatchObject({ state: 'not_fixed', keepMark: null });
+      expect(run.outcomeReason).toContain(`Another download ${may} this episode is in Sonarr's queue and does not move: "${title}" (${nzo('theirs')}). As things are, Sonarr does not put it on the episode.`);
+      expect(run.report).toContain('The current file is still there.');
+      expect(run.report).not.toMatch(/for now|probably/);
+      expect(await ticket()).toContain('The current copy is still there.');
+      expect(await said(run.fixRequestId)).toContain('Your current copy is still there.');
+      // And it is.
+      for (let i = 0; i < 5; i += 1) s.round();
+      expect(s.holds(E)).toBe('OLD');
+    });
+    it('only a client knows it, done half an hour ago while Sonarr was away: nothing is promised', async () => {
+      const runId = await press({ requesterId: viewer });
+      await until(runId, 'downloading');
+      clock += 40 * MIN;
+      theirs({ doneAt: new Date(clock - 30 * MIN) });
+      await t.db.update(episodeFixRuns).set({ deadlineAt: new Date(clock) }).where(eq(episodeFixRuns.id, runId));
+      for (let i = 0; i < 8 && !(await read(runId)).run.finishedAt; i += 1) await advanceEpisodeFixRuns(deps());
+      const { run } = await read(runId);
+      expect(run.outcomeReason).toContain(`${s.clients[TWO_CLIENTS === 'second' ? 1 : 0]!.name} has a download that may be for this episode, and Sonarr does not list it for this show: "${TITLE}" (${nzo('theirs')}). If Sonarr takes it after all, it can replace the current file with it.`);
+      expect(run.report).toContain('The current file is still there for now.');
+      expect(await ticket()).toContain('Whether another download may still replace it could not be told.');
+      expect(await said(run.fixRequestId)).not.toContain('still there');
+      // And that is what happens.
+      promise = false;
+      for (const j of s.jobs) j.agedOut = false;
+      s.round();
+      expect(s.holds(E)).toBe('THEIRS');
+    });
+    it('a download of this run that is in the client again is not another one', async () => {
+      const runId = await press();
+      s.releases = [release(1, { content: content('NEW1', 2_000_001, '1:00') })];
+      await until(runId, 'downloading');
+      const job = { ...s.jobs[0]! };
+      for (let i = 0; i < 400 && !(await read(runId)).attempts[0]!.outcome; i += 1) {
+        s.finish();
+        await pass({ maxSteps: 1 });
+      }
+      s.jobs.push({ ...job, state: 'done', sizeLeft: 0, agedOut: true });
+      for (let i = 0; i < 400 && !(await read(runId)).run.finishedAt; i += 1) await pass();
+      const { run, attempts } = await read(runId);
+      expect([run.state, s.jobs.map((x) => x.downloadId)]).toEqual(['not_fixed', [attempts[0]!.downloadId]]);
+      expect(run.report).toContain('The current file is still there.');
+      expect(run.report).not.toMatch(/for now|Another download|A download client has/);
+    });
+    it('the run had asked Sonarr to delete a file that is gone: it does not say that it did not', async () => {
+      const runId = await press();
+      await before(runId, 'cleaning');
+      promise = false;
+      const { current } = await read(runId);
+      const ask = { id: 'x', kind: 'delete_staged', at: new Date(clock).toISOString(), intent: { fileId: 1, path: P_PATH, size: 2_000_001 }, result: { gone: false } };
+      await t.db.update(episodeFixAttempts).set({ calls: [...current!.calls, ask] as never }).where(eq(episodeFixAttempts.id, current!.id));
+      s.disk.delete(P_PATH);
+      s.rescan();
+      const { run } = await toEnd(runId);
+      expect(run.report).toContain(`The new copy is not there any more: ${P_PATH} (2000001 bytes). There is no file in its place. This run had asked Sonarr to delete it.`);
+      expect(run.report).not.toContain('did not delete it');
+    });
+  });
+});
+
 describe('a supervised run', () => {
   /** A person exchanges the two files back in Sonarr's own screen. */
   const putBack = () => {
@@ -4554,7 +5254,8 @@ it('reads both lists of the download client, and the folder of a completed job o
   const jobs = await client.jobs();
   await client.remove('a');
   expect({ address: client.address, removed }).toEqual({ address: { host: 'sab.downloads', port: 8080 }, removed: ['a'] });
-  expect(jobs).toEqual([{ id: 'a', name: 'A' }, { id: 'b', name: 'B', folder: '/dl/B' }, { id: 'c', name: 'C' }, { id: 'd', name: 'D' }]);
+  const category = 'tv';
+  expect(jobs).toEqual([{ id: 'a', name: 'A', category }, { id: 'b', name: 'B', category, folder: '/dl/B' }, { id: 'c', name: 'C', category }, { id: 'd', name: 'D', category }]);
 });
 
 it('finds a job that goes from the history back to the queue between two reads, and lists none twice', async () => {
@@ -4563,10 +5264,10 @@ it('finds a job that goes from the history back to the queue between two reads, 
   const queues = [[slot('moves', 50), slot('ends', 1), slot('hands over', 1)], [slot('moves', 40), slot('comes back', 30)]];
   const client = sabnzbdFixClient({ removeJob: async () => {}, getQueue: async () => queues.shift()!, listHistory: async () => [done('ends')] }, 'http://sab.downloads:8080');
   expect(await client.jobs()).toEqual([
-    { id: 'moves', name: 'moves', left: { mb: 40, ofMb: 100, mbPerSecond: 2 } },
-    { id: 'ends', name: 'ends', folder: '/dl/ends' },
-    { id: 'hands over', name: 'hands over' },
-    { id: 'comes back', name: 'comes back', left: { mb: 30, ofMb: 100, mbPerSecond: 2 } },
+    { id: 'moves', name: 'moves', category: 'tv', left: { mb: 40, ofMb: 100, mbPerSecond: 2 } },
+    { id: 'ends', name: 'ends', category: 'tv', folder: '/dl/ends' },
+    { id: 'hands over', name: 'hands over', category: 'tv' },
+    { id: 'comes back', name: 'comes back', category: 'tv', left: { mb: 30, ofMb: 100, mbPerSecond: 2 } },
   ]);
 });
 
@@ -5366,6 +6067,22 @@ describe('grabs that Sonarr refuses (D-16, bounds)', () => {
     expect(ended!.report).toContain('repair-guide.ts fix-unmark');
     expect(s.jobs.map((j) => j.downloadId)).toEqual(['LATE1']);
     expect([s.holds(E), s.qualityOf(E), s.holds(P)]).toEqual(['OLD', 'Bluray-2160p Remux v99 r99', null]);
+  });
+
+  it('says nothing of another download that waits while the mark stays on the file: Sonarr does not take it', async () => {
+    s.releases = [release(1)];
+    const runId = await press();
+    await diesAtTheGrab(1);
+    await until(runId, 'downloading');
+    s.grab(s.releases[0]!.title, s.releases[0]!.content, [P], 'LATE1');
+    s.grab('Some.Show.S01E03.720p-THEIRS', content('THEIRS', 9_000, '1:00'), [E], nzo('theirs'));
+    const { run } = await toEnd(runId, 200);
+    expect(run).toMatchObject({ state: 'not_fixed', keepMark: { kept: true } });
+    expect(s.jobs.map((j) => j.downloadId)).toContain(nzo('theirs'));
+    expect(run.report).toContain('The current file is still there.');
+    expect(run.report).not.toMatch(/for now|Another download|will probably/);
+    for (let i = 0; i < 5; i += 1) s.round();
+    expect(s.holds(E)).toBe('OLD');
   });
 
   it('goes to the next release when the same one was not seen anywhere twice', async () => {
@@ -6973,6 +7690,7 @@ describe('the Keep Mark (D-16, decision 14)', () => {
         const runId = await press();
         await before(runId, 'exchanging');
         s.jobs.push(other({ state: 'paused', sizeLeft: 500 }));
+        expect((await pass())?.waiting).toContain(nzo('other9'));
         clock += 24 * 60 * MIN;
         const run = await passes(runId);
         expect(run).toMatchObject({ state: 'not_fixed', keepMark: { kept: false } });
@@ -7093,15 +7811,15 @@ describe('the Keep Mark (D-16, decision 14)', () => {
       expect((await toEnd(runId)).run.state).toBe('completed');
     });
 
-    it('a job with the name of the release that was there before the grab is somebody\'s own: it does not hold the delete back', async () => {
+    it('a job with the name of the release that was there before the grab is somebody\'s own, and may land on the episode: it holds the delete back', async () => {
       const runId = await press();
       await before(runId, 'cleaning');
       // The client of the stub refuses a second job of that name, so it is written into the record of the grab here.
       const [a] = (await read(runId)).attempts;
       await t.db.update(episodeFixAttempts).set({ calls: a!.calls.map((c) => (c.kind === 'grab' ? { ...c, intent: { ...c.intent, queued: [nzo('before')] } } : c)) });
       s.jobs.push({ queueId: 77, downloadId: nzo('before'), title: release(1).title, file: { path: '/dl/x/x.mkv', content: content('COPY', 1_900_000, '25:00') }, sizeLeft: 0, state: 'done', agedOut: true });
-      await advanceEpisodeFixRuns(deps({ maxSteps: 1 }));
-      expect(sent('DELETE /episodefile')).toHaveLength(1);
+      expect((await pass())?.waiting).toContain(nzo('before'));
+      expect(sent('DELETE /episodefile')).toEqual([]);
       s.jobs = s.jobs.filter((j) => j.downloadId !== nzo('before'));
       expect((await toEnd(runId)).run.state).toBe('completed');
     });
