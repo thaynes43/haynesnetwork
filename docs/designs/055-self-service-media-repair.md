@@ -2082,7 +2082,7 @@ Sonarr's own word about a download comes before its name. Left out are our own d
 | What says that nothing of it can land on this episode any more | Example |
 |---|---|
 | Sonarr's history, in its last record of this download for this episode: imported, failed or ignored | The other episodes of a season pack say nothing about this one. An end from before the same torrent was sent for again says nothing either |
-| Its job is gone from a client that this app reads and that has answered | SABnzbd after somebody removed the job there |
+| Its job is gone from a client that this app reads and that has answered, 10 minutes after Sonarr sent for it at the earliest | SABnzbd after somebody removed the job there |
 | This run took it out of the queue itself, and Sonarr said that it was done | A refused download that was in the way before the grab. Sonarr writes nothing in its history for that |
 
 That Sonarr's queue does not list it says nothing. The queue is empty for about a minute after Sonarr's start, and loses a client's downloads after one read of that client that fails; its health page shows nothing of that for the first

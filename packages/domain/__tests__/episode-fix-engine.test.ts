@@ -4786,6 +4786,17 @@ describe('another download that only a download client knows', () => {
         s.jobs = [];
         expect((await toEnd(runId)).run.state).toBe('completed');
       });
+      it('seen before the run had looked at the episode, and lost since: it still counts before the exchange', async () => {
+        const runId = await press();
+        torrent({ days: 5 });
+        Object.assign(s.jobs.at(-1)!, { state: 'downloading', sizeLeft: 9 });
+        expect(await waits(3)).toContain('downloading now: Some.Show.S01E02-E03');
+        s.clientsDown.add(3);
+        s.startedAt = new Date(clock - 600 * MIN).toISOString();
+        await before(runId, 'exchanging');
+        for (let i = 0; i < 3; i += 1) expect((await pass())?.waiting).toContain(`(${HASH}). Nothing lists it any more`);
+        expect([swaps(), s.holds(E)]).toEqual([[], 'OLD']);
+      });
       it('the run ends without a new copy: it says that nobody can tell, and not that the file will be replaced', async () => {
         const runId = await press({ requesterId: viewer });
         await until(runId, 'downloading');
