@@ -100,8 +100,11 @@
 - OP1593 is closed: live since v0.133.9 (2026-12-30, PR 1149, DESIGN-056 D-05, D-06). When LazyLibrarian does not add a
   matched book, a person reads "Found, trying again" and the job log has `ll_add_refused`, `ll_add_not_listed` or
   `ll_add_unacknowledged_snapshot` with its answer. No add has failed since, so those log lines are proven by tests only.
-- Retrying a failed add sooner (D-11) is OP1648: design and a reviewed draft only, no release without a new decision. Five
-  other callers of `addBook` still ignore the answer (listed in D-11). OP1594 is a duplicate of OP1593.
+- A failed add is tried again sooner since v0.139.0 (2027-01-02, PR 1189, OP1648, DESIGN-056 D-11): at the next hourly run,
+  then after 6 and 24 hours, then on the old waits. It has its own count, `book_requests.list_add_failures`. Not seen live
+  yet: when an add fails, the `ll_add_*` log line has `listAddFailures` and `nextTryAt`. Write what it did on OP1648.
+- OP1649 (ungroomed): adding back a book LazyLibrarian lost is tried every hour without end when the add ends in an error.
+  Five other callers of `addBook` still ignore the answer (listed in D-11). OP1594 is a duplicate of OP1593.
 - Part B (accept a subtitled edition its ISBN proves) is parked: draft PR 1111, ADR-129. Its evidence does not show it is
   safe. New Google Books measurements need the coordinator's word: the key is shared with LazyLibrarian.
 - Evidence and limits: OP1567.
