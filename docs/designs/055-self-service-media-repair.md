@@ -2575,6 +2575,7 @@ so that image never touches it. `fix-open --to` says no while one is open (decis
   episode beside it, ended with staff and with the safe copy kept.
 - The new file gone while the episode is empty, a full disk, a stranger's file, the switch off in the middle, and the switch never on: each ended as the table above says.
 - The first try of the way back found a fault, since fixed: Sonarr still listed a file that it had just deleted.
+- All of it was run again on 2027-01-02 on the code with the early safe copy and the rule for the last delete, with the same results.
 
 **Another download for the episode, on the rig** (2027-01-02, the engine's own code). Sonarr was killed after every single step of the run, 15 of them. Then nobody was there: Sonarr started again, looked at its queue, scanned both shows and did
 its housekeeping. Then the worker went on to the end. Once with a finished download of somebody else for the same episode that Sonarr had no record of, put there after the kill, and once without.
