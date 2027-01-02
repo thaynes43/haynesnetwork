@@ -891,7 +891,16 @@ describe('another download for the episode', () => {
   ])('waits at the end of a run: the mark goes, the safe copy stays, and staff read why (%s)', async (_, comes) => {
     const runId = await ending();
     comes();
+    // It is written down before the mark comes off: a worker that stops right after that leaves no doubt.
+    const real = s.fetch;
+    let known: unknown = 'the mark was not taken off';
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      if (init.method === 'PUT') known = (await read(runId)).run.ending?.keepsSafeCopy;
+      return real(input as never, init);
+    }) as typeof fetch;
     const { run } = await toEnd(runId);
+    s.fetch = real;
+    expect(known).toContain('another download was waiting');
     expect(run).toMatchObject(keptItFor(/another download was waiting for the episode: "Some.Show.S01E03.720p-THEIRS"/));
     expect(s.onDisk('OLD')).toContain(S2_PATH);
     expect(s.sent.filter((x) => x.what.startsWith('DELETE /episodefile/'))).toEqual([]);
@@ -977,6 +986,7 @@ describe('another download for the episode', () => {
 
   it.each<[string, () => void, string]>([
     ['is stuck for good', stuck, 'another download that may be for the episode to go: "Some.Show.S01E03.720p-THEIRS"'],
+    ['only a client knows', () => theirs(), 'another download that may be for the episode to go: "Some.Show.S01E03.720p-THEIRS"'],
     ['cannot be ruled out, because a client does not answer', () => void s.appHears.set(1, 'nothing'), 'a download client to say whether it has another download for the episode'],
   ])('after the exchange, one that %s: the safe copy waits 24 hours, and then staff have both files', async (_, comes, why) => {
     const runId = await press();
