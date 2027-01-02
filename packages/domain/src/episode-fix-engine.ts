@@ -1051,7 +1051,7 @@ class Pass {
         body: [
           bare === null
             ? `This Fix should have ended by ${run.deadlineAt.toISOString()} and is still open. It goes on by itself once it can.`
-            : `${bare === 'none' ? 'THE EPISODE HAS NO FILE just now' : 'Nobody can see just now whether the episode has a file'}. The exchange stopped half way. The run goes on by itself for two days and puts the new file or the old one on the episode once both folders can be read. Look whether Sonarr can read its disk. Do not delete anything on the staging show.`,
+            : `${bare === 'none' ? 'THE EPISODE HAS NO FILE just now' : 'Nobody can see just now whether the episode has a file'}. The exchange stopped half way. The run goes on by itself for two days and puts the new file or the old one on the episode once both folders can be read. Look whether Sonarr is up and can read its disk. Do not delete anything on the staging show.`,
           `It waits for: ${waiting ?? 'its next pass'}`,
           `Next step: ${episodeFixNextStep(rec, this.now())}`,
           ...(run.ending ? [`It will end as ${run.ending.state}: ${run.ending.reason}`] : []),
