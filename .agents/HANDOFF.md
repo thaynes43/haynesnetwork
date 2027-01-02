@@ -66,6 +66,8 @@
   `/data/cephfs-hdd/backup/haynesnetwork-fix/<name>/`; for One Piece S01E02 and S02E06 the good one is `old-file-2.mkv`.
 - **Shows with no spare episode: a proposal, nothing built (OP1629, 2027-01-01).** DESIGN-055 D-16 decision 16 recommends one show of the app's own in Sonarr. It waits for the owner's answer to
   Q-16. Tried by hand on a throwaway Sonarr; what is not checked is listed there. Until then the 13 files above stay with staff.
+- **Another download for the same episode (OP1646, PR 1185).** Fix looks for it in Sonarr's queue, its history and both SABnzbds. When a run ends without a new copy while one waits, Sonarr imports it over the current file, as on any day,
+  and the report and the ticket now say so (DESIGN-055 D-16 decision 7, "A rival").
 - **The language of a new copy (OP1629, PR 1171, live since v0.138.3):** the first choice for one episode was a Swedish dub. Every replacement now needs English or the show's own language.
   Start no Fix on a show with the profile "Any" (Franklin, Are You Afraid of the Dark?) on an older image. A file without
   a language label passes; the five so far (Franklin 4, Are You Afraid of the Dark? S01E01) were listened to with a speech recognizer: all English.
