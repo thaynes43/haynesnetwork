@@ -66,7 +66,7 @@
   `/data/cephfs-hdd/backup/haynesnetwork-fix/<name>/`; for One Piece S01E02 and S02E06 the good one is `old-file-2.mkv`.
 - **Shows with no empty episode: the staging show is built, and off (OP1646, PR 1181).** The owner said yes to Q-16 on 2027-01-01 ("Yes, build it (Recommended)"): DESIGN-055 D-16 decision 16. Nothing is
   added to Sonarr yet. In this order: release, haynes-ops alert rule, add the show and run the read-only checks, one supervised run, then the switch (OPS-020 section 10 has every command). The 13 files above wait for it.
-  A rollback to v0.138.3 or older with such a run open is refused by `fix-open --to`.
+  A rollback to v0.139.0 or older with such a run open is refused by `fix-open --to`.
   The old file is safe from the safe copy on, not before. That copy goes only when the episode has the file it should and no other download waits for it (decision 16, "The rule for the last delete").
 - **Another download for the same episode (OP1646, PR 1185).** Fix looks for it in Sonarr's queue, its history and both SABnzbds. When a run ends without a new copy while one waits, Sonarr imports it over the current file, as on any day,
   and the report and the ticket now say so (DESIGN-055 D-16 decision 7, "A rival").

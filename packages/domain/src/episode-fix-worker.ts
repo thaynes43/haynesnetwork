@@ -56,7 +56,7 @@ export const ONE_PRESS_LAST_IMAGE_BEFORE = { release: 'v0.136.0', change: 'one p
  * The last release that does not know the Staging Show (DESIGN-055 D-16 decision 16). It takes over every other run. One that uses that show it
  * cannot take: the database refuses it (`episode_fix_runs_lease_knows`), so the run would stand still, with the episode empty at worst.
  */
-export const STAGING_SHOW_LAST_IMAGE_BEFORE = { release: 'v0.138.3', change: 'a staging show, so that Fix can repair' } as const;
+export const STAGING_SHOW_LAST_IMAGE_BEFORE = { release: 'v0.139.0', change: 'a staging show, so that Fix can repair' } as const;
 /** Is release `a` older than (< 0), the same as (0) or newer than (> 0) `b`? Null: one of them is not a release tag. */
 export function compareReleases(a: string, b: string): number | null {
   const parts = (v: string) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(v)?.slice(1).map(Number);

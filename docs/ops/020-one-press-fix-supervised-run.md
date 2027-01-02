@@ -427,7 +427,7 @@ After the exchange, `fix-stop` alone does not put the old file back. With the sw
 | After a stop the run waits for `our download to leave the queue`, and the download is in neither Sonarr nor SABnzbd | It ends by itself: after a minute of looks when Sonarr had recorded the grab, otherwise after 10 minutes. |
 | `Sonarr did not answer after the grab, so its download was taken out again` | As designed. The engine waits for Sonarr only while the download certainly has some way to go, for 10 minutes at most. It takes the same release again or the next one. |
 | `the staging show cannot be used`, or the run waits for the staging show | Section 10. `staging-show` says what is not right, or which run uses it. |
-| Someone has to roll out or roll back | OPS-004 section 2: a newer image needs nothing. Before a rollback, `fix-open --to <tag>`; to v0.138.3 or older no run may use the staging show; to v0.138.1 or older the engine goes off and no run may be open; to v0.136.0 or older the button goes off too. In a run that a person steps through, wait for its end anyway. |
+| Someone has to roll out or roll back | OPS-004 section 2: a newer image needs nothing. Before a rollback, `fix-open --to <tag>`; to v0.139.0 or older no run may use the staging show; to v0.138.1 or older the engine goes off and no run may be open; to v0.136.0 or older the button goes off too. In a run that a person steps through, wait for its end anyway. |
 | Sonarr shows the episode's file as `Bluray-2160p Remux`, with `Proper` and `REAL` | The Keep Mark: the engine sets it before the grab, so that Sonarr imports nothing over the file. **Do not change it and do not rename the show meanwhile.** `fix-show` prints the file's own quality, which goes back at the end. |
 | `The old file has the mark in Sonarr, but it is on no episode, and nothing protects it` | Give it its place now: "An exchange that ended half done" below. |
 | `The old file keeps its mark in Sonarr`, or `The new copy has the mark in Sonarr` | A download of the run's release is still there, or the exchange ended half done. Follow "Marks that were left" below, in that order. |
@@ -763,6 +763,6 @@ both SABnzbds before the start, and do not start while something for this episod
 
 6. When the run ended as `needs_staff`, close it for the alert: `fix-close --run "$RUN" --apply` (section 9). It is refused before step 4.
 
-**A rollback** to v0.138.3 or older: `fix-open --to <tag>` says no while a run that uses the staging show is open. Switch the show off, let the run end,
+**A rollback** to v0.139.0 or older: `fix-open --to <tag>` says no while a run that uses the staging show is open. Switch the show off, let the run end,
 and ask again. Such an image does not know the show, so it lists it on the library pages and in the ledger until the newer image is back. To avoid that, remove
 the show from Sonarr first.
