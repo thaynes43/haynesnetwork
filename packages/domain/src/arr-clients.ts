@@ -9,6 +9,7 @@ import {
   RadarrClient,
   SonarrClient,
   type ArrClientOptions,
+  type SonarrClientOptions,
 } from '@hnet/arr/read';
 import {
   BazarrWriteClient,
@@ -17,6 +18,7 @@ import {
   SonarrWriteClient,
 } from '@hnet/arr/write';
 import type { ArrKind } from '@hnet/db';
+import { leaveOutStagingShow } from './fix-staging-show';
 
 export type { ArrClientOptions };
 
@@ -46,7 +48,7 @@ export function arrApiBasePath(kind: ArrKind): string {
 }
 
 export interface ArrBundleOptions {
-  sonarr: ArrClientOptions;
+  sonarr: SonarrClientOptions;
   radarr: ArrClientOptions;
   lidarr: ArrClientOptions;
   /** ADR-016 / D-19 — Bazarr client options (own URL + key; base path `/api`, X-API-KEY). */
@@ -80,10 +82,11 @@ export function buildArrClientBundle(options: ArrBundleOptions): ArrClientBundle
  * (`SONARR_URL`/`SONARR_API_KEY` + RADARR_/LIDARR_; URLs default to the in-cluster
  * service DNS — same contract as @hnet/sync). Seerr is not part of the bundle:
  * fix/restore never talk to it. Missing keys throw one ArrConfigError naming every
- * absent variable (values are never echoed).
+ * absent variable (values are never echoed). Its lists of the whole of Sonarr have no Staging Show (`leaveOutStagingShow`), except for `wholeSonarr`: the worker of the Fix Runs, which uses it.
  */
 export function arrClientBundleFromEnv(
   env: Record<string, string | undefined> = process.env,
+  o: { wholeSonarr?: boolean } = {},
 ): ArrClientBundle {
   const missing: string[] = [];
   const options = {} as Record<ArrKind, { baseUrl: string; apiKey: string }>;
@@ -98,5 +101,5 @@ export function arrClientBundleFromEnv(
   // ADR-016 / D-19: Bazarr rides the same bundle (BAZARR_URL default + BAZARR_API_KEY
   // required — assertBazarrEnv throws its own ArrConfigError naming the missing key).
   const bazarr = assertBazarrEnv(env);
-  return buildArrClientBundle({ ...options, bazarr });
+  return buildArrClientBundle({ ...options, sonarr: { ...options.sonarr, ...(o.wholeSonarr ? {} : { leaveOut: leaveOutStagingShow() }) }, bazarr });
 }

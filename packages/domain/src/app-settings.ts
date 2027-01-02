@@ -357,6 +357,16 @@ export interface AppSettingValueMap {
   episode_fix_engine: boolean;
   // ADR-130 / DESIGN-055 D-16 step 3 (OpenProject #1615) — Fix on an episode with a file asks nothing.
   one_press_fix: boolean;
+  // ADR-130 C-10 / DESIGN-055 D-16 decision 16 (OpenProject #1646) — the Staging Show and its switch. An object (so the getAppSetting
+  // typeof-guard treats it like motd); read through getFixStagingShow, written through setFixStagingShow.
+  fix_staging_show: FixStagingShowSetting;
+}
+
+/** DESIGN-055 D-16 decision 16: `enabled` counts only with both ids. Named and off, the show is still no part of this app's library. */
+export interface FixStagingShowSetting {
+  enabled: boolean;
+  seriesId: number | null;
+  tvdbId: number | null;
 }
 
 /** DESIGN-055 P7 decision 11: durable staff-test ownership, checkpoints and the recoverable external-call intent. */
@@ -478,6 +488,8 @@ export const APP_SETTING_DEFAULTS: AppSettingValueMap = {
   episode_fix_engine: false,
   // ADR-130 — off until the owner is asked.
   one_press_fix: false,
+  // ADR-130 C-10 — no show is named, and no run may use one.
+  fix_staging_show: { enabled: false, seriesId: null, tvdbId: null },
 };
 
 /**

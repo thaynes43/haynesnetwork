@@ -334,6 +334,8 @@ export * from './second-copy-fix';
 // census behind its starting values. Nothing here writes, and no engine runs it yet.
 export * from './episode-fix-client';
 export * from './episode-fix-holds';
+export * from './fix-staging-show';
+export * from './fix-staging-clear';
 export * from './episode-fix-run';
 export * from './episode-fix-checks';
 export * from './episode-fix-engine';

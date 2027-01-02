@@ -499,6 +499,13 @@ describe('the Title Check census (D-05)', () => {
         ],
       });
 
+    it('reads on when a page is not full: the client has left the staging show out of it (D-16 decision 16)', async () => {
+      const { reader, state } = library();
+      const pages = { ...reader, getImportHistoryPage: async (p: { page: number }) => ({ totalRecords: 2_500, records: p.page === 1 ? [] : (await reader.getImportHistoryPage({ page: p.page - 1 })).records }) };
+      const report = await backfillTitleChecks({ db: t.db, sonarr: pages, dryRun: true, now: NOW });
+      expect([report.historyRecords, state.pages]).toEqual([2, [1, 2]]);
+    });
+
     it('a dry run reports and writes nothing', async () => {
       const sonarr = library();
       const progress: string[] = [];

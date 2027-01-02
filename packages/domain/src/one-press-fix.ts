@@ -219,7 +219,7 @@ async function describeRun(o: OnePressReader, rec: EpisodeFixRunRecord, engineOn
     phase: at.phase,
     look: words.as,
     chip: words.chip,
-    text: sentence(at.phase, { copyIsThere: open ? !exchangeSent(current) : run.ending?.hasFile === true, told: !open && run.ticketId !== null }),
+    text: sentence(at.phase, { copyIsThere: open ? !exchangeSent(current) : run.ending?.hasFile === true && run.ending.otherWaits !== true, told: !open && run.ticketId !== null }),
     again: at.phase === 'completed' ? PRESS_AGAIN : null,
     percent: at.percent,
     open,
@@ -428,6 +428,7 @@ function inTheWayOf(plan: EpisodeFixPlan, o: { seerrFailed: boolean; otherOpen: 
   if (plan.settings.mediaInfoOn === false) return { then: 'setting', why: SETTINGS.mediaInfo.why };
   if (plan.diagnosis.cause === 'show_filed_wrong') return { then: 'staff', about: 'show', why: `Nearly every file of this show belongs to another one: ${plan.diagnosis.evidence[0]!.finding}. Put the show right as a whole; a new copy of one episode would only mix the two.`, hurdle: 'wrong_show' };
   if ('why' in plan.downloadClient) return fixClientRefusalPasses(plan.downloadClient) ? { then: 'not_answering' } : { then: 'staff', about: 'show', why: plan.downloadClient.why, hurdle: 'downloads' };
+  // `show` with another run on it: this one waits for its turn.
   if (plan.place.kind !== 'none') return null;
   const { because, why } = plan.place;
   // `show` too: the other one may have taken the spare episode between two of these reads. The worker decides when its turn comes.
@@ -435,6 +436,8 @@ function inTheWayOf(plan: EpisodeFixPlan, o: { seerrFailed: boolean; otherOpen: 
   const left = plan.sparesLeftOut;
   const leftOut = Object.entries(left).map(([reason, n]) => `${n} ${reason.replaceAll('_', ' ')}`).join(', ');
   if (because === 'soon') return { then: 'later', cause: 'busy', why: `Every spare episode is taken or left out for now: ${leftOut}.` };
+  // Nothing is wrong with this show, and staff have the ticket of the Fix that left something there.
+  if (because === 'staging') return { then: 'later', cause: 'staging', why };
   if (because === 'setting') return { then: 'setting', why: SETTINGS.unmonitors.why };
   if (o.seerrFailed && left.would_complete_season) return { then: 'not_answering' };
   if (because === 'later') {

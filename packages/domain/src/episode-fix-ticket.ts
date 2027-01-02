@@ -5,6 +5,8 @@ import type { EpisodeFixFinalState } from '@hnet/db';
 
 const DETAILS = 'The details are on the Fixes page for admins.';
 const COPY_IS_THERE = 'The current copy is still there.';
+const COPY_IS_THERE_FOR_NOW = 'The current copy is still there for now, but another download of this episode is waiting and will probably replace it. Nobody has checked that one.';
+const COPY_IS_THERE_AS_FAR_AS_KNOWN = 'The current copy is still there. Whether another download may still replace it could not be told.';
 const HANDS_OFF = 'Please change nothing about this episode until then.';
 const text = (...parts: Array<string | false>) => parts.filter(Boolean).join(' ');
 
@@ -28,8 +30,9 @@ const MAY_BE_FINE =
  * `held`: the file still has its Keep Mark. `copies`: how many were tried. `hasFile` undefined: nobody could look.
  * `cause`: of the diagnosis. `longAfterAll`: it stopped because another copy was far too long as well.
  * `otherLanguage`: at least one copy was left out or turned away for its language.
+ * `otherWaits`: another download of the episode is on its way, and nothing keeps it off the file any more. `unread`: there may be one.
  */
-export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean; copies: number; downloaded: boolean; hasFile?: boolean; unchecked: boolean; oldInDoubt: boolean; held: boolean; cause?: string; longAfterAll?: boolean; otherLanguage?: boolean }): string {
+export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean; copies: number; downloaded: boolean; hasFile?: boolean; unchecked: boolean; oldInDoubt: boolean; held: boolean; cause?: string; longAfterAll?: boolean; otherLanguage?: boolean; otherWaits?: boolean | 'unread' }): string {
   const over = o.settled ? '. Nothing is left to do.' : ', and something about it still needs a person.';
   const what: Record<EpisodeFixFinalState, string> = {
     completed: `Fix put a new copy of this episode in place${over}`,
@@ -42,7 +45,7 @@ export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean;
           : o.downloaded
             ? 'Fix could not get another copy of this episode.'
             : 'Fix could not repair this episode, and nothing was downloaded.',
-      o.hasFile === true ? COPY_IS_THERE : o.hasFile === false && 'The episode has no copy right now.',
+      o.hasFile === true ? (o.otherWaits === 'unread' ? COPY_IS_THERE_AS_FAR_AS_KNOWN : o.otherWaits ? COPY_IS_THERE_FOR_NOW : COPY_IS_THERE) : o.hasFile === false && 'The episode has no copy right now.',
       ...(o.longAfterAll && o.hasFile === true
         ? [MAY_BE_FINE]
         : o.cause === 'show_filed_wrong'
@@ -60,8 +63,14 @@ export function fixEndTicket(o: { state: EpisodeFixFinalState; settled: boolean;
 }
 
 /** A run that is past its end and still open. */
-export const fixOverdueTicket = (o: { swapping: boolean }): string =>
-  text('This Fix should have ended by now, and it is still open. It goes on by itself once it can. Someone should look at what holds it up.', o.swapping && HANDS_OFF, DETAILS);
+export const fixOverdueTicket = (o: { swapping: boolean; bare?: 'none' | 'unknown' | null }): string =>
+  text(
+    o.bare
+      ? `${o.bare === 'none' ? 'This episode has no file just now, because this Fix stopped half way while it swapped the new copy in.' : 'This Fix stopped while it swapped the new copy in, and it cannot see just now whether the episode has a file.'} It goes on by itself for two days. Someone should look whether the library's disk can be reached.`
+      : 'This Fix should have ended by now, and it is still open. It goes on by itself once it can. Someone should look at what holds it up.',
+    o.swapping && HANDS_OFF,
+    DETAILS,
+  );
 
 /** A run that waited for its turn until its time was up. */
 export const fixNeverBeganTicket = (o: { hasFile?: boolean }): string =>
@@ -98,6 +107,7 @@ export const fixNoticeTicket = (): string =>
 export const FIX_LATER_CAUSES = {
   busy: 'Fix checks a new copy in a free place of this show first, and a download or another request has been using it.',
   airs: 'Fix checks a new copy in a free place of this show first, and the only one belongs to an episode that airs about now.',
+  staging: 'This show has no free place where Fix could check a new copy, and the one that is kept for such shows cannot be used right now. An earlier Fix may have left something there.',
   asked_for: 'Somebody may still be waiting for more of this show, and Fix could make it look as if that had arrived. So it has to wait until the request is done.',
 } as const;
 export type FixLaterCause = keyof typeof FIX_LATER_CAUSES;

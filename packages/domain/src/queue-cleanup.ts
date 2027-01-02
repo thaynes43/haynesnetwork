@@ -66,6 +66,7 @@ import {
   type FixRunHold,
   type HeldShow,
 } from './episode-fix-holds';
+import { leaveOutStagingShow } from './fix-staging-show';
 import { planShowBesideFixRuns } from './rollup-search';
 import { QueueCleanupConfigInvalidError } from './errors';
 import {
@@ -1274,7 +1275,7 @@ export function arrQueueCleanupClientsFromEnv(
   if (missing.length > 0) throw new ArrConfigError(missing);
   const arrs = buildQueueCleanupClients({
     read: {
-      sonarr: new SonarrClient(opts.sonarr),
+      sonarr: new SonarrClient({ ...opts.sonarr, leaveOut: leaveOutStagingShow() }),
       radarr: new RadarrClient(opts.radarr),
       lidarr: new LidarrClient(opts.lidarr),
     },

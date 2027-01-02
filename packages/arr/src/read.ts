@@ -166,6 +166,19 @@ export interface ArrClientOptions {
   fetchImpl?: typeof fetch;
 }
 
+/**
+ * DESIGN-055 D-16 decision 16 — the one show of Sonarr's that is no part of the library (the Staging Show). `seriesId` is null until it is
+ * added; the list of shows then goes by `tvdbId` alone.
+ */
+export interface LeftOutSeries {
+  seriesId: number | null;
+  tvdbId: number | null;
+}
+export interface SonarrClientOptions extends ArrClientOptions {
+  /** Asked before each read of the whole of Sonarr: its shows, queue and history. What belongs to that show is not in the answer. */
+  leaveOut?: () => Promise<LeftOutSeries | null>;
+}
+
 export interface HistoryPageParams {
   page?: number;
   pageSize?: number;
@@ -397,12 +410,24 @@ abstract class ArrReadClientBase {
 
 /** Sonarr v3 read client (D-01: live 4.0.x, `/api/v3`). */
 export class SonarrClient extends ArrReadClientBase {
-  constructor(options: ArrClientOptions) {
+  private readonly leaveOut: SonarrClientOptions['leaveOut'];
+  constructor(options: SonarrClientOptions) {
     super(options, '/api/v3');
+    this.leaveOut = options.leaveOut;
+  }
+
+  /**
+   * THE ONE PLACE that keeps the Staging Show out of this app's lists. Every read of the whole of Sonarr goes through it; a read that names a
+   * show does not, so the engine and the staff tool can still look at it.
+   */
+  private async ofLibrary<T>(read: Promise<T[]>, seriesOf: (r: T) => number | null | undefined, tvdbOf?: (r: T) => number): Promise<T[]> {
+    const [rows, out] = await Promise.all([read, this.leaveOut?.() ?? null]);
+    if (!out) return rows;
+    return rows.filter((r) => !(out.seriesId !== null && seriesOf(r) === out.seriesId) && !(out.tvdbId !== null && tvdbOf?.(r) === out.tvdbId));
   }
 
   listSeries(): Promise<SonarrSeries[]> {
-    return this.http.requestJson('GET', 'series', z.array(sonarrSeriesSchema));
+    return this.ofLibrary(this.http.requestJson('GET', 'series', z.array(sonarrSeriesSchema)), (s) => s.id, (s) => s.tvdbId);
   }
 
   getSeriesById(id: number): Promise<SonarrSeries> {
@@ -424,16 +449,20 @@ export class SonarrClient extends ArrReadClientBase {
     });
   }
 
-  getHistory(params: HistoryPageParams = {}): Promise<ArrPage<SonarrHistoryRecord>> {
-    return this.http.requestJson('GET', 'history', pagedSchema(sonarrHistoryRecordSchema), {
+  async getHistory(params: HistoryPageParams = {}): Promise<ArrPage<SonarrHistoryRecord>> {
+    const page = await this.http.requestJson('GET', 'history', pagedSchema(sonarrHistoryRecordSchema), {
       query: this.historyQuery(params),
     });
+    return { ...page, records: await this.ofLibrary(Promise.resolve(page.records), (r) => r.seriesId) };
   }
 
   getHistorySince(date: string | Date, eventType?: string): Promise<SonarrHistoryRecord[]> {
-    return this.http.requestJson('GET', 'history/since', z.array(sonarrHistoryRecordSchema), {
-      query: { date: toIso(date), eventType },
-    });
+    return this.ofLibrary(
+      this.http.requestJson('GET', 'history/since', z.array(sonarrHistoryRecordSchema), {
+        query: { date: toIso(date), eventType },
+      }),
+      (r) => r.seriesId,
+    );
   }
 
   /**
@@ -451,7 +480,7 @@ export class SonarrClient extends ArrReadClientBase {
         eventType: SONARR_DOWNLOAD_FOLDER_IMPORTED_EVENT_TYPE,
       },
     });
-    return { ...page, records: page.records.filter(isDownloadFolderImport) };
+    return { ...page, records: await this.ofLibrary(Promise.resolve(page.records.filter(isDownloadFolderImport)), (r) => r.seriesId) };
   }
 
   /**
@@ -462,7 +491,7 @@ export class SonarrClient extends ArrReadClientBase {
     const records = await this.http.requestJson('GET', 'history/since', z.array(sonarrImportHistoryRecordSchema), {
       query: { date: toIso(date), eventType: 'downloadFolderImported' },
     });
-    return records.filter(isDownloadFolderImport);
+    return this.ofLibrary(Promise.resolve(records.filter(isDownloadFolderImport)), (r) => r.seriesId);
   }
 
   /** `GET /episode?seriesId=` — fix-target picker, resolved LIVE, never synced (D-06). */
@@ -501,10 +530,11 @@ export class SonarrClient extends ArrReadClientBase {
   }
 
   /** Episode-level wanted feed (paged) — spot checks only, never mirrored (D-08). */
-  getWantedMissing(params: WantedMissingParams = {}): Promise<ArrPage<SonarrEpisode>> {
-    return this.http.requestJson('GET', 'wanted/missing', pagedSchema(sonarrEpisodeSchema), {
+  async getWantedMissing(params: WantedMissingParams = {}): Promise<ArrPage<SonarrEpisode>> {
+    const page = await this.http.requestJson('GET', 'wanted/missing', pagedSchema(sonarrEpisodeSchema), {
       query: { page: params.page ?? 1, pageSize: params.pageSize ?? 50 },
     });
+    return { ...page, records: await this.ofLibrary(Promise.resolve(page.records), (e) => e.seriesId) };
   }
 
   /**
@@ -525,7 +555,7 @@ export class SonarrClient extends ArrReadClientBase {
 
   /** DESIGN-046 D-02 (PLAN-065) — the WHOLE Sonarr queue, paged (the janitor reads every errored grab). */
   getQueueAll(signal?: AbortSignal): Promise<SonarrQueueRecord[]> {
-    return this.getQueueAllRecords(sonarrQueueRecordSchema, signal);
+    return this.ofLibrary(this.getQueueAllRecords(sonarrQueueRecordSchema, signal), (q) => q.seriesId);
   }
 
   /**

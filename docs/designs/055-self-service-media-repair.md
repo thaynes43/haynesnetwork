@@ -4,7 +4,7 @@
   approved in PLAN-077's order, one phase per release, each verified live before the next)
 - **Implementation amendment, 2026-10-14:** driving-agent design review authorized P4 decision 40 implementation
   at 09:36Z. This is not a new owner ADR ruling or approval for live execution. Accepted ADRs stay unchanged.
-- **Last updated:** 2027-01-01 (OP1629, D-16: decision 16, a staging show for shows with no spare episode, **proposed and not built**; Q-16 asked anew). Before that: 2026-12-31 (OP1629, D-16: a file of another show of the same name, and a show that is itself filed wrong; after its review at least two files, and the rule for going back to an older image). Before that: 2026-12-31 (OP1615, D-16: which copy that is far too long ends a run, what staff's ticket then says, and what History gives a member). Before that: 2026-12-31 (OP1625, D-16: two causes the diagnosis missed, a file that is far too long and a picture with only Dolby Vision; what follows for the choice and for the Copy Check, decision 8). Before that: 2026-12-30 (OP1623, D-16: decision 11, the second SABnzbd; decision 15, which image may take over). Before that: 2026-12-30 (OP1614, D-16: decision 15, the schedule, who is told of a run that needs a person, and which image may take over an open run). Before that: 2026-12-30 (OP1562, D-16: decision 6, the exchange in two commands, both files with the mark, what the last look waits for, what stays open, and its results on the rig; decision 14, which file is whose). Before that: 2026-12-30 (OP1562, D-16: decision 14, the Keep Mark, built; what differs from the proposal, and its proof on the rig). Before that 2026-12-29 (OP1562, D-16: decision 14, the Keep Mark, proposed to close the gap while no pass runs, and its core tried by hand on the disposable Sonarr; Q-15 and Q-16 as one question each). Before that 2026-12-29 (OP1562, D-16: the proof with a real SABnzbd 5.2.0; a download that Sonarr recorded as failed is over at once; the app's own removal leaves no job in SABnzbd's archive). Before that 2026-12-29 (OP1562, D-16: the job ids of SABnzbd 5, and what the proof's stand-in for SABnzbd did not show). Before that 2026-12-29 (OP1562, D-09 and D-16: a season Fix and a search of a season, show or collection leave out the episodes an open Fix Run holds). Before that 2026-12-29 (OP1572, D-07: a download goes to staff while any open Fix waits for another episode that a removal or an import would touch, and an import counts only its own file, and a Fix is not waited for on a download it marked failed itself; D-08 and D-09: a Fix leaves a download alone while another episode's copy in it is still coming, searches for the missing episodes too when their copy in it is stuck, and gives the queued download as the reason when it is the reason). Before that 2026-12-29 (OP1571, D-02: a Repair Request and a Fix take the same title lock, and a season Fix does not hold up a repair of an episode it left out; D-07: a download that also holds an episode such a Fix still acts on goes to staff). Before that 2026-12-29 (OP1563, D-09 and D-15: a pack held for a copy says whether that copy is on its way or stopped, and Force Search on a season or a show leaves out the episodes with a copy, but searches the ones an open season Fix is for). Before that 2026-12-29 (OP1563, D-09 and D-15: a season Fix leaves out an episode whose new copy was already found, and file Fixes that overlap are refused). Before that 2026-12-29 (D-16 proposed: one-press Fix for one episode, ADR-130, OP1562). Before that 2026-12-29 (OP1559, the small dead ends: D-02, D-06, D-07, D-09 and D-15). Before that 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
+- **Last updated:** 2027-01-02 (OP1646, D-16: what another download for the episode does to a run: one question before every delete, decision 7, "A rival", also for a download that only a client knows, and decision 16's rule for the last delete). Before that: 2027-01-01 (OP1646, D-16: decision 16, the staging show, **approved, built and off**; Q-16 answered). Before that: 2027-01-01 (OP1629, D-16: decision 16 proposed; Q-16 asked anew). Before that: 2026-12-31 (OP1629, D-16: a file of another show of the same name, and a show that is itself filed wrong; after its review at least two files, and the rule for going back to an older image). Before that: 2026-12-31 (OP1615, D-16: which copy that is far too long ends a run, what staff's ticket then says, and what History gives a member). Before that: 2026-12-31 (OP1625, D-16: two causes the diagnosis missed, a file that is far too long and a picture with only Dolby Vision; what follows for the choice and for the Copy Check, decision 8). Before that: 2026-12-30 (OP1623, D-16: decision 11, the second SABnzbd; decision 15, which image may take over). Before that: 2026-12-30 (OP1614, D-16: decision 15, the schedule, who is told of a run that needs a person, and which image may take over an open run). Before that: 2026-12-30 (OP1562, D-16: decision 6, the exchange in two commands, both files with the mark, what the last look waits for, what stays open, and its results on the rig; decision 14, which file is whose). Before that: 2026-12-30 (OP1562, D-16: decision 14, the Keep Mark, built; what differs from the proposal, and its proof on the rig). Before that 2026-12-29 (OP1562, D-16: decision 14, the Keep Mark, proposed to close the gap while no pass runs, and its core tried by hand on the disposable Sonarr; Q-15 and Q-16 as one question each). Before that 2026-12-29 (OP1562, D-16: the proof with a real SABnzbd 5.2.0; a download that Sonarr recorded as failed is over at once; the app's own removal leaves no job in SABnzbd's archive). Before that 2026-12-29 (OP1562, D-16: the job ids of SABnzbd 5, and what the proof's stand-in for SABnzbd did not show). Before that 2026-12-29 (OP1562, D-09 and D-16: a season Fix and a search of a season, show or collection leave out the episodes an open Fix Run holds). Before that 2026-12-29 (OP1572, D-07: a download goes to staff while any open Fix waits for another episode that a removal or an import would touch, and an import counts only its own file, and a Fix is not waited for on a download it marked failed itself; D-08 and D-09: a Fix leaves a download alone while another episode's copy in it is still coming, searches for the missing episodes too when their copy in it is stuck, and gives the queued download as the reason when it is the reason). Before that 2026-12-29 (OP1571, D-02: a Repair Request and a Fix take the same title lock, and a season Fix does not hold up a repair of an episode it left out; D-07: a download that also holds an episode such a Fix still acts on goes to staff). Before that 2026-12-29 (OP1563, D-09 and D-15: a pack held for a copy says whether that copy is on its way or stopped, and Force Search on a season or a show leaves out the episodes with a copy, but searches the ones an open season Fix is for). Before that 2026-12-29 (OP1563, D-09 and D-15: a season Fix leaves out an episode whose new copy was already found, and file Fixes that overlap are refused). Before that 2026-12-29 (D-16 proposed: one-press Fix for one episode, ADR-130, OP1562). Before that 2026-12-29 (OP1559, the small dead ends: D-02, D-06, D-07, D-09 and D-15). Before that 2026-10-14 (P4 decision 39 failed-grab staff continuation). Before that 2026-10-14 (P6 decision 15 paired-file track hints). Before that 2026-10-14 (P4 decision 38 owned-import follow-through and D-12 staff guidance). Before that 2026-10-13 (P4 decision 38, the coordinator's ruling on #928: the staff Wrong-Content Replace). Before that 2026-10-13 (P7 decisions 1-10 after D-11: the Seerr Issue bridge as built, the bridge user, the `seerr_issue_bridge` setting, the comment's wording, one write per issue and kind, the exact link, when the resolve happens; Q-12 raised). Before that 2026-10-13 (P6 decision 14 scoped to the audit's flagged shows, ADR-115). Before that 2026-10-13 (P4 decisions 35 to 37, issue #928's evidence: a placement may change the episode count, a second parking episode for a second open cycle, the Second-Copy Fix takes a multi-episode copy). Before that 2026-10-13 (P6 decision 14 and Q-03 amended: the owner's ruling on #955, "English if present", for staff defaults). Before that 2026-10-13 (P6 decision 3: a server's item is the one in a library of the title's own kind, PR #954; P6's live status and sweep in PLAN-077). Before that 2026-10-13 (P6 decision 13: the Language Replace never takes another post of the file's own release; decision 2: Plex lists a show's own track languages first). Before that 2026-10-13 (P4 decisions 26 to 34, ADR-114, the owner's ruling on issue #928 "Carry marks, then move": the Watch Carry, the Plex ordering switch inside it, and a two-episode file through the parking episode; decisions 10, 20, 21 and 23 amended). Before that 2026-10-13 (P6 decisions 1-12 after D-08: the language-aware Wrong language as built, Q-08 answered (a show only), the Audio Preference write and read-back, the track advice, the Language Replace, no removal without a release in the language, a season one episode at a time, the staff scan). Before that 2026-10-13 (P5 decision 17, issue #936: a release that holds several episodes, every one of them
   missing, is a pick for all of them). Before that 2026-10-13 (P4 decision 25, issue #928: the staff Second-Copy Fix). Before that 2026-10-13 (P5 decision 15: another movie's release is refused; P5 decisions 1-14 after D-06: the Release Pick as built, the season list narrowed to the episode, Q-07's override half resolved, the Release List, the open check per episode, the follow-through). Before that 2026-10-13 (P4 decisions 18 to 24, the owner's ruling on Q-11: staff's Season Re-map puts every file of a season where its own name says, passing cycles through a parking episode, after a Plex check, a watch-state check and an evidence spot-check). Before that 2026-10-13 (Q-10 ruled A, ADR-113: the Mislabel Block's mislabelled-name terms, D-05 "Q-10 ruling decisions"). Before that 2026-10-13 (P4 decisions after D-05: the Episode Re-map as built, no discard, the Title Check and the Mislabel Block as built; decisions 15 to 17: a flag the person cannot act on goes to staff, a library's own names are no evidence, staff run the re-map from the cluster). Before that 2026-10-12 (P3 decisions after D-11: the Seerr Issue mirror, the title page reports, the `/r/seerr/<id>` link, the admin list and Activity's Import Check row; P2 decisions in D-02, D-05 and D-07; P1 decisions in D-08 and D-09; D-12 and Q-04 and Q-09 amended: the readiness gate is the owner's judgment, ADR-112)
 - **Satisfies:** PRD-001 R-262..R-271, US-18, US-19, AC-40..AC-45; governed by ADR-109 (repair in place), ADR-110
   (episode-title evidence; amended by ADR-113, mislabelled-name terms), ADR-111 (Seerr issue bridge and readiness gate). Extends DESIGN-005 (Fix D-15, Force Search
@@ -1839,11 +1839,11 @@ covers one Sonarr episode, on disk or missing. Movies, seasons, music and books 
 3. If another remedy fits better than a new file, it applies that. Otherwise it picks a release.
 4. It downloads the release while the current file stays where it is. Sonarr is prevented from importing it.
 5. It imports the download onto a spare episode of the same show, one with no file, and checks the file there. A show with
-   no usable spare episode goes to staff before anything is downloaded (Q-16).
+   no usable spare episode goes to staff before anything is downloaded, unless every episode of it has a file and the staging show is switched on (decision 16).
 6. It exchanges the two files in Sonarr's records, has Sonarr look at the disk again, checks that the new one is in place,
    and only then deletes the old one.
 7. If a check fails it deletes that copy, blocks it, and tries the next release, within the bound.
-8. If nothing works, the current file is still there. The viewer is told, and staff get a ticket. The evidence is in the run's report.
+8. If nothing works, the current file is still there. Another download that somebody sent for can replace it, as on any day, and then the report says so. The viewer is told, and staff get a ticket. The evidence is in the run's report.
 
 #### Decisions
 
@@ -2063,6 +2063,91 @@ and only while Sonarr's own Redownload Failed is off (ADR-098). A pack is never 
 before it ends. Another file there, or none: it ends `superseded`, and staff are told. `completed` needs a last read that
 shows the staged file's exact size on E; otherwise `needs_staff`. A download that Sonarr left in the client after the import
 is removed before `completed`.
+
+**A rival: another download for the episode** (OpenProject #1646). On a day without a Fix, Sonarr imports every finished download that it takes for an upgrade, and deletes the episode's file first. A Fix does not change that, except
+while the Keep Mark is on. So the run looks for one in three places, because each has a gap: Sonarr's queue, its history, and **every download client this app reads**. A job that only a client knows is one that Sonarr has not
+listed yet, for example right after Sonarr's start. It counts by its name: this show's title, and this episode, a range or a season with it, the whole show ("COMPLETE"), its date, its number through all seasons, or a part of a series without seasons ("Part 3", "3of8"), which Sonarr takes for season 1. What posters put in
+front of the title does not matter. A year or a country in the name that is neither the show's nor, for a year, the episode's own makes it another show. A name that can be read both ways counts.
+Sonarr's own word about a download comes before its name. Left out are our own downloads, failed ones, those that Sonarr has imported, those in its queue for another show, and jobs of a category that Sonarr does not take from that client.
+
+- *Before the run does anything for the episode*, before each search, right before the mark and right before the grab: it waits, and ends after its 24 hours with what it waited for, as written down when the wait began. Before the
+  diagnosis, and only there, one that Sonarr has had the time to list and does not list is left out: done for 10 minutes, all of them while Sonarr was up (its own start time; a Sonarr that gives none counts from the start of the run), or sent for by Sonarr 12 hours
+  ago and still not done. Of the 2,053 grabs in Sonarr's history on 2027-01-02, 99 of 100 had ended after 6.6 hours and the longest normal one after 9.5 hours; three more stood still for 6 to 17 days. From the search on that one counts
+  too: otherwise the run would load a whole copy, wait beside it until its time is over, and throw it away. A client that does not answer does not hold up a show that downloads with the other one, with one exception: the episode
+  has an old grab without an end, a torrent for example, and Sonarr's health page says that it does not reach a client.
+  **The cost:** the engine works on one run of a show at a time. So one stray job in SABnzbd with the name of an episode holds the whole show for 24 hours once somebody presses Fix on that episode, and a Fix of another episode that is
+  pressed meanwhile can end as never begun. Staff take the job out (OPS-020 section 5).
+- *Right before the exchange, and before the delete of the old file*, nothing is left out for its age either, and a client that does not answer counts like one that has something, unless Sonarr has switched it off. Before the exchange the
+  run waits with the old file on the episode, and ends after its 24 hours. Before the delete it waits for at most 24 hours, and then staff have both files.
+
+**It is asked by the episode, and only something that says so ends it.** A download counts until, for each episode of the file, one of these is there:
+
+| What says that nothing of it can land on this episode any more | Example |
+|---|---|
+| Sonarr's history, in its last record of this download for this episode: imported | The other episodes of a season pack say nothing about this one. An end from before the same torrent was sent for again says nothing either |
+| The same record says failed or ignored, **and** one of these: Sonarr's queue has the download as that too; or the record is 10 minutes old and the queue has not had the download since (`diagnosis.seen` keeps when it last did, and two minutes between the two do not count); or its job is gone from a client that has answered | Somebody took it out of the queue with the blocklist |
+| Its job is gone from a client that this app reads and that has answered, 10 minutes after Sonarr sent for it at the earliest | SABnzbd after somebody removed the job there |
+| This run took it out of the queue itself, and Sonarr said that it was done | A refused download that was in the way before the grab. Sonarr writes nothing in its history for that |
+
+**"Failed" alone is not an end.** "Mark as failed" on Sonarr's *history* page writes that word for every episode of the download and adds it to the blocklist, and stops nothing: `FailedDownloadService.MarkAsFailed(historyId)` passes on no
+tracked download, and without one `DownloadHistoryService` writes nothing. So Sonarr goes on with it, and imports it after its next start at the latest. The app's own callers of that endpoint (`fix-flow.ts`: the Fix of an episode or a
+season, and the Language Replace) can do this to a pack that waits for an episode with an open Fix: another episode of the same pack is fixed, its file came from the pack, and the episode with the open Fix has a file, so it
+is not counted as one that loses something. That a job still lies in the client is no sign either way: one that is blocked can lie there for good.
+
+That Sonarr's queue does not list it says nothing. The queue is empty for about a minute after Sonarr's start, and loses a client's downloads after one read of that client that fails; its health page shows nothing of that for the first
+five minutes. Nor does it say anything that the queue has a pack for its other episodes alone. Sonarr can hold a refused episode back for days and then import it.
+
+Some downloads leave no such word: a torrent (this app cannot read qBittorrent) that somebody took out without the blocklist, or one that went to a client whose name has changed in Sonarr since. For those:
+
+- what this run has seen waiting for the episode, in any of the three lists, is on its record (`diagnosis.seen`) and counts to the end of the run. After 24 hours staff have both files, and the report names it;
+- one that the run has never seen counts for 12 hours after its grab. Without that limit one old grab would hold up every Fix of the episode for good. After that it counts for as long as Sonarr's health page says that Sonarr does not
+  reach a client (`DownloadClientStatusCheck`, `DownloadClientCheck`), because then it could not list it either. That page can only hold a run up. It never ends a download.
+
+An answer of SABnzbd counts only when it is one: it says 200 with a total of -1 and no jobs when it cannot read its own history. That is "no answer" for everything that reads it, the janitor included, which then does nothing in that run.
+
+The engine asks this in one function (`whatMayLand`). What else it reads for other reasons, such as any download of the show whose import could start a scan, goes by the same last record by episode (`lastWords`). A test goes through every combination of
+what the history says, what the queue lists and what the client answers, for files of one and of two episodes, against these sentences,
+with where the word "failed" comes from and how old it is.
+
+- *At the end of a run without a new copy* the mark comes off, and Sonarr can then import the rival. **The run does not prevent that, and says what it knows:**
+
+| What is there | The report | "Still there" for staff and viewer |
+|---|---|---|
+| One on its way, or one that Sonarr refused while this run's mark was on the file | It names it: Sonarr will probably replace the current file with it | "For now"; the viewer reads only "We couldn't fix this one. We've told the staff." |
+| One in Sonarr's queue that does not move: refused without this run's mark, paused, stalled, or matched to no episode | It names it: it is in the queue and does not move | Yes |
+| One that Sonarr does not list, known by its name or by an old grab | It names it: it may be for this episode, and can replace the file if Sonarr takes it after all | Could not be told; the viewer as in the first line |
+| One that no list has, and that nothing ends (above) | It names it: nobody can tell whether it is still there | Could not be told; the viewer as in the first line |
+| A client that Sonarr uses did not answer, or Sonarr itself | It says so | Could not be told; the viewer as in the first line |
+
+  Every report that says "still there" also names the clients nobody has looked into: silent ones, and those that Sonarr uses and this app has no key for (today qBittorrent). When the mark has to stay on, nothing can replace the
+  file, and no rival is named.
+- *A report says "did not delete it" only by the run's own record*, which has every delete before it is sent.
+- *A run on the staging show* is stricter, because it deletes the last other copy: a job that was done long ago counts too, every client has to answer, and the safe copy stays (decision 16, "The rule for the last delete").
+
+Sonarr was killed after every step of a run with a spare episode, and a finished rival that Sonarr did not know yet was put beside it (rig, 2027-01-01 and 02; a disposable Sonarr 4.0.20.3012, a real SABnzbd 5.2.0):
+
+| Killed after step | With a rival, before this change | With a rival, now |
+|---|---|---|
+| 1. The diagnosis | Sonarr imports the rival at once, as without a Fix. The run ends `superseded`, with no ticket | The same |
+| 2. The search, with the mark on | The current file stays. The run takes the refused rival out of the queue and completes | The same |
+| 3 to 9. The grab, up to right before the exchange | The run ends, the mark comes off, and Sonarr imports the rival over the current file. **The report says "The current file is still there."** | The same end. **The report names the rival and says that Sonarr will probably replace the current file with it** |
+| 10 to 12. The exchange, before the delete | Both files stay and the run waits. Staff remove the rival, and it completes | The same |
+| 13 to 15. The delete | The rival comes after the delete and replaces the new file, as on any day after a Fix. The run ends with staff: the episode does not hold the new file | The same |
+
+Without a rival all 15 stops ended as `completed`, with the new file as the only copy. Not run on the old code.
+
+**What can still go wrong with a rival.** A further way is closed only if it needs no more than one unusual event beside the Fix itself (a restart, a client that does not answer, a download by somebody else, a person's click), or if the
+episode can end **without a file**. What needs two or more at once and leaves the episode with the other download's copy is written down here and left as it is. That is where Sonarr leaves any episode on a day without a Fix, and the
+recycle bin (Q-15) is the net for it.
+
+| What it takes | What the viewer then has |
+|---|---|
+| A download that comes after the delete of the old file. Nothing unusual is needed | The other download's copy instead of the new one, as on any day after a Fix. The run ends with staff when it sees that, and as `completed` when it comes later |
+| A torrent that Sonarr sent for more than 12 hours ago and that this run has never seen, **and** Sonarr does not list it at every look of the run, **and** Sonarr's health page is clean at every one. That page says nothing in the first minutes of an outage | The other copy |
+| "Mark as failed" on the history page for a download that waits, **and** no look of the run while Sonarr's queue still has it after that, **and** more than 10 minutes in which Sonarr is away or cannot read that client | The other copy |
+| Somebody adds a torrent by hand, so that Sonarr's history has no grab of it, **and** Sonarr cannot read its client at any look of the run. This app does not read qBittorrent, and nothing else knows of the torrent | The other copy |
+| The run takes a refused download out of Sonarr's queue itself before the grab. Sonarr says that it is done, **and** its client, one that this app cannot read, keeps the job, **and** Sonarr lists it again only after the delete | The other copy |
+| SABnzbd calls a job failed because the disk was full while it unpacked. Sonarr keeps that one in its queue as a warning. The run looks while Sonarr's queue is empty, so that only the client's "failed" is left to read, **and** after the delete somebody makes room and has SABnzbd try again | The other copy |
 
 **8. What the check can and cannot say.** The Copy Check runs on P, before the exchange. It fails a copy when any of these is
 true:
@@ -2376,8 +2461,8 @@ it touches a show nobody complained about. It is out of the design, the planner 
 | Grab for an episode of the same show that already has a file | The hold works, but the file still needs a place to be checked, and the only import left is the one above |
 | Free a spare episode by re-linking another episode's file | A good episode loses its record, its side subtitles and its history for a repair of a different one |
 
-**Decision 16: the staging show. PROPOSED 2027-01-01, NOT BUILT (OP1629). It waits for the owner's answer to Q-16.** Until then the
-rule above holds, in the engine, in ADR-130 C-10 and in hard rule 4.
+**Decision 16: the staging show. APPROVED 2027-01-01 (Q-16), BUILT, OFF (OP1629, OP1646).** It has a switch of its own. While that is off the
+rule above holds, as before. What was built, and where it differs from the proposal, is at the end of this decision ("As built").
 
 *Who needs it.* On 2027-01-01 thirteen files with a picture in Dolby Vision only are left, in four shows: Our Flag Means Death S01E01, 2, 3, 5, 6, 7
 and 9, Eyes of Wakanda S01E01, 3 and 4, Criminal Minds S16E01 and 3, and Parasyte: The Grey S01E01. In all four every episode that Sonarr knows has a
@@ -2401,7 +2486,7 @@ E. Without one, either the old file is kept somewhere else first, or Sonarr dele
 | New write or setting | No Sonarr setting. One show, added once. The same calls as today, and two new uses: a file copied **out of** a show, and an import onto an episode that has a file. Hard rule 4 has to name both | The download folder mounted into the job, `ffprobe` in the image, the recycle bin switched on for all of Sonarr, and a way back from it | None | None |
 | Size | Large: a second path through the engine, keeping one show out of the app's lists, the rig, one supervised run | Large, and it still deletes first | None. It happens by itself when a show gets a new episode: 101 of the 389 shows have not ended | None |
 
-**Recommendation: (a), and (d) until it is proven.** (b) answers the smaller question, whether the copy is good, and leaves the larger one open. (c) is
+**Chosen: (a), and (d) until it is proven.** (b) answers the smaller question, whether the copy is good, and leaves the larger one open. (c) is
 no choice that anybody can make. The 13 files wait meanwhile. Staff's `replace-run` is no way around it: it empties the episode before it downloads, and it drops watch marks (P4 decision 38).
 
 **What changed since the candidate of 2026-12-29.** It asked for a hidden root folder on each of two file servers. Read on 2027-01-01: Sonarr has **one** root folder, on
@@ -2425,7 +2510,7 @@ episodes never hold anything but a run's own files. One run at a time uses it.
 | 7. Delete the file on S2. The marks come off by decision 14 | E: new | As after any Fix | Done |
 
 No step writes a watch mark, and nothing is asked of the viewer. A run that ends with E as it was clears S1 and S2. One that ends with anything else on E leaves the safe copy on S2, and its
-report names it. No other such run starts until staff have cleared it. The old file
+report names it. No other such run starts until staff have cleared it. From step 1 on the old file
 no longer depends on what happens to E, so the risk of decision 6, "What is left open", does not exist here.
 
 **Tried on a throwaway Sonarr 4.0.20.3012, 2027-01-01** (the rig's Sonarr and stand-in SABnzbd, in a folder of its own; dummy files; the calls were sent by hand, not by
@@ -2455,8 +2540,8 @@ the engine):
 **What the app must leave out:** the show's events and files in the ledger, the library pages, Feed, Trash, the janitor, the Title Check and the census. Bazarr has to skip it. Sonarr's own
 messages about it go to the same connections as today, for S1, S2 and E.
 
-**Not checked, and needed before it is built:** the engine's own code on these steps; a real SABnzbd; hard links and the move on the live server over NFS, and with them how long E is empty;
-what Plex does with Sonarr's request to scan a folder that no library has; what Seerr and Bazarr do with the show; whether someone who plays the episode is cut off.
+**Not checked by hand then:** the engine's own code on these steps and a real SABnzbd (both done since, below); hard links and the move on the live server over NFS, and with them how long E is empty;
+what Plex does with Sonarr's request to scan a folder that no library has; what Seerr and Bazarr do with the show; whether someone who plays the episode is cut off. OPS-020 section 10 has the checks for these.
 
 **Could it serve every show?** Yes, and nothing would then appear in Plex under a spare episode. But with a spare episode E always has a file. So it is
 proposed only for shows without a usable one.
@@ -2464,6 +2549,149 @@ proposed only for shows without a usable one.
 *Also tried, and not chosen: the staging show's folder **inside** the show's own folder.* Then the new file changes only records, and E always has a file. Sonarr allows it (rig). But that folder has to
 be moved for every run, nobody can save the show in Sonarr meanwhile ("is an ancestor of an existing series"), and until the file is renamed one scan of the show undoes the exchange and puts the old file back
 without its mark (rig). Three new dangers for one moment without a file.
+
+##### Decision 16 as built (OP1646)
+
+**When.** Only when **no episode of the show is without a file**, and the audited setting `fix_staging_show` is on. It names the show by its Sonarr id and its
+TheTVDB id. Otherwise the plan and the run are those of a spare episode, or a ticket. The plan says it (`fix-plan`: "Every episode of this show has a file, so the copy would be checked on the staging
+show"). A run keeps the kind of place it began with. It has no step of its own in the state machine: the show is taken when the diagnosis ends, the safe copy is made at the start of `choosing`, and the
+exchange, the scan and the last delete are in `exchanging` and `cleaning`.
+
+**Before each run** the show, its episodes, its records, its folder and the queue are read (`readStagingShow`). It has to be the named show, unmonitored, with no monitoring of
+new seasons and no season folders, in a folder beside the library's and in none of Sonarr's root folders, with four episodes in a row, and empty in Sonarr and on the disk. If not, nothing is downloaded, and the
+press is answered with "Try again later", as for a spare episode that is taken for now.
+
+**One at a time.** An advisory lock, a check in the same transaction, and a unique index of the database on runs that use the show and have not
+cleared it. A run that waits for another one has sent nothing. A run that ended and left something counts as using it, until staff have run `staging-clear`.
+
+**Where it differs from the steps above, and why:**
+
+| Step | As built | Why |
+|---|---|---|
+| Who gets it | Shows with no empty episode at all (389), not every show without a *usable* one (401) | It is what the owner was told. An empty episode that cannot be used now can be free later |
+| 1. The safe copy | Read back twice: Sonarr's record and the file on the disk, each at the exact size. The disk is read again right before step 4 | Sonarr writes down the size it expects, also when the copy on the disk is short |
+| 1. When it is made | **The first thing the run does after the diagnosis**, before the search for a release. The proposal had it right before the grab | The old file is not safe before it. Costs: below |
+| 7. The delete | Only when nothing else waits for the episode ("The rule for the last delete", below). The same for the way back and for every run that ends without a new copy | Found on the rig: without it the old file was lost |
+| 4. The exchange | Not sent when the old and the new file have exactly the same size. The run ends with E as it was | After it only the size tells them apart |
+| 4. After a crash | The new file still on S1: sent once more. Not there: first a scan of E's show, because the file can lie at its place without a record. Then the way back. **While the disk cannot be read, nothing is sent and nothing counts** ("When the disk goes away", below). With both folders readable the way back is tried three times, 1 and 5 minutes apart. Then staff | A way back over a new file that is there would delete it |
+| 4. E has part of a file, or somebody else's | Staff, with the safe copy kept. Nothing is sent over it | Nobody knows what it is |
+| After the way back | The run ends as `not_fixed`. It does not try another release | One such moment is enough for one press |
+| The end | S1 and S2 are read once more after the last delete. Anything left there is named, and holds the show back | So that the next run starts on an empty one |
+| Three episodes or more in one file | The same, when the show has twice as many episodes in a row. If not, as without the staging show | The rule is one and the same for every count |
+
+**The old file is safe from the safe copy on, not before.** Until that copy is read back, in Sonarr and on the disk, the old file is in the same place as on any day without a Fix: when Sonarr
+has another download for the episode that it takes for an upgrade, it deletes the old file and imports that one. The run makes this window small and cannot close it. It reads Sonarr's queue and history and both
+download clients before the diagnosis and once more right before it sends the copy, and waits while something is there for this show and this episode, for at most 24 hours. A client that does not answer counts as
+something. What is left is a download that comes between that last read and the end of the copy. Then the run ends, and its report says that the old file is not on the episode any more.
+
+*What the early copy costs.* A run that finds no release has made a copy and takes it away again. The show is taken from the end of the diagnosis, so also while the run waits in `choosing`: up to an hour after an
+indexer refused releases, and at most its 24 hours. Other such runs wait for that long. On one server the copy is a hard link and takes no room.
+
+**When the disk goes away at the exchange.** Sonarr deletes the old file on E and then cannot write the new one. Until 2027-01-02 the run sent two ways back within seconds, both failed, and it ended with staff and with E empty: 12 seconds
+without the share were enough. Now, as long as E has no file:
+
+- Before each try the run asks the disk, through Sonarr: can the folder of E's show be read, and does the safe copy lie in its folder? An empty answer counts only when the folder above it lists something, because a share that is away
+  answers like an empty folder. While one of the two cannot be read, it sends nothing and waits. That is no try.
+- Then the new file goes on once more, or, when that is gone, the old one from the safe copy. A way back that failed while a folder could not be read does not count. The pauses get longer: 1, 5, 15, 30, then 60 minutes.
+- It goes on for **two days**, like every other wait of this step. Then it ends with staff.
+- After **45 minutes** without a file staff hear of it, once, with the place of the safe copy: the run's report, one reply or ticket when a viewer pressed Fix, and the `overdue` line that the alert reads. The run goes on meanwhile.
+- The safe copy is looked for on the disk, not in Sonarr's list. So the way back also works after somebody has removed the staging show from Sonarr and left its files.
+- *The viewer reads* "Swapping it in.", and once nothing has happened for 10 minutes "This takes longer than usual. We're still on it." While Sonarr does not answer: "The library isn't answering right now. We'll finish this when it's back."
+  None of them says that the current copy is still there: that sentence goes away with the exchange.
+
+*With a spare episode this cannot happen.* Both files lie in the show's own folder there. For such a file Sonarr writes only its database (`ImportApprovedEpisodes`, 4.0.20.3012: no upgrade, no move and no delete for an existing file), and E changes
+from one file to the other in that one write. A disk that goes away changes nothing on E: the new file does not get on, and the old one stays. Test: `never leaves the episode without a file when the disk goes away at the exchange`. Only a Sonarr that stops inside
+that write can lose E's record there, and then both files are still in the show's folder, where Plex finds them. So that path keeps its two tries.
+
+**What the run knows of the show's folder.** It writes the folder down when it takes the show (`staging_folder`). When the show has left Sonarr, `staging-clear` and the report look there, on the disk. A run that never asked for a copy
+or a download has put nothing there, and frees the show by itself. An empty answer is taken for an empty folder only when the folder above it can be read.
+
+**The rule for the last delete.** A run deletes the safe copy only when **E holds the file it should, and nothing else may still land on E**. The second half is the one question of decision 7 (`whatMayLand`), in its
+strictest form, and there is no other version of it: the end of a run, the delete after the exchange and `staging-clear` all ask it. It is asked for each episode. First Sonarr's queue, its history and both download clients are read,
+then E and the safe copy, in Sonarr **and on the disk**, and then the delete is sent. What was imported in between is on none of the lists and shows on E. In every other case, a client that does not answer included, **the safe copy
+stays, the run ends with staff, and the report says why.** That covers another copy of the episode, the same release a second time, and a job that only the client knows.
+
+- **What ends a download is written in decision 7:** for each episode, the last record in Sonarr's history, a job that is gone from a client that answered, or the run's own removal. An empty or shorter queue is no answer. Seen on the rig
+  on 2027-01-02, with the code from before this rule: a pack with one episode imported and E refused, and then Sonarr started again, or SABnzbd silent for one round, or the same pack as a torrent and qBittorrent silent for one round. The
+  run took the mark off and deleted the old file, and then Sonarr imported the pack over the new one. Neither file was left.
+- *Right before the exchange* it is asked too, because that import makes Sonarr delete the old file on E. The run waits with the old file on E and on the staging show, and ends after its 24 hours.
+- *At the end of a run without a new copy* it is asked twice: while the mark is still on the old file, and again after the mark is off, right before the delete. A yes is written down (`ending.keepsSafeCopy`) and is not taken back.
+  The mark then comes off, so that the episode is not held for good. A client that does not answer is asked to the end of the pass, which is about a minute. While the run cannot even tell whether its own download is gone, it waits
+  with the mark on, as with a spare episode.
+- *After the exchange* the safe copy waits for at most 24 hours. Then the run ends with staff: the new, checked file is on E with its mark, and the safe copy is on the staging show.
+- *`staging-clear`* asks the same, and names a download of a Fix that is there again. It refuses while something may land on E or a client does not answer, unless staff name the file they give up (`--give-up`), and then **every** file that it would delete has to be named.
+  **When the show or the episode has left Sonarr,** nobody can say what E has. It then names the file and its size, and deletes it only when staff name it. When the staging show itself has left Sonarr, it names the run's own files in the folder, and a person removes them: without Sonarr's record it cannot. After that the staging show is free, and `--forget`, `--tvdb` and `fix-close` work again.
+- A job in a client counts by its name when Sonarr does not list it: this show's title, and this episode, its season or a range with it. A name that says neither is no evidence, so a job like that is not seen.
+- **After the delete** the Fix has nothing more to protect with. A download that comes later can replace the new file, as on any day.
+
+**A file on S2 is the run's own** when it has the path and the size that were read back. Was it never read back, then only when it has exactly the size of the old file. A copy of ours that was cut off stays there for staff: nobody can
+tell it from somebody else's file.
+
+**A worker that stood still.** The lease is 5 minutes. The run reads its own clock right before every request that writes, and sends nothing when more than 4 minutes have gone by since it last had the lease confirmed: the pass ends,
+and the next worker reads first. That leaves one case: a request that was already on its way, or a `ManualImport` that waits in Sonarr's own queue. The next worker sees the second and waits for it. What the first can do when it
+arrives minutes late:
+
+| Request | Late, after another worker has gone on |
+|---|---|
+| A delete (the new copy on S1, the safe copy, the old file on a spare episode) | It names one file by its id, which Sonarr does not use twice, so it can only take the file it was meant for. All that had to be true for that delete was read before it was sent. What came onto E since then, it does not know: the same as a download that comes right after the delete |
+| The safe copy, `copy` onto S2 | A copy lies on the staging show. When the run is over, the show is not empty, no other run uses it, and staff clear it |
+| The exchange, `move` from S1 onto E | The new file is not on S1 any more. Sonarr reads the file before it deletes anything, fails, and leaves E as it is (rig, 2027-01-02: sent once more after the end as `move`, `auto` and `copy`, three times `failed`, the file on E untouched) |
+| The way back, `copy` from S2 onto E | It is only sent when the new file is gone, so E gets the old file again. After the safe copy is deleted it fails like the one above |
+
+**The switch.** Off in the middle of a run, nothing goes forward: no copy, grab or exchange. Taking things back goes on, and the run ends at its 24 hours with E as it was. An exchange
+that was sent is finished or taken back, with either switch off, because E can be empty. Only the delete of the safe copy waits for the switch.
+
+**The show is no part of the library.** One place leaves it out: `SonarrClient` takes a `leaveOut` and drops the named show from its whole-library reads (shows, queue, history, wanted),
+so the ledger, the library pages, Feed, Activity, Trash, the janitor, the Title Check and the census never get it. It does so from the moment it is named, before it is in Sonarr, and while the switch is off. Only the
+engine's worker has the whole Sonarr. A test lists every other client, and why it may be without. It never was a choice for a spare episode: those come from the episode's own show.
+A page of history can now be shorter than what was asked for, so the two loops that took a short page for the last one go by the total.
+
+**Staff** have `staging-show` (reads; names it; the switch, which is refused while something is not right) and `staging-clear --run` (what it would delete, and with `--apply` the delete). That one takes only the files the run
+put there, by path and exact size, and refuses while E has no file or something waits for it. Two calls are new uses of `ManualImport`; no new route of Sonarr's is used.
+
+**An older image** does not know the path. For a run that uses the staging show the database refuses it the lease (`episode_fix_runs_lease_knows`), so that image never touches it. It may not take over any other run
+either, because of decision 7, which comes in the same release: `fix-open --to` says no while a run is open or the engine is on (decision 15, `EPISODE_FIX_LAST_IMAGE_BEFORE`).
+
+**If this happens:**
+
+| What | Then. Tests in `episode-fix-staging-show.test.ts` |
+|---|---|
+| The worker stops before or after any write | The next pass reads and goes on. `of the worker before and after every write loses nothing, and the next pass finishes` |
+| Sonarr stops inside step 4, and nobody comes | Both files are kept. `inside the exchange with nobody there leaves both files, ...` |
+| Sonarr stops while the safe copy is made | E is as it was, and part of a copy is never taken for a whole one. `while the safe copy is made leaves the episode alone, ...` |
+| The new file is gone while E is empty | The way back, also when Sonarr still lists the old file (it writes the delete down after it). Tests: describe `the way back from an empty episode` |
+| The disk goes away while E is empty, for 12 seconds, 3 minutes, an hour or three days | "When the disk goes away at the exchange". Tests: describe `the disk goes away at the moment of the exchange` |
+| The staging show leaves Sonarr before a safe copy is on record | The run ends as `not_fixed`. Nothing sent: the show is free. A copy asked for: staff look into the folder. Tests: describe `the staging show leaves Sonarr before a safe copy is on record` |
+| Another download for the episode, at any moment | The rule above. Tests: describe `another download for the episode`; its first two stop the run after every step to the very end, with such a download and without |
+| A size that is not the exact one, at any read | Nothing goes on from there. Tests: describe `a size that is not the exact one` |
+| Somebody else's file on S1, S2, E or at the new file's name | It stays. Tests: describe `a file of somebody else` |
+| The switch goes off in any state | As above. Tests: describe `the switch` |
+| A second run, or one after a run that left something | Waits, or "Try again later". Tests: describe `one run at a time` |
+| The show is not as set up, or leaves Sonarr | Tests: describe `the staging show is read before each run` |
+
+**On the rig** (2027-01-01: the engine's own code and staff commands, a disposable Sonarr 4.0.20.3012, a real SABnzbd 5.2.0, generated files)**:**
+
+- A whole run completes, for one episode and for two. Without a stop the episode had no file for 0.02 to 0.03 seconds on one disk.
+- Sonarr killed inside step 4, 18 times, nine of them with the worker: both files were there at every kill. 15 runs completed. Three, each with another finished download for the
+  episode beside it, ended with staff and with the safe copy kept.
+- The new file gone while the episode is empty, a full disk, a stranger's file, the switch off in the middle, and the switch never on: each ended as the table above says.
+- The first try of the way back found a fault, since fixed: Sonarr still listed a file that it had just deleted.
+- All of it was run again on 2027-01-02 on the code with the early safe copy and the rule for the last delete, with the same results.
+
+**Another download for the episode, on the rig** (2027-01-02, the engine's own code). Sonarr was killed after every single step of the run, 15 of them. Then nobody was there: Sonarr started again, looked at its queue, scanned both shows and did
+its housekeeping. Then the worker went on to the end. Once with a finished download of somebody else for the same episode that Sonarr had no record of, put there after the kill, and once without.
+
+| Killed after step | The old file, with such a download | Without |
+|---|---|---|
+| 1. The diagnosis | **Gone, the same as without a Fix.** Sonarr imported the other one before the run had sent anything. The report says that the old file is not on the episode any more | The Fix completes |
+| 2, 3. The safe copy, sent and read back | On the staging show. Sonarr imported the other one onto the episode. Staff | Completes |
+| 4. The search, with the mark on | Kept. Sonarr refuses the other one, the run takes it out of the queue and completes | Completes |
+| 5 to 11. The grab, up to right before the exchange | On the staging show. The run ends with staff and names the other download, and after the mark is off Sonarr imports that one | Completes |
+| 12, 13. The exchange, before the last delete | On the staging show, and the new one on the episode. The run waits. Once staff had removed the other download, it completed. The end of the 24 hours: a test with a clock of its own | Completes |
+| 14, 15. The last delete | Deleted by the rule: the checked new file was on the episode and nothing waited. The other download came after that and replaced the new file, as on any day after a Fix. The run ended once as completed, and once with staff because the episode did not hold the new file | Completes |
+| (No Fix at all, the same files) | Gone: Sonarr imports the other download and deletes the old file | |
+
+The same rig had shown on 2027-01-01 that the first version lost the old file in steps 5 to 11: it took the mark off and deleted the safe copy, and then Sonarr imported the other download.
 
 #### Notifications
 
@@ -2742,7 +2970,8 @@ its year in the name and its size are looked at. Two more, and both end with sta
 - The check of the copy takes the smaller of the two measures, so it can turn a good copy away when Sonarr's minutes are far too low.
 
 **Going back to an older image.** v0.138.1 does not know the new cause. In a run that has it, it would take a copy whose name does not confirm the episode, and one of up to 2.05 times the length, so the other show
-could come in again. So it cannot take a run over: `EPISODE_FIX_LAST_IMAGE_BEFORE` is v0.138.1, and `fix-open --to v0.138.1` asks for the engine to be off and no run to be open. Advice in a document
+could come in again. So it cannot take a run over: `fix-open --to v0.138.1` asks for the engine to be off and no run to be open. Since OP1646 the same goes for v0.139.0 and everything before it (`EPISODE_FIX_LAST_IMAGE_BEFORE`): such an
+image does not read what a run has seen waiting, and would delete the old file beside a pack that still waits. Advice in a document
 would not do: whoever rolls back asks the command, and it said 0. The other way round nothing has to stop: jobs never overlap, and only a job of the new image writes the cause. A run that began in v0.138.1 gets
 this image's diagnosis when its next release is chosen. A copy that was already on its way is checked by the old one.
 
@@ -2821,7 +3050,7 @@ Row "On disk" is about the episode being fixed. Copy is the exact viewer text.
 | Any open state, when Sonarr has not answered for 10 minutes, or the end is decided and our own copy cannot be removed yet | Current file | "The library isn't answering right now. Your current copy is still there. We'll finish this when it's back." Never "Fixing" or a percentage | Reads again on every pass |
 | `completed` | New file | "Replaced. Play it to make sure. If it still isn't right, press Fix again and we'll try a different copy." | Final |
 | `completed` (audio or subtitles) | Current file | "We changed the sound for this show. Play it to make sure." or "We added subtitles. Play it to make sure." | Final |
-| `not_fixed` | Current file | "We couldn't fix this one. Your current copy is still there. We've told the staff." | Final. Fix can be pressed again |
+| `not_fixed` | Current file | "We couldn't fix this one. Your current copy is still there. We've told the staff." Without the middle sentence when another download may replace it, or nobody can tell ("A rival", decision 7) | Final. Fix can be pressed again |
 | `not_fixed`, missing episode | Nothing, as before | "We couldn't find a good copy of this episode. We've told the staff." | Final |
 | `stopped` | Current file | "Stopped. Nothing was changed." | Final |
 | `superseded` | A newer file that arrived another way | "A newer copy arrived while we were working. Play it to make sure." | Final. Our own copy is removed. When the old file is gone because the hold was bypassed, staff also get the ticket |
@@ -3504,7 +3733,7 @@ only Remux releases left to try. What Bazarr reads.
 | Option | Protects | Does not protect | Needs |
 |---|---|---|---|
 | **Old file kept on P until the new one is in place (chosen)** | Every failure before the final delete | A wrong copy that passes the checks | A free episode. No setting change |
-| Old file copied to an app-owned staging show (decision 16 and Q-16, not approved) | Every failure, with a moment when the episode is empty | The same | One series in Sonarr with a folder of its own. The proof decision 16 still lists |
+| Old file copied to an app-owned staging show (decision 16, approved 2027-01-01) | Every failure, with a moment when the episode is empty | The same | One series in Sonarr with a folder of its own |
 | Sonarr's recycle bin | The old file after deletion, for a set number of days, for every delete Sonarr makes | Nothing brings it back by itself; staff must. It does not stop an unchecked import | An owner setting change and storage. The library is on two file servers, so one bin folder means a slow copy for one of them (Q-15). A bin that is full or cannot be written to stops upgrades and deletes and loses nothing |
 | Download the old release again | A convenience | It may no longer be posted, or may differ | Nothing. Not relied on |
 | Keep the old file on a second free episode for some days | A wrong copy that passes | Series with fewer than two free episodes. The old copy shows in Plex under the wrong name for days | More states. Not in the first version |
@@ -3724,7 +3953,7 @@ were local, so the two file servers are still for step 2's live run. A real SABn
 | A2 | The two-entry command links both files, in order, and E is never empty | **Held** with the new file first, when no scan runs beside it. The exchange is two commands since 2026-12-30 (decision 6) |
 | A3 | A staged file reports its runtime at once | **Holds**, and says nothing about whether the copy is whole |
 | A4 | Rename works right after the delete, and an early rename never overwrites | **Holds** |
-| A5, A6 | The guest path | Dropped with it. The same two proofs for a staging show: decision 16, tried by hand 2027-01-01 |
+| A5, A6 | The guest path | Dropped with it. The same two proofs for a staging show: decision 16, by hand and then with the engine, 2027-01-01 |
 | A7 | Bazarr's subtitle files are tracked by Sonarr, so a re-link deletes them | Tracked side files are deleted. Whether Bazarr's are tracked is not checked |
 | A8 | Ghosts' search took none of 99 releases because none counted as an upgrade. Read live on 2026-12-29: none of its four season 6 files (WEBDL-2160p, score 1775) meets the quality cutoff, so the cutoff was not the reason. The 99 rejection texts were not read | Open. The Checked Swap does not depend on it |
 | A9 | Which Sonarr connections are on, and which of them message people | `fix-census` lists them. Notifications, point 5 |
@@ -3750,6 +3979,7 @@ before anything else, so also while Sonarr is silent, and again under the title'
 | The show cannot be repaired: it has no spare episode at all, or its downloads are in a client the app cannot read | "We can't fix episodes of this show by ourselves yet. Your current copy is still there. We've told the staff." | A run that ends `not_fixed` at once, with its ticket, in one transaction (`recordRefusedEpisodeFixRun`) | Gone from the whole show for as long as that ticket is open and that run is the show's newest |
 | Something about this one episode: Sonarr does not know enough about its file, or no spare episode fits this file (a file with two episodes, and one spare) | "We couldn't fix this one. Your current copy is still there. We've told the staff." | The same | Gone from this episode while that ticket is open, and there on the others |
 | The spare episode is only taken for now: something is in Sonarr's queue for it, a request works on it, it airs about now, somebody waits for its season in Seerr, or it would complete its season and Seerr's requests do not say clearly whether somebody does | "We can't fix this one right now. Your current copy is still there. Try again later." | An audit row with the cause, and after 24 hours of the same a ticket ("Try again later", below). No run | Stays |
+| The staging show cannot be used just now: it is not as set up, or a run has left something on it (decision 16; only with its switch on) | The same | The same, with the cause `staging` | Stays |
 | A setting is in the way for every show: Sonarr's "Redownload Failed" is on, it reads no media info, or it unmonitors a deleted episode and that leaves no spare one | "Fix isn't available right now." | One notice in the Helpdesk for all shows and people, while it is open. No run | For the first two, gone everywhere until the setting is changed. It comes back by itself |
 | The episode needs a person: its last run ended `needs_staff`, or because the file may be fine and only long, and that ticket is open, or its five downloads in 30 days are used | "Only a person can help with this one now. ..." with **Report a problem** | Nothing | Gone from this episode |
 | The engine is off, or the hourly budget is used | "Fix isn't available right now." / "You've used all your fixes for this hour." | Nothing | Gone until that changes |
@@ -3772,7 +4002,7 @@ exchange is written down, and that staff were told only with a saved ticket. Bey
   and the next job starts within 2 minutes of its end, or within 5 more on a slow cluster. That is 12 minutes at most. The rest is for a node that is being moved.
   It looks at the workers and not at this run, because a run behind four slow ones can rightly wait 3.5 hours. The time is
   `episode_fix_runs.seen_at`, written with each claim and each renewal of a lease.
-- How a run ended says "Your current copy is still there" only when the engine saw a file on the episode at that end (`ending.hasFile`). A run whose file
+- How a run ended says "Your current copy is still there" only when the engine saw a file on the episode at that end (`ending.hasFile`) and no other download that may replace it (`ending.otherWaits`). A run whose file
   went away says "The file changed while we were working."
 - After "Replaced", "press Fix again" is a text of its own (`again`), and it is there only where Fix is offered. On an episode's row it turns invisible, and
   keeps its room, once Fix is gone from that show.
@@ -3885,7 +4115,7 @@ R-274. With the switch off, all of them apply as written.
 
 The coordinator's reading of the owner's words is recorded in Q-13, so the owner can correct it. It covers a temporary
 place on a spare episode, and removing the old file at the end without a separate confirmation. It does not cover any
-Sonarr or storage setting. It does not cover a new series or root folder in Sonarr; Q-16 asks for that.
+Sonarr or storage setting. It does not cover a new series in Sonarr; the answer to Q-16 does, for one. No root folder is added.
 
 #### Smallest sensible split
 
@@ -3897,7 +4127,7 @@ Sonarr or storage setting. It does not cover a new series or root folder in Sona
 | 4. Missing episodes, audio and subtitles | Diagnosis rows 4, 7 and 8 | One live case of each |
 | 5. Wrong-content extras | Watch Carry, and keeping the old file on the episode it belongs to | One live case |
 | 6. Season and movie Fixes read the queue first | Today both still mark the newest grab as failed, which blocks it, without reading the queue. So they can block a good copy that is on its way. They get the same first look as an episode (D-07, D-15), and wait for what is coming | One season and one movie with a download on its way: nothing is blocked |
-| 7. The staging show (decision 16) | Only if the owner says yes to Q-16 | What decision 16 lists as not checked, then one supervised run |
+| 7. The staging show (decision 16) | The second path, its switch, the staff commands, and the show left out of the app's lists. **Built 2027-01-01, off** | The read-only checks of OPS-020 section 10 after the show is added, then one supervised run |
 | 8. The Keep Mark (decision 14) | The quality write, steps 2 and 7, the refusal of "remux", the 20 seconds after a 409, the mark in `fix-open` and `fix-show`, the staff listing and command, the metadata refresh. Staff only, behind the same switch. **Built 2026-12-30** | Cases R1 to R11 and R13 to R19, then one supervised live run with the mark. Before any schedule, so before step 3 |
 
 **Step 3 was built 2026-12-30** ("As built: the button"). Step 6 does not depend on the others and can go first. What a schedule needs first is in OPS-020 section 7. Step 3 is one release so that no choice disappears before its new place exists. Until step 4, a missing episode keeps
@@ -3965,7 +4195,7 @@ before the next. Q-09 came up in review afterwards; the owner's clarification of
 | Q-12 | Seerr delivers a comment to its reporter only through its notification agents, and only the webhook to this app is on (email and web push are off, read 2026-10-13), so a reporter sees the bridge's comment only by opening the issue in Seerr (P7 decision 10). Options: **A** leave it: the reporter checks the issue, as with the hand replies so far; **B** turn on Seerr's web push (each person allows it once in their browser; no new service); **C** turn on Seerr's email (needs a mail relay and sender address for Seerr); **D** the app tells the reporter itself (a Pushover or email channel it does not have for members today). Recommendation: **B**. | Open; asked through the owner's question tool on 2026-10-13 after P7's live check. Recommendation B; answer pending. Comment and resolve are live either way. |
 | Q-13 | May an app-owned staging or reversible preservation mechanism keep the current episode's bytes through verified same-slot import? Existing Sonarr upgrade and ManualImport can remove the old file before the new one lands (D-15). Scope any permitted path to one proven release and one episode, with verified failure recovery and existing download policy. | **Coordinator's reading of the owner's ruling, 2026-12-29** (not a new ruling; the owner may correct it). The owner's words of 2026-12-28, "Don't wait to fix the site ..." and "we need to figure it out on the backed and fix the damn episode", are read as covering a temporary place for the file on a spare episode, and removing the old file at the end without a separate confirmation, because replacing the file is what Fix means. They do not cover any Sonarr or storage setting (Q-15), nor a new series or root folder in Sonarr (Q-16). D-15's refusal stays in force until D-16's switch is on. |
 | Q-15 | **Should Sonarr keep deleted and replaced episodes for 7 days before they are gone for good?** Today they are gone at once. This is Sonarr's recycle bin. It is the only way back when a new copy passes every check and is still wrong, and it covers every upgrade Sonarr makes by itself. Size: in the four weeks before 2026-12-29 Sonarr deleted 602, 412, 757 and 903 GiB a week (143 to 263 files, 831 of 832 for an upgrade), so up to about 0.9 TiB at a time, of 71.2 TiB free. Whole shows that are deleted with their files go there too and are not in those numbers. What changes: Trash's space comes back 7 days later. For shows on the other file server each deleted file is copied between the servers first, about 3 GiB on average; when that copy fails, Sonarr keeps the old file and tries again. For shows on the bin's own server it is only a move. A bin that is full or cannot be written to stops upgrades and deletes until someone looks, and loses nothing; Sonarr's own health page names one it cannot write to, and it makes a missing folder again by itself. It is for Sonarr only: movies and music keep their own settings. Options: **A** on, 7 days, in a new folder on the larger server that is in no root folder and no Plex library; **B** off. Recommendation: **A**. | Open. Not asked yet. Settled as proposals: decision 14 does not depend on it; the app never changes the setting; staff bring a file back by hand, by importing it from the bin onto its episode, which puts the wrong copy into the bin. (Q-14 is used by an open PR.) Read 2027-01-01: Sonarr has one root folder, so no show is on the other file server today. |
-| Q-16 | **May the app keep one extra show of its own in Sonarr, so that Fix also works for shows in which every episode already has a file?** Fix first checks a new copy on an empty episode of the same show. About 12% of the episode files (7,963) are in shows that have none, and there staff get a ticket; the 13 files left with a Dolby Vision only picture are among them. With the extra show the new copy is checked there, and the old file is copied there before anything happens to it. What it costs: one show in Sonarr that nobody watches, in a folder of its own that Plex does not see; room for two files for a few minutes; the episode has no file for the moment of the swap; and, if something stops just then, until the next look two minutes later. No Sonarr setting changes. Options: **A** yes, only for shows without an empty episode, switched on after the remaining tests and one supervised repair; **C** no, those shows stay with staff. Recommendation: **A**. (Option **B**, the extra show for every show, was dropped on 2026-12-29: where an empty episode exists, the one being fixed always has a file.) | Open. Not asked yet. Nothing is built or added until it is answered. Design: D-16 decision 16. Changed 2027-01-01: the recommendation was C, and the recycle bin (Q-15) first. Two things are new. Sonarr has one root folder, so no second hidden folder and no copies between servers are needed for it; and a test Sonarr lost nothing in any case tried. The recycle bin is a separate question and is not needed for this. |
+| Q-16 | **May the app keep one extra show of its own in Sonarr, so that Fix also works for shows in which every episode already has a file?** Fix first checks a new copy on an empty episode of the same show. About 12% of the episode files (7,963) are in shows that have none, and there staff get a ticket; the 13 files left with a Dolby Vision only picture are among them. With the extra show the new copy is checked there, and the old file is copied there before anything happens to it. What it costs: one show in Sonarr that nobody watches, in a folder of its own that Plex does not see; room for two files for a few minutes; the episode has no file for the moment of the swap; and, if something stops just then, until the next look two minutes later. No Sonarr setting changes. Options: **A** yes, only for shows without an empty episode, switched on after the remaining tests and one supervised repair; **C** no, those shows stay with staff. Recommendation: **A**. (Option **B**, the extra show for every show, was dropped on 2026-12-29: where an empty episode exists, the one being fixed always has a file.) | **Answered 2027-01-01 (owner): "Yes, build it (Recommended)".** Option A. Built and off; the show is not added yet. Design: D-16 decision 16. Before the question, 2027-01-01: the recommendation was C, and the recycle bin (Q-15) first. Two things are new. Sonarr has one root folder, so no second hidden folder and no copies between servers are needed for it; and a test Sonarr lost nothing in any case tried. The recycle bin is a separate question and is not needed for this. |
 
 Driver items, resolved inside PLAN-077 (not owner questions):
 

@@ -67,7 +67,7 @@ async function pagedHistoryWalk(
   const records: ArrHistoryRecord[] = [];
   for (let page = 1; page <= maxPages; page++) {
     const result = await client.getHistory({ page, pageSize });
-    if (result.records.length === 0) return { records, truncated: false };
+    // An empty page is not the last one: the client leaves the Staging Show's records out of it (DESIGN-055 D-16 decision 16).
     for (const record of result.records) {
       if (cursor !== null && Date.parse(record.date) <= cursor.getTime()) {
         return { records, truncated: false }; // descending feed reached the cursor

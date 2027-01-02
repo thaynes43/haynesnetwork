@@ -22,6 +22,7 @@ import {
   TvdbClient,
 } from '@hnet/arr/read';
 import type { SyncSource } from '@hnet/db';
+import { leaveOutStagingShow } from '@hnet/domain';
 
 /** The (possibly partial) client set a sync run operates on. Tests inject stubs. */
 export interface SyncClients {
@@ -55,6 +56,11 @@ export function buildSyncClients(
     const apiKey = env[`${prefix}_API_KEY`]?.trim() ?? '';
     if (!apiKey) {
       missing.push(`${prefix}_API_KEY`);
+      continue;
+    }
+    if (source === 'sonarr') {
+      // The Staging Show is no part of the library (DESIGN-055 D-16 decision 16).
+      clients.sonarr = new SonarrClient({ baseUrl, apiKey, leaveOut: leaveOutStagingShow() });
       continue;
     }
     // The union of ctor types collapses per-source; the keyed assignment is type-safe.

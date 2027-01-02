@@ -6,6 +6,8 @@
 // - ManualImport commands with the same paths are joined; a queued one survives a restart, a running one does not;
 // - re-linking a file in the series folder gives it a new id and moves no bytes; with a download id it deletes the old file;
 // - a finished download whose grab names another episode is held, and imported the moment that no longer applies;
+// - a file from another show's folder counts as a new download (rig of 2027-01-01): the episode's file is deleted first, then the other one
+//   is copied or moved there, and with a file already at the target name the old one is gone all the same;
 // - a scan links a stray file to the episode its name says, and is the only thing that sees a change made by hand;
 // - its first download client is SABnzbd 5.2.0 as its source has it, asked by the app's own SabnzbdWriteClient;
 // - it has two SABnzbd clients: a show with the second one's tag goes there unless the grab names a client by id
@@ -92,16 +94,21 @@ export interface Job {
   busyUntil?: Date;
   /** What SABnzbd says of a failed one. */
   failed?: string;
+  /** When SABnzbd was done with it; none: when it was first asked about it after that. */
+  doneAt?: Date;
+  /** In SABnzbd; none: the one that Sonarr has set for its own. */
+  category?: string;
 }
 interface Command {
   id: number;
   name: string;
   status: 'queued' | 'started' | 'completed';
-  body: { [k: string]: unknown; files?: Entry[]; seriesId?: number };
+  body: { [k: string]: unknown; files?: Entry[]; seriesId?: number; importMode?: string };
   ended?: string;
 }
 interface Entry {
   path: string;
+  seriesId?: number;
   episodeIds: number[];
   downloadId?: string;
   quality?: Quality;
@@ -119,6 +126,8 @@ export interface Release {
 }
 
 const ROOT = '/tv/Some Show';
+/** The Staging Show (decision 16): a second show in the same Sonarr, in a folder of its own beside the library. */
+export const STAGING = { id: 88, tvdbId: 2, title: 'Hot Show', path: '/Hot Show' };
 const SAB_URL = 'http://sab.downloads.svc.cluster.local:8080';
 const FAST_URL = 'http://sab-fast.downloads.svc.cluster.local:8080';
 /**
@@ -152,6 +161,13 @@ export class StubSonarr {
   minutes: number | undefined = undefined;
   /** Another show in the same Sonarr, with files: `[season, episode, length]`. `gone`: Sonarr no longer has it. */
   namesake: { id: number; files: Array<[number, number, string]>; gone?: boolean } | null = null;
+  /** What Sonarr says of the Staging Show. Null: it is not there. */
+  staging: { monitored: boolean; monitorNewItems: string; seasonFolder: boolean; tvdbId: number; path: string } | null = null;
+  /**
+   * An import out of another show's folder stops once, when the episode's old file is deleted and nothing else is done. `disk`: before that is
+   * written down, so Sonarr still lists the file (the rig, 2027-01-01).
+   */
+  stopsEmptied: boolean | 'disk' = false;
   /** The show's quality profile, the worst first. A list in it is a group. */
   profile: Array<string | string[]> = ['HDTV-720p', 'WEBDL-720p', 'WEBDL-1080p', 'Bluray-1080p', 'WEBDL-2160p', 'Bluray-2160p', 'Bluray-2160p Remux'];
   propers: 'preferAndUpgrade' | 'doNotUpgrade' | 'doNotPrefer' = 'doNotPrefer';
@@ -212,12 +228,14 @@ export class StubSonarr {
   bazarr = 0;
   /** Sonarr's download clients. The second one is for shows with its tag. This app reads the first, and the second when a test says so. */
   clients = [
-    { id: 1, name: 'SABnzbd', implementation: 'Sabnzbd', enable: true, protocol: 'usenet', priority: 1, host: 'sab.downloads', port: 8080, tags: [] as number[] },
-    { id: 2, name: 'SABnzbd-Fast', implementation: 'Sabnzbd', enable: true, protocol: 'usenet', priority: 1, host: 'sab-fast.downloads', port: 8080, tags: [5] },
+    { id: 1, name: 'SABnzbd', implementation: 'Sabnzbd', enable: true, protocol: 'usenet', priority: 1, host: 'sab.downloads', port: 8080, tags: [] as number[], category: 'tv' },
+    { id: 2, name: 'SABnzbd-Fast', implementation: 'Sabnzbd', enable: true, protocol: 'usenet', priority: 1, host: 'sab-fast.downloads', port: 8080, tags: [5], category: 'tv' },
   ];
   showTags: number[] = OURS === 2 ? [5] : [];
   /** The download client the indexer of every release is set to. 0: none. */
   indexerClient = 0;
+  /** Since when Sonarr has been up. */
+  startedAt: string | undefined = '2026-12-01T00:00:00Z';
   /** Sonarr says that it avoids a client after errors. */
   avoidsAClient = false;
   clientsDown = new Set<number>();
@@ -260,6 +278,18 @@ export class StubSonarr {
 
   // ---- What a test sets up and looks at --------------------------------------------------------------------------------
 
+  /** Add the Staging Show with six episodes: ids 8801 to 8806. */
+  addStaging(): void {
+    this.staging = { monitored: false, monitorNewItems: 'none', seasonFolder: false, tvdbId: STAGING.tvdbId, path: STAGING.path };
+    for (let n = 1; n <= 6; n += 1) this.episodes.push({ id: 8800 + n, seriesId: STAGING.id, seasonNumber: 1, episodeNumber: n, title: `Hot ${n}`, monitored: false, airDateUtc: '2006-01-01T00:00:00Z', episodeFileId: 0 });
+  }
+  private rootOf(seriesId: number): string {
+    return seriesId === STAGING.id ? STAGING.path : ROOT;
+  }
+  private showOf(path: string): number | null {
+    return path.startsWith(`${ROOT}/`) ? 77 : path.startsWith(`${STAGING.path}/`) ? STAGING.id : null;
+  }
+
   ep(id: number): Episode {
     return this.episodes.find((e) => e.id === id)!;
   }
@@ -281,6 +311,7 @@ export class StubSonarr {
   nameFor(ids: number[], quality = Q('WEBDL-1080p')): string {
     const eps = ids.map((id) => this.ep(id));
     const s = String(eps[0]!.seasonNumber).padStart(2, '0');
+    if (eps[0]!.seriesId === STAGING.id) return `${STAGING.path}/Hot Show - S${s}${eps.map((e) => `E${String(e.episodeNumber).padStart(2, '0')}`).join('')}.mkv`;
     return `${ROOT}/Season ${s}/Some Show - S${s}${eps.map((e) => `E${String(e.episodeNumber).padStart(2, '0')}`).join('')}${this.qualityInName ? ` - ${fullName(quality)}` : ''}.mkv`;
   }
   /** Put a file on disk under its proper name and link it. */
@@ -346,12 +377,12 @@ export class StubSonarr {
     if (mode === 'queue') {
       const slots = own.map((j) => {
         const { mb, left } = this.fetching(j);
-        return { nzo_id: j.downloadId, filename: j.title, percentage: String(Math.floor(((mb - left) / mb) * 100)), mb: mb.toFixed(2), mbleft: left.toFixed(2), status: j.state === 'paused' ? 'Paused' : 'Downloading', cat: 'tv' };
+        return { nzo_id: j.downloadId, filename: j.title, percentage: String(Math.floor(((mb - left) / mb) * 100)), mb: mb.toFixed(2), mbleft: left.toFixed(2), status: j.state === 'paused' ? 'Paused' : 'Downloading', cat: j.category ?? 'tv' };
       });
       return json({ queue: { kbpersec: (own[0] ? this.fetching(own[0]).speed * 1024 : 0).toFixed(2), slots } });
     }
     const status = (j: Job) => (this.busy(j) ? 'Extracting' : j.state === 'failed' ? 'Failed' : 'Completed');
-    return json({ history: { slots: own.map((j) => ({ nzo_id: j.downloadId, name: j.title, status: status(j), category: 'tv', storage: status(j) === 'Completed' ? j.file.path : status(j) === 'Failed' ? `/incomplete/${j.title}` : '', fail_message: status(j) === 'Failed' ? whyFailed(j) : '', completed: Math.floor(this.now().getTime() / 1000) })) } });
+    return json({ history: { slots: own.map((j) => ({ nzo_id: j.downloadId, name: j.title, status: status(j), category: j.category ?? 'tv', storage: status(j) === 'Completed' ? j.file.path : status(j) === 'Failed' ? `/incomplete/${j.title}` : '', fail_message: status(j) === 'Failed' ? whyFailed(j) : '', completed: Math.floor((j.doneAt ??= this.now()).getTime() / 1000) })) } });
   }) as typeof fetch;
   /** What the download client itself lists. Sonarr's queue is a view of it that can be late. */
   first = sabnzbdFixClient(new SabnzbdWriteClient({ baseUrl: SAB_URL, apiKey: 'test', fetchImpl: this.sab(1) }), SAB_URL);
@@ -386,8 +417,9 @@ export class StubSonarr {
         if (this.removesFailed) this.jobs = this.jobs.filter((x) => x !== j);
       }
       if (j.state !== 'done' || !this.lists(j)) continue;
-      // It knows from its history what it has imported, and does not take that twice.
-      if (this.history.some((h) => h.eventType === 'downloadFolderImported' && h.downloadId === j.downloadId)) continue;
+      // It knows from its history what it has imported, by the episode, and does not take that twice (AlreadyImportedSpecification).
+      const imported = this.history.filter((h) => h.eventType === 'downloadFolderImported' && h.downloadId === j.downloadId).map((h) => h.episodeId);
+      if (imported.length > 0 && grabs.every((h) => imported.includes(h.episodeId))) continue;
       const named = this.namedBy(j.file.path) ?? this.namedBy(j.title);
       const grabbed = grabs.map((h) => h.episodeId);
       const onto = named ?? (grabbed.length > 0 ? grabbed : null);
@@ -421,8 +453,8 @@ export class StubSonarr {
     for (const c of [...this.commands]) {
       if (c.status !== 'queued') continue;
       c.status = 'started';
-      if (c.name === 'ManualImport') this.manualImport(c.body.files ?? []);
-      else if (c.name === 'RescanSeries') this.rescan();
+      if (c.name === 'ManualImport') this.manualImport(c.body.files ?? [], c.body.importMode);
+      else if (c.name === 'RescanSeries') this.rescan(c.body.seriesId);
       else if (c.name === 'RenameFiles') this.rename(c.body.files as unknown as number[]);
       if (this.down) return; // It died in the middle; `restart` forgets the running command and keeps the queued ones.
       Object.assign(c, { status: 'completed', ended: this.now().toISOString() });
@@ -445,11 +477,11 @@ export class StubSonarr {
     this.down = false;
   }
 
-  private namedBy(path: string): number[] | null {
+  private namedBy(path: string, seriesId = 77): number[] | null {
     const m = /S(\d+)((?:E\d+)+)/i.exec(path.split('/').at(-1) ?? '');
     if (!m) return null;
     const numbers = [...m[2]!.matchAll(/E(\d+)/gi)].map((x) => Number(x[1]));
-    const ids = numbers.flatMap((n) => this.episodes.filter((e) => e.seasonNumber === Number(m[1]) && e.episodeNumber === n).map((e) => e.id));
+    const ids = numbers.flatMap((n) => this.episodes.filter((e) => e.seriesId === seriesId && e.seasonNumber === Number(m[1]) && e.episodeNumber === n).map((e) => e.id));
     return ids.length > 0 ? ids : null;
   }
   private named(path: string): Quality | null {
@@ -531,10 +563,43 @@ export class StubSonarr {
     this.archive(job);
     if (!this.keepsImported) this.jobs = this.jobs.filter((j) => j !== job);
   }
-  private manualImport(entries: Entry[]): void {
+  /** A file out of another show's folder: a new download to Sonarr (UpgradeMediaFileService). */
+  private importFromShow(path: string, ids: number[], mode: string | undefined, quality?: Quality): void {
+    const file = this.disk.get(path);
+    if (!file) return;
+    if (this.stopsEmptied === 'disk') for (const r of this.records) if (this.episodes.some((e) => ids.includes(e.id) && e.episodeFileId === r.id)) this.disk.delete(r.path);
+    if (this.stopsEmptied !== 'disk') this.deleteFilesOf(ids);
+    const [crash, emptied] = [this.crash, this.stopsEmptied];
+    this.stopsEmptied = false;
+    if (crash === 'cut' || crash === 'unrecorded') this.crash = null;
+    if (emptied) this.down = true;
+    if (emptied || this.refuse.has('copy')) return;
+    const to = this.nameFor(ids, quality);
+    if (this.disk.has(to)) {
+      this.commands.push({ id: this.ids++, name: 'RescanSeries', status: 'queued', body: { seriesId: this.ep(ids[0]!).seriesId } });
+      return;
+    }
+    if (crash === 'cut') {
+      this.disk.set(to, { ...file, size: Math.floor(file.size / 3), partOf: file.size });
+      this.down = true;
+      return;
+    }
+    this.disk.set(to, file);
+    // Sonarr keeps the record of a file that it has moved out of the other show, until the next scan of that one.
+    if (mode === 'move') this.disk.delete(path);
+    if (crash === 'unrecorded') {
+      this.down = true;
+      return;
+    }
+    const r = this.link(to, ids, quality);
+    for (const id of ids) this.event('downloadFolderImported', path, null, id, { fileId: String(r.id) });
+  }
+  private manualImport(entries: Entry[], mode?: string): void {
     for (const e of entries) {
       if (this.down) return;
-      if (e.path.startsWith(`${ROOT}/`)) {
+      const from = this.showOf(e.path);
+      if (from !== null && from !== (e.seriesId ?? 77)) this.importFromShow(e.path, e.episodeIds, mode, e.quality);
+      else if (e.path.startsWith(`${ROOT}/`)) {
         if (this.disk.has(e.path) && !this.refuse.has(`link:${e.episodeIds[0]!}`)) {
           if (this.crash === 'inside') {
             this.crash = null;
@@ -556,24 +621,26 @@ export class StubSonarr {
       }
     }
   }
-  rescan(): void {
+  rescan(seriesId = 77): void {
     if (this.refuse.has('scan')) return; // The root folder is not there: Sonarr skips the scan and reports success.
-    if (this.folderGone) {
-      for (const r of [...this.records]) this.unlink(r.id);
+    const ours = (r: { path: string }) => this.showOf(r.path) === seriesId;
+    if (this.folderGone && seriesId === 77) {
+      for (const r of this.records.filter(ours)) this.unlink(r.id);
       return;
     }
-    for (const r of [...this.records]) {
+    for (const r of this.records.filter(ours)) {
       const c = this.disk.get(r.path);
       if (!c) this.unlink(r.id);
       else Object.assign(r, { size: c.size, what: c });
     }
-    for (const e of this.episodes) if (!this.records.some((r) => r.id === e.episodeFileId)) e.episodeFileId = 0;
+    for (const e of this.episodes) if (e.seriesId === seriesId && !this.records.some((r) => r.id === e.episodeFileId)) e.episodeFileId = 0;
     for (const path of this.disk.keys()) {
+      if (this.showOf(path) !== seriesId) continue;
       const r = this.records.find((x) => x.path === path);
       if (r && this.episodes.some((e) => e.episodeFileId === r.id)) continue;
       // Its record goes, and it is judged like any other file: not linked where it is no upgrade (UpgradeSpecification).
       if (r) this.unlink(r.id);
-      const ids = this.namedBy(path);
+      const ids = this.namedBy(path, seriesId);
       if (ids && !this.isWorse(this.named(path) ?? Q('WEBDL-1080p'), ids)) this.link(path, ids);
     }
   }
@@ -627,12 +694,19 @@ export class StubSonarr {
       if (path === '/episode') return json(other.files.map(([s, n], i) => ({ id: 9000 + i, seriesId: other.id, seasonNumber: s, episodeNumber: n, title: `Other ${n}`, monitored: true, hasFile: true, episodeFileId: 9500 + i })));
       if (path === '/episodefile') return json(other.files.map(([s, n, runTime], i) => ({ id: 9500 + i, seriesId: other.id, seasonNumber: s, relativePath: `x${n}.mkv`, size: 1, quality: Q('WEBDL-1080p'), mediaInfo: { runTime } })));
     }
+    // What belongs to one show. Without an id, or with that of a third one, it is the library's.
+    const about = Number(q.get('seriesId') ?? /^\/series\/(\d+)$/.exec(path)?.[1] ?? 77) === STAGING.id ? STAGING.id : 77;
+    const inShow = (r: Record_) => this.showOf(r.path) === about;
+    if (method === 'GET' && about === STAGING.id && !this.staging) return json({ message: 'NotFound' }, 404);
     if (method === 'GET') {
       const show = { id: 77, title: 'Some Show', sortTitle: 'some show', year: 2020, tvdbId: 1, monitored: true, monitorNewItems: 'all', qualityProfileId: 1, rootFolderPath: '/tv', path: ROOT, tags: this.showTags, seriesType: this.seriesType, seasonFolder: true, status: 'ended', ended: true, added: '2020-01-01T00:00:00Z', runtime: this.minutes, originalLanguage: { id: 1, name: this.originalLanguage } };
+      if (path === '/rootfolder') return json([{ id: 1, path: '/tv', accessible: true, freeSpace: 1, unmappedFolders: [] }]);
+      const hot = this.staging && { ...show, id: STAGING.id, title: STAGING.title, sortTitle: 'hot show', rootFolderPath: '/', tags: [], runtime: 22, ...this.staging };
+      if (path === `/series/${STAGING.id}`) return json(hot);
       if (path === '/series/77') return json(show);
-      if (path === '/series') return json([{ ...show, statistics: { seasonCount: 1, episodeFileCount: this.records.length, episodeCount: this.episodes.length, totalEpisodeCount: this.episodes.length, sizeOnDisk: 0 } }]);
-      if (path === '/episode') return json(this.episodes.map((e) => ({ ...e, hasFile: e.episodeFileId !== 0 })));
-      if (path === '/episodefile') return json(this.records.map((r) => this.file(r)));
+      if (path === '/series') return json([...(hot ? [hot] : []), { ...show, statistics: { seasonCount: 1, episodeFileCount: this.records.length, episodeCount: this.episodes.length, totalEpisodeCount: this.episodes.length, sizeOnDisk: 0 } }]);
+      if (path === '/episode') return json(this.episodes.filter((e) => e.seriesId === about).map((e) => ({ ...e, hasFile: e.episodeFileId !== 0 })));
+      if (path === '/episodefile') return json(this.records.filter(inShow).map((r) => this.file(r)));
       if (path.startsWith('/episodefile/')) {
         const r = this.records.find((x) => x.id === Number(path.split('/')[2]));
         return r ? json({ ...this.file(r), path: r.path }) : json({ message: 'NotFound' }, 404);
@@ -653,7 +727,7 @@ export class StubSonarr {
         const parsed = m && { seriesTitle: 'Some Show', seasonNumber: Number(m[1]), episodeNumbers: [...m[2]!.matchAll(/E(\d+)/gi)].map((x) => Number(x[1])), absoluteEpisodeNumbers: [], fullSeason: false, special: false };
         return json({ title: name, ...(parsed ? { parsedEpisodeInfo: parsed, series: show, episodes: (this.namedBy(name) ?? []).map((id) => this.ep(id)) } : {}) });
       }
-      if (path === '/history/series') return json(this.history.map((h) => ({ ...h, quality: Q('WEBDL-1080p') })));
+      if (path === '/history/series') return json(this.history.filter((h) => (this.ep(h.episodeId)?.seriesId ?? 77) === about).map((h) => ({ ...h, quality: Q('WEBDL-1080p') })));
       if (path === '/history') return page(this.history.filter((h) => h.eventType === 'grabbed' && h.episodeId === Number(q.get('episodeId'))).reverse().map((h) => ({ ...h, seriesId: 77, quality: Q('WEBDL-1080p') })));
       if (path === '/command') return json(this.commands);
       if (path.startsWith('/command/')) {
@@ -661,12 +735,14 @@ export class StubSonarr {
         return c ? json({ ...c, result: c.status === 'completed' ? 'successful' : 'unknown' }) : json({}, 404);
       }
       if (path === '/config/mediamanagement') return json({ recycleBin: '', enableMediaInfo: this.mediaInfoOn, autoUnmonitorPreviouslyDownloadedEpisodes: false, copyUsingHardlinks: true, downloadPropersAndRepacks: this.propers });
+      if (path === '/system/status') return json({ appName: 'Sonarr', version: '4.0.19.2979', startTime: this.startedAt });
       if (path === '/downloadclient') {
-        return json(this.clients.map(({ host, port, ...c }) => ({ ...c, fields: [{ name: 'host', value: host }, { name: 'port', value: port }, { name: 'apiKey', value: 'a secret' }] })));
+        return json(this.clients.map(({ host, port, category, ...c }) => ({ ...c, fields: [{ name: 'tvCategory', value: category }, { name: 'host', value: host }, { name: 'port', value: port }, { name: 'apiKey', value: 'a secret' }] })));
       }
       if (path === '/filesystem') {
         const at = q.get('path')!;
-        const below = this.folderGone && at.startsWith(ROOT) ? [] : [...this.disk].filter(([p]) => p.startsWith(at));
+        const away = (p: string) => this.folderGone && (p.startsWith(`${ROOT}/`) || p.startsWith(`${STAGING.path}/`));
+        const below = [...this.disk].filter(([p]) => p.startsWith(at) && !away(p));
         const here = below.filter(([p]) => !p.slice(at.length).includes('/'));
         const folders = new Set(below.filter((f) => !here.includes(f)).map(([p]) => `${at}${p.slice(at.length).split('/')[0]}/`));
         return json({ parent: '/', directories: [...folders].map((p) => ({ type: 'folder', path: p })), files: here.map(([p, c]) => ({ type: 'file', path: p, size: c.size })) });
@@ -674,20 +750,20 @@ export class StubSonarr {
       if (path.startsWith('/indexer/')) return json({ id: Number(path.slice(9)), name: 'Indexer', downloadClientId: this.indexerClient, fields: [{ name: 'apiKey', value: 'a secret' }] });
       if (path === '/health') return json(this.avoidsAClient ? [{ source: 'DownloadClientStatusCheck', type: 'warning', message: 'Download clients unavailable due to failures: SABnzbd' }] : []);
       if (path === '/config/downloadclient') return json({ autoRedownloadFailed: this.redownloadFailed });
-      if (path === '/queue') return page([...this.jobs, ...this.stale].filter((j) => this.lists(j)).flatMap((j) => this.queueRecords(j)).filter((r) => !q.get('seriesIds') || r.seriesId === Number(q.get('seriesIds'))));
+      if (path === '/queue') return page([...this.jobs, ...this.stale].filter((j) => this.lists(j)).flatMap((j) => this.queueRecords(j)).filter((r) => !q.get('seriesIds') || q.getAll('seriesIds').map(Number).includes(r.seriesId)));
       if (path === '/release') {
         for (const r of this.releases) this.found.set(r.guid, this.now().getTime());
         return json(this.releases.map((r) => this.release(r)));
       }
       if (path === '/rename') {
-        return json(this.records.filter((r) => r.seasonNumber === Number(q.get('seasonNumber')) && this.proper(r) !== r.path).map((r) => ({ seriesId: 77, seasonNumber: r.seasonNumber, episodeNumbers: [], episodeFileId: r.id, existingPath: r.path, newPath: this.proper(r) })));
+        return json(this.records.filter((r) => inShow(r) && r.seasonNumber === Number(q.get('seasonNumber')) && this.proper(r) !== r.path).map((r) => ({ seriesId: 77, seasonNumber: r.seasonNumber, episodeNumbers: [], episodeFileId: r.id, existingPath: r.path, newPath: this.proper(r) })));
       }
       if (path === '/manualimport' && q.get('downloadId')) {
         const j = this.jobs.find((x) => x.downloadId === q.get('downloadId') && x.state === 'done' && this.lists(x));
         return json(j ? [{ id: 1, path: j.file.path, name: j.title, folderName: j.title, size: j.file.content.size, quality: this.readsAs(j), languages: EN, releaseGroup: 'NEW', downloadId: j.downloadId, rejections: [{ reason: 'Episode was not found in the grabbed release', type: 'permanent' }] }] : []);
       }
       if (path === '/manualimport') {
-        return json(this.records.filter((r) => r.seasonNumber === Number(q.get('seasonNumber'))).map((r) => ({ id: r.id, path: r.path, size: r.size, quality: r.quality, languages: EN, releaseGroup: 'GRP', episodeFileId: r.id })));
+        return json(this.records.filter((r) => inShow(r) && r.seasonNumber === Number(q.get('seasonNumber'))).map((r) => ({ id: r.id, path: r.path, size: r.size, quality: r.quality, languages: EN, releaseGroup: 'GRP', episodeFileId: r.id })));
       }
     }
     if (method === 'PATCH') {
@@ -771,9 +847,9 @@ export class StubSonarr {
     const c = r.what;
     return {
       id: r.id,
-      seriesId: 77,
+      seriesId: this.showOf(r.path) ?? 77,
       seasonNumber: r.seasonNumber,
-      relativePath: r.path.slice(ROOT.length + 1),
+      relativePath: r.path.slice(this.rootOf(this.showOf(r.path) ?? 77).length + 1),
       size: r.size,
       quality: r.quality,
       releaseGroup: 'GRP',

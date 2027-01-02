@@ -194,6 +194,18 @@ import {
   requestEpisodeFixStop,
   setEpisodeFixEngine,
   startEpisodeFix,
+  clearStagingShow,
+  stagingClearWaits,
+  episodeFixErrorText,
+  episodeFixHeldBy,
+  getFixStagingShow,
+  readStagingShow,
+  readStagingShowUser,
+  setFixStagingShow,
+  type ClearStagingShowResult,
+  type FixStagingShowSetting,
+  type StagingShow,
+  type StagingShowUser,
   type FixCause,
   type FixCensus,
   type FixRemedy,
@@ -222,6 +234,8 @@ const USAGE = `Usage:
   repair-guide.ts fix-marks [--json]
   repair-guide.ts fix-unmark --run <id> [--file <sonarr file id>] [--apply]
   repair-guide.ts fix-close --run <id> [--apply]
+  repair-guide.ts staging-show [--tvdb <id> [--series <sonarr id>] | --forget] [--switch on|off]
+  repair-guide.ts staging-clear --run <id> [--give-up "<path>"]... [--apply]
   repair-guide.ts title-check (--backfill [--dry-run] [--json] | --flags <sonarr series id>)
   repair-guide.ts remap-plan --tvdb <id> --season <n> [--shift <from>:<+1|-1>[:<through>] | --move <from>:<to>]
   repair-guide.ts remap-run  --tvdb <id> --season <n> (--shift ... | --move ...) --digest <the remap-plan digest>
@@ -287,6 +301,12 @@ could not be read. fix-unmark puts the file's own quality back after its run has
 would write. It is refused while a download of that run is left. An open run takes its mark off by itself.
 fix-close says that a person has looked at an ended run that needed one (needs_staff, or a file in doubt), which ends its alert. It
 looks at nothing itself; without --apply it only says what it would close. A mark has to come off first (docs/ops/020 section 9).
+staging-show reads the show on which Fix checks a copy when every episode of a show has a file (DESIGN-055 D-16 decision 16): its name in the
+setting, whether it is as it has to be and empty, and the run that uses it. --tvdb names it, BEFORE it is added to Sonarr, so that this app never
+lists it; --tvdb with --series again once it is there. --switch on is refused while something about it is not right. --forget takes the name away.
+staging-clear takes away what an ended run left there: the safe copy of the old file and its own copy, each by path and exact size, and nothing
+else. Look at the episode first. It deletes nothing while the episode has no file, and without --apply it only says what it would do. It is
+refused while another download waits for the episode, or a download client does not answer: --give-up names a file to delete it all the same, once for each file.
 Remedies: ${REPAIR_GUIDE_REMEDIES.join(', ')}.`;
 
 export interface RepairGuideArgs {
@@ -308,6 +328,8 @@ export interface RepairGuideArgs {
     | 'fix-marks'
     | 'fix-unmark'
     | 'fix-close'
+    | 'staging-show'
+    | 'staging-clear'
     | 'title-check'
     | 'remap-plan'
     | 'remap-run'
@@ -388,7 +410,13 @@ export interface RepairGuideArgs {
   apply?: boolean;
   /** fix-open: the image that is about to run. */
   to?: string;
-  /** fix-show / fix-stop / fix-unmark / fix-close: the Fix Run's id. */
+  /** staging-show: Sonarr's id of the show, its switch, and whether to forget its name. */
+  series?: number;
+  switch?: boolean;
+  forget?: boolean;
+  /** staging-clear: the paths of the files that staff let go although another download waits for the episode. */
+  giveUp?: string[];
+  /** fix-show / fix-stop / fix-unmark / fix-close / staging-clear: the Fix Run's id. */
   run?: string;
   /** title-check: the one-off backfill (with `dryRun`: write nothing), or one series' open flags. */
   backfill?: boolean;
@@ -486,6 +514,8 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
     command !== 'fix-marks' &&
     command !== 'fix-unmark' &&
     command !== 'fix-close' &&
+    command !== 'staging-show' &&
+    command !== 'staging-clear' &&
     command !== 'title-check' &&
     command !== 'remap-plan' &&
     command !== 'remap-run' &&
@@ -543,6 +573,23 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
       case '--tvdb':
         args.tvdb = positiveInt(flag, value);
         i += 1;
+        break;
+      case '--series':
+        args.series = positiveInt(flag, value);
+        i += 1;
+        break;
+      case '--switch':
+        if (value !== 'on' && value !== 'off') throw new Error('--switch needs on or off');
+        args.switch = value === 'on';
+        i += 1;
+        break;
+      case '--give-up':
+        if (!value || value.startsWith('--')) throw new Error('--give-up needs the path of a file');
+        args.giveUp = [...(args.giveUp ?? []), value];
+        i += 1;
+        break;
+      case '--forget':
+        args.forget = true;
         break;
       case '--season':
         args.season = positiveInt(flag, value);
@@ -802,6 +849,15 @@ export function parseRepairGuideArgs(argv: readonly string[]): RepairGuideArgs |
     }
     return args;
   }
+  if (command === 'staging-show' || command === 'staging-clear') {
+    const allowed = ['command', 'replaceFile', ...(command === 'staging-show' ? ['tvdb', 'series', 'switch', 'forget'] : ['run', 'apply', 'giveUp'])];
+    if (args.replaceFile || Object.keys(args).some((k) => !allowed.includes(k)) || (command === 'staging-clear' && !args.run) || (args.series !== undefined && args.tvdb === undefined) || (args.forget && (args.tvdb !== undefined || args.switch !== undefined))) {
+      throw new Error('staging-show takes only --tvdb (with --series once the show is in Sonarr) and --switch, or --forget alone; staging-clear needs --run, with only --apply and --give-up');
+    }
+    return args;
+  }
+  if (args.series !== undefined || args.switch !== undefined || args.forget) throw new Error('--series, --switch and --forget are for staging-show');
+  if (args.giveUp !== undefined) throw new Error('--give-up is for staging-clear');
   if (args.file !== undefined || (args.apply && command !== 'fix-close')) throw new Error('--file is for fix-unmark, and --apply for fix-unmark and fix-close');
   if (args.search) throw new Error('--search is for fix-plan');
   if (args.fixEngine !== undefined && command !== 'settings') throw new Error('--fix-engine is for settings');
@@ -1112,13 +1168,47 @@ export function runningRelease(): string | null {
 /** What `fix-close` would end, before it writes (exported for the test). */
 export function formatFixClose(run: Pick<EpisodeFixRunRow, 'oldPath' | 'keepMark'>, closes: readonly EpisodeFixLeftover[], apply: boolean): string[] {
   if (closes.length === 0) return ['Nothing of this run needs a person. Nothing was changed.'];
-  const what = { old_file: 'a file of this run may be lost', needs_staff: 'the run stopped half way', mark_left: 'a file still has its mark' };
+  const what = { old_file: 'a file of this run may be lost', needs_staff: 'the run stopped half way', mark_left: 'a file still has its mark', staging_show: 'something is left on the staging show' };
   return [
     `This ends the alert for: ${closes.map((c) => `${c} (${what[c]})`).join(', ')}.`,
     `The old file: ${run.oldPath ?? 'not known'}`,
     ...(run.keepMark?.fresh ? [`The new file, when the run last wrote it down: ${run.keepMark.fresh.path}`] : []),
     'This command has not looked at Sonarr or at the disk. It takes your word that both are in order.',
     ...(apply ? [] : ['Nothing was written. Look first, then add --apply.']),
+  ];
+}
+
+/** `staging-show` in plain lines (exported for the test). `show`: null while no Sonarr id is named. */
+export function formatStagingShow(named: FixStagingShowSetting, show: StagingShow | null, user: StagingShowUser | null): string[] {
+  if (named.tvdbId === null && named.seriesId === null) return ['No staging show is named, and its switch is off. A show without a free episode goes to staff.'];
+  const files = show ? [...new Set([...show.files.map((f) => `${show.path}/${f.relativePath ?? ''} (${f.size ?? 'unknown'} bytes)`), ...show.onDisk.map((f) => `${f.path} (${f.size ?? 'unknown'} bytes)`)])] : [];
+  return [
+    `The staging show: ${show?.title ?? 'not read'}, TVDB ${named.tvdbId}, Sonarr series ${named.seriesId ?? 'not named yet'}. Its switch is ${named.enabled ? 'ON' : 'off'}.`,
+    'This app lists it nowhere, whether the switch is on or not.',
+    ...(show ? [`Its folder: ${show.path || 'not known'}`] : ['Once it is in Sonarr, name it again with --tvdb and --series.']),
+    ...(user ? [user.run.finishedAt === null ? `IN USE by Fix run ${user.run.id} (${user.episode}, ${user.run.state}). Others wait.` : `LEFT by Fix run ${user.run.id} (${user.episode}, ended as ${user.run.state}): no other Fix uses it until staff have put that episode right and run staging-clear --run ${user.run.id}`] : []),
+    ...(files.length > 0 ? ['On it now:', ...files.map((f) => `  ${f}`)] : []),
+    ...(show && !user ? (show.problems.length === 0 ? ['It is as it has to be, and empty.'] : ['NOT RIGHT:', ...show.problems.map((p) => `  ${p}`)]) : []),
+  ];
+}
+/** `staging-clear` in plain lines (exported for the test). */
+export function formatStagingClear(r: ClearStagingShowResult, apply: boolean): string[] {
+  const at = (f: { path: string; size: number | null }) => `  ${f.path} (${f.size ?? 'unknown'} bytes)`;
+  return [
+    r.gone ? `THE ${r.gone.toUpperCase()} IS NO LONGER IN SONARR, so nobody can say whether another copy of the file exists. What is here may be the last one.${apply ? '' : ' To delete it, name it: --give-up "<path>"'}` : r.episodeHas ? `The episode has: ${r.episodeHas.path} (${r.episodeHas.size ?? 'unknown'} bytes). Nobody has checked here whether that is the right one.` : 'THE EPISODE HAS NO FILE, so the safe copy may be the only one. Nothing is deleted until it has one.',
+    ...(r.gone
+      ? []
+      : typeof r.waiting === 'string'
+      ? [`WHETHER ANOTHER DOWNLOAD WAITS FOR THE EPISODE COULD NOT BE READ: ${r.waiting}`]
+      : r.waiting.length > 0
+        ? ['ANOTHER DOWNLOAD WAITS FOR THE EPISODE, and Sonarr can still replace its file with it:', ...r.waiting.map((w) => `  ${stagingClearWaits(w)}`)]
+        : ['No other download waits for the episode.']),
+    ...(r.ofFixes.length > 0 ? ['A DOWNLOAD OF A FIX FOR THIS EPISODE IS THERE AGAIN, and Sonarr can still replace its file with it:', ...r.ofFixes.map((id) => `  ${id}`)] : []),
+    ...(r.notLookedInto.length > 0 ? [`Not looked into for other downloads of this episode: ${r.notLookedInto.join(', ')}.`] : []),
+    ...(r.deletes.length > 0 ? [apply ? 'Deleted:' : 'This would delete:', ...r.deletes.map(at)] : ['There is no file of this run to delete.']),
+    ...(r.ownUnlisted.length > 0 ? ["OF THIS RUN, and Sonarr has no record of it, so this cannot delete it. It can be the last copy of the old file. Look at the episode first, then remove it on the disk, and run this again:", ...r.ownUnlisted.map(at)] : []),
+    ...(r.leaves.length > 0 ? ['Not from this run, or changed since, and left alone. A person has to see to it:', ...r.leaves.map(at)] : []),
+    apply ? (r.cleared ? 'The staging show is empty. The next Fix may use it.' : 'NOT CLEARED: the staging show is not empty.') : 'Nothing was written. Look at the episode first, then add --apply.',
   ];
 }
 
@@ -1181,6 +1271,18 @@ export function formatFixPlan(plan: EpisodeFixPlan, answers?: string): string {
     if (p.kind === 'spare') {
       const on = p.episodes.map((e) => `${e.label} (episode ${e.episodeId}, ${e.monitored ? 'monitored' : 'not monitored'}, ${e.aired ? 'aired' : 'not aired'})`);
       lines.push(`Checked on: ${on.join(' and ')}; ${p.alternatives} other spare episode(s).`);
+    } else if (p.kind === 'show') {
+      const names = (eps: typeof p.episodes) => eps.map((e) => `${e.label} (episode ${e.episodeId})`).join(' and ');
+      lines.push(
+        `Every episode of this show has a file, so the copy would be checked on the staging show, ${p.title}: ${names(p.episodes)}.`,
+        `  The current file is copied to ${names(p.safe)} there first, before anything is searched or downloaded. Until that copy is read back, Sonarr can replace the current file as on any other day.`,
+        '  That copy goes last, once the new file is on the episode and no other download waits for the episode. If one does, or nobody can tell, it stays and staff are told.',
+        '  During the swap the episode has no file for a moment, or for about two minutes if something stops just then.',
+        "  If the library's disk goes away just then, it has none until the disk is back: the run waits for up to two days and tells staff within the hour.",
+        ...(p.inUseBy ? [`  Fix run ${p.inUseBy} is using the staging show now, so this one would wait for it.`] : []),
+      );
+    } else if (p.because === 'staging') {
+      lines.push(`No place to check a copy: ${p.why} A press is answered with "Try again later", and nothing is downloaded.`);
     } else {
       lines.push(`No place to check a copy: ${p.why}. This would go to staff before anything is downloaded.`);
     }
@@ -1199,13 +1301,14 @@ export function formatFixPlan(plan: EpisodeFixPlan, answers?: string): string {
 }
 
 /** One Fix Run in plain lines: where it stands, what it tried and every write it sent (exported for the test). */
-export function formatFixRun({ run, attempts, fix, current }: EpisodeFixRunRecord, engineOn: boolean): string {
+/** `heldBy`: what keeps the run from going forward (`episodeFixHeldBy`). */
+export function formatFixRun({ run, attempts, fix, current }: EpisodeFixRunRecord, heldBy: string | null): string {
   const lines = [`${fix.targetLabel ?? `episode ${run.leadEpisodeId}`}: ${run.state}${run.outcomeReason ? `. ${run.outcomeReason}` : ''}`];
   if (!run.finishedAt) {
-    if (!engineOn && !episodeFixWaitsForSwitch({ run, current })) lines.push('The engine is off. This run still goes on, to finish or take back what it started.');
-    else if (!engineOn) {
+    if (heldBy && !episodeFixWaitsForSwitch({ run, current })) lines.push(`${heldBy[0]!.toUpperCase()}${heldBy.slice(1)}. This run still goes on, to finish or take back what it started.`);
+    else if (heldBy) {
       const held = current?.downloadId ? ` Its download (${current.downloadId}) stays, and Activity and the clean-up do not touch it.` : '';
-      lines.push(`PAUSED: the engine is off, so nothing happens until it is on.${held}${current?.calls.some((c) => c.kind === 'exchange') ? '' : ' fix-stop ends the run and removes what is its own, also while the engine is off.'}`);
+      lines.push(`PAUSED: ${heldBy}, so nothing happens until it is on.${held}${current?.calls.some((c) => c.kind === 'exchange') ? '' : ' fix-stop ends the run and removes what is its own, also now.'}`);
     }
     if (run.stopRequestedAt) lines.push('A stop was asked for.');
     if (run.ending) lines.push(`Ending as ${run.ending.state}, once nothing of the run is left in Sonarr: ${run.ending.reason}`);
@@ -1215,16 +1318,20 @@ export function formatFixRun({ run, attempts, fix, current }: EpisodeFixRunRecor
   if (run.oldPath) lines.push(`The old file: ${run.oldPath} (${run.oldSize} bytes, Sonarr file ${run.oldFileId})`);
   const marked = keepMarkLine(run);
   if (marked) lines.push(marked);
-  const toLookAt = leftForAPerson(run).filter((l) => l !== 'mark_left');
+  const toLookAt = leftForAPerson(run).filter((l) => l !== 'mark_left' && l !== 'staging_show');
   if (toLookAt.length > 0) lines.push(`NEEDS A PERSON: ${toLookAt.includes('old_file') ? 'a file of this run may be lost' : 'the run stopped half way'}. Look at both files, put right what is wrong, then: fix-close --run ${run.id}`);
+  if (leftForAPerson(run).includes('staging_show')) lines.push(`STILL ON THE STAGING SHOW: ${run.safeCopy?.file ? `the safe copy of the old file, ${run.safeCopy.file.path} (${run.safeCopy.file.size} bytes)` : 'something that this run did not prove to be its own'}. No other Fix uses that show until it is cleared. First put the episode right, then: staging-clear --run ${run.id}`);
   if (run.ending?.closedAt) lines.push(`Staff closed it at ${run.ending.closedAt}.`);
   for (const c of run.keepMark?.calls ?? []) lines.push(`   ${c.at}  ${c.kind}: ${!c.result ? 'sent, no answer yet' : c.result.on === false || c.result.off === false ? 'did not stay' : 'done'}`);
-  if (run.stagingEpisodeIds.length > 0) lines.push(`Spare episode(s): ${run.stagingEpisodeIds.join(', ')}`);
+  if (run.stagingSeriesId !== null) {
+    lines.push(`On the staging show (Sonarr series ${run.stagingSeriesId}): the new copy on episode(s) ${run.stagingEpisodeIds.join(', ')}, the safe copy of the old file on ${run.safeEpisodeIds.join(', ')}`);
+    for (const c of run.safeCopy?.calls ?? []) lines.push(`   ${c.at}  ${c.kind}: ${!c.result ? 'sent, no answer yet' : c.result.complete === true || c.result.gone === true || c.result.status === 'completed' ? 'done' : 'did not work'}`);
+  } else if (run.stagingEpisodeIds.length > 0) lines.push(`Spare episode(s): ${run.stagingEpisodeIds.join(', ')}`);
   for (const a of attempts) {
     lines.push('', `${a.attemptNo}. ${a.releaseTitle}: ${a.outcome ?? 'now'}${a.outcomeReason ? `. ${a.outcomeReason}` : ''}`);
     const client = a.calls.find((c) => c.kind === 'grab')?.intent.client as { id?: number; name?: string } | undefined;
     if (client) lines.push(`   Its download: ${a.downloadId ? `job ${a.downloadId}` : 'a job not read back yet'} in ${client.name} (client ${client.id} in Sonarr)`);
-    if (a.stagedPath) lines.push(`   The copy on the spare episode: ${a.stagedPath} (${a.stagedSize} bytes)`);
+    if (a.stagedPath) lines.push(`   The copy on the ${run.stagingSeriesId === null ? 'spare episode' : 'staging show'}: ${a.stagedPath} (${a.stagedSize} bytes)`);
     for (const c of a.calls) {
       const r = c.result as { ok?: unknown } | undefined;
       lines.push(`   ${c.at}  ${c.kind}: ${!r ? 'sent, no answer yet' : r.ok === false ? 'did not work' : 'done'}`);
@@ -1443,6 +1550,41 @@ async function main(): Promise<number> {
     console.log(lines.join('\n'));
     return code;
   }
+  if (args.command === 'staging-show') {
+    const arr = arrClientBundleFromEnv();
+    const before = await getFixStagingShow(db);
+    const named = args.forget ? { enabled: false, seriesId: null, tvdbId: null } : { ...before, ...(args.tvdb !== undefined ? { tvdbId: args.tvdb, seriesId: args.series ?? null } : {}) };
+    const same = named.seriesId === before.seriesId && named.tvdbId === before.tvdbId;
+    // Another show is another question: it starts off.
+    const next = { ...named, enabled: args.switch ?? (same && before.enabled) };
+    const off = args.switch === false && same;
+    // Off needs nobody: it is written before Sonarr is asked, which may be away just then.
+    if (off && before.enabled) await setFixStagingShow({ db, set: next, actorId: null });
+    const user = await readStagingShowUser(db);
+    let show: StagingShow | null = null;
+    try {
+      show = next.seriesId === null ? null : await readStagingShow(arr.read.sonarr, next);
+    } catch (err) {
+      if (!off) throw err;
+      console.log(`The switch is off. What is on the staging show could not be read: ${episodeFixErrorText(err)}`);
+      if (user) console.log(`Fix run ${user.run.id} (${user.episode}) ${user.run.finishedAt === null ? 'uses it. With the switch off it waits, unless its exchange has begun.' : 'has left something on it.'}`);
+      return 0;
+    }
+    if (args.switch === true && (show === null || (show.problems.length > 0 && !user))) {
+      console.log(formatStagingShow(before, show, user).join('\n'));
+      console.log('NOT SWITCHED ON: the show is not as it has to be. Nothing was written.');
+      return 1;
+    }
+    if (!off && (!same || next.enabled !== before.enabled)) await setFixStagingShow({ db, set: next, actorId: null });
+    console.log(formatStagingShow(await getFixStagingShow(db), show, user).join('\n'));
+    return 0;
+  }
+  if (args.command === 'staging-clear') {
+    const { arr, downloadClients } = episodeFixDepsFromEnv();
+    const result = await clearStagingShow({ db, arr, downloadClients, giveUp: args.giveUp, runId: args.run!, apply: args.apply === true });
+    console.log(formatStagingClear(result, args.apply === true).join('\n'));
+    return !args.apply || result.cleared ? 0 : 1;
+  }
   if (args.command === 'fix-marks') {
     const list = await listKeepMarks({
       db,
@@ -1484,7 +1626,7 @@ async function main(): Promise<number> {
     if (args.command === 'fix-stop') await requestEpisodeFixStop({ db, runId: args.run!, actorId: null });
     const record = await readEpisodeFixRun({ db, runId: args.run! });
     // The guid can carry an indexer's own link.
-    console.log(args.json ? JSON.stringify(record, (key, value) => (key === 'guid' ? undefined : value), 2) : formatFixRun(record, await episodeFixEngineOn(db)));
+    console.log(args.json ? JSON.stringify(record, (key, value) => (key === 'guid' ? undefined : value), 2) : formatFixRun(record, await episodeFixHeldBy(db, record.run)));
     return 0;
   }
 
