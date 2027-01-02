@@ -48,6 +48,7 @@ import {
   readOnePressStatus,
   setOnePressFix,
 } from '../src/index';
+import { whatMayLand } from '../src/episode-fix-waiting';
 import { bootMigratedDb, createUser, type TestDb } from './helpers';
 import { nzo, Q, StubSonarr, TWO_CLIENTS, type Content, type Release } from './stub-sonarr';
 
@@ -4701,7 +4702,7 @@ describe('another download that only a download client knows', () => {
     /** Sent for by hand while the mark is on, and done. In the client the file of this episode is still there. */
     const pack = () => {
       const at = clock - 30 * MIN;
-      for (const id of [102, E]) s.event('grabbed', PACK, nzo('pack'), id, {}, at);
+      for (const id of [102, E]) s.event('grabbed', PACK, nzo('pack'), id, { downloadClientName: TWO_CLIENTS === 'second' ? 'SABnzbd-Fast' : 'SABnzbd' }, at);
       s.event('downloadFolderImported', PACK, nzo('pack'), 102, {}, at + 5 * MIN);
       theirs({ queueId: 71, downloadId: nzo('pack'), title: PACK, file: { path: '/dl/pack/Some.Show.S01E03.mkv', content: content('THEIRS', 9_000, '1:00', { reads: 'Bluray-1080p' }) }, agedOut: false });
       s.alsoQueued.push({ downloadId: nzo('pack'), episodeId: E, seasonNumber: 1 } as never);
@@ -4818,6 +4819,18 @@ describe('another download that only a download client knows', () => {
       expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting).toContain(nzo('pack'));
       expect(sent('DELETE /episodefile')).toEqual([]);
     });
+    it.each([['silent', true], ['silent, and switched off in Sonarr', false]])('its client is %s, and Sonarr does not list it: the run names it and keeps both files', async (_, enable) => {
+      const OURS = TWO_CLIENTS === 'second' ? 2 : 1;
+      const runId = await press();
+      await before(runId, 'cleaning');
+      pack();
+      for (let i = 0; i < 2; i += 1) await pass();
+      s.appHears.set(OURS, 'nothing');
+      s.clients.find((c) => c.id === OURS)!.enable = enable;
+      s.clientsDown.add(OURS);
+      expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting).toContain(`(${nzo('pack')}). Nothing lists it any more`);
+      expect([s.holds(E), s.holds(P), sent('DELETE /episodefile')]).toEqual(['NEW1', 'OLD', []]);
+    });
     it('a file of two episodes: imported onto one of them long ago and refused for the other, it still waits', async () => {
       pair();
       s.releases = [release(2, { title: 'Some.Show.S01E03E04.1080p.WEB-DL-PAIR' })];
@@ -4868,6 +4881,29 @@ describe('another download that only a download client knows', () => {
     });
   });
 
+  it.each([
+    ['for the spare episode, right before the grab', 'grabbing', P, 'the queue to show a download that Sonarr has just taken'],
+    ['for two other episodes, right before the exchange', 'exchanging', 101, "a download of this show to leave Sonarr's queue"],
+  ])('one that Sonarr sent for a minute ago and has imported onto one of its two episodes only still counts: %s', async (_, state, open, waits) => {
+    const runId = await press();
+    await before(runId, state);
+    theirs({ title: 'Some.Show.S01.720p-TWO' });
+    for (const id of [102, open]) s.event('grabbed', 'Some.Show.S01.720p-TWO', nzo('theirs'), id, {}, clock - MIN);
+    s.event('downloadFolderImported', 'Some.Show.S01.720p-TWO', nzo('theirs'), 102);
+    expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting).toContain(waits);
+    s.event('downloadFolderImported', 'Some.Show.S01.720p-TWO', nzo('theirs'), open);
+    gone();
+    expect((await advanceEpisodeFixRuns(deps())).passes[0]?.waiting ?? '').not.toContain(waits);
+  });
+  it("the run's own removal ends one only when Sonarr said that it was done", async () => {
+    const id = 'B'.repeat(40);
+    s.event('grabbed', TITLE, id, E, { downloadClientName: 'qBittorrent' }, clock - 60 * MIN);
+    const runId = await press();
+    const { run } = await read(runId);
+    const asked = (result?: Record<string, unknown>) =>
+      whatMayLand({ sonarr: deps().arr.read.sonarr, downloadClients: [s.client], run, last: true, now: new Date(clock), attempts: [{ downloadId: null, calls: [{ id: 'x', kind: 'clear_queue', at: new Date(clock - 5 * MIN).toISOString(), intent: { downloadId: id }, ...(result ? { result } : {}) }] }] as never }).then((m) => m.found.map((w) => w.id));
+    expect([await asked(), await asked({ gone: false }), await asked({ gone: true, error: 'timeout' }), await asked({ gone: true })]).toEqual([[id], [id], [id], []]);
+  });
   it('a stuck torrent that the run itself took out of the queue does not hold it up: Sonarr writes nothing down for that', async () => {
     s.clients.push({ id: 3, name: 'qBittorrent', implementation: 'QBittorrent', enable: true, protocol: 'torrent', priority: 1, host: 'qb.downloads', port: 8080, tags: [], category: 'tv' });
     s.event('grabbed', TITLE, 'B'.repeat(40), E, { downloadClientName: 'qBittorrent' }, clock - 60 * MIN);
