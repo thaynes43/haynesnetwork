@@ -255,7 +255,7 @@ describe('every combination', () => {
     'imported, then sent for again': ['grabbed', 'downloadFolderImported', 'grabbed'],
   } as const;
   type Story = keyof typeof STORIES;
-  const LISTED = ['not listed', 'listed for this episode', 'listed for another episode'] as const;
+  type Listed = 'not listed' | 'listed for this episode' | 'listed for another episode';
   const CLIENTS = ['answers and has it', 'answers and does not have it', 'silent', 'not readable', 'renamed, and has it', 'renamed, and does not have it', 'not named'] as const;
   const AGES = ['five minutes old', 'an hour old', 'five days old', 'five days old, and seen', 'five days old, and seen in the queue a minute ago'] as const;
   /** Where the word "failed" or "ignored" comes from, and when. In the history alone: somebody pressed "Mark as failed" there, and the queue goes on. */
@@ -268,7 +268,7 @@ describe('every combination', () => {
     age: (typeof AGES)[number];
     word: (typeof WORD)[number];
   }
-  const nothing = (story: Story, listed: (typeof LISTED)[number], { client, age, word }: Case): boolean => {
+  const nothing = (story: Story, listed: Listed, { client, age, word }: Case): boolean => {
     if (story === 'imported') return true;
     const unlisted = listed === 'not listed';
     const gone = unlisted && client === 'answers and does not have it';
