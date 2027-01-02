@@ -113,7 +113,7 @@ export interface EpisodeFixEnding {
 }
 
 /**
- * ADR-130 / DESIGN-055 D-16 (migrations 0119 to 0123) — a FIX RUN (T-353): one one-press Fix of one episode file, one per Fix
+ * ADR-130 / DESIGN-055 D-16 (migrations 0119 to 0122, and 0124) — a FIX RUN (T-353): one one-press Fix of one episode file, one per Fix
  * Request. BC-03. Written only by packages/domain/src/episode-fix-run.ts (the no-direct-state-writes guard), each change
  * with its entry in the Fix Request's `actions_taken` in the same transaction.
  *

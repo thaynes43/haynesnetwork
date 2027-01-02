@@ -1,4 +1,4 @@
--- OpenProject #1646 (DESIGN-055 D-16 decision 16) - the Staging Show. Journal idx 116. ADDITIVE: the setting key `fix_staging_show`, and on
+-- OpenProject #1646 (DESIGN-055 D-16 decision 16) - the Staging Show. Journal idx 117. ADDITIVE: the setting key `fix_staging_show`, and on
 -- episode_fix_runs which show a run uses, where the safe copy of the old file lies, and when that show was empty again.
 -- (1) One run at a time uses the Staging Show, and none after one that left its safe copy there: the unique index.
 -- (2) An older image does not know these runs, so it must not take one. It sets `lease_owner` and leaves `lease_knows` as it was: the CHECK

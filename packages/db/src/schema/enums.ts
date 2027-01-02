@@ -987,7 +987,7 @@ export const APP_SETTING_KEYS = [
   'one_press_fix',
   // ADR-130 C-10 / DESIGN-055 D-16 decision 16 (OpenProject #1646) — the Staging Show ({ enabled, seriesId, tvdbId }): the one show of Sonarr's
   // where a Fix keeps the old file and checks the new one when its own show has no episode without a file. Absent ⇒ off and none named.
-  // The app leaves the named show out everywhere, also while it is off. migration 0123.
+  // The app leaves the named show out everywhere, also while it is off. migration 0124.
   'fix_staging_show',
 ] as const;
 export type AppSettingKey = (typeof APP_SETTING_KEYS)[number];

@@ -3773,6 +3773,18 @@ describe('migrations against embedded Postgres 16', () => {
     });
   });
 
+  describe('0123 book_requests list_add_failures (OP1648, DESIGN-056 D-11)', () => {
+    it('adds the count, not null, defaulting to 0', async () => {
+      const cols = await client.query(
+        `SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns
+          WHERE table_name = 'book_requests' AND column_name = 'list_add_failures'`,
+      );
+      expect(cols.rows).toEqual([
+        { column_name: 'list_add_failures', data_type: 'integer', is_nullable: 'NO', column_default: '0' },
+      ]);
+    });
+  });
+
   describe('0094 book_requests Mint Backoff (issue #740)', () => {
     it('adds the three columns: the count defaults to 0, the time and key are nullable', async () => {
       const cols = await client.query(
@@ -4257,14 +4269,23 @@ describe('migration journal integrity (_journal.json — the incremental-apply i
     expect(rest).toEqual([expect.stringMatching(/^CREATE INDEX "permission_audit_one_press_idx" /)]);
   });
 
-  it('lists 0123_fix_staging_show at idx 116, strictly after 0122_one_press_fix_obstacles, and adds the setting and what a run keeps about the staging show', () => {
-    const entry = journal.entries.find((e) => e.tag === '0123_fix_staging_show');
+  it('lists 0123_list_add_failures at idx 116, strictly after 0122_one_press_fix_obstacles, and only adds a column that defaults to 0', () => {
+    const entry = journal.entries.find((e) => e.tag === '0123_list_add_failures');
     const prev = journal.entries.find((e) => e.tag === '0122_one_press_fix_obstacles');
     expect(entry?.idx).toBe(116);
     expect(entry!.when).toBeGreaterThan(prev!.when);
+    const statements = readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, '0123_list_add_failures.sql'), 'utf8').split('\n').filter((l) => l !== '' && !l.startsWith('--'));
+    expect(statements).toEqual(['ALTER TABLE "book_requests" ADD COLUMN "list_add_failures" integer DEFAULT 0 NOT NULL;']);
+  });
+
+  it('lists 0124_fix_staging_show at idx 117, strictly after 0123_list_add_failures, and adds the setting and what a run keeps about the staging show', () => {
+    const entry = journal.entries.find((e) => e.tag === '0124_fix_staging_show');
+    const prev = journal.entries.find((e) => e.tag === '0123_list_add_failures');
+    expect(entry?.idx).toBe(117);
+    expect(entry!.when).toBeGreaterThan(prev!.when);
     const keys = (file: string) => readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, file), 'utf8').match(/"app_settings_key_enum" CHECK[^;]*ARRAY\[([^\]]*)\]/)![1]!.split(',');
-    expect(keys('0123_fix_staging_show.sql')).toEqual([...keys('0121_one_press_fix.sql'), "'fix_staging_show'"]);
-    const rest = readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, '0123_fix_staging_show.sql'), 'utf8').split('\n').filter((l) => l !== '' && !l.startsWith('--') && !l.includes('app_settings_key_enum'));
+    expect(keys('0124_fix_staging_show.sql')).toEqual([...keys('0121_one_press_fix.sql'), "'fix_staging_show'"]);
+    const rest = readFileSync(join(DEFAULT_MIGRATIONS_FOLDER, '0124_fix_staging_show.sql'), 'utf8').split('\n').filter((l) => l !== '' && !l.startsWith('--') && !l.includes('app_settings_key_enum'));
     expect(rest.map((l) => l.replace(/^(ALTER TABLE "episode_fix_runs" ADD (?:COLUMN|CONSTRAINT)|CREATE UNIQUE INDEX) "(\w+)".*$/, '$2'))).toEqual(['staging_series_id', 'safe_episode_ids', 'safe_copy', 'staging_cleared_at', 'lease_knows', 'episode_fix_runs_lease_knows', 'episode_fix_runs_staging_show_uq']);
   });
 });
