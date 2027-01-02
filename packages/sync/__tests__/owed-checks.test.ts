@@ -3,7 +3,7 @@
 // real SQLite file and app-db on the embedded Postgres 16 (read-only session, a write refused, a dropped connection).
 // The time budget runs on fake timers; only the tests of the killed child process wait for real, a few seconds in all.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer, type AddressInfo, type Server } from 'node:net';
@@ -23,6 +23,7 @@ import {
   type Budget,
 } from '../src/owed-checks/budget';
 import {
+  addUp,
   combineResults,
   expandQuery,
   isPlainCount,
@@ -33,7 +34,7 @@ import {
   rowTiming,
 } from '../src/owed-checks/evaluate';
 import { isolatedSources } from '../src/owed-checks/isolated-sources';
-import { runOwedChecks } from '../src/owed-checks/run';
+import { QUERY_LIMIT_MS, runOwedChecks } from '../src/owed-checks/run';
 import {
   assertSingleSelect,
   createSources,
@@ -105,6 +106,38 @@ describe('the tracker file', () => {
       .split('\n')
       .filter((l) => /^\s+[a-z_]+: [^"'|>\s[{].* #/.test(l));
     expect(cut).toEqual([]);
+  });
+
+  // DELETE THIS TEST once the D-09 runner is deployed (DESIGN-053 D-09, "Order"). The live runner
+  // (v0.138.3) does not know `moved` and refuses the whole file, which stops every check, while this repo's schema
+  // accepts it. Until the new image runs, a new `due` is explained in an evidence line.
+  it('no row uses `moved` before the deployed runner knows it', async () => {
+    const tracker = parseTracker(await readFile(TRACKER, 'utf8'));
+    expect(tracker.checks.filter((r) => r.moved).map((r) => r.id)).toEqual([]);
+  });
+
+  it('refuses a day or an instant that does not exist', () => {
+    const due = (v: string) => yamlRow(BASE_ROW.replace('2026-10-07T12:00:00Z', v));
+    const opened = (v: string) => yamlRow(BASE_ROW.replace('opened: 2026-10-06', `opened: ${v}`));
+    for (const v of ['2026-13-12', '2026-02-31', '2026-02-29', '2026-10-00'])
+      expect(() => parseTracker(opened(v)), v).toThrow(/opened: not a real date/);
+    for (const v of ['2026-02-31T12:00:00Z', '2026-13-01T12:00Z', '2026-10-07T24:00:00Z'])
+      expect(() => parseTracker(due(v)), v).toThrow(/due: not a real date/);
+    expect(() => parseTracker(opened('2028-02-29'))).not.toThrow();
+    expect(() => parseTracker(due('2026-10-31T23:59Z'))).not.toThrow();
+  });
+
+  it('refuses a `$SINCE` check that is pinned before its own start', () => {
+    const pinned = (at: string, query: string) =>
+      yamlRow(`${BASE_ROW}    auto_covers: all
+    auto:
+      - {name: n, source: loki, query: '${query}', at: ${at}, expect: {max: 0}}
+`);
+    expect(() => parseTracker(pinned('2026-10-05T00:00:00Z', 'x[$SINCE]'))).toThrow(
+      /counts from 2026-10-06T00:00:00Z, which is not before its `at`/,
+    );
+    expect(() => parseTracker(pinned('2026-10-05T00:00:00Z', 'x[1h]'))).not.toThrow();
+    expect(() => parseTracker(pinned('2026-10-07T00:00:00Z', 'x[$SINCE]'))).not.toThrow();
   });
 
   it('rejects duplicate ids, a closed row without evidence and auto without auto_covers', () => {
@@ -254,21 +287,20 @@ describe('queries and judgement', () => {
   });
 
   it('paths_exist reads the first column and ignores empty values', () => {
-    const exists = (p: string) => p !== '/gone';
+    const check = { expect: { paths_exist: true as const }, mismatch: 'fail' as const };
     const obs = {
       kind: 'rows' as const,
       rows: [{ f: '/here' }, { f: '' }, { f: null }, { f: '/gone' }],
+      missingPaths: ['/gone'],
     };
-    const j = judge({ expect: { paths_exist: true }, mismatch: 'fail' }, obs, exists);
+    const j = judge(check, obs);
     expect(j.result).toBe('fail');
     expect(j.observed).toMatchObject({ paths: 2, missing: ['/gone'] });
-    expect(
-      judge(
-        { expect: { paths_exist: true }, mismatch: 'fail' },
-        { kind: 'rows', rows: [{ f: '/here' }] },
-        exists,
-      ).result,
-    ).toBe('pass');
+    expect(judge(check, { kind: 'rows', rows: [{ f: '/here' }], missingPaths: [] }).result).toBe(
+      'pass',
+    );
+    // Not looked up by the source: an error, never a pass and never a look from the runner's own process.
+    expect(() => judge(check, { kind: 'rows', rows: [{ f: '/here' }] })).toThrow(/did not look/);
   });
 
   it('a row reads fail > error > not_run > wait > pass, whatever the order of its checks', () => {
@@ -332,6 +364,18 @@ describe('read-only sources', () => {
     expect(() =>
       sumInstantResult({ status: 'success', data: { resultType: 'streams', result: [] } }),
     ).toThrow(/metric query/);
+  });
+
+  it('an HTTP error is an error, whatever the body says', async () => {
+    const body = JSON.stringify({ status: 'success', data: { resultType: 'vector', result: [] } });
+    const fetchImpl = (async () => new Response(body, { status: 502 })) as typeof fetch;
+    const sources = createSources({
+      lokiUrl: 'http://loki:3100',
+      prometheusUrl: 'http://prometheus:9090',
+      fetchImpl,
+    });
+    for (const source of ['loki', 'prometheus'] as const)
+      await expect(sources.run({ source, query: 'x', at: 0 }), source).rejects.toThrow(/HTTP 502/);
   });
 
   it('queries Loki at the pinned instant over GET', async () => {
@@ -435,12 +479,58 @@ describe('a run', () => {
     expect(log.lines.at(-1)?.msg).toBe('owed_checks_run');
   });
 
+  it('lets the source look for the paths, and never looks itself', async () => {
+    const here = fileURLToPath(import.meta.url); // exists in this process
+    const check = (name: string) => `
+      - {name: ${name}, source: ll-db, query: select ${name}, expect: {paths_exist: true}}`;
+    const files = parseTracker(
+      yamlRow(
+        `${BASE_ROW}    auto_covers: all\n    auto:${check('only_there')}${check('only_here')}
+      - {name: no_paths, source: ll-db, query: select 1, expect: {rows: 0}}\n`,
+      ),
+    );
+    const log = captureLogger();
+    const asked: unknown[] = [];
+    await runOwedChecks(files, {
+      now,
+      budget: NO_LIMIT,
+      log,
+      sources: {
+        run: async (req) => {
+          asked.push(req.findMissingPaths ?? false);
+          if (req.query === 'select 1') return { kind: 'rows', rows: [] };
+          const f = req.query === 'select only_here' ? here : '/only/in/the/child';
+          const missingPaths = f === here ? [here] : [];
+          return {
+            kind: 'rows',
+            rows: [{ f }],
+            ...(req.findMissingPaths ? { missingPaths } : {}),
+          };
+        },
+        close: async () => {},
+      },
+    });
+    expect(
+      log.lines
+        .filter((l) => l.msg === 'owed_check_result')
+        .map((l) => [l.fields.check, l.fields.result]),
+    ).toEqual([
+      ['only_there', 'pass'],
+      ['only_here', 'fail'],
+      ['no_paths', 'pass'],
+    ]);
+    expect(asked).toEqual([true, true, false]);
+  });
+
   it('with no sources it reports timing only, and the issue body lists the overdue rows', async () => {
     const log = captureLogger();
     const summary = await runOwedChecks(tracker, { now, sources: null, budget: NO_LIMIT, log });
     expect(log.lines.filter((l) => l.msg === 'owed_check_result')).toHaveLength(0);
     expect(summary.reports.find((r) => r.id === 'OC-002')?.auto).toBe('skipped');
     const md = renderMarkdown(summary.reports, now);
+    // The issue is written from main at once, so it names only lines that the deployed runner writes too.
+    expect(md).toContain('`owed_check_result`');
+    expect(md).not.toContain('owed_check_verdict');
     expect(md.split('\n')[0]).toBe('<!-- owed-checks-overdue: OC-001 -->');
     expect(md).toContain('| OC-001 |  | overdue manual | 2026-10-07T00:00:00Z | 12 h | OP1 |');
     expect(md).toContain('## Pending, not yet due (1)');
@@ -464,8 +554,79 @@ function countingLoki(events: number[]) {
       JSON.stringify({ status: 'success', data: { resultType: 'vector', result } }),
     );
   }) as typeof fetch;
-  return { asked, sources: createSources({ lokiUrl: 'http://loki:3100', fetchImpl }) };
+  const sources = createSources({
+    lokiUrl: 'http://loki:3100',
+    prometheusUrl: 'http://prometheus:9090',
+    fetchImpl,
+  });
+  return { asked, sources };
 }
+
+describe('a period that is not there is never a 0', () => {
+  const now = Date.parse('2026-10-20T12:50:00Z');
+  const counting = (source: 'loki' | 'prometheus', over: object, since?: string) =>
+    row({
+      ...over,
+      auto_covers: 'all',
+      auto: [
+        {
+          name: 'n',
+          source,
+          query: COUNT,
+          ...(since ? { since } : {}),
+          expect: { max: 0 },
+          mismatch: 'fail',
+        },
+      ],
+    });
+  async function pass(r: OwedCheckRow) {
+    const log = captureLogger();
+    const { sources, asked } = countingLoki([]);
+    const summary = await runOwedChecks(
+      { version: 1, checks: [r] },
+      { now, sources, budget: NO_LIMIT, log },
+    );
+    const { fields } = log.lines.find((l) => l.msg === 'owed_check_result')!;
+    return { fields, asked, summary };
+  }
+
+  it.each(['loki', 'prometheus'] as const)('%s: a start that is no date is an error', async (s) => {
+    // The schema refuses such a row; this is the runner without it.
+    const { fields, asked, summary } = await pass(counting(s, { opened: '2026-13-12' }));
+    expect(fields.result).toBe('error');
+    expect(fields.error).toMatch(/not a date/);
+    expect(asked).toEqual([]);
+    expect(summary).toMatchObject({ verdicts: { error: 1 }, closable: [] });
+  });
+
+  it.each(['loki', 'prometheus'] as const)('%s: a start that lies ahead waits', async (s) => {
+    for (const r of [
+      counting(s, {}, '2026-10-21T00:00:00Z'),
+      counting(s, { opened: '2026-10-21' }),
+    ]) {
+      const { fields, asked, summary } = await pass(r);
+      expect(fields).toMatchObject({
+        result: 'wait',
+        unmet: ['counts from 2026-10-21T00:00:00.000Z'],
+      });
+      expect(asked).toEqual([]);
+      expect(summary).toMatchObject({ verdicts: { wait: 1 }, closable: [] });
+    }
+    // Once it has begun, it is asked.
+    expect((await pass(counting(s, {}, '2026-10-20T12:40:00Z'))).asked).toHaveLength(1);
+  });
+
+  it('an empty plan and an empty list of answers are refused', () => {
+    const check = { source: 'loki' as const, query: COUNT };
+    expect(() => planQueries(row({ opened: 'soon' }), check, now, now)).toThrow(/not a date/);
+    expect(() => planQueries(row(), check, Number.NaN, now)).toThrow(/not a date/);
+    expect(() => addUp([])).toThrow(/no query was asked/);
+    expect(addUp([1, 2, 4].map((value) => ({ kind: 'value', value })))).toEqual({
+      kind: 'value',
+      value: 7,
+    });
+  });
+});
 
 describe('a Loki count over more than 30 days (D-09 B3)', () => {
   const now = Date.parse('2027-01-02T12:50:07.123Z');
@@ -507,6 +668,31 @@ describe('a Loki count over more than 30 days (D-09 B3)', () => {
     expect(fields.observed).toEqual({ value: 1 + around.length });
     expect(asked).toHaveLength(3);
     for (const w of asked) expect(w.seconds).toBeLessThanOrEqual(30 * 86_400);
+  });
+
+  it('one window that fails makes the whole count an error', async () => {
+    const log = captureLogger();
+    let calls = 0;
+    const fetchImpl = (async () =>
+      ++calls === 2
+        ? new Response('too many outstanding requests', { status: 429 })
+        : new Response(
+            JSON.stringify({ status: 'success', data: { resultType: 'vector', result: [] } }),
+          )) as typeof fetch;
+    const summary = await runOwedChecks(
+      { version: 1, checks: [countRow(now - 75 * DAY)] },
+      {
+        now,
+        sources: createSources({ lokiUrl: 'http://loki:3100', fetchImpl }),
+        budget: NO_LIMIT,
+        log,
+      },
+    );
+    const { fields } = log.lines.find((l) => l.msg === 'owed_check_result')!;
+    expect(fields.result).toBe('error');
+    expect(fields.error).toMatch(/HTTP 429/);
+    expect(fields).not.toHaveProperty('observed');
+    expect(summary.closable).toEqual([]);
   });
 
   it('asks once for 30 days or less, and once per 30 days after that', () => {
@@ -767,6 +953,31 @@ ${checks.length ? `    auto_covers: all\n    auto:\n${checks.map((c) => `      -
     expect(fields).not.toHaveProperty('observed');
   });
 
+  it.each([
+    ['app-db', 30_000],
+    ['ll-db', 30_000],
+    ['loki', 60_000],
+    ['prometheus', 60_000],
+  ] as const)('%s gets %i ms for one query, and then reads error', async (source, limit) => {
+    expect(QUERY_LIMIT_MS[source]).toBe(limit);
+    const log = captureLogger();
+    const pass = runOwedChecks(parseTracker(yamlRow(lateRow('OC-001', [auto('a', source)]))), {
+      now,
+      sources: { run: () => new Promise(() => {}), close: async () => {} },
+      budget: NO_LIMIT,
+      log,
+    });
+    const result = () => log.lines.find((l) => l.msg === 'owed_check_result')?.fields;
+    await vi.advanceTimersByTimeAsync(limit - 1);
+    expect(result()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(result()).toMatchObject({
+      result: 'error',
+      error: `no answer within ${limit / 1000} s`,
+    });
+    await pass;
+  });
+
   it('the caller sees the timeout, not what aborting the work caused', async () => {
     const aborted = vi.fn();
     const limited = withTimeLimit(
@@ -871,7 +1082,9 @@ describe('the summary line (D-09 B4)', () => {
           withAuto('OC-003', 'all', 'll-db') +
           withAuto('OC-004', 'part', 'll-db') +
           BASE_ROW.replace('OC-001', 'OC-005') +
-          withAuto('OC-006', 'all', 'app-db'),
+          // Not due yet: a row can be closed as soon as its check has passed.
+          withAuto('OC-006', 'all', 'app-db').replace('due: 2026-10-07', 'due: 2026-11-07') +
+          withAuto('OC-007', 'part', 'app-db').replace('due: 2026-10-07', 'due: 2026-11-07'),
       ),
     );
     const log = captureLogger();
@@ -887,10 +1100,11 @@ describe('the summary line (D-09 B4)', () => {
     expect(log.lines.at(-1)).toMatchObject({
       msg: 'owed_checks_run',
       fields: {
+        overdue: 5,
         closable: ['OC-001', 'OC-006'],
-        manualPartLeft: ['OC-002'],
+        manualPartLeft: ['OC-002', 'OC-007'],
         notRun: 0,
-        verdicts: { pass: 3, wait: 2, manual: 1 },
+        verdicts: { pass: 4, wait: 2, manual: 1 },
       },
     });
   });
@@ -956,6 +1170,66 @@ describe('sources that hang (D-09 B2)', () => {
     await expect(
       sources.run({ source: 'll-db', query: 'delete from books', at: 0 }),
     ).rejects.toThrow(/only a SELECT/);
+    await sources.close();
+  });
+
+  /** Makes every child write down who it is and how it was started. */
+  function tellingChild() {
+    const noteFile = join(dir, 'child.json');
+    const preload = join(dir, 'tell.mjs');
+    writeFileSync(
+      preload,
+      `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(noteFile)}, JSON.stringify({ pid: process.pid, started: [process.argv, process.execArgv] }));`,
+    );
+    return {
+      execArgv: [...TSX_ARGV, '--import', pathToFileURL(preload).href],
+      child: () =>
+        JSON.parse(readFileSync(noteFile, 'utf8')) as { pid: number; started: string[][] },
+    };
+  }
+  const isGone = (pid: number) =>
+    vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/), { timeout: 5_000 });
+  const one = { source: 'll-db' as const, query: 'select 1 as n', at: 0 };
+
+  it('giving up kills the child, and the next query gets a new one', async () => {
+    const telling = tellingChild();
+    const sources = isolatedSources({ llDbPath }, telling.execArgv);
+    await sources.run(one);
+    const { pid } = telling.child();
+    await expect(
+      withTimeLimit(100, (signal) => sources.run({ ...one, query: ENDLESS_SQL }, signal)),
+    ).rejects.toThrow(QueryTimeoutError);
+    await isGone(pid);
+    expect(await sources.run(one)).toEqual({ kind: 'rows', rows: [{ n: 1 }] });
+    const next = telling.child().pid;
+    expect(next).not.toBe(pid);
+    await sources.close();
+    await isGone(next);
+  });
+
+  it('a child that dies fails the query it was running at once, and the next query works', async () => {
+    const telling = tellingChild();
+    const sources = isolatedSources({ llDbPath }, telling.execArgv);
+    await sources.run(one);
+    const dying = withTimeLimit(5_000, (signal) =>
+      sources.run({ ...one, query: ENDLESS_SQL }, signal),
+    );
+    const failed = expect(dying).rejects.toThrow(/the query process ended \(SIGKILL\)/);
+    process.kill(telling.child().pid, 'SIGKILL');
+    await failed;
+    expect(await sources.run(one)).toEqual({ kind: 'rows', rows: [{ n: 1 }] });
+    await sources.close();
+  });
+
+  it('the connection string is not on the command line of the child', async () => {
+    const telling = tellingChild();
+    const databaseUrl = `postgres://reader:hunter2@127.0.0.1:${port}/d`;
+    const sources = isolatedSources({ llDbPath, databaseUrl }, telling.execArgv);
+    await sources.run(one);
+    const started = telling.child().started.flat().join(' ');
+    expect(started).toContain('source-process.ts');
+    expect(started).not.toMatch(/hunter2|postgres:/);
     await sources.close();
   });
 
@@ -1048,19 +1322,6 @@ describe('arguments', () => {
     expect(parseOwedChecksArgs(['--budget=5'], {}).budgetMs).toBe(5_000);
     expect(() => parseOwedChecksArgs(['--budget=0'], {})).toThrow(/malformed/);
   });
-});
-
-// A file the paths_exist check can see, so the real existsSync path is exercised once.
-it('paths_exist uses the filesystem by default', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'owed-paths-'));
-  const file = join(dir, 'book.epub');
-  writeFileSync(file, 'x');
-  const j = judge(
-    { expect: { paths_exist: true }, mismatch: 'fail' },
-    { kind: 'rows', rows: [{ f: file }, { f: `${file}.gone` }] },
-  );
-  expect(j.unmet).toEqual(['1 of 2 paths missing']);
-  rmSync(dir, { recursive: true, force: true });
 });
 
 describe('app-db against a real Postgres', () => {

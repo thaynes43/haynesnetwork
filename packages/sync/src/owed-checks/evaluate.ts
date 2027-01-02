@@ -1,7 +1,6 @@
 // DESIGN-053 D-03..D-05 — the pure half of the owed-check runner: a row's timing at a given instant, a query's
 // placeholders, how one automated check's observation is judged against its `expect`, and how a row's checks combine.
-// No I/O here except the injectable path test.
-import { existsSync } from 'node:fs';
+// No I/O here.
 import type { OwedAutoCheck, OwedCheckRow } from './tracker';
 
 /**
@@ -18,7 +17,7 @@ export type Observation =
   | {
       kind: 'rows';
       rows: Record<string, unknown>[];
-      /** The first column's paths that do not exist, when the source was asked to look. */
+      /** The first column's paths that do not exist, when the source was asked to look (`findMissingPaths`). */
       missingPaths?: string[];
     }
   | { kind: 'value'; value: number };
@@ -113,8 +112,9 @@ export function isPlainCount(query: string): boolean {
  * more than 30 days needs more than one: windows of at most 30 days, newest first. Loki's range is (at - range, at], so
  * the next window is evaluated exactly where the one before it starts: no gap, and no line counted twice.
  *
- * Throws, so that the check reads `error`, when Loki no longer has the whole period, and when a query over more than
- * 30 days is not a plain count. Prometheus keeps its clamp to 30 days; SQL has no period.
+ * Throws, so that the check reads `error`, when the period has no real start, when Loki no longer has the whole period,
+ * and when a query over more than 30 days is not a plain count. Prometheus keeps its clamp to 30 days; SQL has no
+ * period.
  */
 export function planQueries(
   row: OwedCheckRow,
@@ -122,10 +122,13 @@ export function planQueries(
   evalAt: number,
   now: number,
 ): PlannedQuery[] {
+  const ranged = check.query.includes('$SINCE');
+  if (!Number.isFinite(evalAt) || (ranged && !Number.isFinite(checkSince(row, check)))) {
+    throw new Error('the start or the end of its period is not a date');
+  }
   if (check.source !== 'loki') {
     return [{ query: expandQuery(check.query, row, evalAt, check), at: evalAt }];
   }
-  const ranged = check.query.includes('$SINCE');
   const start = ranged
     ? Math.min(evalAt, checkSince(row, check))
     : evalAt - literalRangeSeconds(check.query) * 1000;
@@ -151,6 +154,22 @@ export function planQueries(
     });
   }
   return windows;
+}
+
+/**
+ * One observation from the answers to a check's queries. More than one answer is a Loki count asked in windows, so the
+ * numbers add up. No answer is not 0: it throws, because 0 would read as "nothing happened".
+ */
+export function addUp(answers: readonly Observation[]): Observation {
+  const [first] = answers;
+  if (!first) throw new Error('no query was asked');
+  if (answers.length === 1) return first;
+  let value = 0;
+  for (const answer of answers) {
+    if (answer.kind !== 'value') throw new Error('only numbers can be added up');
+    value += answer.value;
+  }
+  return { kind: 'value', value };
 }
 
 export interface RowTiming {
@@ -235,7 +254,6 @@ function compact(row: Record<string, unknown>): Record<string, unknown> {
 export function judge(
   check: Pick<OwedAutoCheck, 'expect' | 'mismatch'>,
   obs: Observation,
-  pathExists: (p: string) => boolean = existsSync,
 ): Judgement {
   const e = check.expect;
   const unmet: string[] = [];
@@ -251,7 +269,9 @@ export function judge(
     if (e.max_rows !== undefined && n > e.max_rows) unmet.push(`rows ${n} > ${e.max_rows}`);
     if (e.paths_exist) {
       const paths = firstColumnPaths(obs.rows);
-      const missing = obs.missingPaths ?? paths.filter((p) => !pathExists(p));
+      const missing = obs.missingPaths;
+      // Never looked up here: a share that does not answer would hold the whole pass.
+      if (!missing) throw new Error('the source did not look for the paths');
       observed.paths = paths.length;
       observed.missing = missing.slice(0, SAMPLE_ROWS);
       if (missing.length > 0) unmet.push(`${missing.length} of ${paths.length} paths missing`);
@@ -323,8 +343,8 @@ export function renderMarkdown(reports: readonly RowReport[], now: number): stri
     '',
     'To clear a row, record its result in `.agents/owed-checks.yaml` (`status` and a dated `evidence` line) and merge,',
     'or give it a new `due` with the day and the reason (the header of that file says where they go). This issue updates',
-    'itself every hour and closes when nothing is overdue. The automated results are in Loki (`owed_check_verdict` and',
-    '`owed_check_result` lines from the in-cluster runner, namespace `downloads`); this Action cannot reach the data.',
+    'itself every hour and closes when nothing is overdue. The automated results are in Loki (`owed_check_result` lines',
+    'from the in-cluster runner, namespace `downloads`); this Action cannot reach the data.',
   );
   return out.join('\n');
 }

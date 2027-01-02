@@ -7,6 +7,8 @@
 import type { SyncLogger } from '../logger';
 import { QueryTimeoutError, withTimeLimit, type Budget } from './budget';
 import {
+  addUp,
+  checkSince,
   combineResults,
   judge,
   planQueries,
@@ -27,8 +29,6 @@ export interface RunOptions {
   /** How long this pass may still ask its sources. */
   budget: Budget;
   log: SyncLogger;
-  /** For the paths_exist condition when the source did not look itself; defaults to fs.existsSync. */
-  pathExists?: (p: string) => boolean;
 }
 
 export interface RunSummary {
@@ -95,13 +95,7 @@ async function observe(
       throw error;
     }
   }
-  const [first] = answers;
-  if (answers.length === 1 && first) return first;
-  // More than one query is a Loki count asked in windows (planQueries), so the numbers add up.
-  return {
-    kind: 'value',
-    value: answers.reduce((sum, a) => sum + (a.kind === 'value' ? a.value : Number.NaN), 0),
-  };
+  return addUp(answers);
 }
 
 /** Run one automated check and log its `owed_check_result`. */
@@ -122,8 +116,12 @@ async function runCheck(
   };
   const at = check.at ? Date.parse(check.at) : opts.now;
   if (at > opts.now) return report('wait', { unmet: [`evaluates at ${check.at}`] });
+  // Before its start there is nothing to count, and 0 would read as a result. (No real date at all: planQueries throws.)
+  const start = check.query.includes('$SINCE') ? checkSince(row, check) : at;
+  if (start > at)
+    return report('wait', { unmet: [`counts from ${new Date(start).toISOString()}`] });
   try {
-    const j = judge(check, await observe(row, check, at, opts), opts.pathExists);
+    const j = judge(check, await observe(row, check, at, opts));
     return report(j.result, { unmet: j.unmet, observed: j.observed });
   } catch (error) {
     if (error instanceof NotRunError) return report('not_run', { reason: error.message });

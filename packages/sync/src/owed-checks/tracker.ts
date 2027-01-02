@@ -6,13 +6,22 @@ import { readFile } from 'node:fs/promises';
 import { parse } from 'yaml';
 import { z } from 'zod';
 
+/** True when the text names a day and time that exist. `Date.parse` alone turns 31 February into 3 March. */
+function isReal(text: string): boolean {
+  const ms = Date.parse(text.endsWith('Z') ? text : `${text}T00:00:00Z`);
+  return !Number.isNaN(ms) && new Date(ms).toISOString().startsWith(text.replace(/Z$/, ''));
+}
+
 /** A UTC instant written the one way the tracker allows: `2026-10-07T12:00:00Z` (seconds optional). */
 const utcInstant = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?Z$/, 'a UTC timestamp like 2026-10-07T12:00:00Z')
-  .refine((s) => !Number.isNaN(Date.parse(s)), 'not a real date');
+  .refine(isReal, 'not a real date');
 
-const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'a date like 2026-10-06');
+const isoDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'a date like 2026-10-06')
+  .refine(isReal, 'not a real date');
 
 export const OWED_CHECK_SOURCES = ['app-db', 'll-db', 'loki', 'prometheus'] as const;
 export type OwedCheckSource = (typeof OWED_CHECK_SOURCES)[number];
@@ -98,7 +107,7 @@ export const MOVES_WITHOUT_DECISION = 2;
 
 const movedSchema = z
   .object({
-    /** The day the row got a new `due`. */
+    /** The day it was decided to move the row; not the new date, which is the row's `due`. */
     day: isoDate,
     /** Why it has no result yet. */
     reason: z.string().trim().min(1),
@@ -173,6 +182,14 @@ const rowSchema = z
       if (names.has(c.name))
         ctx.addIssue({ code: 'custom', message: `duplicate auto check name "${c.name}"` });
       names.add(c.name);
+      // Its period would end before it starts, so it would wait for ever.
+      const start = r.not_before ?? `${r.opened}T00:00:00Z`;
+      if (c.at && !c.since && c.query.includes('$SINCE') && Date.parse(start) >= Date.parse(c.at)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `"${c.name}" counts from ${start}, which is not before its \`at\``,
+        });
+      }
     }
   });
 export type OwedCheckRow = z.infer<typeof rowSchema>;

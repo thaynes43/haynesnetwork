@@ -41,7 +41,7 @@ the real file, so a malformed row fails the required `test` check on its PR. One
 | `title`, `opened` | What is checked; the day it was written. |
 | `after`, `not_before` | The event the check follows, in words; the UTC instant its automated checks start. |
 | `due` | UTC instant the result must be recorded by. Required on every row (D-03). |
-| `moved` | Every new `due` the row got, oldest first: `day`, `reason`, and `decided_by` from the third on (D-09 A3). Not before the deployed runner knows it (D-09, order). |
+| `moved` | One entry per new `due`, oldest first: `day` (of the decision, not the new date), `reason`, and `decided_by` from the third on (D-09 A3). Not before the deployed runner knows it (D-09, order). |
 | `owner` | A pending row: the OpenProject story or epic that carries it, `OP<number>` (D-09 A1). A closed row keeps what it had. |
 | `status` | `pending`, `passed`, `failed` or `waived`. Not pending needs `evidence`; `failed` names its follow-up. |
 | `check` | The exact check by hand: the query or command and the expected result. |
@@ -95,9 +95,10 @@ queries run in a child process (`isolated-sources.ts`), which the runner kills w
 - **Time.** `$SINCE` in a metric query becomes the range from the check's `since` (else the row's `not_before`,
   else `opened`) to the evaluation instant, at least 1 minute. Prometheus is asked for 30 days at most. A Loki count over
   a longer range is asked in windows and added up, and a range Loki no longer keeps is an `error` (D-09 B3). `at` pins
-  the evaluation instant ("the 07:32Z run"); before `at` the check waits. Loki answers long ranges only for narrow stream
-  selectors (a 10-day count over every `haynesnetwork` stream returned 502, the same count over one CronJob's pods
-  returns at once): select a CronJob's pods by `pod=~"haynesnetwork-sync-<name>-.*"`.
+  the evaluation instant ("the 07:32Z run"); before `at`, and before its own start, the check waits.
+  Loki answers long ranges only for narrow stream selectors (a 10-day count over every `haynesnetwork` stream returned
+  502, the same count over one CronJob's pods returns at once): select a CronJob's pods by
+  `pod=~"haynesnetwork-sync-<name>-.*"`.
 - **What stays manual.** A check that needs LazyLibrarian's own Python (the #755 language and block rules) or
   judgement (a title, a policy) is `manual` or `auto_covers: part`; its `check` text carries the exact command (OC-013
   ships `.agents/context/ll-library-audit/owed_check_755_grabs.py`, read-only).
@@ -231,14 +232,17 @@ queries (OC-054, OC-055), but the cause was the way around the checks:
     cuts short is `not_run`: that says nothing about the source.
   - **A query that hangs.** SQLite runs on Node's main thread, where no timer can interrupt it, and `process.exit()` waits
     for a thread that is stuck in SQLite or in a file call (measured 2027-01-02; a DNS lookup uses the same threads). So
-    all queries, and the file tests of `paths_exist`, run in a child process. A query without an answer in time is given up by killing the child; the next
-    query starts a new one. Postgres may finish the abandoned statement on the standby, at most 30 s.
+    all queries, and the file tests of `paths_exist`, run in a child process. A query without an answer in time is given
+    up by killing the child; the next query starts a new one. Postgres may finish the abandoned statement on the standby,
+    at most 30 s.
   - **The end.** Everything is logged before the sources are closed, and closing waits one second at most.
   - **Start row.** The hour of the pass, rounded, modulo the number of rows with checks to run. A pass that starts up to
     ten minutes late keeps its turn.
   - **`OwedCheckFailing` does not see `not_run`.** It is no defect and no broken source. The price: a failing check that
     gets no turn leaves the alert until a pass reads it again, which the start row bounds. The source that used up the
     time reads `error` when its query had its full limit, and that does fire.
+  - **A Loki that hangs costs the later checks their turn** in that pass, the SQL ones too: two of its queries use up the
+    time. Accepted, because the alerts themselves need Loki.
   - **Not covered.** The Job's 180 s count from its creation, the 120 s from the start of the process. The start
     of the pod takes about 5 s (read 2027-01-02); one that takes over a minute, for a new image or the volume, can still
     end a pass early.
@@ -250,7 +254,11 @@ queries (OC-054, OC-055), but the cause was the way around the checks:
   - **Only a plain count is added up:** `count_over_time` alone or in one `sum`. Any other Loki query (a max, a rate, a
     ratio, a comparison, a difference) over more than 30 days is an `error`. Before, it was cut to 30 days without a word.
     All 23 `$SINCE` queries in the tracker are plain counts.
-  - **The retention applies to every Loki check,** also one pinned with `at` and one with a written range (`[24h]`).
+  - **The retention applies to every Loki check,** also one pinned with `at` and one with a written range (`[24h]`). An
+    `offset` in the query is not considered; no row has one.
+  - **No question is not 0.** A start that is no real date is an `error` (the schema refuses it first), and a check whose
+    start lies ahead waits. The schema also refuses a check pinned with `at` before its row starts: it would wait for
+    ever. An empty answer to a question that was asked is 0, as before (D-04).
   - **A row that waits for more than 90 days needs a new `since`** before that day, or its check reads `error`.
   - Prometheus is unchanged: one query, 30 days at most.
 - **B4. The summary line names two groups:** rows that can be closed (`pass` and `auto_covers: all`) and rows with only
@@ -263,7 +271,8 @@ part of this work. Q-02 is the stronger form.
 
 **Order.** The schema is strict, so a new field before the new image makes the whole tracker invalid and stops every
 check. First every pending row gets its `OP` owner, which the present schema allows. Then the schema and the runner are
-merged and deployed. Only then a row uses `moved`.
+merged and deployed. Only then a row uses `moved`. Until then a test refuses it in the real tracker, because CI would
+otherwise pass a file that the live runner refuses. Once the new runner is deployed, that test is removed.
 
 **What stays as it is.** The three alerts and their severity, the issue, the read-only sources. No row and no history is
 deleted, and nothing is silenced.
@@ -301,7 +310,8 @@ days overdue without a written reason.
   at the pinned instant; a whole run's log lines and the issue body. For D-09: the owner and the third move; the budget on
   a fake clock with a source that never answers; the start row; windows against a stand-in that counts like Loki, with
   events on the borders; the text of the two alert rules applied to the printed lines; and, with real processes, a
-  query that hangs in each source, closing during one, and the script itself ending on time with exit 0.
+  query that hangs in each source, a child that is killed or dies, closing during a query, and the script itself ending
+  on time with exit 0.
 - Live (2026-10-06, recorded in HANDOFF): every SQL check run read-only against production and every Loki query
   shape through Grafana; the deployed runner's first pass over today's rows (7 rows evaluated, all `wait`, none
   `fail` or `error`, 0 overdue); a dummy overdue row with a failing check, on a branch, fired `OwedCheckOverdue` and
