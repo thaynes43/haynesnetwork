@@ -822,6 +822,36 @@ describe('the general failure table', () => {
     expect(s.onDisk('NEW1')).toHaveLength(1);
   });
 
+  it.each([['12 seconds', 0.2], ['3 minutes', 3], ['an hour', 60], ['three days', 3 * 24 * 60]])('never leaves the episode without a file when the disk goes away at the exchange for %s: both files lie in the folder of the show, and nothing is moved', async (_, minutes) => {
+    const runId = await press();
+    await before(runId, 'exchanging');
+    const real = s.fetch;
+    let from: number | null = null;
+    s.fetch = (async (input: unknown, init: RequestInit = {}) => {
+      if (from === null && init.method === 'POST' && String(init.body ?? '').includes('ManualImport')) {
+        from = clock;
+        s.folderGone = true;
+        s.refuse.add(`link:${E}`).add(`link:${P}`).add('scan');
+      } else if (from !== null && clock - from >= minutes * MIN) {
+        s.folderGone = false;
+        s.refuse.clear();
+        s.fetch = real;
+      }
+      return real(input as never, init);
+    }) as typeof fetch;
+    for (let i = 0; i < 2500 && !(await read(runId)).run.finishedAt; i += 1) {
+      s.finish();
+      await pass({}, true);
+      expect(['OLD', 'NEW1', 'NEW2', 'NEW3']).toContain(s.holds(E));
+      // Every two minutes at first. After an hour away, every hour.
+      if (from !== null && clock - from > 62 * MIN) clock += 58 * MIN;
+    }
+    s.fetch = real;
+    const { run } = await read(runId);
+    // Back soon: the next release does it. Away for longer: the old file stays.
+    expect([run.state, s.holds(E)]).toEqual(minutes < 30 ? ['completed', 'NEW2'] : ['not_fixed', 'OLD']);
+  });
+
   it('retries the delete of the old file after a fresh read, and tells staff after 24 hours', async () => {
     const runId = await press();
     s.refuse.add('delete');

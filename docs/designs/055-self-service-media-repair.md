@@ -2600,7 +2600,8 @@ without the share were enough. Now, as long as E has no file:
   None of them says that the current copy is still there: that sentence goes away with the exchange.
 
 *With a spare episode this cannot happen.* Both files lie in the show's own folder there. For such a file Sonarr writes only its database (`ImportApprovedEpisodes`, 4.0.20.3012: no upgrade, no move and no delete for an existing file), and E changes
-from one file to the other in that one write. So that path keeps its two tries.
+from one file to the other in that one write. A disk that goes away changes nothing on E: the new file does not get on, and the old one stays. Test: `never leaves the episode without a file when the disk goes away at the exchange`. Only a Sonarr that stops inside
+that write can lose E's record there, and then both files are still in the show's folder, where Plex finds them. So that path keeps its two tries.
 
 **What the run knows of the show's folder.** It writes the folder down when it takes the show (`staging_folder`). When the show has left Sonarr, `staging-clear` and the report look there, on the disk. A run that never asked for a copy
 or a download has put nothing there, and frees the show by itself. An empty answer is taken for an empty folder only when the folder above it can be read.
