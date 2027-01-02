@@ -2562,10 +2562,16 @@ stays, the run ends with staff, and the report says why.** That covers another c
 **A file on S2 is the run's own** when it has the path and the size that were read back. Was it never read back, then only when it has exactly the size of the old file. A copy of ours that was cut off stays there for staff: nobody can
 tell it from somebody else's file.
 
-**A worker that stood still.** The lease is 5 minutes. The run reads its own clock right before every request that writes, and sends nothing when more than 4 minutes have gone by since it last had the lease confirmed: the pass ends, and the next
-worker reads first. Two things are left. A request that is on its way when the worker stops can arrive late; and a `ManualImport` that Sonarr has queued runs when Sonarr gets to it. The next worker waits while Sonarr has such a command
-for one of the two shows, so it sees the second. Of the first kind: a delete names one file by its id, so it can only take the file it was meant for; the import onto E names the new file on S1, and
-while that is there the safe copy is too.
+**A worker that stood still.** The lease is 5 minutes. The run reads its own clock right before every request that writes, and sends nothing when more than 4 minutes have gone by since it last had the lease confirmed: the pass ends,
+and the next worker reads first. That leaves one case: a request that was already on its way, or a `ManualImport` that waits in Sonarr's own queue. The next worker sees the second and waits for it. What the first can do when it
+arrives minutes late:
+
+| Request | Late, after another worker has gone on |
+|---|---|
+| A delete (the new copy on S1, the safe copy, the old file on a spare episode) | It names one file by its id, which Sonarr does not use twice, so it can only take the file it was meant for. All that had to be true for that delete was read before it was sent. What came onto E since then, it does not know: the same as a download that comes right after the delete |
+| The safe copy, `copy` onto S2 | A copy lies on the staging show. When the run is over, the show is not empty, no other run uses it, and staff clear it |
+| The exchange, `move` from S1 onto E | The new file is not on S1 any more. Sonarr reads the file before it deletes anything, fails, and leaves E as it is (rig, 2027-01-02: sent once more after the end as `move`, `auto` and `copy`, three times `failed`, the file on E untouched) |
+| The way back, `copy` from S2 onto E | It is only sent when the new file is gone, so E gets the old file again. After the safe copy is deleted it fails like the one above |
 
 **The switch.** Off in the middle of a run, nothing goes forward: no copy, grab or exchange. Taking things back goes on, and the run ends at its 24 hours with E as it was. An exchange
 that was sent is finished or taken back, with either switch off, because E can be empty. Only the delete of the safe copy waits for the switch.

@@ -234,6 +234,7 @@ describe('repair-guide.ts arguments', () => {
     const away = clear({ gone: 'show', episodeHas: null }, false);
     expect(away).toMatch(/THE SHOW IS NO LONGER IN SONARR[\s\S]*--give-up/);
     expect(away).not.toContain('No other download waits');
+    expect(clear({ gone: 'show', episodeHas: null, cleared: true }, true)).not.toContain('--give-up');
   });
 
   it('says for an image from before the button that it has to be off too, as long as a run can be open', () => {

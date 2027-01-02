@@ -1203,7 +1203,7 @@ export function formatStagingShow(named: FixStagingShowSetting, show: StagingSho
 export function formatStagingClear(r: ClearStagingShowResult, apply: boolean): string[] {
   const at = (f: { path: string; size: number | null }) => `  ${f.path} (${f.size ?? 'unknown'} bytes)`;
   return [
-    r.gone ? `THE ${r.gone.toUpperCase()} IS NO LONGER IN SONARR, so nobody can say whether another copy of the file exists. What is here may be the last one. To delete it, name it: --give-up "<path>"` : r.episodeHas ? `The episode has: ${r.episodeHas.path} (${r.episodeHas.size ?? 'unknown'} bytes). Nobody has checked here whether that is the right one.` : 'THE EPISODE HAS NO FILE, so the safe copy may be the only one. Nothing is deleted until it has one.',
+    r.gone ? `THE ${r.gone.toUpperCase()} IS NO LONGER IN SONARR, so nobody can say whether another copy of the file exists. What is here may be the last one.${apply ? '' : ' To delete it, name it: --give-up "<path>"'}` : r.episodeHas ? `The episode has: ${r.episodeHas.path} (${r.episodeHas.size ?? 'unknown'} bytes). Nobody has checked here whether that is the right one.` : 'THE EPISODE HAS NO FILE, so the safe copy may be the only one. Nothing is deleted until it has one.',
     ...(r.gone
       ? []
       : typeof r.waiting === 'string'
@@ -1573,7 +1573,7 @@ async function main(): Promise<number> {
     } catch (err) {
       if (!off) throw err;
       console.log(`The switch is off. What is on the staging show could not be read: ${episodeFixErrorText(err)}`);
-      if (user) console.log(`Fix run ${user.run.id} (${user.episode}) ${user.run.finishedAt === null ? 'uses it and goes on.' : 'has left something on it.'}`);
+      if (user) console.log(`Fix run ${user.run.id} (${user.episode}) ${user.run.finishedAt === null ? 'uses it. With the switch off it waits, unless its exchange has begun.' : 'has left something on it.'}`);
       return 0;
     }
     if (args.switch === true && (show === null || (show.problems.length > 0 && !user))) {

@@ -741,8 +741,15 @@ both SABnzbds before the start, and do not start while something for this episod
 **A run that left its safe copy.** No other run uses the show until this is done:
 
 1. `fix-show --run "$RUN"`: the report says what is on the episode. Look at the file on the disk, and play it.
-2. **Put the episode right first.** If the file there is the right one, leave it. If not, or if it is empty: in Sonarr, the show of the episode, Manual Import, the folder
-   `/data/haynestower/Media/Fix Staging`, the safe copy, this episode, and **Copy, not Move**. A file on the episode is deleted by that.
+2. **Put the episode right first.** If the file there is the right one, leave it. If not, or if the episode is empty, put the safe copy on it in Sonarr. Clicked through on the rig on 2027-01-02 (Sonarr 4.0.20.3012), and this is what is there:
+   1. **Wanted, Missing**, then **Manual Import** in the bar at the top. The page of the show has no way to choose a folder.
+   2. Folder: `/data/haynestower/Media/Fix Staging`. Pick it from the list that opens, then click beside the field: until then both buttons are grey. Then **Interactive Import**. Never **Move Automatically**: it does not ask, and it moves.
+   3. The safe copy is listed by its name on the staging show (`Hot Properties - S01E02 ...`, or the one from `fix-show`). Every other column is empty, and **Import** is grey until all of the next are set.
+      Bottom left: **Hardlink/Copy Files**, not "Move Files". Tick the row. Then click the fields in this order: **Series** (the show of the episode, not Hot Properties), **Season**, **Episodes** (tick it, "Select Episode(s)"),
+      **Quality** (it offers "Unknown"; choose the one in the file's name), **Languages**. The release group may stay empty.
+   4. **Import**. A file on the episode is deleted by that. The window closes without a message. The episode is gone from Wanted, Missing when it worked, and its page shows the file at the size of the safe copy.
+
+   Sonarr answered with an error 500 to every one of these choices and showed nothing of it. The import worked all the same.
 3. Take marks off that were left (section 5).
 4. `guide staging-clear --run "$RUN"` says which files it would delete, and whether another download waits for the episode. It takes only what this run put there, by path and exact size, and it deletes nothing while the
    episode has no file. Then the same with `--apply`. While a download waits, or a client does not answer, it refuses: put that right first. Only when you have decided that the old file is not needed any more, name it:
