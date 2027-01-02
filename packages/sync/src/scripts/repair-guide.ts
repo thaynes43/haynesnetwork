@@ -202,7 +202,6 @@ import {
   readStagingShow,
   readStagingShowUser,
   setFixStagingShow,
-  STAGING_SHOW_LAST_IMAGE_BEFORE,
   type ClearStagingShowResult,
   type FixStagingShowSetting,
   type StagingShow,
@@ -1113,13 +1112,12 @@ function keepMarkLine(run: Pick<EpisodeFixRunRow, 'id' | 'state' | 'finishedAt' 
  * needs. A mark that an ended run left holds no rollout up: Sonarr keeps it, whichever image runs (exported for the test).
  */
 export function openFixRunsCheck(
-  runs: ReadonlyArray<Pick<EpisodeFixRunRow, 'id' | 'state' | 'createdAt' | 'finishedAt' | 'keepMark' | 'oldPath'> & Partial<Pick<EpisodeFixRunRow, 'stagingSeriesId'>>>,
+  runs: ReadonlyArray<Pick<EpisodeFixRunRow, 'id' | 'state' | 'createdAt' | 'finishedAt' | 'keepMark' | 'oldPath'>>,
   engine: { on: boolean },
   marked: ReadonlyArray<Pick<EpisodeFixRunRow, 'id' | 'state' | 'finishedAt' | 'keepMark' | 'oldPath'>> = [],
   to?: string,
   running: string | null = null,
   button: { on: boolean } = { on: false },
-  stagingShow: { on: boolean } = { on: false },
 ): { code: 0 | 2 | 3 | 4; lines: string[] } {
   const left = marked.map((r) => ({ r, line: keepMarkLine(r) })).filter((x) => x.line !== null).map(({ r, line }) => `${r.id}  ${r.state}  ${r.oldPath}\n  ${line}`);
   const kept = left.length > 0 ? ['', `${left.length} ended ${left.length === 1 ? 'run has' : 'runs have'} left a file marked. This does not hold up a rollout.`, ...left] : [];
@@ -1128,13 +1126,6 @@ export function openFixRunsCheck(
   // An image that does not know its own release can only speak for the ones it names itself.
   if (to !== undefined && than(running ?? EPISODE_FIX_LAST_IMAGE_BEFORE.release) > 0) {
     return { code: 4, lines: [`THIS IMAGE CANNOT KNOW: ${to} is newer than ${running ?? 'what this image knows of'}. Its release notes decide. A newer image takes an open Fix run over, unless they say "one-press Fix: switch off first".`, open, ...kept] };
-  }
-  // It knows every other run. The database keeps it from taking one of these, so nothing would work on that run at all.
-  if (than(EPISODE_FIX_LAST_IMAGE_BEFORE.release) > 0 && than(STAGING_SHOW_LAST_IMAGE_BEFORE.release) <= 0) {
-    const there = runs.filter((r) => r.stagingSeriesId != null);
-    const line = `${to} does not know the staging show. It can take over every other open Fix run.`;
-    if (there.length > 0) return { code: 2, lines: [line, `DO NOT CHANGE THE IMAGE: ${there.length === 1 ? 'a Fix run that uses the staging show is' : `${there.length} Fix runs that use the staging show are`} open, and the episode can be empty until it goes on.`, ...there.map((r) => `${r.id}  ${r.createdAt.toISOString()}  ${r.state}`), 'End it first, with both switches on (fix-stop, then the episode-fix mode until fix-show says that it has ended), and run this check again.', open, ...kept] };
-    if (stagingShow.on && engine.on) return { code: 3, lines: [line, 'NOT YET: the staging show is on, so a run that uses it can start at any moment. Before this rollout: staging-show --switch off, then this check again.', open, ...kept] };
   }
   if (than(EPISODE_FIX_LAST_IMAGE_BEFORE.release) > 0) return { code: 0, lines: [`${to} can take over an open Fix run and run with the engine on, so nothing has to stop for it. A job of the image before finishes first.`, open, ...kept] };
   const old = to === undefined ? [] : [`${to} is not newer than ${EPISODE_FIX_LAST_IMAGE_BEFORE.release} and cannot take over a Fix run: none may be open, and none may start.`];
@@ -1553,7 +1544,7 @@ async function main(): Promise<number> {
   if (args.command === 'title-check') return titleCheck(args, db);
 
   if (args.command === 'fix-open') {
-    const { code, lines } = openFixRunsCheck(await listEpisodeFixRuns({ db, openOnly: true, limit: 1000 }), { on: await episodeFixEngineOn(db) }, runsThatKeptTheirMark(await listMarkedEpisodeFixRuns(db)), args.to, runningRelease(), { on: await onePressFixOn(db) }, { on: (await getFixStagingShow(db)).enabled });
+    const { code, lines } = openFixRunsCheck(await listEpisodeFixRuns({ db, openOnly: true, limit: 1000 }), { on: await episodeFixEngineOn(db) }, runsThatKeptTheirMark(await listMarkedEpisodeFixRuns(db)), args.to, runningRelease(), { on: await onePressFixOn(db) });
     console.log(lines.join('\n'));
     return code;
   }

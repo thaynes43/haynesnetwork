@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import rootPackage from '../../../package.json';
 import { formatAudioScan, formatCarryResult, formatFixCensus, formatFixClose, formatFixPlan, formatKeepMarks, formatReleaseList, formatSeasonPlan, formatStagingClear, formatStagingShow, formatTitleCheckBackfill, openFixRunsCheck, parseRepairGuideArgs, runningRelease } from '../src/scripts/repair-guide';
 import type { EpisodeFixPlan, FixCensus, SeasonRemapView, StagingShow, WatchCarryResult } from '@hnet/domain';
-import { EPISODE_FIX_LAST_IMAGE_BEFORE, ONE_PRESS_LAST_IMAGE_BEFORE, STAGING_SHOW_LAST_IMAGE_BEFORE } from '@hnet/domain';
+import { EPISODE_FIX_LAST_IMAGE_BEFORE, ONE_PRESS_LAST_IMAGE_BEFORE } from '@hnet/domain';
 
 const RUN = '123e4567-e89b-12d3-a456-426614174000';
 
@@ -163,25 +163,6 @@ describe('repair-guide.ts arguments', () => {
     expect([stayOff('v0.134.9'), stayOff('v0.133.1')].flat()).toEqual(Array(8).fill(true));
     expect([stayOff('v0.135.0'), stayOff(next)].flat()).toEqual(Array(8).fill(false));
     expect(openFixRunsCheck([], { on: false }).lines).toEqual(['No Fix run is open.']);
-  });
-
-  it('keeps an image that does not know the staging show away from a run that uses it, and from no other (D-16 decision 16)', () => {
-    const open = { id: 'run-1', state: 'downloading' as const, createdAt: new Date('2027-01-01T12:00:00Z'), finishedAt: null, keepMark: null, oldPath: '/tv/a.mkv', stagingSeriesId: null };
-    const there = { ...open, id: 'run-2', state: 'exchanging' as const, stagingSeriesId: 88 };
-    const { release: last } = STAGING_SHOW_LAST_IMAGE_BEFORE;
-    const after = last.replace(/\.(\d+)\.\d+$/, (_, minor: string) => `.${Number(minor) + 1}`);
-    const at = (to: string, runs: (typeof open | typeof there)[], on: boolean, staging: boolean) => openFixRunsCheck(runs, { on }, [], to, `${after}.5`, { on: false }, { on: staging });
-    const codes = (to: string) => [at(to, [], true, false), at(to, [], true, true), at(to, [], false, true), at(to, [open], true, false), at(to, [open, there], true, false), at(to, [there], false, true)].map((x) => x.code);
-    expect(codes(last)).toEqual([0, 3, 0, 0, 2, 2]);
-    expect(codes('v0.138.2')).toEqual([0, 3, 0, 0, 2, 2]);
-    // The first one that knows it, and the one that runs now.
-    for (const to of [`${after}.0`, `${after}.5`]) expect(codes(to)).toEqual([0, 0, 0, 0, 0, 0]);
-    // One from before decision 15 takes over nothing, with the staging show or without it.
-    expect(codes(EPISODE_FIX_LAST_IMAGE_BEFORE.release)).toEqual([3, 3, 0, 2, 2, 2]);
-    const lines = at(last, [open, there], true, true).lines.join('\n');
-    expect(lines).toContain('DO NOT CHANGE THE IMAGE: a Fix run that uses the staging show is open');
-    expect(lines).toContain('run-2  2027-01-01T12:00:00.000Z  exchanging');
-    expect(at(last, [], true, true).lines.join('\n')).toContain('NOT YET: the staging show is on');
   });
 
   it('reads the staging show and clears it, and takes nothing that is not for that (D-16 decision 16)', () => {

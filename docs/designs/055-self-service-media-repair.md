@@ -2070,20 +2070,26 @@ listed yet, for example right after Sonarr's start. It counts by its name: this 
 front of the title does not matter. A year or a country in the name that is neither the show's nor, for a year, the episode's own makes it another show. A name that can be read both ways counts.
 Sonarr's own word about a download comes before its name. Left out are our own downloads, failed ones, those that Sonarr has imported, those in its queue for another show, and jobs of a category that Sonarr does not take from that client.
 
-- *Before the run does anything for the episode*, before each search, right before the mark and right before the grab: it waits, and ends after its 24 hours with what it waited for, as written down when the wait began. Here one that
-  Sonarr has had the time to list and does not list is left out: done for 10 minutes, all of them while Sonarr was up (its own start time; a Sonarr that gives none counts from the start of the run), or sent for by Sonarr 12 hours
-  ago and still not done. Of the 2,053 grabs in Sonarr's history on 2027-01-02, 99 of 100 had ended after 6.6 hours and the longest normal one after 9.5 hours; three more stood still for 6 to 17 days. A client that does not
-  answer does not hold up a show that downloads with the other one.
-- *Right before the exchange, and before the delete of the old file*, nothing is left out for its age, and a client that does not answer counts like one that has something, unless Sonarr has switched it off. Before the exchange the
+- *Before the run does anything for the episode*, before each search, right before the mark and right before the grab: it waits, and ends after its 24 hours with what it waited for, as written down when the wait began. Before the
+  diagnosis, and only there, one that Sonarr has had the time to list and does not list is left out: done for 10 minutes, all of them while Sonarr was up (its own start time; a Sonarr that gives none counts from the start of the run), or sent for by Sonarr 12 hours
+  ago and still not done. Of the 2,053 grabs in Sonarr's history on 2027-01-02, 99 of 100 had ended after 6.6 hours and the longest normal one after 9.5 hours; three more stood still for 6 to 17 days. From the search on that one counts
+  too: otherwise the run would load a whole copy, wait beside it until its time is over, and throw it away. A client that does not answer does not hold up a show that downloads with the other one.
+- *Right before the exchange, and before the delete of the old file*, nothing is left out for its age either, and a client that does not answer counts like one that has something, unless Sonarr has switched it off. Before the exchange the
   run waits with the old file on the episode, and ends after its 24 hours. Before the delete it waits for at most 24 hours, and then staff have both files.
 
 **It is asked by the episode, and only something that says so ends it.** A download counts until, for each episode of the file, one of these is there:
 
 | What says that nothing of it can land on this episode any more | Example |
 |---|---|
-| Sonarr's history, in its last record of this download for this episode: imported, failed or ignored | The other episodes of a season pack say nothing about this one. An end from before the same torrent was sent for again says nothing either |
+| Sonarr's history, in its last record of this download for this episode: imported | The other episodes of a season pack say nothing about this one. An end from before the same torrent was sent for again says nothing either |
+| The same record says failed or ignored, **and** one of these: Sonarr's queue has the download as that too; or the record is 10 minutes old and the queue has not had the download since (`diagnosis.seen` keeps when it last did, and two minutes between the two do not count); or its job is gone from a client that has answered | Somebody took it out of the queue with the blocklist |
 | Its job is gone from a client that this app reads and that has answered, 10 minutes after Sonarr sent for it at the earliest | SABnzbd after somebody removed the job there |
 | This run took it out of the queue itself, and Sonarr said that it was done | A refused download that was in the way before the grab. Sonarr writes nothing in its history for that |
+
+**"Failed" alone is not an end.** "Mark as failed" on Sonarr's *history* page writes that word for every episode of the download and adds it to the blocklist, and stops nothing: `FailedDownloadService.MarkAsFailed(historyId)` passes on no
+tracked download, and without one `DownloadHistoryService` writes nothing. So Sonarr goes on with it, and imports it after its next start at the latest. The app's own callers of that endpoint (`fix-flow.ts`: the Fix of an episode or a
+season, and the Language Replace) can do this to a pack that waits for an episode with an open Fix: another episode of the same pack is fixed, its file came from the pack, and the episode with the open Fix has a file, so it
+is not counted as one that loses something. That a job still lies in the client is no sign either way: one that is blocked can lie there for good.
 
 That Sonarr's queue does not list it says nothing. The queue is empty for about a minute after Sonarr's start, and loses a client's downloads after one read of that client that fails; its health page shows nothing of that for the first
 five minutes. Nor does it say anything that the queue has a pack for its other episodes alone. Sonarr can hold a refused episode back for days and then import it.
@@ -2091,10 +2097,14 @@ five minutes. Nor does it say anything that the queue has a pack for its other e
 Some downloads leave no such word: a torrent (this app cannot read qBittorrent) that somebody took out without the blocklist, or one that went to a client whose name has changed in Sonarr since. For those:
 
 - what this run has seen waiting for the episode, in any of the three lists, is on its record (`diagnosis.seen`) and counts to the end of the run. After 24 hours staff have both files, and the report names it;
-- one that the run has never seen counts for 12 hours after its grab. Without that limit one old grab would hold up every Fix of the episode for good.
+- one that the run has never seen counts for 12 hours after its grab. Without that limit one old grab would hold up every Fix of the episode for good. After that it counts for as long as Sonarr's health page says that Sonarr does not
+  reach a client (`DownloadClientStatusCheck`, `DownloadClientCheck`), because then it could not list it either. That page can only hold a run up. It never ends a download.
+
+An answer of SABnzbd counts only when it is one: it says 200 with a total of -1 and no jobs when it cannot read its own history. That is "no answer" for everything that reads it, the janitor included, which then does nothing in that run.
 
 The engine asks this in one function (`whatMayLand`). What else it reads for other reasons, such as any download of the show whose import could start a scan, goes by the same last record by episode (`lastWords`). A test goes through every combination of
-what the history says, what the queue lists and what the client answers, for files of one and of two episodes, against these sentences.
+what the history says, what the queue lists and what the client answers, for files of one and of two episodes, against these sentences,
+with where the word "failed" comes from and how old it is.
 
 - *At the end of a run without a new copy* the mark comes off, and Sonarr can then import the rival. **The run does not prevent that, and says what it knows:**
 
@@ -2122,6 +2132,18 @@ Sonarr was killed after every step of a run with a spare episode, and a finished
 | 13 to 15. The delete | The rival comes after the delete and replaces the new file, as on any day after a Fix. The run ends with staff: the episode does not hold the new file | The same |
 
 Without a rival all 15 stops ended as `completed`, with the new file as the only copy. Not run on the old code.
+
+**What can still go wrong with a rival.** A further way is closed only if it needs no more than one unusual event beside the Fix itself (a restart, a client that does not answer, a download by somebody else, a person's click), or if the
+episode can end **without a file**. What needs two or more at once and leaves the episode with the other download's copy is written down here and left as it is. That is where Sonarr leaves any episode on a day without a Fix, and the
+recycle bin (Q-15) is the net for it.
+
+| What it takes | What the viewer then has |
+|---|---|
+| A download that comes after the delete of the old file. Nothing unusual is needed | The other download's copy instead of the new one, as on any day after a Fix. The run ends with staff when it sees that, and as `completed` when it comes later |
+| A torrent that Sonarr sent for more than 12 hours ago and that this run has never seen, **and** Sonarr does not list it at every look of the run, **and** Sonarr's health page is clean at every one. That page says nothing in the first minutes of an outage | The other copy |
+| "Mark as failed" on the history page for a download that waits, **and** no look of the run while Sonarr's queue still has it after that, **and** more than 10 minutes in which Sonarr is away or cannot read that client | The other copy |
+| The run takes a refused download out of Sonarr's queue itself before the grab. Sonarr says that it is done, **and** its client, one that this app cannot read, keeps the job, **and** Sonarr lists it again only after the delete | The other copy |
+| SABnzbd calls a job failed because the disk was full while it unpacked. Sonarr keeps that one in its queue as a warning. The run looks while Sonarr's queue is empty, so that only the client's "failed" is left to read, **and** after the delete somebody makes room and has SABnzbd try again | The other copy |
 
 **8. What the check can and cannot say.** The Copy Check runs on P, before the exchange. It fails a copy when any of these is
 true:
@@ -2604,8 +2626,8 @@ A page of history can now be shorter than what was asked for, so the two loops t
 **Staff** have `staging-show` (reads; names it; the switch, which is refused while something is not right) and `staging-clear --run` (what it would delete, and with `--apply` the delete). That one takes only the files the run
 put there, by path and exact size, and refuses while E has no file or something waits for it. Two calls are new uses of `ManualImport`; no new route of Sonarr's is used.
 
-**An older image** does not know the path. It takes over every other run. For one that uses the staging show the database refuses the lease (`episode_fix_runs_lease_knows`),
-so that image never touches it. `fix-open --to` says no while one is open (decision 15, `STAGING_SHOW_LAST_IMAGE_BEFORE`).
+**An older image** does not know the path. For a run that uses the staging show the database refuses it the lease (`episode_fix_runs_lease_knows`), so that image never touches it. It may not take over any other run
+either, because of decision 7, which comes in the same release: `fix-open --to` says no while a run is open or the engine is on (decision 15, `EPISODE_FIX_LAST_IMAGE_BEFORE`).
 
 **If this happens:**
 
@@ -2923,7 +2945,8 @@ its year in the name and its size are looked at. Two more, and both end with sta
 - The check of the copy takes the smaller of the two measures, so it can turn a good copy away when Sonarr's minutes are far too low.
 
 **Going back to an older image.** v0.138.1 does not know the new cause. In a run that has it, it would take a copy whose name does not confirm the episode, and one of up to 2.05 times the length, so the other show
-could come in again. So it cannot take a run over: `EPISODE_FIX_LAST_IMAGE_BEFORE` is v0.138.1, and `fix-open --to v0.138.1` asks for the engine to be off and no run to be open. Advice in a document
+could come in again. So it cannot take a run over: `fix-open --to v0.138.1` asks for the engine to be off and no run to be open. Since OP1646 the same goes for v0.139.0 and everything before it (`EPISODE_FIX_LAST_IMAGE_BEFORE`): such an
+image does not read what a run has seen waiting, and would delete the old file beside a pack that still waits. Advice in a document
 would not do: whoever rolls back asks the command, and it said 0. The other way round nothing has to stop: jobs never overlap, and only a job of the new image writes the cause. A run that began in v0.138.1 gets
 this image's diagnosis when its next release is chosen. A copy that was already on its way is checked by the old one.
 

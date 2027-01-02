@@ -58,7 +58,7 @@
   existing profile "Any" (2026-12-31; the coordinator makes that change). A run that finds a second copy far too long stops for a person.
 - **A remake under the older show's name (OP1629, PR 1169, live since v0.138.2):** a file that is as long, to the second, as the same episode of the other show of
   that name, and at least 1.5 times too long here, is replaced when two or more files of the show are so. A show whose files are nearly all another show's goes to
-  staff. DESIGN-055 D-16, "Another show of the same name". A rollback to v0.138.1 or older needs the engine off and no open run (`fix-open --to` asks).
+  staff. DESIGN-055 D-16, "Another show of the same name". A rollback to v0.139.0 or older needs the engine off and no open run (`fix-open --to` asks).
 - **Repairs done by the schedule, 2026-12-31 (OP1629), one at a time, each with a proven safe copy:** all 41 remake files (Goosebumps S02E01, Avatar 15, One Piece
   15, Are You Afraid of the Dark? 10) and 14 of 27 files with Dolby Vision only. The joined file S03E01-02 was replaced with
   `replace-run` after the owner's yes of 2026-12-31 (no marks were on it). Left: 13 files with Dolby Vision only whose shows have no spare

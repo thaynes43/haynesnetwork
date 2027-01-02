@@ -299,6 +299,9 @@ interface Rival {
   from: 'queue' | 'history' | 'client';
   /** No list has it, and none says that it is over. */
   unread?: true;
+  ended?: WaitingDownload['ended'];
+  /** Sonarr's name for its client. */
+  client?: string | null;
 }
 type Holds = 'old' | 'new' | 'none' | 'other';
 interface MarkWanted {
@@ -601,9 +604,9 @@ const hourAfter = (a: EpisodeFixAttemptRow) => {
   const grab = lastCall(a, 'grab')!;
   return new Date(new Date(grab.resultAt ?? grab.at).getTime() + FIX_REFUSED_WAIT_MS);
 };
-/** When the one more search of this run is due, or was: it is asked for once, and written down before the run waits for it. */
 /** Somebody else's download that the run waited for when it was last looked at. */
 const waitedFor = (run: EpisodeFixRunRecord['run']) => (run.diagnosis as { waitsFor?: string }).waitsFor ?? null;
+/** When the one more search of this run is due, or was: it is asked for once, and written down before the run waits for it. */
 const searchAgainAt = (run: EpisodeFixRunRecord['run']) => (run.diagnosis as { searchAgainAt?: string }).searchAgainAt ?? null;
 const ONE_MORE_SEARCH = (until: string) => `an hour to pass after a refused release, until ${until}, for one more search`;
 /** What a run that chooses a release waits for because of refused ones, if anything. */
@@ -1274,7 +1277,7 @@ class Pass {
     const sides = await this.sides(run);
     if (sides.e.kind === 'gone') return this.decide('not_fixed', 'The episode is no longer in the series.');
     if (!this.unchanged(run, sides.e)) return this.decide('superseded', 'The file changed before anything was done.', false);
-    const other = await this.othersFirst(run);
+    const other = await this.othersFirst(run, false);
     if (other) return other;
     const plan = await this.plan(run, false);
     const refusal = this.refusal(plan);
@@ -1521,7 +1524,7 @@ class Pass {
     const [other] = found;
     if (other) {
       const both = (await this.rivalsNow(run, a)).find((r) => r.onE && (r.id ?? r.title) === (other.id ?? other.title));
-      return { ...(both ?? { id: other.id, title: other.title, onE: true, onP: false, placed: other.placed, from: other.from }), ...(other.unread ? { unread: true as const } : {}) };
+      return { ...(both ?? { id: other.id, title: other.title, onE: true, onP: false, placed: other.placed, from: other.from }), client: other.client, ...(other.unread ? { unread: true as const } : {}), ...(other.ended ? { ended: other.ended } : {}) };
     }
     return silent.length > 0 ? { silent } : null;
   }
@@ -1536,15 +1539,16 @@ class Pass {
   }
   /**
    * Before the run does something for the episode: one that Sonarr's queue does not list. Only a client knows it, or Sonarr has just taken it. A client
-   * that is away does not hold up a show that downloads with the other one. With the Staging Show it is asked as strictly as before the last delete:
-   * what would keep the safe copy there for good at the end keeps the run from its work now. Null: nothing.
+   * that is away does not hold up a show that downloads with the other one. `last`: from the search on it is asked as strictly as before the exchange.
+   * Otherwise the run would load a copy, wait beside it for 24 hours, and throw it away. With the Staging Show it is asked as strictly as before the
+   * last delete all the time, silent clients included: what would keep the safe copy there for good at the end keeps the run from its work now. Null: nothing.
    */
-  private async othersFirst(run: EpisodeFixRunRow): Promise<Step | null> {
-    const strict = run.stagingSeriesId !== null;
-    const { found, silent } = await this.mayLand(run, strict);
+  private async othersFirst(run: EpisodeFixRunRow, last = true): Promise<Step | null> {
+    const there = run.stagingSeriesId !== null;
+    const { found, silent } = await this.mayLand(run, last || there);
     const other = found.find((w) => w.from !== 'queue');
     if (other) return waitForOther(waitsForUnlisted(other));
-    return strict && silent.length > 0 ? wait(waitsForAnswer(silent)) : null;
+    return there && silent.length > 0 ? wait(waitsForAnswer(silent)) : null;
   }
 
   private async grabbing(run: EpisodeFixRunRow, a: EpisodeFixAttemptRow): Promise<Step> {
@@ -3454,7 +3458,7 @@ class Pass {
       const { found, silent, unread } = await this.mayLand(run, true);
       // Sonarr refused it only because this run's mark was on the file, and now the mark is off.
       const refusedByUs = (w: WaitingDownload) => run.keepMark !== null && w.state === 'stuck' && w.placed;
-      const comes = (w: WaitingDownload) => !w.unread && (w.state === 'on_its_way' || refusedByUs(w) || (w.from === 'history' && !sonarrPassedOver(w, { now: this.now(), up: [] })));
+      const comes = (w: WaitingDownload) => !w.unread && (w.state === 'on_its_way' || refusedByUs(w) || (w.from === 'history' && !(w.ended && !w.listed) && !sonarrPassedOver(w, { now: this.now(), up: [] })));
       const said = found.map((w) => (comes(w) ? willReplace(w) : w.from === 'queue' ? standsStill(w) : w.unread ? mayStillBeThere(w) : mayReplace(w)));
       const may: Others['may'] = found.some(comes) ? 'replace' : silent.length > 0 || found.some((w) => w.from !== 'queue') ? 'unknown' : 'no';
       return { may, said: [...said, ...(silent.length > 0 ? [notRead(`${silent.join(' and ')} did not answer`)] : [])].join(' '), unread };
@@ -3588,11 +3592,12 @@ const rivalText = (r: Rival) =>
   `${r.from === 'history' ? 'Someone sent another copy' : 'Another download'} ${r.placed ? 'for' : 'that may be for'} ${r.onE ? 'this episode' : 'the spare episode'}${r.from === 'history' ? '' : ' appeared'}: "${r.title}" (${r.id ?? 'no download id'}). It was left alone.`;
 /** Before the exchange, while the old file is on the episode. */
 const waitsForDownload = (d: { id: string | null; title: string }) => `a download of this show to leave Sonarr's queue, because its import can start a scan: "${d.title}" (${d.id ?? 'no download id'})`;
-const waitsForRival = (r: { id: string | null; title: string; unread?: true }) =>
-  `another download that may be for the episode to go: "${r.title}" (${r.id ?? 'no download id'})${r.unread ? '. Nothing lists it any more, and nothing says that it is over' : ''}`;
+const waitsForRival = (r: Pick<Rival, 'id' | 'title' | 'unread' | 'ended' | 'client'>) =>
+  `another download that may be for the episode to go: "${r.title}" (${r.id ?? 'no download id'})${r.client ? ` in ${r.client}` : ''}${r.ended ? `. Sonarr's history says ${r.ended}, and that alone does not stop its import` : r.unread ? '. Nothing lists it any more, and nothing says that it is over' : ''}`;
 const waitsForAnswer = (silent: readonly string[]) => `an answer of ${silent.join(' and ')}: another download for the episode may be there`;
 /** Before the run does anything for the episode. */
 const waitsForUnlisted = (w: WaitingDownload) =>
+  w.unread || w.ended ? waitsForRival(w) :
   w.from === 'client' ? `a download that may be for this episode and that Sonarr does not list yet: ${named(w)}` : `a download that Sonarr has sent for and does not list yet: ${named(w)}`;
 /** At the end, with the old file on the episode and nothing of this run's that keeps it there any more: what of others is there. */
 interface Others {
@@ -3609,9 +3614,9 @@ const willReplace = (w: WaitingDownload) => `Another download for this episode i
 /** Sonarr has refused it, or it has stopped, or Sonarr does not know for which episode it is. */
 const standsStill = (w: WaitingDownload) => `Another download ${w.placed ? 'for' : 'that may be for'} this episode is in Sonarr's queue and does not move: ${named(w)}. As things are, Sonarr does not put it on the episode.`;
 /** Sonarr does not list it, and only its name or an old grab says for which episode it is. */
-const mayReplace = (w: WaitingDownload) => `A download client has a download that may be for this episode, and Sonarr does not list it for this show: ${named(w)}. If Sonarr takes it after all, it can replace the current file with it.`;
+const mayReplace = (w: WaitingDownload) => `${w.client ?? 'A download client'} has a download that may be for this episode, and Sonarr does not list it for this show: ${named(w)}. If Sonarr takes it after all, it can replace the current file with it.`;
 /** Nothing lists it, and nothing says that it is over. */
-const mayStillBeThere = (w: WaitingDownload) => `There was another download for this episode, and nobody can tell whether it is still there: ${named(w)}. Sonarr does not list it now, and this app cannot see in its download client. If it is there, Sonarr can replace the current file with it.`;
+const mayStillBeThere = (w: WaitingDownload) => `There was another download for this episode, and nobody can tell whether it is still there: ${named(w)}. Sonarr does not list it now, and this app cannot see in its download client${w.client ? ` (${w.client})` : ''}. If it is there, Sonarr can replace the current file with it.`;
 const notRead = (why: string) => `Whether another download is waiting for this episode could not be read: ${why}. If one is, Sonarr can still replace the current file with it.`;
 const EITHER_MAY_REPLACE = 'Either may still replace the current file when it finishes.';
 /** Sonarr was faster than the removal. */

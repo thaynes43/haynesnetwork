@@ -129,7 +129,7 @@ const rowSchema = z
     not_before: utcInstant.optional(),
     /** The result must be recorded by this instant; a pending row past it is overdue. */
     due: utcInstant,
-    /** Every new `due` the row got, oldest first (D-09 A3). */
+    /** One entry per new `due` the row got, oldest first (D-09 A3). */
     moved: z.array(movedSchema).min(1).optional(),
     /** A pending row: the OpenProject item that carries it, `OP<number>`. A closed row keeps what it had. */
     owner: z.string().min(1),

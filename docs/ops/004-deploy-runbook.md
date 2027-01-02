@@ -164,18 +164,15 @@ kubectl exec -n frontend deploy/haynesnetwork-main -c app -- tsx /sync/src/scrip
 
 Go on only when it ends with exit code 0.
 
-**Back to v0.138.1 or older, no run may be open and the engine is off** for the change (OP1629). Start no new run, let the open ones end with the engine on or stop them (`fix-stop`), then `settings --fix-engine off`, and ask again. When no job of the newer image is left, turn the engine on again.
-
-**Back to v0.139.0 or older, no run that uses the staging show may be open** (OP1646). Such an image does not know that path, and the database refuses it the run: nothing would work on it, and its
-episode can have no file just then. Every other run it takes over. Switch the staging show off (`staging-show --switch off`), let the run end, and ask again. While such an image runs it lists the staging show like any other show (OPS-020 section 10).
+**Back to v0.139.0 or older, no run may be open and the engine is off** for the change (OP1646, and OP1629 for v0.138.1 or older). Start no new run, let the open ones end with the engine on or stop them (`fix-stop`), then `settings --fix-engine off`, and ask again. When no job of the newer image is left, turn the engine on again.
+Switch the staging show off as well (`staging-show --switch off`), or ask for its runs to end: such an image does not know that show, and lists it like any other one while it runs (OPS-020 section 10).
 
 **Back to v0.136.0 or older, turn the button off as well, and first** (`/admin/fixes`, "Fix an episode with one press"). Such an image does not know the button. It writes technical text into the
 tickets of viewers' Fixes, which everybody with the Helpdesk reads, and ends a run that waits for its turn as not fixed. After the way forward again, turn the button on again.
 
 | Going back to | It says |
 | --- | --- |
-| A release whose changelog, or that of an earlier one, has the change "a staging show" (OP1646) | 0, with the engine on and runs open |
-| One before that, from "recognise another show of the same name" (OP1629) on | 0 as well, but 2 while a run that uses the staging show is open, and 3 while that show and the engine are both on |
+| A release whose changelog, or that of an earlier one, has the change "a Fix sees every download that waits for its episode" (OP1646) | 0, with the engine on and runs open |
 | An older one | 2 while a run is open, and lists it: end that run first (OPS-020 section 1, step 2). 3 while the engine is on: turn it off and ask again. With v0.135 or later the engine can go on again afterwards. **With v0.134 or older leave it off for as long as that image runs**, also when the answer is 0 |
 | One that is newer than the live image | 4. The live image cannot know. The release notes decide, as above |
 

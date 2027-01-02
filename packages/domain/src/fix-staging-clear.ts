@@ -45,7 +45,7 @@ const orGone = <T>(read: Promise<T>): Promise<T | null> =>
 /** `apply: false` reads only. `giveUp`: the path of the safe copy, which staff let go although something waits for the episode. */
 /** One that no list has any more says so: only a look in its download client can tell. */
 export const stagingClearWaits = (w: WaitingDownload) =>
-  `"${w.title}" (${w.id ?? 'no download id'})${w.unread ? ' - nobody can tell whether this one is still there: look in its download client' : ''}`;
+  `"${w.title}" (${w.id ?? 'no download id'})${w.client ? ` in ${w.client}` : ''}${w.ended ? ` - Sonarr's history says ${w.ended}, and that alone does not stop its import` : w.unread ? ' - nobody can tell whether this one is still there: look in its download client' : ''}`;
 
 export async function clearStagingShow(input: { db?: DbClient; arr: Pick<ArrClientBundle, 'read' | 'write'>; downloadClients: EpisodeFixEngineDeps['downloadClients']; runId: string; apply: boolean; giveUp?: string; now?: Date }): Promise<ClearStagingShowResult> {
   const { sonarr } = input.arr.read;

@@ -2,7 +2,7 @@
 import type { ArrReleaseHistoryRecord, SonarrQueueRecord } from '@hnet/arr';
 import { describe, expect, it } from 'vitest';
 import type { FixJob } from '../src/index';
-import { FIX_RIVAL_RUNS_MS, importedWhole, lastWords, nameMayBeFor, sonarrPassedOver, waitingForEpisode, type NamedEpisode, type NamedShow, type WaitingDownload, type WaitingInput } from '../src/episode-fix-waiting';
+import { FIX_RIVAL_RUNS_MS, importedWhole, lastWords, nameMayBeFor, newlySeen, sonarrPassedOver, waitingForEpisode, type NamedEpisode, type NamedShow, type WaitingDownload, type WaitingInput } from '../src/episode-fix-waiting';
 
 const now = new Date('2027-01-01T12:00:00Z');
 const ago = (minutes: number) => new Date(now.getTime() - minutes * 60_000);
@@ -77,6 +77,11 @@ describe('a name', () => {
     ['Some.Show.2020.02.03.1080p-X', true],
     ['Some Show 03-02-2020 720p', true],
     ['Some.Show.2020.02.04.1080p-X', false],
+    ['Some.Show.20200203.1080p-X', true],
+    ['Some.Show.20200204.1080p-X', false],
+    ['Some.Show.Saison.1.1080p-X', true],
+    ['Some.Show.Stagione.1.1080p-X', true],
+    ['Some.Show.Stagione.2.1080p-X', false],
     // As old scene names count.
     ['some.show.103.hdtv-x', true],
     ['some.show.104.hdtv-x', false],
@@ -153,7 +158,7 @@ describe("Sonarr's history", () => {
     expect(of({ history: [h({})], jobs: [job({ name: 'a1b2c3' })] })).toEqual([['history', 'j1']]);
   });
   it.each(['downloadFolderImported', 'downloadFailed', 'downloadIgnored'])('does not count one that is over: %s', (eventType) => {
-    expect(of({ history: [h({ date: ago(60).toISOString() }), h({ id: 2, date: ago(1).toISOString(), eventType })], jobs: [job()] })).toEqual([]);
+    expect(of({ history: [h({ date: ago(60).toISOString() }), h({ id: 2, date: ago(11).toISOString(), eventType })], jobs: [job()] })).toEqual([]);
   });
   it('counts one of two episodes of which only the other was imported', () => {
     expect(of({ history: [h({}), h({ id: 2, episodeId: 104 }), h({ id: 3, episodeId: 104, eventType: 'downloadFolderImported' })], jobs: [job()] })).toEqual([['history', 'j1']]);
@@ -232,9 +237,11 @@ describe('one that Sonarr does not list', () => {
 /**
  * EVERY COMBINATION, against the rule in plain words. The answer "nothing waits" needs something that says so:
  *   1. Sonarr's history says last that it imported the download onto this episode. Then a queue that still has it does not matter.
- *   2. Sonarr's history says last that it failed or is ignored, for this episode, and the queue does not have it for this episode again.
- *   3. It is open, Sonarr does not list it, the client that has to have it has answered and does not have it, and the grab is more than 10 minutes old.
- *   4. It is open, nobody lists it, nobody can tell, the grab is more than 12 hours old, and this run has never seen it waiting.
+ *   2. Sonarr's history says last that it failed or is ignored, and the queue has it as that too.
+ *   3. The history says so alone, for 10 minutes or more, and the queue has not had the download since.
+ *   4. The history says so, Sonarr does not list it, and the client that has to have it has answered and does not have it.
+ *   5. It is open, Sonarr does not list it, the client that has to have it has answered and does not have it, and the grab is more than 10 minutes old.
+ *   6. Nobody lists it, nobody can tell, the grab is more than 12 hours old, and this run has never seen it waiting.
  * Everything else waits. Open: the last word for this episode is "grabbed", whatever happened to other episodes or before that.
  */
 describe('every combination', () => {
@@ -250,67 +257,99 @@ describe('every combination', () => {
   type Story = keyof typeof STORIES;
   const LISTED = ['not listed', 'listed for this episode', 'listed for another episode'] as const;
   const CLIENTS = ['answers and has it', 'answers and does not have it', 'silent', 'not readable', 'renamed, and has it', 'renamed, and does not have it', 'not named'] as const;
-  const AGES = ['five minutes old', 'an hour old', 'five days old', 'five days old, and seen'] as const;
+  const AGES = ['five minutes old', 'an hour old', 'five days old', 'five days old, and seen', 'five days old, and seen in the queue a minute ago'] as const;
+  /** Where the word "failed" or "ignored" comes from, and when. In the history alone: somebody pressed "Mark as failed" there, and the queue goes on. */
+  const WORD = ['also in the queue, three minutes ago', 'also in the queue, half an hour ago', 'in history alone, three minutes ago', 'in history alone, half an hour ago'] as const;
   const stories = Object.keys(STORIES) as Story[];
-  const OPEN: readonly string[] = stories.filter((x) => STORIES[x].at(-1) === 'grabbed');
+  const open = (story: Story) => STORIES[story].at(-1) === 'grabbed';
 
-  /** The combinations in which nothing waits, by name. `any`: whatever it is. */
-  const NOTHING: Array<{ story: readonly string[]; listed: readonly string[] | 'any'; client: readonly string[] | 'any'; age: readonly string[] | 'any' }> = [
-    { story: ['imported'], listed: 'any', client: 'any', age: 'any' },
-    { story: ['failed', 'ignored'], listed: ['not listed', 'listed for another episode'], client: 'any', age: 'any' },
-    { story: OPEN, listed: ['not listed'], client: ['answers and does not have it'], age: ['an hour old', 'five days old', 'five days old, and seen'] },
-    { story: OPEN, listed: ['not listed'], client: ['silent', 'not readable', 'renamed, and does not have it', 'not named'], age: ['five days old'] },
-  ];
-  const nothing = (story: Story, listed: string, client: string, age: string) =>
-    NOTHING.some((n) => n.story.includes(story) && [[n.listed, listed], [n.client, client], [n.age, age]].every(([set, x]) => set === 'any' || (set as readonly string[]).includes(x as string)));
+  interface Case {
+    client: (typeof CLIENTS)[number];
+    age: (typeof AGES)[number];
+    word: (typeof WORD)[number];
+  }
+  const nothing = (story: Story, listed: (typeof LISTED)[number], { client, age, word }: Case): boolean => {
+    if (story === 'imported') return true;
+    const unlisted = listed === 'not listed';
+    const gone = unlisted && client === 'answers and does not have it';
+    const nobodyKnows = unlisted && ['silent', 'not readable', 'renamed, and does not have it', 'not named'].includes(client) && age === 'five days old';
+    if (open(story)) return (gone && age !== 'five minutes old') || nobodyKnows;
+    if (word.startsWith('also') && !unlisted) return true;
+    return gone || nobodyKnows || (unlisted && word.endsWith('half an hour ago') && !age.endsWith('a minute ago'));
+  };
 
   const OTHER = 102;
-  const ask = (file: ReadonlyArray<{ id: number; story: Story }>, listedFor: number | null, client: (typeof CLIENTS)[number], age: (typeof AGES)[number]) => {
+  const ask = (file: ReadonlyArray<{ id: number; story: Story }>, listedFor: number | null, { client, age, word }: Case) => {
     const at = age === 'five minutes old' ? 5 : age === 'an hour old' ? 60 : 5 * 24 * 60;
     const name = client === 'not named' ? undefined : client === 'not readable' ? 'qBittorrent' : client.startsWith('renamed') ? 'SAB before' : 'SABnzbd';
     let id = 0;
-    const history = file.flatMap((e) => STORIES[e.story].map((eventType) => h({ id: (id += 1), date: ago(at).toISOString(), episodeId: e.id, eventType, downloadClientName: name })));
+    const end = word.endsWith('three minutes ago') ? 3 : 30;
+    const history = file.flatMap((e) => STORIES[e.story].map((eventType, i, all) => h({ id: (id += 1), date: ago(i === all.length - 1 && !open(e.story) ? end : at).toISOString(), episodeId: e.id, eventType, downloadClientName: name })));
     if (file.some((e) => e.story.startsWith('refused'))) for (const eventType of ['grabbed', 'downloadFolderImported']) history.push(h({ id: (id += 1), date: ago(at).toISOString(), episodeId: OTHER, eventType, downloadClientName: name }));
     // Sonarr gives the newest first.
     history.reverse();
+    const dead = word.startsWith('also') && file.every((e) => !open(e.story) && e.story !== 'imported');
     return of({
       episodes: file.map((e) => ({ id: e.id, seasonNumber: 1, episodeNumber: e.id - 100 })),
-      queue: listedFor === null ? [] : [q({ downloadId: 'j1', episodeId: listedFor })],
+      queue: listedFor === null ? [] : [q({ downloadId: 'j1', episodeId: listedFor, ...(dead ? { trackedDownloadState: 'failed' } : {}) })],
       history,
       jobs: client.endsWith('and has it') ? [job({ name: 'a1b2c3' })] : [],
       answered: client === 'silent' ? [] : ['SABnzbd'],
-      seen: age.endsWith('seen') ? [{ id: 'j1', title: 'x', client: name ?? null, at: ago(at).toISOString() }] : [],
+      seen: age.includes('seen') ? [{ id: 'j1', title: 'x', client: name ?? null, at: ago(at).toISOString(), listed: ago(age.endsWith('a minute ago') ? 1 : 60).toISOString() }] : [],
     });
   };
-  const all = <T,>(each: (client: (typeof CLIENTS)[number], age: (typeof AGES)[number]) => T[]) => CLIENTS.flatMap((client) => AGES.flatMap((age) => each(client, age)));
-
-  it('of a file with one episode', () => {
-    const wrong = all((client, age) =>
-      stories.flatMap((story) =>
-        LISTED.flatMap((listed) => {
-          const got = ask([{ id: 103, story }], listed === 'not listed' ? null : listed === 'listed for this episode' ? 103 : OTHER, client, age).length === 0;
-          return got === nothing(story, listed, client, age) ? [] : [[story, listed, client, age, got ? 'nothing' : 'waits'].join(' | ')];
-        }),
-      ),
+  const cases = CLIENTS.flatMap((client) => AGES.flatMap((age) => WORD.filter((word) => age !== 'five minutes old' || word.endsWith('three minutes ago')).map((word): Case => ({ client, age, word }))));
+  const wrongOnes = (file: ReadonlyArray<{ id: number; story: Story }>) =>
+    cases.flatMap((c) =>
+      [null, ...file.map((e) => e.id), OTHER].flatMap((listedFor) => {
+        const words = new Set<Story>(file.map((e) => e.story).filter((x) => x === 'failed' || x === 'ignored'));
+        // The word is one of the download's. With an episode that is open or imported beside it the queue does not have it as failed.
+        if (c.word.startsWith('also') && words.size > 0 && file.some((e) => !words.has(e.story))) return [];
+        const want = file.every((e) => nothing(e.story, listedFor === null ? 'not listed' : listedFor === e.id ? 'listed for this episode' : 'listed for another episode', c));
+        const got = ask(file, listedFor, c).length === 0;
+        return got === want ? [] : [[...file.map((e) => e.story), listedFor ?? 'not listed', c.client, c.age, c.word, got ? 'nothing' : 'waits'].join(' | ')];
+      }),
     );
-    expect(wrong).toEqual([]);
-  });
 
+  it('of a file with one episode', () => expect(stories.flatMap((story) => wrongOnes([{ id: 103, story }]))).toEqual([]));
   // Nothing waits for the file only when nothing waits for either of its episodes. Listed for one of them is "for another episode" for the other.
-  it('of a file with two episodes', () => {
-    const wrong = all((client, age) =>
-      stories.flatMap((a) =>
-        stories.flatMap((b) =>
-          [null, 103, 104, OTHER].flatMap((listedFor) => {
-            const one = (id: number, story: Story) => nothing(story, listedFor === null ? 'not listed' : listedFor === id ? 'listed for this episode' : 'listed for another episode', client, age);
-            const got = ask([{ id: 103, story: a }, { id: 104, story: b }], listedFor, client, age).length === 0;
-            return got === (one(103, a) && one(104, b)) ? [] : [[a, b, listedFor, client, age, got ? 'nothing' : 'waits'].join(' | ')];
-          }),
-        ),
-      ),
-    );
-    expect(wrong).toEqual([]);
+  it('of a file with two episodes', () => expect(stories.flatMap((a) => stories.flatMap((b) => wrongOnes([{ id: 103, story: a }, { id: 104, story: b }])))).toEqual([]));
+});
+
+describe('"failed" in the history alone', () => {
+  const marked = (minutes: number, listed?: number, o: Partial<WaitingInput> = {}) =>
+    of({
+      history: [h({ date: ago(300).toISOString() }), h({ id: 2, date: ago(minutes).toISOString(), eventType: 'downloadFailed' })],
+      jobs: [job()],
+      ...(listed === undefined ? {} : { seen: [{ id: 'j1', title: 'x', client: 'SABnzbd', at: ago(200).toISOString(), listed: ago(listed).toISOString() }] }),
+      ...o,
+    }).length;
+  it('ends it after 10 minutes, unless the queue has had it since, with two minutes between the two', () => {
+    expect([marked(9.9), marked(10)]).toEqual([1, 0]);
+    expect([marked(60, 61), marked(60, 58), marked(60, 57.9)]).toEqual([0, 0, 1]);
   });
+  it('a job that lies in the client for good is no sign, and one that is gone from it is', () => {
+    expect([marked(60, 90), marked(3, 90)]).toEqual([0, 1]);
+    expect(marked(3, 90, { jobs: [] })).toBe(0);
+  });
+});
+
+it('one that Sonarr sent for long ago, and that nobody can look up, counts while Sonarr does not reach a client, and is not written down', () => {
+  const old = { history: [h({ date: ago(5 * 24 * 60).toISOString(), downloadClientName: 'qBittorrent' })] };
+  expect([of(old), of({ ...old, away: true }), of({ ...old, away: true, answered: ['qBittorrent'] })]).toEqual([[], [['history', 'j1']], []]);
+  const found = waitingForEpisode({ show: SHOW, seriesId: 77, episodes: [E], queue: [], jobs: [], answered: [], now, ...old, away: true });
+  expect(newlySeen({ diagnosis: {} as never }, found, now)).toEqual([]);
+});
+
+it('when the queue last had it is kept, to the minute', () => {
+  const listed: WaitingDownload = { id: 'j1', title: 'x', from: 'queue', placed: true, client: 'SABnzbd', listed: true };
+  const at = (seen: object[], w: WaitingDownload) => newlySeen({ diagnosis: { seen } as never }, [w], now);
+  const known = { id: 'j1', title: 'x', client: 'SABnzbd', at: ago(60).toISOString() };
+  expect(at([], listed)).toEqual([{ id: 'j1', title: 'x', client: 'SABnzbd', at: now.toISOString(), listed: now.toISOString() }]);
+  expect(at([known], listed)).toEqual([{ ...known, listed: now.toISOString() }]);
+  expect(at([{ ...known, listed: ago(1).toISOString() }], listed)).toEqual([{ ...known, listed: now.toISOString() }]);
+  expect(at([{ ...known, listed: ago(0.9).toISOString() }], listed)).toEqual([]);
+  expect(at([known], { ...listed, from: 'history', listed: undefined })).toEqual([]);
 });
 
 describe('one that this run has seen', () => {
