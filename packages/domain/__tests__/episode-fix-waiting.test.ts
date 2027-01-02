@@ -2,7 +2,7 @@
 import type { ArrReleaseHistoryRecord, SonarrQueueRecord } from '@hnet/arr';
 import { describe, expect, it } from 'vitest';
 import type { FixJob } from '../src/index';
-import { FIX_RIVAL_RUNS_MS, importedWhole, lastWords, nameMayBeFor, newlySeen, sonarrPassedOver, waitingForEpisode, type NamedEpisode, type NamedShow, type WaitingDownload, type WaitingInput } from '../src/episode-fix-waiting';
+import { FIX_RIVAL_RUNS_MS, importedWhole, lastWords, nameMayBeFor, newlySeen, sonarrPassedOver, waitingForEpisode, whatMayLand, type NamedEpisode, type NamedShow, type WaitingDownload, type WaitingInput } from '../src/episode-fix-waiting';
 
 const now = new Date('2027-01-01T12:00:00Z');
 const ago = (minutes: number) => new Date(now.getTime() - minutes * 60_000);
@@ -374,4 +374,24 @@ describe('one that this run has seen', () => {
 it('the last word is the one of the newest record, whatever the order of the list', () => {
   const rows = [h({ id: 3 }), h({ id: 1 }), h({ id: 2, eventType: 'downloadFailed' }), h({ id: 4, episodeId: 104, eventType: 'downloadIgnored' }), h({ id: 5, eventType: 'episodeFileDeleted' }), h({ id: 6, downloadId: 'j2', eventType: 'downloadFailed' })];
   expect([...lastWords(rows, 'j1')].sort()).toEqual([[103, 'grabbed'], [104, 'ignored']]);
+});
+
+it('a client that comes back between two reads is not missed: the health page is read before the queue', async () => {
+  let away = true;
+  const sonarr = {
+    getSeriesById: async () => ({ title: 'Some Show', alternateTitles: [], year: 2020 }),
+    listEpisodes: async () => [E],
+    // Its list is from before the client came back.
+    getQueue: async () => {
+      away = false;
+      return [];
+    },
+    getQueueAll: async () => [],
+    getSeriesReleaseHistory: async () => [h({ downloadClientName: 'qBittorrent', date: ago(5 * 24 * 60).toISOString() })],
+    listDownloadClients: async () => [],
+    listHealth: async () => (away ? [{ source: 'DownloadClientStatusCheck' }] : []),
+  };
+  const ask = () => whatMayLand({ sonarr: sonarr as never, downloadClients: [], run: { seriesId: 77, episodeIds: [103], createdAt: ago(60), diagnosis: {} } as never, attempts: [], last: true, now });
+  expect((await ask()).found.map((w) => w.id)).toEqual(['j1']);
+  expect((await ask()).found).toEqual([]);
 });

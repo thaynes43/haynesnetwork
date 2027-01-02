@@ -372,6 +372,8 @@ export async function whatMayLand(o: {
   now: Date;
 }): Promise<MayLand> {
   const { sonarr, run, now, last } = o;
+  // Before the queue: a client that comes back in between is then on this page, or its downloads are in the queue.
+  const away = last && (await sonarr.listHealth()).some((h) => NO_CLIENT.has(h.source ?? ''));
   const [series, episodes, queue, history, clients] = await Promise.all([sonarr.getSeriesById(run.seriesId), sonarr.listEpisodes(run.seriesId), sonarr.getQueue(run.seriesId), sonarr.getSeriesReleaseHistory(run.seriesId), sonarr.listDownloadClients()]);
   const at = (c: (typeof clients)[number]) => (c.host !== null && c.port !== null ? fixClientAt({ host: c.host, port: c.port }) : null);
   const read = await Promise.all(
@@ -394,13 +396,10 @@ export async function whatMayLand(o: {
     seen: seenDownloads(run),
     // Sonarr said that it was done: with another answer its own list can have missed it.
     removed: o.attempts.flatMap((a) => a.calls.flatMap((c) => (c.kind === 'clear_queue' && c.result?.gone === true && c.result.error === undefined && typeof c.intent.downloadId === 'string' ? [{ id: c.intent.downloadId, at: new Date(c.at) }] : []))),
+    away,
     now,
   };
   let found = waitingForEpisode(asked);
-  if (last) {
-    const more = waitingForEpisode({ ...asked, away: true });
-    if (more.length > found.length && (await sonarr.listHealth()).some((h) => NO_CLIENT.has(h.source ?? ''))) found = more;
-  }
   if (found.some((w) => w.from === 'client')) {
     // Only its name says so, and another show can have that name. Sonarr may have given it to that one.
     const elsewhere = new Set((await sonarr.getQueueAll()).filter((q) => q.seriesId != null && q.seriesId !== run.seriesId).map((q) => q.downloadId));
