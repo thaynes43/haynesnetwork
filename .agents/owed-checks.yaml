@@ -11,7 +11,9 @@
 #                            Action opens or updates the "Owed checks overdue" issue, and Loki fires OwedCheckOverdue.
 #                            A check waiting on an event that has not happened gets a review date; moving it is an
 #                            evidence line that says why.
-#   owner                    the session or agent kind that runs it
+#   owner                    a pending row: the OpenProject story or epic that carries it, `OP<number>` (D-09 A1), so the
+#                            row does not end with a session; that story or epic stays open while a pending row names it.
+#                            A closed row keeps the owner it had.
 #   status                   pending | passed | failed | waived (failed names its follow-up; non-pending needs evidence)
 #   check                    the exact check by hand: query or command and the expected result
 #   auto, auto_covers        read-only checks the in-cluster runner (CronJob owed-checks, namespace downloads) runs every
@@ -1270,7 +1272,7 @@ checks:
       review date.
     not_before: 2026-10-07T05:30:00Z
     due: 2027-01-31T12:00:00Z
-    owner: haynesnetwork coordinator (books)
+    owner: OP1639
     status: pending
     check: |
       LazyLibrarian VNalCwAAQBAJ reads its AudioBook Open again with a AudioFile that exists, and the file is audio whose tags name Partners (a short story; the record says 58 pages), not Sparring Partners (10 h, 102 tracks). The next
@@ -1434,7 +1436,7 @@ checks:
       `due` is a review date.
     not_before: 2026-10-07T14:00:00Z
     due: 2027-01-31T12:00:00Z
-    owner: haynesnetwork coordinator (books)
+    owner: OP1639
     status: pending
     check: |
       LazyLibrarian 8CzFswEACAAJ reads its AudioBook Open again with an AudioFile that exists, and the audio is Darker (Fifty
@@ -1699,7 +1701,7 @@ checks:
     after: a fresh exact-file reading-state check for the retained Ransom folder
     not_before: 2026-10-08T12:00:00Z
     due: 2027-01-31T12:00:00Z
-    owner: haynesnetwork coordinator (books)
+    owner: OP1643
     status: pending
     check: |
       Keep Daniel Silva/Ransom held with its grouping tag during the bulk migration. Before releasing this hold,
@@ -1827,7 +1829,7 @@ checks:
     after: v0.113.1 deployed (haynes-ops 3853) and the import_check remedy switched on at 23:11Z
     not_before: 2026-10-13T23:11:00Z
     due: 2027-02-01T12:00:00Z
-    owner: haynesnetwork coordinator (PLAN-077, PLAN-065 ladder)
+    owner: OP815
     status: pending
     check: |
       1. Presses: list repair_requests since 2026-10-12T23:11Z (kind import_download) and search_requested events whose
@@ -1864,7 +1866,7 @@ checks:
     after: v0.114.0 deployed (haynes-ops 3857) and the Seerr webhook types set to 4044 at 00:44Z
     not_before: 2026-10-13T01:00:00Z
     due: 2027-01-31T12:00:00Z
-    owner: haynesnetwork coordinator (PLAN-077)
+    owner: OP815
     status: pending
     check: |
       Review date, not a deadline: Seerr sees about one issue a month. When the next real issue (id above 4) is filed:
@@ -1906,7 +1908,7 @@ checks:
     after: v0.116.0 deployed (haynes-ops 3882), episode_remap on at 03:05Z, the library-wide backfill written
     not_before: 2026-10-20T03:00:00Z
     due: 2027-02-01T12:00:00Z
-    owner: haynesnetwork coordinator (PLAN-077)
+    owner: OP815
     status: pending
     check: |
       1. Read a week of hourly `title-check` runs (CronJob logs, `title_checks` rows with origin 'history'): flags
@@ -1947,7 +1949,7 @@ checks:
     after: v0.119.1 deployed, release_pick on at 13:35Z, the staff pick of SpongeBob S17E18 imported and completed
     not_before: 2026-10-20T13:00:00Z
     due: 2027-02-01T12:00:00Z
-    owner: haynesnetwork coordinator (PLAN-077)
+    owner: OP815
     status: pending
     check: |
       1. The first Release Lists a person opens (`release_pick_lists` with a requester, `release_list_requested` events):
@@ -1990,7 +1992,7 @@ checks:
     after: v0.121.0 to v0.122.2 deployed, audio_preference on 16:54Z, language_search on 17:49Z, 144 English originals set to English as staff
     not_before: 2026-10-20T18:00:00Z
     due: 2027-02-01T12:00:00Z
-    owner: haynesnetwork coordinator (PLAN-077)
+    owner: OP815
     status: pending
     check: |
       1. The first person-run Audio Preference (an `audio_preference` Repair Request with a requester): it completed, and
@@ -2032,7 +2034,7 @@ checks:
     after: the 2026-10-13 Second-Copy Fixes on Bubble Guppies S1 (E11, E12, E14) and Paw Patrol S5 (E15, E17, E25) close, imported or failed at the 48-hour horizon
     not_before: 2026-10-15T20:10:00Z
     due: 2027-01-31T12:00:00Z
-    owner: 'haynesnetwork coordinator (PLAN-077, issue #928)'
+    owner: OP1641
     status: pending
     check: |
       1. Bubble Guppies S5 (tvdb 226391): its only parking episodes are the S1 slots those copy fixes emptied, and a season
