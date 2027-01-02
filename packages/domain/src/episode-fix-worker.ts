@@ -21,12 +21,13 @@ export function sabnzbdFixClient(sab: Pick<SabnzbdWriteClient, 'getQueue' | 'lis
       // The queue first, for a job that finishes in between. The queue once more, for one whose repair needs more blocks: that
       // goes from the history back to the queue, with its old id. The later answer about a job counts.
       const jobs = new Map<string, FixJob>();
-      for (const j of await sab.getQueue(signal)) jobs.set(j.nzoId, { id: j.nzoId, name: j.name });
+      const of = (j: { category: string | null }) => (j.category ? { category: j.category } : {});
+      for (const j of await sab.getQueue(signal)) jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...of(j) });
       // A job leaves the queue when it is fetched. The history also lists what is still verified, repaired or unpacked. Only a completed job keeps a folder.
-      for (const j of await sab.listHistory({ archive: false }, signal)) jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...(j.status === 'Completed' && j.storage ? { folder: j.storage } : {}), ...(j.status === 'Completed' && j.completedAt ? { finishedAt: j.completedAt } : {}), ...(j.status === 'Failed' ? { failed: true as const } : {}) });
+      for (const j of await sab.listHistory({ archive: false }, signal)) jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...of(j), ...(j.status === 'Completed' && j.storage ? { folder: j.storage } : {}), ...(j.status === 'Completed' && j.completedAt ? { finishedAt: j.completedAt } : {}), ...(j.status === 'Failed' ? { failed: true as const } : {}) });
       for (const j of await sab.getQueue(signal)) {
         const sure = j.status === 'Downloading' && j.mb !== undefined && j.mbLeft !== undefined && j.mbPerSecond !== undefined;
-        jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...(sure ? { left: { mb: j.mbLeft!, ofMb: j.mb!, mbPerSecond: j.mbPerSecond! } } : {}) });
+        jobs.set(j.nzoId, { id: j.nzoId, name: j.name, ...of(j), ...(sure ? { left: { mb: j.mbLeft!, ofMb: j.mb!, mbPerSecond: j.mbPerSecond! } } : {}) });
       }
       return [...jobs.values()];
     },
